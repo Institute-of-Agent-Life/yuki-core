@@ -158,11 +158,57 @@ pub(crate) async fn keep(
     Ok((file, path))
 }
 
-/// Takes back a picture whose source was erased while it was being kept.
-pub(crate) async fn discard(store: &Store, name: &str) -> Result<()> {
-    let rt = runtime(store)?.clone();
-    let file = name.to_owned();
-    tokio::task::spawn_blocking(move || rt.inputs.directory(DIRECTORY)?.unlink(&file)).await?
+/// Takes the drawings whose sources were forgotten out of the workspace. A file that is no longer the drawing, or no
+/// longer there, is Yuki's own and stays as it is. One still being drawn may yet write its file, and waits.
+pub(crate) async fn tidy(store: &Store) -> Result<()> {
+    let doomed: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT f.run,f.name,f.digest FROM drawing_files f JOIN drawings d ON d.id=f.run
+         WHERE f.doomed AND d.state!='running' ORDER BY f.run,f.name LIMIT 32",
+    )
+    .fetch_all(store.readers())
+    .await?;
+    let mut kept = None;
+    for (run, name, digest) in doomed {
+        let rt = runtime(store)?.clone();
+        let file = name.clone();
+        let removed = tokio::task::spawn_blocking(move || -> Result<()> {
+            if !rt.workspace.join(DIRECTORY).try_exists()? {
+                return Ok(());
+            }
+            let directory = rt.inputs.directory(DIRECTORY)?;
+            if directory
+                .snapshot_optional(&file)?
+                .is_some_and(|kept| kept.digest == digest)
+            {
+                directory.unlink(&file)?;
+                directory.sync()?;
+            }
+            Ok(())
+        })
+        .await?;
+        // One that cannot be read now is tried again and holds up no other.
+        if let Err(error) = removed {
+            kept = Some(error);
+            continue;
+        }
+        let change = crate::model::drawing::Change::Tidied { run, name };
+        store
+            .write(crate::store::Mutation::Drawing(Box::new(change)))
+            .await?;
+    }
+    kept.map_or(Ok(()), Err)
+}
+
+/// Looks for forgotten drawings while the Host runs, those an earlier process left among them.
+pub(crate) async fn serve(store: Store, mut end: tokio::sync::watch::Receiver<bool>) {
+    let mut interval = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tokio::select! {_=end.changed()=>break,_=interval.tick()=>{}}
+        if let Err(error) = tidy(&store).await {
+            eprintln!("Forgotten drawing still in the workspace: {error}");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    }
 }
 
 /// Downloads a picture from the short-lived address its vendor answered with. Only a configured

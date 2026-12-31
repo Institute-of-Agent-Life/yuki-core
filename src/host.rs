@@ -376,6 +376,7 @@ impl Hub {
             end.clone(),
         ));
         stickers::serve(&hub, store, &qq, &end);
+        tokio::spawn(crate::media::drawings::serve(store.clone(), end.clone()));
         tokio::spawn(commands::serve(hub.clone(), store.clone(), qq, end));
         let mut pending = hub.installed();
         if grants::stable_base() {

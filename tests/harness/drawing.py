@@ -1068,6 +1068,7 @@ def in_flight(ctx, evidence):
                       (120, True, True))
             time.sleep(0.5)
             ctx.check("a cancelled drawing is told to nobody", http.wires.empty())
+            cancelled = studio.event, path
 
         # The process dies with the request at the vendor.
         svc = studio.o.svc
@@ -1116,6 +1117,16 @@ def in_flight(ctx, evidence):
                       (got.result["id"], [blue], True, before, files))
             ctx.witness(E2E + "test_the_same_call_twice_pays_once", same)
             studio.close()
+
+            # The files belong to what asked for them, whichever process drew them. One Yuki changed since is hers.
+            studio.file(cancelled[1]).write_bytes(picture(GREEN))
+            path = again["images"][0]["path"]
+            for event in (cancelled[0], studio.event):
+                studio.o.op("privacy", "erase", f"drawn-for-{event}", studio.o.actor, json.dumps([event]),
+                            name="erase a message that asked for a drawing")
+            studio.o.until(lambda: not studio.o.rows("SELECT 1 FROM drawing_files WHERE doomed"))
+            ctx.equal("a forgotten message takes its drawing out of the workspace, and nothing Yuki wrote over one",
+                      (studio.file(path).exists(), studio.file(cancelled[1]).read_bytes() == picture(GREEN)), (False, True))
         evidence["in_flight"] = {"cancelled": row, "killed": told["error"]}
 
 

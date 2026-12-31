@@ -5,7 +5,7 @@ use std::io::Cursor;
 
 const MAX_DIMENSION: u32 = 4096;
 const MAX_PIXELS: u64 = 16_777_216;
-const MAX_PREPARED: usize = 16_777_216;
+pub(super) const MAX_PREPARED: usize = 16_777_216;
 
 pub(super) type Problem = (&'static str, &'static str);
 
@@ -61,8 +61,8 @@ fn jpeg(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, Problem> {
     Ok(out)
 }
 
-/// One reference picture as the JPEG every vendor takes.
-pub(super) fn prepare(data: &[u8]) -> Result<Vec<u8>, Problem> {
+/// One picture as the JPEG every vendor takes, within `most` bytes.
+pub(super) fn prepare(data: &[u8], most: usize) -> Result<Vec<u8>, Problem> {
     let (_, mut image) = decode(data)?;
     let (width, height) = (f64::from(image.width()), f64::from(image.height()));
     if (width / height).max(height / width) > 200.0 {
@@ -76,7 +76,7 @@ pub(super) fn prepare(data: &[u8]) -> Result<Vec<u8>, Problem> {
     }
     for quality in [88, 75, 60, 45] {
         let out = jpeg(&image, quality)?;
-        if out.len() <= MAX_PREPARED {
+        if out.len() <= most {
             return Ok(out);
         }
     }
@@ -117,21 +117,23 @@ mod tests {
         let clear = DynamicImage::ImageRgba8(image::RgbaImage::new(8, 8));
         let mut png = Cursor::new(Vec::new());
         clear.write_to(&mut png, ImageFormat::Png).unwrap();
-        let made = prepare(png.get_ref()).unwrap();
+        let made = prepare(png.get_ref(), MAX_PREPARED).unwrap();
         assert_eq!(facts(&made), Some(("jpeg", 8, 8)));
         // Nothing drawn shows as white, never black.
         let seen = image::load_from_memory(&made).unwrap().to_rgb8();
         assert!(seen.get_pixel(4, 4).0.iter().all(|c| *c > 250));
 
-        let wide = prepare(&sample(5000, 40, ImageFormat::Png)).unwrap();
+        let wide = prepare(&sample(5000, 40, ImageFormat::Png), MAX_PREPARED).unwrap();
         assert_eq!(facts(&wide), Some(("jpeg", 4096, 32)));
         assert_eq!(
-            prepare(&sample(1000, 2, ImageFormat::Png)).unwrap_err().0,
+            prepare(&sample(1000, 2, ImageFormat::Png), MAX_PREPARED)
+                .unwrap_err()
+                .0,
             "extreme_aspect_ratio"
         );
         for kind in [ImageFormat::Gif, ImageFormat::WebP] {
             assert_eq!(
-                facts(&prepare(&sample(9, 7, kind)).unwrap()),
+                facts(&prepare(&sample(9, 7, kind), MAX_PREPARED).unwrap()),
                 Some(("jpeg", 9, 7))
             );
         }
@@ -146,6 +148,9 @@ mod tests {
         assert_eq!(facts(&photo), Some(("jpeg", 64, 48)));
         assert_eq!(facts(&photo[..photo.len() - 20]), None);
         assert_eq!(facts(b"<html>expired</html>"), None);
-        assert_eq!(prepare(b"text").unwrap_err().0, "unsupported_format");
+        assert_eq!(
+            prepare(b"text", MAX_PREPARED).unwrap_err().0,
+            "unsupported_format"
+        );
     }
 }

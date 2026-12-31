@@ -331,6 +331,17 @@ def people(ctx, stage):
                   ("confirmed", [("send_private_msg", 201)] * 2))
         ctx.witness(f"{SOCIAL}test_illustration_preserves_explicit_account_among_same_person_same_presence[{moved}]", kept)
 
+    # The account the text went to is given up, while another of the same person is still there.
+    sent = len(gateway.sent)
+    stage.hold()
+    execution, said = stage.once("小号私下说", {**HAPPY, "target": {"person_id": o.actor}}, group=True, user=201)
+    o.op("account", "end", second, 1_900_000_000, name="end the account the text went to")
+    stage.hold(False)
+    image = stage.settled(execution)
+    ctx.equal("a sticker does not go to another account of the person when the one its text went to is given up",
+              (image["state"], recipients(sent), texts_of(stage, execution, said["operation_id"])),
+              ("failed", [("send_private_msg", 201)], ["confirmed"]))
+
     # A person becomes part of another between the request and the picture.
     bob, carol = (f"00000000-0000-4000-8000-0000000000{n}" for n in ("b1", "c1"))
     for person in (bob, carol):

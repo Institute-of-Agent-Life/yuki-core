@@ -76,6 +76,14 @@ pub enum Change {
         result: Value,
         pictures: Vec<(String, Arc<Snapshot>)>,
     },
+    /// A picture is about to be written into the workspace under one of these names.
+    Keeping {
+        run: String,
+        names: [String; 2],
+        digest: String,
+    },
+    /// A forgotten drawing's file is gone.
+    Tidied { run: String, name: String },
     /// Settles a draw or read_command call from the run as it stands.
     Show {
         exec: String,
@@ -329,6 +337,33 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             result,
             pictures,
         } => finish(conn, run, state, result, pictures).await,
+        Change::Keeping { run, names, digest } => {
+            let (exec, source): (String, Option<i64>) = sqlx::query_as("SELECT d.execution,x.source FROM drawings d JOIN executions x ON x.id=d.execution WHERE d.id=?")
+                .bind(run)
+                .fetch_one(&mut *conn)
+                .await?;
+            let erased = crate::privacy::source::execution_erased(conn, &exec, source).await?;
+            for name in names {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO drawing_files(run,name,digest,doomed) VALUES(?,?,?,?)",
+                )
+                .bind(run)
+                .bind(name)
+                .bind(digest)
+                .bind(erased)
+                .execute(&mut *conn)
+                .await?;
+            }
+            Ok(Value::Null)
+        }
+        Change::Tidied { run, name } => {
+            sqlx::query("DELETE FROM drawing_files WHERE run=? AND name=? AND doomed")
+                .bind(run)
+                .bind(name)
+                .execute(conn)
+                .await?;
+            Ok(Value::Null)
+        }
         Change::Show {
             exec,
             actor,
@@ -342,8 +377,11 @@ async fn write(store: &Store, change: Change) -> Result<Value> {
 }
 
 /// Any picture as the JPEG every vision model takes, or a fixed code when it cannot be one.
-pub(crate) fn readable_picture(data: &[u8]) -> std::result::Result<Vec<u8>, &'static str> {
-    picture::prepare(data).map_err(|(code, _)| code)
+pub(crate) fn readable_picture(
+    data: &[u8],
+    most: usize,
+) -> std::result::Result<Vec<u8>, &'static str> {
+    picture::prepare(data, most).map_err(|(code, _)| code)
 }
 
 /// A request that outlived its process has no result to wait for, and it is never sent again.
@@ -535,7 +573,16 @@ async fn keep(
         format!("{run}-{number}.{suffix}")
     };
     let data = Arc::new(Snapshot::new(data).map_err(|_| lost())?);
-    let (name, path) = drawings::keep(store, name(&run[..8]), name(run), data.clone())
+    let names = [name(&run[..8]), name(run)];
+    // Noted first, so that a file written just before the process died is still found when its source is forgotten.
+    let keeping = Change::Keeping {
+        run: run.into(),
+        names: names.clone(),
+        digest: data.digest.clone(),
+    };
+    write(store, keeping).await.map_err(|_| lost())?;
+    let [short, full] = names;
+    let (name, path) = drawings::keep(store, short, full, data.clone())
         .await
         .map_err(|_| lost())?;
     Ok((
@@ -582,7 +629,6 @@ async fn draw(store: &Store, job: &Job) -> Result<()> {
             }
         }
     };
-    let names: Vec<String> = pictures.iter().map(|(name, _)| name.clone()).collect();
     let ended = write(
         store,
         Change::Finish {
@@ -594,9 +640,7 @@ async fn draw(store: &Store, job: &Job) -> Result<()> {
     )
     .await?;
     if ended["erased"] == true {
-        for name in names {
-            drawings::discard(store, &name).await?;
-        }
+        drawings::tidy(store).await?;
     }
     Ok(())
 }
@@ -678,7 +722,9 @@ async fn begin(
                 Some(refusal) => unusable(&refusal.error, &refusal.message),
                 None => unusable("reference_unavailable", "暂时读不到"),
             })?;
-        let prepared = tokio::task::spawn_blocking(move || picture::prepare(&data)).await?;
+        let prepared =
+            tokio::task::spawn_blocking(move || picture::prepare(&data, picture::MAX_PREPARED))
+                .await?;
         references.push(prepared.map_err(|(code, reason)| unusable(code, reason))?);
         sources.push(source.clone());
     }

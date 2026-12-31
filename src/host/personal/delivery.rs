@@ -141,6 +141,8 @@ pub(super) async fn publish(
     if message.target.is_some() || message.reply_to.is_some() {
         return Err(Refused("work_destination_unavailable").into());
     }
+    let at = (dest.stage.as_str(), dest.entry.as_str(), dest.generation);
+    crate::social::send::follows(db, exec, op, at, Some(&dest.binding), &dest.native).await?;
     let text = crate::social::content::outbound_text(&message.text);
     let spoken = !text.is_empty() || message.artifact().is_some();
     if let Some(img) = &message.sticker {
