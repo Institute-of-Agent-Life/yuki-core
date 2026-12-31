@@ -27,13 +27,10 @@ for name in sorted(set(os.environ) - known):
 fi
 
 # The Host never opens upstream's database, and an empty one beside it would look like lost memory.
-# `upgrade` takes the directory over, or names what it cannot carry over and changes nothing. A model
-# file that Python Yuki wrote and never used needs its new form too.
+# `upgrade` takes the directory over, or names what it cannot carry over and changes nothing. It also
+# decides whether a model file Python Yuki never used needs its new form.
 models=${MODEL_PROFILES_FILE:-webui-config/model_profiles.toml}
-if [ -e "$data/yuki.db" ] || {
-    [ -f "$models" ] && grep -q '^[[:space:]]*chat_agent[[:space:]]*=' "$models" \
-        && ! grep -q '^[[:space:]]*memory_extraction[[:space:]]*=' "$models"
-}; then
+if [ -e "$data/yuki.db" ] || [ -f "$models" ]; then
     taken=$(yuki-core --data "$data" upgrade --deployment-root "$app")
     printf '%s\n' "$taken"
     # Going on would give this directory a new, empty Host that every later upgrade leaves alone.

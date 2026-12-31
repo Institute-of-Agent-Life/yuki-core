@@ -456,7 +456,9 @@ impl Import {
         row: &Row,
         used: &mut HashSet<i64>,
     ) -> Result<()> {
-        let id = row.number("id").ok_or("chat_events.id cannot be read")?;
+        let id = row
+            .number("id")
+            .ok_or_else(|| crate::refused("chat_events.id cannot be read"))?;
         let conversation = row.string("canonical_conversation_id");
         let yuki = row.string("author_kind") == "yuki";
         let caused = row.number("caused_by_event_id");
@@ -560,7 +562,7 @@ impl Import {
         let observed = row
             .time("observed_at")
             .or(occurred)
-            .ok_or("chat_events.observed_at cannot be read")?;
+            .ok_or_else(|| crate::refused("chat_events.observed_at cannot be read"))?;
         let source = match (&native, yuki) {
             (Some(native), false) => native.clone(),
             (Some(native), true) => format!("echo:{native}"),

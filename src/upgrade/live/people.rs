@@ -363,7 +363,7 @@ impl Import {
         let seen = row
             .time("first_seen_at")
             .or(row.time("created_at"))
-            .ok_or("account_assignments.first_seen_at cannot be read")?;
+            .ok_or_else(|| crate::refused("account_assignments.first_seen_at cannot be read"))?;
         // The Host opens an app's account without a proven start, and finds it again only that way.
         let started = row
             .time("started_at")

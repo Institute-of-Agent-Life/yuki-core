@@ -480,6 +480,13 @@ def run(ctx):
             http(token="unknown-fixture", expected=401)
             owner.op("person", "set-admin", owner.actor, "true")
             http(token=blocked, expected=403)
+            chains = "/admin/v1/models/fallbacks"
+            for selected, status in ((None, 401), ("unknown-fixture", 401), (blocked, 403)):
+                ctx.equal("fallback chains need the model document's permission",
+                          wire(owner.svc.address, chains, selected)[0], status)
+            status, value = wire(owner.svc.address, chains, first)
+            ctx.equal("one Host gives its fallback chains over HTTP and its own socket",
+                      (status, value["data"]), (200, owner.op("profiles", "fallbacks")))
             initial = http()
             ctx.equal("OS socket and bearer read same original revision",
                       owner.op("profiles", "read")["revision"], initial["revision"])

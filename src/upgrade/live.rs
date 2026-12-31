@@ -287,10 +287,9 @@ impl Import {
                 .fetch_optional(&mut *db)
                 .await?;
         if before.is_some_and(|before| last < before) {
-            return Err(
-                "data/yuki.db is older than the one already taken over; put the newer one back"
-                    .into(),
-            );
+            return Err(crate::refused(
+                "data/yuki.db is older than the one already taken over; put the newer one back",
+            ));
         }
         self.fresh = !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM persons) OR EXISTS(SELECT 1 FROM events) OR EXISTS(SELECT 1 FROM memory_facts)",
@@ -329,7 +328,7 @@ impl Import {
         self.schedules(db).await?;
         self.forgotten_there(db).await?;
         if !self.conflicts.is_empty() {
-            return Err(self.conflicts.join("; ").into());
+            return Err(crate::refused(self.conflicts.join("; ")));
         }
         if self.changed {
             // The names of somebody forgotten here, in what others wrote since.

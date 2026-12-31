@@ -79,7 +79,9 @@ impl Import {
             .collect();
         let mut successors = Vec::new();
         for row in &facts {
-            let number = row.number("id").ok_or("memory_facts.id cannot be read")?;
+            let number = row
+                .number("id")
+                .ok_or_else(|| crate::refused("memory_facts.id cannot be read"))?;
             let rows = grounds.remove(&number).unwrap_or_default();
             if self.fact_withheld(row, &rows, &receipts) {
                 for _ in &rows {
@@ -796,7 +798,7 @@ impl Import {
     }
 
     pub(super) async fn layers(&mut self, db: &mut SqliteConnection) -> Result<()> {
-        let at = stamp(super::now()).ok_or("the clock cannot be read")?;
+        let at = stamp(super::now()).ok_or_else(|| crate::refused("the clock cannot be read"))?;
         self.published(db).await?;
         for row in self.rows("memory_resident_sets", "ORDER BY id").await? {
             let space = match row.string("owner_kind").as_str() {
@@ -1139,7 +1141,7 @@ impl Import {
             .or(run.time("completed_at"))
             .or(run.time("updated_at"))
             .and_then(stamp)
-            .ok_or("memory_dream_runs has no time")?;
+            .ok_or_else(|| crate::refused("memory_dream_runs has no time"))?;
         let state: i64 =
             sqlx::query_scalar("SELECT coalesce(max(id),0) FROM memory_fact_state_events")
                 .fetch_one(&mut *db)
