@@ -113,6 +113,16 @@ async fn load_inner(
         let mentions: Value = serde_json::from_str(row.try_get("mentions")?)?;
         for mention in mentions.as_array().into_iter().flatten() {
             if let Some(person) = mention["original"].as_str().filter(|p| *p != actor) {
+                // A message stored before forgetting reached mentions can still name somebody forgotten.
+                if sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM forgotten_people WHERE person=?)",
+                )
+                .bind(person)
+                .fetch_one(&mut *conn)
+                .await?
+                {
+                    continue;
+                }
                 let key = format!("member_{person}");
                 if aliases.insert(key.clone(), person.into()).is_none() {
                     subjects.push(json!({"subject_ref":key,"display_label":format!("Person {person}"),"allowed_scopes":["person_group"],"relation_to_speaker":"mentioned_member"}));
