@@ -16,7 +16,7 @@ use crate::{Result, store::Store};
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -99,6 +99,8 @@ impl Missing {
 struct Environment {
     /// Where the next page of the Manager's outbox begins.
     after: i64,
+    /// The Manager that answered last.
+    manager: Option<String>,
     passes: u32,
     missing: Missing,
 }
@@ -121,16 +123,10 @@ impl Environment {
         }
         // One refusal starves no other step.
         let looked = self.look(store, sweep).await;
-        let stopped = stop(store).await;
         let drained = self.drain(store).await;
-        let acknowledged = match &drained {
-            Ok(manager) => acknowledge(store, manager.as_deref()).await,
-            Err(_) => Ok(()),
-        };
-        looked
-            .and(stopped)
-            .and(acknowledged)
-            .and(drained.map(|_| ()))
+        let stopped = stop(store, self.manager.as_deref()).await;
+        let acknowledged = acknowledge(store, self.manager.as_deref()).await;
+        looked.and(drained).and(stopped).and(acknowledged)
     }
 
     /// Ask for each command without a known run, once nobody hands it over any more, under its original
@@ -203,14 +199,14 @@ impl Environment {
 
     /// One page of the Manager's outbox, and which Manager it is. A record that is not this Host's stays
     /// there, and the next pass goes on behind it, back to the start after the last page.
-    async fn drain(&mut self, store: &Store) -> Result<Option<String>> {
+    async fn drain(&mut self, store: &Store) -> Result<()> {
         let page = devices_api::rpc(
             "list_code_completions",
             json!({"after":self.after}),
             "completion-read",
         )
         .await?;
-        let manager = page["manager"].as_str();
+        self.manager = page["manager"].as_str().map(str::to_owned);
         let events = page["events"].as_array().ok_or("invalid completion page")?;
         let next = page["next_cursor"].as_i64().unwrap_or(0);
         let more = page["has_more"] == true;
@@ -219,12 +215,12 @@ impl Environment {
         }
         let mut failure = None;
         for event in events {
-            if let Err(error) = receive(store, event, manager).await {
+            if let Err(error) = receive(store, event, self.manager.as_deref()).await {
                 failure = Some(error);
             }
         }
         self.after = if more { next } else { 0 };
-        failure.map_or_else(|| Ok(manager.map(str::to_owned)), Err)
+        failure.map_or(Ok(()), Err)
     }
 }
 
@@ -294,15 +290,18 @@ const STOPPING: &str =
       OR i.source IN(SELECT event FROM main_dependencies WHERE execution=x.id)
       OR i.source IN(SELECT event FROM work_sources WHERE work=w.id))";
 
-async fn stop(store: &Store) -> Result<()> {
+/// Only the Manager that has a command can stop it.
+async fn stop(store: &Store, manager: Option<&str>) -> Result<()> {
     let sql = format!(
         "SELECT t.handle,t.run,CASE w.status WHEN 'completed' THEN 'close' ELSE 'cancel' END
          FROM terminal_work_calls t JOIN host_calls c USING(handle)
          JOIN executions x ON x.id=c.execution JOIN work_nodes w ON w.id=t.work
-         WHERE t.stage='bound' AND t.device IS NULL AND {STOPPING}"
+         WHERE t.stage='bound' AND t.device IS NULL AND (t.manager IS NULL OR t.manager=?) AND {STOPPING}"
     );
-    let commands: Vec<(String, String, String)> =
-        sqlx::query_as(&sql).fetch_all(store.readers()).await?;
+    let commands: Vec<(String, String, String)> = sqlx::query_as(&sql)
+        .bind(manager)
+        .fetch_all(store.readers())
+        .await?;
     let mut failure = None;
     for (handle, run, action) in commands {
         // One refusal starves no other command.
@@ -341,6 +340,8 @@ struct Computers {
     seen: HashMap<String, String>,
     /// The connection on which it took the order to stop.
     stopped: HashMap<String, String>,
+    /// Those that refused it since the last sweep.
+    unmoved: HashSet<String>,
 }
 struct Remote {
     handle: String,
@@ -356,6 +357,7 @@ impl Computers {
         if self.passes.is_multiple_of(SWEEP) {
             // What was running may have ended without a report.
             self.seen.clear();
+            self.unmoved.clear();
         }
         let sql = format!(
             "SELECT t.handle,t.device,t.stage='bound' AS bound,d.revoked IS NOT NULL AS revoked,l.connection,
@@ -425,7 +427,9 @@ impl Computers {
         let Some(action) = &command.stop else {
             return Ok(());
         };
-        if self.stopped.get(&command.handle) == Some(connection) {
+        if self.stopped.get(&command.handle) == Some(connection)
+            || self.unmoved.contains(&command.handle)
+        {
             return Ok(());
         }
         // The Connector answers a repeated request with the original receipt.
@@ -439,12 +443,12 @@ impl Computers {
         };
         if let Some(exit) = Exit::of(&handle, &said) {
             tell(store, Found::Ended(exit)).await?;
-        } else if said.get("error").is_none_or(Value::is_null)
-            && !matches!(
-                said["status"].as_str(),
-                None | Some("unknown" | "not_found")
-            )
-        {
+        } else if said.get("error").is_some_and(|error| !error.is_null()) {
+            self.unmoved.insert(handle);
+        } else if !matches!(
+            said["status"].as_str(),
+            None | Some("unknown" | "not_found")
+        ) {
             self.stopped.insert(handle, connection.clone());
         }
         Ok(())

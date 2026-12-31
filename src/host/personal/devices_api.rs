@@ -1054,9 +1054,8 @@ pub(crate) async fn rpc(method: &str, args: Value, key: &str) -> Result<Value> {
 }
 /// The durable id of the Manager's store. None where it has none, or none answers.
 pub(crate) async fn manager() -> Option<String> {
-    let answer = rpc("manager_identity", json!({}), "manager-identity")
-        .await
-        .ok()?;
+    let asked = rpc("manager_identity", json!({}), "manager-identity");
+    let answer = timeout(Duration::from_secs(7), asked).await.ok()?.ok()?;
     answer["manager"].as_str().map(str::to_owned)
 }
 pub(super) async fn read_manager(method: &str) -> Result<Value> {
