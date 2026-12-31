@@ -1,5 +1,9 @@
-use super::{Admission, Hub, Inner, Join, credentials, early::Missed, frame};
-use crate::Result;
+use super::{
+    Admission, Hub, Inner, Join, credentials,
+    early::{self, Gap, Missed},
+    frame,
+};
+use crate::{Result, ingress::group_recovery};
 use axum::{
     Json, Router,
     extract::{
@@ -12,7 +16,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -133,16 +137,20 @@ pub(super) struct Health {
     pub(super) snow: bool,
     online: bool,
     good: bool,
+    /// When anything last came.
     last: Instant,
+    /// When its peer last said how it is, or when it connected. Messages do not count, as upstream has it.
+    beat: Instant,
     stale_after: Duration,
     /// Its peer sends heartbeats, so their absence says something.
     beats: bool,
 }
 
 impl Health {
-    /// Nothing came for longer than its heartbeats allow. SnowLuma sends them.
-    pub(super) fn silent(&self) -> bool {
-        (self.snow || self.beats) && self.last.elapsed() >= self.stale_after
+    /// No heartbeat came for longer than they are apart, or none within the shortest deadline. SnowLuma sends
+    /// them, and a connection of an `adopted` Bot holds its place against the next one only that long.
+    pub(super) fn silent(&self, adopted: bool) -> bool {
+        (self.snow || self.beats || adopted) && self.beat.elapsed() >= self.stale_after
     }
     #[cfg(test)]
     pub(super) fn late_for_test(&mut self, snow: bool, beats: bool) {
@@ -154,6 +162,7 @@ impl Health {
             online: true,
             good: true,
             last: Instant::now(),
+            beat: Instant::now(),
             stale_after: Duration::from_secs(75),
             beats: false,
         }
@@ -211,7 +220,7 @@ impl Monitor {
         let good = online
             && active
                 .values()
-                .all(|p| p.health.good && p.health.last.elapsed() < p.health.stale_after);
+                .all(|p| p.health.good && p.health.beat.elapsed() < p.health.stale_after);
         let retired = inner.retired.lock().unwrap();
         let pending: usize = active
             .values()
@@ -240,6 +249,7 @@ impl Drop for Handling {
 }
 
 const MOMENT: Duration = Duration::from_secs(1);
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Something came from this connection, whatever it is.
 pub(super) fn heard(inner: &Inner, bot: &str, session: u64) {
@@ -249,8 +259,9 @@ pub(super) fn heard(inner: &Inner, bot: &str, session: u64) {
     }
 }
 
-/// Resolves when a connection that sent heartbeats is past the deadline of the next one. Its caller then takes
-/// its place away under the topology lock.
+/// Resolves when a connection that sent heartbeats is past the deadline of the next one and, where it still says
+/// other things, does not answer how it is either: upstream's `_probe_status_api`. Its caller then takes its place
+/// away under the topology lock.
 pub(super) async fn expired(inner: &Inner, bot: &str, session: u64) {
     loop {
         let wait = {
@@ -258,34 +269,56 @@ pub(super) async fn expired(inner: &Inner, bot: &str, session: u64) {
             active
                 .get(bot)
                 .filter(|p| p.session == session && p.health.beats)
-                .map(|p| p.health.stale_after.saturating_sub(p.health.last.elapsed()))
+                .map(|p| {
+                    let health = &p.health;
+                    let left = health.stale_after.saturating_sub(health.beat.elapsed());
+                    (left, health.last.elapsed() < health.stale_after)
+                })
         };
         match wait {
-            Some(Duration::ZERO) => return,
+            Some((Duration::ZERO, false)) => return,
+            Some((Duration::ZERO, true)) => {
+                match probe(inner, bot, session, "get_status", json!({})).await {
+                    Ok(status) if status["status"] == "ok" => {
+                        beat(inner, bot, session, &status["data"])
+                    }
+                    _ => return,
+                }
+            }
             // A deadline that is shortened later is seen within a second.
-            wait => tokio::time::sleep(wait.map_or(MOMENT, |w| w.min(MOMENT))).await,
+            wait => tokio::time::sleep(wait.map_or(MOMENT, |(left, _)| left.min(MOMENT))).await,
+        }
+    }
+}
+
+fn beat(inner: &Inner, bot: &str, session: u64, status: &Value) {
+    let mut active = inner.active.lock().unwrap();
+    if let Some(peer) = active.get_mut(bot).filter(|p| p.session == session) {
+        let h = &mut peer.health;
+        h.beat = Instant::now();
+        h.online = status["online"].as_bool().unwrap_or(h.online);
+        h.good = status["good"].as_bool().unwrap_or(h.good);
+        if !h.online || !h.good {
+            inner.monitor.disconnected(bot);
         }
     }
 }
 
 pub(super) fn observe(inner: &Inner, bot: &str, session: u64, packet: &Value) -> Option<Handling> {
-    let mut active = inner.active.lock().unwrap();
-    let peer = active.get_mut(bot).filter(|p| p.session == session)?;
-    let h = &mut peer.health;
-    h.last = Instant::now();
     if packet["post_type"] == "meta_event" {
+        let mut active = inner.active.lock().unwrap();
+        let h = &mut active.get_mut(bot).filter(|p| p.session == session)?.health;
         if let Some(interval) = packet["interval"].as_u64().filter(|v| *v > 0) {
             h.beats = true;
             h.stale_after =
                 Duration::from_millis(interval.saturating_mul(5) / 2).max(Duration::from_secs(75));
         }
-        h.online = packet["status"]["online"].as_bool().unwrap_or(h.online);
-        h.good = packet["status"]["good"].as_bool().unwrap_or(h.good);
-        if !h.online || !h.good {
-            inner.monitor.disconnected(bot);
-        }
+        drop(active);
+        beat(inner, bot, session, &packet["status"]);
         return None;
     }
+    let active = inner.active.lock().unwrap();
+    active.get(bot).filter(|p| p.session == session)?;
     let mut activity = inner.monitor.activity.lock().unwrap();
     activity.last = Some(Instant::now());
     activity.in_flight += 1;
@@ -400,14 +433,7 @@ async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
             }
             // Without an activation timestamp for a switched group we cannot
             // prove which historical messages arrived while it was paused.
-            let switched: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM recovered_groups WHERE namespace=? AND native_group=?)",
-            )
-            .bind(&inner.namespace)
-            .bind(&g.native)
-            .fetch_one(inner.store.readers())
-            .await?;
-            if switched
+            if switched(inner, g.native.parse()?).await?
                 || bot != inner.designated
                 || matches!(inner.groups[&g.native], super::GroupPolicy::Paused)
             {
@@ -440,30 +466,27 @@ async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
     Ok(result)
 }
 
-async fn history(
+/// Ask this very connection something that is no send, and wait a few seconds for its answer.
+async fn probe(
     inner: &Inner,
     bot: &str,
     session: u64,
-    target: &Target,
-    until: i64,
-) -> Result<()> {
+    action: &str,
+    params: Value,
+) -> Result<Value> {
     let echo = format!(
         "catchup-{}",
         inner
             .next
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
-    let request = if target.group {
-        json!({"action":"get_group_msg_history","params":{"group_id":target.id,"count":target.count},"echo":echo})
-    } else {
-        json!({"action":"get_friend_msg_history","params":{"user_id":target.id,"count":target.count},"echo":echo})
-    };
+    let request = json!({"action":action,"params":params,"echo":echo});
     let (sender, rx) = tokio::sync::oneshot::channel();
     {
         let mut active = inner.active.lock().unwrap();
         let peer = active
             .get_mut(bot)
-            .filter(|p| p.session == session && p.health.online && p.health.good)
+            .filter(|p| p.session == session)
             .ok_or("connection changed")?;
         peer.probes.retain(|_, tx| !tx.is_closed());
         if peer.probes.len() >= 32 {
@@ -472,7 +495,32 @@ async fn history(
         peer.tx.try_send(request.to_string())?;
         peer.probes.insert(echo, sender);
     }
-    let reply = tokio::time::timeout(Duration::from_secs(5), rx).await??;
+    Ok(tokio::time::timeout(PATIENCE, rx).await??)
+}
+
+/// One page of a conversation, the oldest message first: its last ones, or those up to the message `before`.
+async fn page(
+    inner: &Inner,
+    bot: &str,
+    session: u64,
+    target: &Target,
+    before: Option<&Value>,
+) -> Result<Vec<Value>> {
+    let (action, field) = if target.group {
+        ("get_group_msg_history", "group_id")
+    } else {
+        ("get_friend_msg_history", "user_id")
+    };
+    let mut params = json!({"count":target.count});
+    params[field] = json!(target.id);
+    if let Some(before) = before {
+        params["message_seq"] = before.clone();
+    }
+    let serves = |p: &super::Peer| p.session == session && p.health.online && p.health.good;
+    if !inner.active.lock().unwrap().get(bot).is_some_and(serves) {
+        return Err("connection changed".into());
+    }
+    let reply = probe(inner, bot, session, action, params).await?;
     if reply["status"] != "ok" || reply["retcode"] != 0 {
         return Err("history unavailable".into());
     }
@@ -483,121 +531,292 @@ async fn history(
         .ok_or("invalid history")?
         .clone();
     items.sort_by_key(|v| v["time"].as_i64());
-    if target.entry.is_none()
-        && items.len() >= target.count
-        && items[0]["time"].as_i64().is_some_and(|t| t > target.since)
-    {
-        eprintln!(
-            "{}",
-            json!({"warning":"QQ kept more messages than one catch-up asks for","asked":target.count})
-        );
-    }
-    for mut item in items {
-        if !target.accepts(&item, bot, until) {
-            continue;
-        }
-        item["post_type"] = json!("message");
-        item["message_type"] = json!(if target.group { "group" } else { "private" });
-        item["self_id"] = json!(bot);
-        if super::recovery::command(&item, bot).is_some() {
-            continue;
-        }
-        let _route = inner.topology.read().await;
-        let current = inner
-            .active
-            .lock()
-            .unwrap()
-            .get(bot)
-            .is_some_and(|p| p.session == session && p.health.online && p.health.good);
-        if !current {
-            return Err("lost connection".into());
-        }
-        let eligible: bool = sqlx::query_scalar(
-            "SELECT NOT EXISTS(SELECT 1 FROM event_locators WHERE receiver=?3 AND native_id=?4)
-              AND (?1 IS NULL OR EXISTS(SELECT 1 FROM entries d LEFT JOIN main_windows w ON w.conversation=d.id
-               WHERE d.id=?1 AND d.closed_at IS NULL AND coalesce(w.generation,1)=?2
-               AND NOT EXISTS(SELECT 1 FROM recovered_groups WHERE namespace=?5 AND native_group=?6)))",
-        )
-        .bind(&target.entry)
-        .bind(target.generation)
-        .bind(&inner.bots[bot].stage)
-        .bind(frame::id(&item["message_id"]))
-        .bind(&inner.namespace)
-        .bind(target.group.then(|| target.id.to_string()))
-        .fetch_one(inner.store.readers())
-        .await?;
-        if eligible {
-            let _handling = observe(inner, bot, session, &item);
-            frame::receive(inner, bot, &item).await?;
+    Ok(items)
+}
+
+/// The usual catch-up of a conversation this Host already knows.
+async fn history(
+    inner: &Inner,
+    bot: &str,
+    session: u64,
+    target: &Target,
+    until: i64,
+) -> Result<()> {
+    let place = Place::of(inner, bot, (target.group, target.id)).await?;
+    for item in page(inner, bot, session, target, None).await? {
+        if target.accepts(&item, bot, until) {
+            take(inner, bot, session, target, &place, item).await?;
         }
     }
     Ok(())
 }
 
+/// A conversation as admission stores it.
+struct Place {
+    /// Every spelling of the group, as JSON. None in private.
+    spaces: Option<String>,
+    number: String,
+}
+
+impl Place {
+    async fn of(inner: &Inner, bot: &str, (group, id): early::Place) -> Result<Self> {
+        let spaces = if group {
+            let mut reader = inner.store.readers().acquire().await?;
+            let named = json!(["qq", inner.namespace, id]).to_string();
+            let group = group_recovery::group(&mut reader, &named, &inner.bots[bot].stage)
+                .await?
+                .ok_or("no QQ group")?;
+            let mut spaces = group_recovery::spellings(&mut reader, &group).await?;
+            spaces.push(group.space());
+            Some(serde_json::to_string(&spaces)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            spaces,
+            number: id.to_string(),
+        })
+    }
+}
+
+/// Bring one message of the platform's history in as if it had just come. Whether it was accepted; None when it is
+/// here already, or would not be answered here any more: its conversation was closed or begun anew since, or it
+/// turned its group on or off.
+async fn take(
+    inner: &Inner,
+    bot: &str,
+    session: u64,
+    target: &Target,
+    place: &Place,
+    mut item: Value,
+) -> Result<Option<bool>> {
+    item["post_type"] = json!("message");
+    item["message_type"] = json!(if target.group { "group" } else { "private" });
+    item["self_id"] = json!(bot);
+    if super::recovery::command(&item, bot).is_some() {
+        return Ok(None);
+    }
+    let _route = inner.topology.read().await;
+    let current = inner
+        .active
+        .lock()
+        .unwrap()
+        .get(bot)
+        .is_some_and(|p| p.session == session && p.health.online && p.health.good);
+    if !current {
+        return Err("lost connection".into());
+    }
+    // A platform's ID is one of its conversation, and an echo or a recall is no message.
+    let eligible: bool = sqlx::query_scalar(
+        "WITH here AS(SELECT d.id,d.closed_at FROM entries d LEFT JOIN assignments s ON s.id=d.actor_stage
+            LEFT JOIN accounts a ON a.id=s.account_id
+           WHERE d.topic IS NULL AND CASE WHEN ?7 IS NULL
+             THEN d.scope='private' AND d.bot_stage=?3 AND a.platform='qq' AND a.namespace=?5 AND ltrim(a.native,'0')=?6
+             ELSE d.scope='group' AND d.space IN(SELECT value FROM json_each(?7)) END)
+         SELECT NOT EXISTS(SELECT 1 FROM event_locators l JOIN events e ON e.id=l.event_id
+             JOIN accounts a ON a.id=e.account_id
+            WHERE l.receiver=?3 AND l.native_id=?4 AND json_extract(e.envelope,'$.kind')='message'
+             AND json_extract(e.envelope,'$.topic') IS NULL AND CASE WHEN ?7 IS NULL
+              THEN json_extract(e.envelope,'$.space') IS NULL AND ltrim(a.native,'0')=?6
+              ELSE json_extract(e.envelope,'$.space') IN(SELECT value FROM json_each(?7)) END)
+          AND CASE WHEN ?1 IS NOT NULL THEN EXISTS(SELECT 1 FROM entries d LEFT JOIN main_windows w ON w.conversation=d.id
+               WHERE d.id=?1 AND d.closed_at IS NULL AND coalesce(w.generation,1)=?2
+               AND NOT EXISTS(SELECT 1 FROM recovered_groups WHERE ?7 IS NOT NULL AND namespace=?5 AND native_group=?6))
+            ELSE NOT EXISTS(SELECT 1 FROM here WHERE closed_at>=?8)
+             AND NOT EXISTS(SELECT 1 FROM main_controls c JOIN events x ON x.id=c.event JOIN here ON here.id=x.entry_id
+               WHERE c.command='/ai new' AND coalesce(x.occurred_at,x.observed_at)>=?8) END",
+    )
+    .bind(&target.entry)
+    .bind(target.generation)
+    .bind(&inner.bots[bot].stage)
+    .bind(frame::id(&item["message_id"]))
+    .bind(&inner.namespace)
+    .bind(&place.number)
+    .bind(&place.spaces)
+    .bind(item["time"].as_i64().map(|at| at.saturating_mul(1000)))
+    .fetch_one(inner.store.readers())
+    .await?;
+    if !eligible {
+        return Ok(None);
+    }
+    let _handling = observe(inner, bot, session, &item);
+    let receipt = frame::receive(inner, bot, &item).await?;
+    Ok(receipt.map(|receipt| receipt["accepted"] == true))
+}
+
 /// Polled alongside both halves of this socket. Cancellation drops the pending
 /// probe and never completes a later connection's catch-up.
 pub(super) async fn catchup(inner: &Inner, bot: &str, session: u64, snow: bool) {
-    let usual = snow && inner.monitor.max_age > 0;
-    let gap = inner.monitor.missed.of(bot);
-    if usual || gap.is_some() {
-        let until = now();
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        if let Some(gap) = gap {
-            missed(inner, bot, session, gap, until).await;
-        }
-        if usual && let Ok(plan) = targets(inner, bot, until).await {
-            let mut complete = true;
-            for target in plan {
-                if history(inner, bot, session, &target, until).await.is_err() {
-                    complete = false;
-                }
-            }
-            if complete
-                && inner
-                    .active
-                    .lock()
-                    .unwrap()
-                    .get(bot)
-                    .is_some_and(|p| p.session == session && p.health.online && p.health.good)
-            {
-                inner
-                    .monitor
-                    .activity
-                    .lock()
-                    .unwrap()
-                    .disconnected
-                    .remove(bot);
-            }
-        }
+    const SETTLE: Duration = Duration::from_secs(2);
+    let mut usual = snow && inner.monitor.max_age > 0;
+    let mut noted = inner.monitor.missed.watch();
+    let until = now();
+    if usual || !inner.monitor.missed.of(bot).is_empty() {
+        tokio::time::sleep(SETTLE).await;
     }
-    std::future::pending().await
+    loop {
+        noted.mark_unchanged();
+        for (place, gap) in inner.monitor.missed.of(bot) {
+            missed(inner, bot, session, place, gap).await;
+        }
+        if std::mem::take(&mut usual) {
+            known(inner, bot, session, until).await;
+        }
+        // Another connection of this Bot can be refused while this one serves it.
+        if noted.changed().await.is_err() {
+            return std::future::pending().await;
+        }
+        tokio::time::sleep(SETTLE).await;
+    }
 }
 
-/// Ask for what came while no connection had proven its account. It was sent to this deployment, so neither the
-/// catch-up setting nor an unknown conversation leaves it out; admission still decides what each one is.
-async fn missed(inner: &Inner, bot: &str, session: u64, gap: super::early::Gap, until: i64) {
-    for (place, count) in gap.places {
+async fn known(inner: &Inner, bot: &str, session: u64, until: i64) {
+    let Ok(plan) = targets(inner, bot, until).await else {
+        return;
+    };
+    let mut complete = true;
+    for target in plan {
+        if history(inner, bot, session, &target, until).await.is_err() {
+            complete = false;
+        }
+    }
+    let serves = |p: &super::Peer| p.session == session && p.health.online && p.health.good;
+    if complete && inner.active.lock().unwrap().get(bot).is_some_and(serves) {
+        let mut activity = inner.monitor.activity.lock().unwrap();
+        activity.disconnected.remove(bot);
+    }
+}
+
+/// The most of one conversation that is asked for.
+const PAGE: usize = 200;
+const PAGES: usize = 20;
+
+/// Ask for the messages that came while no connection had proven its account. They were sent to this deployment, so
+/// neither the catch-up setting nor an unknown conversation leaves them out; admission still decides what each is.
+/// Only what the platform gives again under the same ID is taken off the list. The rest stays on it, and says so.
+async fn missed(inner: &Inner, bot: &str, session: u64, place: early::Place, gap: Gap) {
+    let (mut found, mut accepted, mut left_out) = (0, 0, 0);
+    let result = async {
+        if place.0 && switched(inner, place.1).await? {
+            // As the usual catch-up: nothing says whether the group was on when they came.
+            return Err::<(), crate::Error>("the group was switched".into());
+        }
         let target = Target {
             entry: None,
-            count: (count + 20).min(200),
+            count: (gap.len() + 20).min(PAGE),
             id: place.1,
             group: place.0,
             generation: 1,
-            since: gap.since,
+            since: i64::MIN,
         };
-        match history(inner, bot, session, &target, until).await {
-            Ok(()) => inner.monitor.missed.fetched(bot, place),
-            Err(error) => eprintln!(
-                "{}",
-                json!({"warning":"missed QQ messages are asked for again by the next connection","detail":error.to_string()})
-            ),
+        let here = Place::of(inner, bot, place).await?;
+        let (again, mut end) = fetched(inner, bot, session, &target, &gap).await;
+        found = again.len();
+        for (id, item) in again {
+            match take(inner, bot, session, &target, &here, item).await {
+                Ok(Some(true)) => accepted += 1,
+                Ok(_) => left_out += 1,
+                // It stays on the list, and keeps none after it from coming in.
+                Err(error) => {
+                    end = end.and(Err(error));
+                    continue;
+                }
+            }
+            inner.monitor.missed.seen(bot, place, &id);
         }
+        end
     }
+    .await;
+    let detail = result.err().map(|error: crate::Error| error.to_string());
+    eprintln!(
+        "{}",
+        json!({"notice":"QQ messages asked for again","missed":gap.len(),"found":found,"accepted":accepted,
+            "not_accepted":left_out,"still_missing":gap.len()-accepted-left_out,"detail":detail})
+    );
+}
+
+/// The missed messages the platform still has, in the order they came in, and why there are no more of them.
+async fn fetched(
+    inner: &Inner,
+    bot: &str,
+    session: u64,
+    target: &Target,
+    gap: &Gap,
+) -> (Vec<(String, Value)>, Result<()>) {
+    let oldest = gap.values().map(|said| said.at).min().unwrap_or_default();
+    let mut shown = HashSet::new();
+    let mut again = Vec::new();
+    let mut before = None;
+    let mut end = Err("more pages than are asked for".into());
+    for _ in 0..PAGES {
+        let items = match page(inner, bot, session, target, before.as_ref()).await {
+            Ok(items) => items,
+            Err(error) => {
+                end = Err(error);
+                break;
+            }
+        };
+        let first = items.first().cloned().unwrap_or_default();
+        let known = shown.len();
+        for item in items {
+            let Some(id) = frame::id(&item["message_id"]) else {
+                continue;
+            };
+            if shown.insert(id.clone())
+                && gap.contains_key(&id)
+                && target.accepts(&item, bot, i64::MAX)
+            {
+                again.push((id, item));
+            }
+        }
+        if again.len() == gap.len() {
+            end = Ok(());
+            break;
+        }
+        // Nothing new: the history begins here, or the platform gives no earlier page.
+        if shown.len() == known || first["time"].as_i64().is_some_and(|at| at < oldest) {
+            end = Err("the platform does not have them".into());
+            break;
+        }
+        // Where a platform numbers a conversation's messages, that number is the place in it.
+        before = Some(match &first["message_seq"] {
+            Value::Null => first["message_id"].clone(),
+            seq => seq.clone(),
+        });
+    }
+    again.sort_by_key(|(id, _)| gap[id].order);
+    (again, end)
+}
+
+async fn switched(inner: &Inner, group: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM recovered_groups WHERE namespace=? AND native_group=?)",
+    )
+    .bind(&inner.namespace)
+    .bind(group.to_string())
+    .fetch_one(inner.store.readers())
+    .await?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Upstream measures from the last heartbeat, or from the connection where none came, and from no message.
+    #[test]
+    fn a_message_is_no_heartbeat() {
+        let mut health = Health::new(false);
+        assert!(!health.silent(true), "a new connection is displaced");
+        health.beat = Instant::now().checked_sub(Duration::from_secs(76)).unwrap();
+        assert!(health.last.elapsed() < Duration::from_secs(75));
+        assert!(
+            health.silent(true),
+            "an adopted connection without heartbeats keeps its place"
+        );
+        assert!(!health.silent(false));
+        health.beats = true;
+        assert!(health.silent(false));
+    }
 
     #[test]
     fn age_and_destination_are_both_checked_before_replay() {

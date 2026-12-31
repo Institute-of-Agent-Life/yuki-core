@@ -219,6 +219,11 @@ pub(super) async fn meet(inner: &Inner, account: &str, packet: &Value, at: i64) 
             .fetch_one(inner.store.readers())
             .await?;
     if !met {
+        // Something this person said before may still have to be asked for: they were met then.
+        let first = super::frame::user(&packet["user_id"])
+            .zip(super::frame::user(&packet["self_id"]))
+            .and_then(|(sender, bot)| inner.monitor.missed.first(&bot, &sender));
+        let at = first.map_or(at, |first| at.min(first.saturating_mul(1000)));
         let name = packet["sender"]["nickname"].as_str().unwrap_or("").trim();
         inner
             .store

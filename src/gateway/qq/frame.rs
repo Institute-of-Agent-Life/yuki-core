@@ -5,7 +5,7 @@ use crate::{
         addressed,
         admit::{self, Frame, Kind, Segment, Sender},
         group_recovery::{Group, number},
-        space_name,
+        reading, space_name,
     },
     store::Mutation,
 };
@@ -227,12 +227,13 @@ pub(super) fn ignored(packet: &Value) -> bool {
     user(&packet["user_id"]).is_some_and(|user| crate::settings::get().conversation.ignores(&user))
 }
 
-pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<()> {
+/// The receipt of admission, or None for what this gateway leaves out.
+pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<Option<Value>> {
     if packet["post_type"] == "notice"
         && packet["notice_type"] == "notify"
         && packet["sub_type"] == "group_name"
     {
-        return renamed(inner, packet).await;
+        return renamed(inner, packet).await.map(|()| None);
     }
     let (kind, group) = match (
         packet["post_type"].as_str(),
@@ -244,10 +245,10 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         (Some("message_sent"), Some(scope), _) => (Kind::Echo, scope == "group"),
         (Some("notice"), _, Some("group_recall")) => (Kind::Recall, true),
         (Some("notice"), _, Some("friend_recall")) => (Kind::Recall, false),
-        _ => return Ok(()),
+        _ => return Ok(None),
     };
     if kind != Kind::Echo && ignored(packet) {
-        return Ok(());
+        return Ok(None);
     }
     // The group is keyed by its number in one spelling from here on: route, policy and frame.
     let group_id = if group {
@@ -268,12 +269,12 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
                 None => inner.groups.contains_key(g),
             };
             if !enabled || !routed {
-                return Ok(());
+                return Ok(None);
             }
         } else if !inner.groups.contains_key(g)
             || matches!(inner.groups.get(g), Some(GroupPolicy::Paused))
         {
-            return Ok(());
+            return Ok(None);
         }
     }
     let topic = id(&packet["topic_id"]);
@@ -282,7 +283,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     });
     let pinned = recovered.as_ref().is_some_and(|(pin, _, _)| pin.is_some());
     if group && !pinned && shared.is_none() && bot != inner.designated {
-        return Ok(());
+        return Ok(None);
     }
     let native = id(&packet["message_id"]).ok_or("no stable native message reference")?;
     let key = if let Some(s) = shared {
@@ -317,23 +318,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
             _ => None,
         })
         .collect();
-    // Outside an open group only what is said to the Bot is answered, as upstream decides it.
-    let own = group_id
-        .as_ref()
-        .map(|id| json!(["qq", inner.namespace, id]).to_string());
-    let chat = &crate::settings::stored::of_group(own.as_deref()).conversation;
-    let accept = match group_id.as_ref().and_then(|id| inner.groups.get(id)) {
-        _ if packet["sender"]["is_bot"] == true => false,
-        None if !group => true,
-        Some(GroupPolicy::Observe) => false,
-        Some(GroupPolicy::Open) if chat.auto_reply => true,
-        _ if !targets.is_empty() => true,
-        _ => {
-            let mut reader = inner.store.readers().acquire().await?;
-            let place = (own.as_deref().unwrap_or_default(), topic.as_deref());
-            addressed::is(&mut reader, &inner.bots[bot].stage, place, &parts, &text).await?
-        }
-    };
+    let mentioned = !targets.is_empty();
     // Ambiguous multi-target input has no implicit send route.
     let route = if !group || targets.is_empty() {
         Some(bot.into())
@@ -342,17 +327,10 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     } else {
         None
     };
-    // Upstream's OBSERVE_ENABLED_GROUPS=false: what nobody addressed to the Bot is not kept.
-    if group && kind == Kind::Message && !accept && !crate::settings::get().qq.observes {
-        return Ok(());
-    }
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
     let occurred = packet["time"]
         .as_i64()
         .and_then(|sec| sec.checked_mul(1000));
-    if inner.adopted && kind == Kind::Message {
-        super::adopt::meet(inner, &actor, packet, occurred.unwrap_or(now).min(now)).await?;
-    }
     // A name that is not text is no name, and only a message observes one.
     let group_name = packet["group_name"]
         .as_str()
@@ -380,9 +358,38 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         text: Some(text),
         group_name,
     };
+    // Outside an open group only what is said to the Bot is answered, as upstream decides it, and a plugin's
+    // command or what this person confirms (`services/processor.py`, `direct_triggered` and `agreed`).
+    let own = frame.space.as_deref();
+    let chat = &crate::settings::stored::of_group(own).conversation;
+    let accept = match group_id.as_ref().and_then(|id| inner.groups.get(id)) {
+        _ if packet["sender"]["is_bot"] == true => false,
+        None if !group => true,
+        Some(GroupPolicy::Observe) => false,
+        Some(GroupPolicy::Open) if chat.auto_reply => true,
+        _ if mentioned => true,
+        _ => {
+            let mut reader = inner.store.readers().acquire().await?;
+            addressed::is(&mut reader, &frame).await?
+                || kind == Kind::Message && reading::triggers(&mut reader, &frame).await?
+        }
+    };
+    // Upstream's OBSERVE_ENABLED_GROUPS=false: what nobody addressed to the Bot is not kept.
+    if group && kind == Kind::Message && !accept && !crate::settings::get().qq.observes {
+        return Ok(None);
+    }
+    if inner.adopted && kind == Kind::Message {
+        super::adopt::meet(
+            inner,
+            &frame.account,
+            packet,
+            occurred.unwrap_or(now).min(now),
+        )
+        .await?;
+    }
     match admit::record_scoped(&inner.store, frame, accept, shared.map(|s| s.image.clone())).await {
-        Err(error) if error.is::<crate::ingress::group_recovery::Closed>() => Ok(()),
-        recorded => recorded.map(|_| ()),
+        Err(error) if error.is::<crate::ingress::group_recovery::Closed>() => Ok(None),
+        recorded => recorded.map(Some),
     }
 }
 
