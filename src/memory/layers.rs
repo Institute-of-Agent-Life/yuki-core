@@ -2346,10 +2346,10 @@ async fn generate(conn: &mut SqliteConnection, entry: Option<&str>, zone: &str) 
         plans.push(Planned {
             owner: aud.label(),
             base_revision: row.map_or(0, |r| r.revision),
-            base_locked: row.is_some_and(|r| r.locked),
+            base_locked: Some(row.is_some_and(|r| r.locked)),
             through,
             recent,
-            pool,
+            pool: Some(pool),
             memorable: generated.clone(),
             generated,
         });
