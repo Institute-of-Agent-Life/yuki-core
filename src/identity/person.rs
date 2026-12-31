@@ -211,7 +211,8 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             let source = root(conn, from).await?;
             let target = root(conn, into).await?;
             if source != target {
-                // Superuser authority belongs to its original principal, never to a merge target.
+                // Superuser authority belongs to its original principal, never to a merge target. A merged
+                // person's own mark stays as it was and gives nothing: only a current person is a superuser.
                 let lost: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM persons s JOIN persons t ON t.id=?2
                     WHERE s.id=?1 AND s.admin AND NOT t.admin)",
@@ -223,8 +224,18 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 if lost {
                     return Err("superuser_merge_direction".into());
                 }
-                crate::settings::stored::merge(conn, &source, &target).await?;
-                crate::host::configuration::merge(conn, &source, &target).await?;
+                let mut dropped = crate::settings::stored::merge(conn, &source, &target).await?;
+                dropped.extend(crate::host::configuration::merge(conn, &source, &target).await?);
+                if !dropped.is_empty() {
+                    // The one trace of values that the other person's own replaced, until either is forgotten.
+                    let id = super::new_id(conn).await?;
+                    crate::operator::domain::put(
+                        conn,
+                        &format!("person-merge:{id}"),
+                        &json!({"person_id":source,"to_person":target,"discarded_configurations":dropped}),
+                    )
+                    .await?;
+                }
                 crate::runtime::main::watchdog::merge(conn, &source, &target).await?;
                 // The name a merged person had still finds them.
                 sqlx::query(
@@ -243,7 +254,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .execute(&mut *conn)
                 .await?;
                 sqlx::query(
-                    "UPDATE persons SET current_root=?, admin=0, revision=revision+1
+                    "UPDATE persons SET current_root=?, revision=revision+1
                     WHERE id=? OR current_root=?",
                 )
                 .bind(&target)

@@ -30,7 +30,7 @@ async fn reader(conn: &mut SqliteConnection, w: &Principal) -> Result<Reader> {
 }
 const FACTS:&str="SELECT f.id,f.number,f.kind,v.created_at,d.kind AS detail_kind FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision LEFT JOIN persons p ON p.id=f.person LEFT JOIN extract_fact_details d ON d.fact=f.id
  WHERE f.status='active' AND (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now')) AND
- ((f.kind='person' AND p.enabled AND coalesce(p.current_root,p.id)=?1) OR (f.kind='self' AND (f.visibility='global' OR (f.visibility='private' AND f.visibility_entry IN(SELECT e.id FROM entries e JOIN assignments s ON s.id=e.actor_stage JOIN persons q ON q.id=s.original_person WHERE q.enabled AND coalesce(q.current_root,q.id)=?1)))))";
+ ((f.kind='person' AND coalesce(p.current_root,p.id)=?1) OR (f.kind='self' AND (f.visibility='global' OR (f.visibility='private' AND f.visibility_entry IN(SELECT e.id FROM entries e JOIN assignments s ON s.id=e.actor_stage JOIN persons q ON q.id=s.original_person WHERE coalesce(q.current_root,q.id)=?1)))))";
 async fn project(
     conn: &mut SqliteConnection,
     w: &Principal,
@@ -115,7 +115,7 @@ pub async fn correct(
         &json!({"action":body["action"],"text":body["text"],"expected_revision":body["expected_revision"]}),
     );
     // A replay still requires the original subject, including after a legitimate retraction.
-    let (id,status):(String,String)=sqlx::query_as("SELECT f.id,f.status FROM memory_facts f JOIN persons p ON p.id=f.person AND p.enabled WHERE f.kind='person' AND f.number=? AND coalesce(p.current_root,p.id)=? AND f.status!='erased'").bind(num).bind(&w.root).fetch_optional(&mut *conn).await?.ok_or("not_found")?;
+    let (id,status):(String,String)=sqlx::query_as("SELECT f.id,f.status FROM memory_facts f JOIN persons p ON p.id=f.person WHERE f.kind='person' AND f.number=? AND coalesce(p.current_root,p.id)=? AND f.status!='erased'").bind(num).bind(&w.root).fetch_optional(&mut *conn).await?.ok_or("not_found")?;
     if let Some(v) = prior(conn, w, op, &fp).await? {
         return Ok(v);
     }

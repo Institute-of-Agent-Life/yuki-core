@@ -1,0 +1,231 @@
+"""What people have when two of them become one: facts, a plugin's values, settings, and updates offered to their
+computers, as the original's own tests have it."""
+import json
+import sys
+
+from tests.harness.compact import Owner
+from tests.harness.person_claims import key, typed
+from tests.peers.chat.recorder import Recorder
+
+MATERIAL = "tests/unit/test_person_material_consistency.py::"
+PLUGINS = "tests/unit/test_person_plugin_merge.py::"
+IDENTITY = "tests/unit/test_person_identity.py::"
+UPDATES = "tests/integration/test_managed_updates_e2e.py::"
+PLUGIN = "people.fixture"
+SECRET, BODY = "secret-that-must-never-reach-audit", "PRIVATE PROFILE BODY"
+
+
+def archived(o, person):
+    """What a merge dropped of this person, as it is kept."""
+    return [json.loads(value) for value, in o.rows(
+        "SELECT value FROM core_meta WHERE key LIKE 'person-merge:%' AND json_extract(value,'$.person_id')=?", person)]
+
+
+def facts(ctx, app):
+    """Two people remember something under the same key; one of them is paused and merged into the other."""
+    o, source, target = app.o, app.person("Remembered"), app.person("Remembering")
+    texts = {source: "source independent fact", target: "target independent fact"}
+    for number, (who, text) in enumerate(texts.items()):
+        typed(o, app.account("7300%d" % number, who), "/ai memory add " + text)
+    stored = o.until(lambda: (lambda found: found if len(found) == 2 else None)(o.rows(
+        "SELECT f.person,f.number,f.fact_key,v.body FROM memory_facts f JOIN memory_versions v ON v.fact=f.id"
+        " AND v.revision=f.revision WHERE f.status='active' ORDER BY f.number")))
+    device, _ = app.pair(target)
+    app.enabled(source, False)
+    app.merge(source, target)
+    path = "/client/v1/memory/facts"
+    both = "two facts under one key both stay, and the person that the two became reads both, the paused one's too"
+    listed = app.ok(path + "?about=me", device)["items"]
+    ctx.equal(both, (len({name for _, _, name, _ in stored}), {person: text for person, _, _, text in stored},
+                     {item["fact_id"]: item["text"] for item in listed}),
+              (1, texts, {number: text for _, number, _, text in stored}))
+    numbers = {person: number for person, number, _, _ in stored}
+    old = app.ok("%s/%d" % (path, numbers[source]), device)
+    changed = "only source fact explicitly corrected"
+    app.ok("%s/%d/corrections" % (path, numbers[source]), device,
+           dict(request_id=key(), action="correct", expected_revision=old["revision"], text=changed))
+    versions = "SELECT f.person,f.status,v.body FROM memory_facts f JOIN memory_versions v ON v.fact=f.id WHERE f.number=? ORDER BY v.revision"
+    corrected = "one of them is corrected by its number: its old text stays behind it as an earlier version, and it stays whose it was"
+    ctx.equal(corrected, o.rows(versions, numbers[source]), [(source, "active", texts[source]), (source, "active", changed)])
+    other = "the other one is as it was"
+    ctx.equal(other, o.rows(versions, numbers[target]), [(target, "active", texts[target])])
+    ctx.witness(MATERIAL + "test_merge_memory_duplicate_keys_remain_independent_and_fact_id_is_editable[False]", both, corrected, other)
+
+
+class Values:
+    """A plugin's values for one person, read and saved as an operator does."""
+
+    def __init__(self, app):
+        self.app = app
+
+    def read(self, who):
+        return self.app.control("read", "plugin.configuration.read", plugin_id=PLUGIN, scope_type="user", owner_id=who)
+
+    def body(self, who, revision, values):
+        return dict(plugin_id=PLUGIN, scope_type="user", owner_id=who, expected_revision=revision, request_id=key(),
+                    values={"api_key": dict(action="clear"), **values})
+
+    def save(self, who, revision=None, **values):
+        return self.app.control("write", "plugin.configuration.save",
+                                **self.body(who, self.read(who)["revision"] if revision is None else revision, values))
+
+    def refused(self, who, revision, **values):
+        return self.app.o.svc.command("operator", "control", "write", "plugin.configuration.save",
+                                      json.dumps(self.body(who, revision, values)), accepted=False, name="a stale save is refused")
+
+
+def plugin(ctx, app):
+    """The current person's own values for a plugin win whole; without any, the merged person's come along."""
+    o, v = app.o, Values(app)
+    source, target = app.person("Configured"), app.person("Configuring")
+    v.save(source, source_key="source-only", conflict="source-history")
+    v.save(target, conflict="target-effective")
+    app.merge(source, target)
+    seen = v.read(source)
+    whole = "both names read the current person's values, whole: a field that only the merged person had is not filled in"
+    ctx.equal(whole, (seen, seen["owner_id"], {name: seen["values"][name] for name in ("source_key", "conflict")}),
+              (v.read(target), target, dict(source_key="", conflict="target-effective")))
+    v.save(source)
+    app.merge(source, target)
+    gone = "values taken back stay away: nothing of the merged person returns, by another merge either"
+    ctx.equal(gone, v.read(target)["values"]["conflict"], "")
+    v.save(source, source_key="explicit-new-value", conflict="new-current-value")
+    new = "new values saved under the merged person's name are the current person's"
+    ctx.equal(new, {name: v.read(target)["values"][name] for name in ("source_key", "conflict")},
+              dict(source_key="explicit-new-value", conflict="new-current-value"))
+    dropped = "what the merge dropped is on record once, and no longer among the values"
+    ctx.equal(dropped, ([item["discarded_configurations"] for item in archived(o, source)], o.rows(
+        "SELECT count(*) FROM core_meta WHERE key LIKE 'plugin-config-values:%' AND instr(value,'source-history')")),
+              ([[dict(plugin_id=PLUGIN, values=dict(source_key="source-only", conflict="source-history"))]], [(0,)]))
+    ctx.witness(PLUGINS + "test_plugin_config_merge_retains_effective_rows_and_never_falls_back", whole, gone, new, dropped)
+
+    source, target = app.person("Moved"), app.person("Taking")
+    v.save(source, value="before merge")
+    document = v.read(source)
+    app.merge(source, target)
+    same = "values that move with their person keep their revision"
+    ctx.equal(same, (v.read(source)["revision"], v.read(target)["values"]["value"]), (document["revision"], "before merge"))
+    v.save(source, document["revision"], value="legal move")
+    legal = "whoever had them open before the merge still saves, and the current person has the result"
+    moved = v.read(target)
+    ctx.equal(legal, moved["values"]["value"], "legal move")
+    v.save(target)
+    v.save(target, value="new row")
+    stale = "values deleted and written anew have another revision, and a save over the old one changes nothing"
+    refusal = v.refused(source, moved["revision"], value="stale overwrite")
+    ctx.equal(stale, ("version_conflict" in refusal, v.read(target)["values"]["value"]), (True, "new row"))
+    ctx.witness(MATERIAL + "test_original_config_revision_survives_owner_move_and_new_row_never_reuses_id", same, legal, stale)
+
+    source, target, foreign = app.person("Private"), app.person("Keeping"), app.person("Unrelated")
+    v.save(source, api_key=dict(action="replace", value=SECRET), profile=dict(label=BODY, password="nested-secret"))
+    v.save(target, profile="current explicit object")
+    app.merge(source, target)
+    raw = json.dumps(archived(o, source))
+    redacted = "the record of what a merge dropped has the values and none of the secrets, at any depth"
+    ctx.equal(redacted, [word in raw for word in (BODY, SECRET, "nested-secret")], [True, False, False])
+    o.op("privacy", "forget", "material-owner", target, name="the current person is forgotten")
+    left = [value for value, in o.rows("SELECT value FROM core_meta WHERE key LIKE 'person-merge:%' AND json_extract(value,'$.erased')")]
+    forgotten = "forgetting the person leaves that a merge dropped something, and neither what nor whose"
+    ctx.equal(forgotten, ([json.loads(value) for value in left], any(who in value for value in left for who in (source, target)),
+                          o.rows("SELECT count(*) FROM core_meta WHERE instr(value,?)", BODY)),
+              ([dict(erased=True, discarded=1)], False, [(0,)]))
+    people = "the two people are gone and nobody else is"
+    ctx.equal(people, [o.rows("SELECT count(*) FROM forgotten_people WHERE person=?", who)[0][0] for who in (source, target, foreign)],
+              [1, 1, 0])
+    ctx.witness(MATERIAL + "test_merge_archived_config_is_redacted_and_person_forget_removes_its_content", redacted, forgotten, people)
+
+
+def settings(ctx, app):
+    """A setting both have is the current person's, one only the merged person had moves, one taken back is the default."""
+    o, one, two = app.o, app.person("Set before"), app.person("Set now")
+    boss = app.account("73100", app.person("Material administrator", admin=True))
+    limit, terms = "reply.hard_max_messages", "memory.query_term_limit"
+
+    def config(line):
+        return typed(o, boss, "/ai admin config " + line)
+
+    def value(name, who):
+        return config("get %s user %s" % (name, who)).split("\n")[0]
+
+    default = value(limit, app.person("Nobody set anything for them"))
+    for name, number, who in ((limit, 3, one), (limit, 5, two), (terms, 7, one)):
+        config("set %s %d user %s" % (name, number, who))
+    app.merge(one, two)
+    wins = "the current person's value wins under both names, and a value only the merged person had is theirs"
+    ctx.equal(wins, [value(limit, one), value(limit, two), value(terms, one)],
+              [limit + " = 5", limit + " = 5", terms + " = 7"])
+    config("unset %s user %s" % (limit, one))
+    app.merge(one, two)
+    unset = "once it is taken back the default applies: the merged person's value never returns"
+    ctx.equal(unset, (value(limit, one), default not in (limit + " = 3", limit + " = 5")), (default, True))
+    kept = "the merged person's value is on record as dropped, and only that one"
+    ctx.equal(kept, [item["discarded_configurations"] for item in archived(o, one)], [[dict(key=limit, value="3")]])
+    ctx.witness(IDENTITY + "test_configuration_target_wins_unique_moves_and_unset_never_falls_back", wins, unset, kept)
+
+
+def updates(ctx, app):
+    """Who may choose an update for whose computer, and what is left when the offer or the right is gone."""
+    o, owner, member = app.o, app.person("Update owner", admin=True), app.person("Update member")
+    (host, _), (stranger, _) = app.pair(owner), app.pair(member)
+    desktop = dict(id="desktop", scope="device", label="Desktop", current="1", available="2", detail="fixture", reference="release-2")
+    offered = [dict(desktop, id="server", scope="deployment", label="Server"), desktop]
+
+    def post(device, path, **body):
+        return app.ok("/client/v1/updates/" + path, device, body)
+
+    def inventory(who):
+        return {row["id"]: row["token"] for row in o.op("personal", "update-inventory", who, name="updates are listed")["targets"]}
+
+    def select(who, token, request=None):
+        return o.op("personal", "approve-update", who, request or key(), token, "--ttl", 600, name="an update is chosen")
+
+    def status(who):
+        return o.rows("SELECT o.status FROM installation_selections s JOIN installation_operations o ON o.id=s.operation"
+                      " WHERE s.person=? ORDER BY s.rowid", who)
+
+    for device in (stranger, host):
+        post(device, "sync", targets=offered)
+    offers = inventory(owner)
+    foreign = select(member, offers["desktop"])
+    apart = "somebody who is no superuser is offered only their own computers' updates, and choosing another person's fails"
+    ctx.equal(apart, (list(inventory(member)), sorted(offers), foreign["status"], status(member)),
+              (["desktop"], ["desktop", "server"], "failed", [("failed",)]))
+    server, application = select(owner, offers["server"]), select(owner, offers["desktop"])
+    o.op("person", "set-admin", owner, "false", name="the owner is a superuser no longer")
+    claimed = [post(host, "claim", operation_id=item["operation_id"])["claimed"] for item in (server, application)]
+    recorded = post(host, "result", operation_id=application["operation_id"], status="failed", detail="cancelled")["recorded"]
+    revoked = "a right taken away meanwhile fails the deployment's update, and the computer's own goes on and reports"
+    ctx.equal(revoked, (claimed, recorded, status(owner)), ([False, True], True, [("failed",)] * 2))
+    later = key()
+    withdrawn = select(owner, offers["desktop"], later)
+    pending = post(host, "sync", targets=[])["pending"]
+    ended = "an offer withdrawn before it is taken up fails what was chosen, and there is nothing left to choose"
+    ctx.equal(ended, (withdrawn["status"], pending, post(host, "claim", operation_id=withdrawn["operation_id"])["claimed"],
+                      status(owner)[-1], select(owner, offers["desktop"], later)["status"], inventory(owner)),
+              ("pending", [], False, ("failed",), "failed", {}))
+    o.op("privacy", "forget", "update-member", member, name="the member is forgotten")
+    clear = "a forgotten person's choices are gone and nobody else's"
+    ctx.equal(clear, (status(member), o.rows("SELECT count(*) FROM installation_operations WHERE person=?", member), len(status(owner))),
+              ([], [(0,)], 3))
+    ctx.witness(UPDATES + "test_deployment_and_current_device_authority", apart, revoked, ended, clear)
+
+
+def run(ctx, make):
+    """`make` gives the App of an owner and a model."""
+    o = Owner(ctx, "person-material", 72)
+    fields = {name: dict(type="string", default="") for name in ("source_key", "conflict", "value")}
+    schema = dict(type="object", additionalProperties=False,
+                  properties={**fields, "profile": dict(default=""), "api_key": dict(type="string", writeOnly=True)})
+    with (o.svc.data / "yuki.toml").open("a", encoding="utf-8") as config:
+        config.write('\n[[plugins]]\nid="%s"\nnamespace="%s"\nprogram=%s\nargs=[]\nenabled=false\ngrants=["plugin.config.read"]\n'
+                     '[plugins.configuration]\nsecret_fields=["api_key"]\n[plugins.configuration.schema]\n'
+                     'type="object"\nadditionalProperties=false\n' % (PLUGIN, PLUGIN, json.dumps(sys.executable)))
+        for name, field in schema["properties"].items():
+            config.write("[plugins.configuration.schema.properties.%s]\n" % name
+                         + "".join("%s=%s\n" % (part, json.dumps(value)) for part, value in field.items()))
+    with Recorder() as model:
+        o.config(model, binding=False)
+        app = make(ctx, o, model)
+        with o.svc.running():
+            for scene in (facts, plugin, settings, updates):
+                scene(ctx, app)
