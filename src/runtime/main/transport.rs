@@ -623,7 +623,6 @@ async fn interrupted(store: &Store, exec: &str, t: &Intent) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM operations o JOIN work_runs r ON r.execution=o.namespace
           JOIN main_inputs i ON i.execution=o.namespace AND NOT i.consumed
-          JOIN events e ON e.id=i.event JOIN entries d ON d.id=e.entry_id AND d.scope='private'
           WHERE o.namespace=? AND o.operation_id=? AND o.state='intent')",
     )
     .bind(exec)
