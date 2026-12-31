@@ -89,8 +89,11 @@ async fn inspect(
             .fetch_one(store.readers())
             .await?;
         let data = Snapshot::new(bytes)?;
-        let kind = proof["mime"].as_str().ok_or("missing media type")?;
-        let mut out = material(&data, kind, cfg.vision_input);
+        let kind = proof["mime"]
+            .as_str()
+            .ok_or("missing media type")?
+            .to_owned();
+        let mut out = material(&data, &kind, cfg.vision_input);
         // An animated sticker is no picture a model reads: the platform's still one is shown, and said to be one.
         if cfg.vision_input && out["reason"] == "codec_unavailable" {
             let source = proof["source"].as_i64().zip(proof["slot"].as_i64());

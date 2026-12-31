@@ -97,6 +97,39 @@ fn shortened(value: &Value, most: usize) -> Value {
     }
 }
 
+/// What a result asks its reader to do, which a preview of its text cannot say: the file to send, the
+/// number to confirm. They move from `shown` into the cut result; hints give way first, then the middle of
+/// the text to send, whose last line says how to agree.
+fn carry(out: &mut Value, shown: &mut Value, limit: usize) {
+    if !shown["action"]["send"].is_object() && shown["status"] != "confirmation_required" {
+        return;
+    }
+    let Some(fields) = shown.as_object_mut() else {
+        return;
+    };
+    for name in ["action", "status", "confirm", "command", "undo", "next"] {
+        if let Some(field) = fields.remove(name) {
+            out["result"][name] = field;
+        }
+    }
+    for hint in ["undo", "command", "next"] {
+        if size(out) > limit
+            && let Some(cut) = out["result"].as_object_mut()
+        {
+            cut.remove(hint);
+        }
+    }
+    let over = size(out).saturating_sub(limit);
+    if over > 0
+        && let Some(text) = out["result"]["action"]["send"]["text"].as_str()
+    {
+        let (head, last) = text.rsplit_once('\n').unwrap_or(("", text));
+        let most = head.chars().count().saturating_sub(over + 1);
+        let short = format!("{}…\n{last}", head.chars().take(most).collect::<String>());
+        out["result"]["action"]["send"]["text"] = json!(short);
+    }
+}
+
 // The limit includes the complete JSON model receipt. A stored array length describes only
 // that artifact; an original query's total and next_cursor have independent meanings.
 pub async fn present(
@@ -144,12 +177,13 @@ pub async fn present(
         // read_more holds read_result's own parameters, so the model passes it back unchanged.
         out["result"]["read_more"] = json!({"handle":h});
     }
-    let shown = original.get("result").unwrap_or(&original);
+    let mut shown = original.get("result").unwrap_or(&original).clone();
+    out["result"]["preview"] = json!("");
+    carry(&mut out, &mut shown, limit);
     let text = match most {
-        Some(most) => shortened(shown, most).to_string(),
+        Some(most) => shortened(&shown, most).to_string(),
         None => shown.to_string(),
     };
-    out["result"]["preview"] = json!("");
     let chars: Vec<_> = text.chars().take(limit).collect();
     let mut low = 0;
     let mut high = chars.len();
@@ -330,4 +364,43 @@ pub fn page(raw: &str, args: &Value, budget: usize) -> Result<Value> {
 pub fn operator_schema() -> Value {
     json!({"oneOf":[{"type": "object", "properties": {"handle": {"type": "string"}, "operation": {"type": "string", "enum": ["inspect", "get", "search", "text", "image"]}, "path": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer"}]}}, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1}, "query": {"type": "string"}}, "required": ["handle"], "additionalProperties": false},
         {"type":"object","properties":{"handle":{"type":"string"},"version":{"type":"string"},"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":8000}},"required":["handle","version"],"additionalProperties":false}]})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_result_keeps_what_its_reader_must_act_on() {
+        let whole = json!({"status":"confirmation_required","command":"skill install x","affects":"a".repeat(900),
+            "undo":"no","confirm":"7","next":"n".repeat(200),
+            "action":{"send":{"file":{"artifact_id":"f"},"text":format!("{}\nconfirm 7","t".repeat(600))}}});
+        for limit in [2000, 500, 300] {
+            let mut out =
+                json!({"id":"1","state":"applied","result":{"truncated":true,"preview":""}});
+            let mut shown = whole.clone();
+            carry(&mut out, &mut shown, limit);
+            let kept = &out["result"];
+            assert!(size(&out) <= limit, "{limit}");
+            assert_eq!(
+                (
+                    &kept["confirm"],
+                    &kept["status"],
+                    &kept["action"]["send"]["file"]["artifact_id"]
+                ),
+                (&json!("7"), &whole["status"], &json!("f"))
+            );
+            let text = kept["action"]["send"]["text"].as_str().unwrap();
+            assert!(text.ends_with("\nconfirm 7"));
+            assert_eq!(kept.get("next").is_some(), limit == 2000);
+            assert_eq!(shown, json!({"affects":whole["affects"]}));
+        }
+        let mut plain = json!({"status":"ok","next":"x"});
+        let mut out = json!({"result":{}});
+        carry(&mut out, &mut plain, 10);
+        assert_eq!(
+            (out, plain),
+            (json!({"result":{}}), json!({"status":"ok","next":"x"}))
+        );
+    }
 }

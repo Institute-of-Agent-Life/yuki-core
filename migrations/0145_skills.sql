@@ -41,6 +41,8 @@ CREATE TABLE skill_reviews(
  name TEXT NOT NULL,
  purpose TEXT,
  body TEXT,
+ -- The digest of everything its sender was shown under this number.
+ shown TEXT NOT NULL,
  CHECK((skill IS NULL)=(version IS NULL) AND (skill IS NULL)=(source_url IS NOT NULL)),
  CHECK((source_url IS NULL)=(purpose IS NULL) AND (source_url IS NULL)=(body IS NULL))
 );

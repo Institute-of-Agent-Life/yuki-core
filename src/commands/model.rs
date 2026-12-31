@@ -210,7 +210,10 @@ pub(crate) async fn prepare(
     if found.family.name == "secret" {
         let root = who.root.as_deref().ok_or("unauthenticated")?;
         let owners = secrets::family(store, root).await?;
-        let text = secrets::manage(store, &owners, &found.command.name, &found.rest)
+        let source = caller(&mut *store.readers().acquire().await?, exec, op)
+            .await?
+            .source();
+        let text = secrets::manage(store, source, &owners, &found.command.name, &found.rest)
             .await
             .map_err(|error| refused("not_done", super::refusal(error.as_ref())))?;
         return Ok(json!(text));

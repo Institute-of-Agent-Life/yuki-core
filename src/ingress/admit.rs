@@ -331,7 +331,7 @@ pub(crate) async fn from_gateway(
     frame: Frame,
     accept: bool,
 ) -> Result<(Value, bool)> {
-    let (frame, group_name) = canonical(conn, frame).await?;
+    let (frame, group_name, typed) = canonical(conn, frame).await?;
     let prepared = facts(conn, &frame).await?;
     apply(
         conn,
@@ -341,6 +341,7 @@ pub(crate) async fn from_gateway(
             accept,
             prepared,
             shared_image: None,
+            typed,
         },
     )
     .await
@@ -355,11 +356,11 @@ pub(crate) async fn record_scoped(
     accept: bool,
     shared_image: Option<String>,
 ) -> Result<Value> {
-    let (frame, group_name, prepared) = {
+    let (frame, group_name, typed, prepared) = {
         let mut conn = store.readers().acquire().await?;
-        let (frame, group_name) = canonical(&mut conn, frame).await?;
+        let (frame, group_name, typed) = canonical(&mut conn, frame).await?;
         let prepared = facts(&mut conn, &frame).await?;
-        (frame, group_name, prepared)
+        (frame, group_name, typed, prepared)
     };
     store
         .write(Mutation::Ingress(Box::new(Admission {
@@ -368,6 +369,7 @@ pub(crate) async fn record_scoped(
             accept,
             prepared,
             shared_image,
+            typed,
         })))
         .await
 }
@@ -396,6 +398,8 @@ pub struct Admission {
     accept: bool,
     prepared: Facts,
     shared_image: Option<String>,
+    /// A credential taken out of the message, for this process's memory alone.
+    typed: Option<String>,
 }
 
 async fn entry_for(
@@ -456,15 +460,15 @@ async fn entry_for(
 }
 
 /// The frame with its group in the one spelling admission stores and keys it by, and apart from it
-/// the group name it carried.
+/// the group name it carried and a credential typed in it.
 async fn canonical(
     conn: &mut SqliteConnection,
     mut frame: Frame,
-) -> Result<(Frame, Option<String>)> {
+) -> Result<(Frame, Option<String>, Option<String>)> {
     frame.space = group_recovery::canonical(conn, frame.space.as_deref(), &frame.bot_stage).await?;
     let group_name = frame.group_name.take();
-    crate::commands::secrets::mask(&mut frame);
-    Ok((frame, group_name))
+    let typed = crate::commands::secrets::mask(&mut frame);
+    Ok((frame, group_name, typed))
 }
 
 async fn stored(
@@ -620,6 +624,9 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         if saved != *native {
             return Err("conflicting locator for the same receiver".into());
         }
+    }
+    if created && let Some(typed) = &request.typed {
+        crate::commands::secrets::hold(&f.bot_stage, &f.source, typed);
     }
     if request.accept && eligible && verified.current && f.ordinary() {
         accept_source(conn, id, f).await?;
