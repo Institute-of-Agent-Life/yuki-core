@@ -349,7 +349,8 @@ pub(super) async fn scrub_participation_mentions(
 /// Clean each execution that showed a fact now erased, however the erasure reached the fact: its source, its
 /// person forgotten, or an event its writer came to depend on after the read. Reads are recorded by fact and
 /// version (`memory_reads`), not by the events behind the fact when it was read. An execution started from a
-/// cleaned one is cleaned with it, and each stays recorded so a late reply to it is held.
+/// cleaned one is cleaned with it, as is a later run of its Work, which began from its private summary
+/// (`compact_exec::restore_work`), and each stays recorded so a late reply to it is held.
 /// So is each execution whose history, whose summary of it, or whose talk read on the way showed an erased message
 /// it did not depend on.
 pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()> {
@@ -371,6 +372,9 @@ pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()>
              SELECT 1 FROM main_dependencies d WHERE d.execution=v.execution AND d.event=v.event)
            UNION
            SELECT child.id FROM shown s JOIN main_origins o ON o.parent=s.execution JOIN executions child ON child.origin=o.ref
+           UNION
+           SELECT later.id FROM shown s JOIN exec_compacts j ON j.execution=s.execution AND j.state='published'
+             JOIN executions here ON here.id=j.execution JOIN executions later ON later.work_id=j.work AND later.rowid>here.rowid
          )
          SELECT execution FROM shown WHERE execution NOT IN(SELECT execution FROM memory_read_redactions) ORDER BY execution",
     )
@@ -410,6 +414,8 @@ pub(super) async fn redact_executions(db: &mut SqliteConnection, list: &str) -> 
         "UPDATE operations SET payload='{}',target='erased',result=CASE WHEN result IS NULL THEN NULL ELSE '{\"erased\":true}' END
           WHERE namespace IN(SELECT value FROM json_each(?1))",
         "DELETE FROM local_effect_values WHERE source_execution IN(SELECT value FROM json_each(?1))",
+        "UPDATE exec_compacts SET base=NULL,selected=NULL,retained=NULL,summary=NULL,state='invalid',diagnostic='source_erased'
+          WHERE execution IN(SELECT value FROM json_each(?1))",
     ] {
         sqlx::query(statement).bind(list).execute(&mut *db).await?;
     }
