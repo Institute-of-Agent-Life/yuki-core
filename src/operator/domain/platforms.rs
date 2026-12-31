@@ -189,7 +189,7 @@ pub(super) async fn list(db: &mut SqliteConnection, service: &Service) -> Result
     if get(db, ACTIVE).await?.is_some() {
         return Err("configuration_unavailable".into());
     }
-    let bundle = Bundle::read(&service.root)?;
+    let bundle = Bundle::read(&service.platforms)?;
     let mut entries = json!({});
     // The Rust host has no hot factory for these four gateways. Saving credentials
     // does not start a worker or establish an external connection.
@@ -213,7 +213,7 @@ pub(super) async fn list(db: &mut SqliteConnection, service: &Service) -> Result
     entries["qq"] =
         json!({"apply_mode":"restart","savable":false,"login_available":display,"health":absent});
     Ok(
-        json!({"revision":bundle.revision,"writable_directory":service.root.writable()?,"platforms":entries}),
+        json!({"revision":bundle.revision,"writable_directory":service.platforms.writable()?,"platforms":entries}),
     )
 }
 
@@ -297,12 +297,12 @@ pub(super) async fn apply(
         if prior["status"] == "succeeded" {
             return Ok(prior["result"].clone());
         }
-        return publish(db, &service.root, actor, &id).await;
+        return publish(db, &service.platforms, actor, &id).await;
     }
-    if get(db, ACTIVE).await?.is_some() || !service.root.writable()? {
+    if get(db, ACTIVE).await?.is_some() || !service.platforms.writable()? {
         return Err("configuration_unavailable".into());
     }
-    let mut bundle = Bundle::read(&service.root)?;
+    let mut bundle = Bundle::read(&service.platforms)?;
     let old_keys = bundle.keys.clone();
     bundle.update(request)?;
     let config = toml::to_string(&bundle.sections)
@@ -318,20 +318,20 @@ pub(super) async fn apply(
     let rev = revision(Some(&config), encoded.as_deref());
     let stage_id = crate::memory::scope::hash(&json!([actor.namespace, id, rev]));
     let settings = stage(
-        &service.root,
+        &service.platforms,
         CONFIG,
         &bundle.config,
         Some(&config),
         &stage_id,
     )?;
     let secrets = stage(
-        &service.root,
+        &service.platforms,
         KEYS,
         &bundle.secrets,
         encoded.as_deref(),
         &stage_id,
     )?;
-    service.root.sync()?;
+    service.platforms.sync()?;
     let result = json!({"success":true,"resource_id":"platforms","revision":rev,
         "audit_id":crate::identity::new_id(db).await?,"operation":null,
         "effective_state":{"resource":"platforms","revision":rev,"status":"saved_pending_restart","apply_mode":"restart"}});

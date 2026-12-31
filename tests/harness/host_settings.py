@@ -1,0 +1,74 @@
+"""Upstream's environment variables through the real binary: a set variable replaces yuki.toml's value, a refusal
+and a notice name the variable and never its value, and no variable leaves the file alone."""
+import json
+import os
+import socket
+import subprocess
+import sys
+
+from tests.harness.install_image import fetch
+from tests.harness.service import Service
+
+CANARY = "private-canary"
+REFUSED = {"APP_HOST": CANARY + ".example", "APP_PORT": "65536", "DATABASE_URL": f"postgresql://{CANARY}/yuki",
+           "SOUL_FILE": f"/srv/{CANARY}.md", "PLATFORMS_FILE": f"/srv/{CANARY}.toml", "DEFAULT_TIMEZONE": CANARY,
+           "MEMORY_SELF_REFLECTION_TIMEZONE": CANARY, "MEMORY_SELF_REFLECTION_QUIET_SECONDS": "-1",
+           "MEMORY_SELF_REFLECTION_MAX_DAILY_CALLS": "0", "CONTEXT_COMPACT_TRIGGER_TOKENS": "0",
+           "TOOLING_RESULT_TOKEN_BUDGET": "511", "WEB_SEARCH_MAX_RESULTS": "21", "VISION_MAX_FRAMES_PER_TURN": "0",
+           "MAX_QQ_MESSAGE_CHARS": CANARY, "REPLY_HARD_MAX_MESSAGES": "0", "ENABLED_GROUPS": "700," + CANARY,
+           "OBSERVE_ENABLED_GROUPS": CANARY, "PLUGIN_SYSTEM_ENABLED": CANARY, "MEMORY_SEMANTIC_ENABLED": CANARY,
+           "ONEBOT_RECONNECT_CATCHUP_MAX_AGE_SECONDS": "-1", "WATCHDOG_CHECK_INTERVAL_SECONDS": "-1",
+           "WATCHDOG_NOTIFY_MIN_INTERVAL_SECONDS": "-1", "AUTOMATION_ENABLED": CANARY, "AUTOMATION_POLL_SECONDS": "0",
+           "EXECUTION_TRACE_RETENTION_DAYS": "366", "GLOBAL_LLM_CONCURRENCY": "0", "PER_USER_REQUESTS_PER_MINUTE": "0",
+           "PER_GROUP_REQUESTS_PER_MINUTE": CANARY, "MAX_INPUT_CHARACTERS": "0"}
+
+
+def scenes(ctx):
+    owner = Service(ctx, ctx.working / "host-settings")
+    owner.command("init", "--memory-mode", "lexical-only")
+    file = owner.data / "yuki.toml"
+    clean = {name: value for name, value in os.environ.items() if name.upper() not in REFUSED}
+
+    def doctor(**settings):
+        done = subprocess.run([*owner.checked_argv(), "doctor"], env={**clean, **settings}, capture_output=True,
+                              text=True, timeout=20)
+        return done.returncode, json.loads(done.stdout) if done.stdout else None, done.stderr
+
+    code, report, errors = doctor()
+    ctx.equal("without upstream's variables nothing is refused or reported", (code, "notices" in report, errors),
+              (0, False, ""))
+    for name, value in REFUSED.items():
+        code, _, errors = doctor(**{name: value})
+        ctx.check(f"a bad {name} is refused by name and not repeated",
+                  code == 1 and name in errors and CANARY not in errors)
+    ctx.equal("a database in the data directory is where the Host keeps it",
+              doctor(DATABASE_URL=f"sqlite+aiosqlite:///{owner.data / 'yuki.db'}")[0], 0)
+    ctx.equal("a database elsewhere is refused",
+              doctor(DATABASE_URL=f"sqlite+aiosqlite:///{ctx.working / 'yuki.db'}")[0], 1)
+    ctx.equal("upstream's defaults for what this Host lacks are not worth a notice",
+              "notices" in doctor(VISION_TIMEOUT_SECONDS="120", WEB_SEARCH_DEPTH="advanced")[1], False)
+    notices = doctor(vision_timeout_seconds="918273", MODEL_PROFILES_FILE=str(ctx.working / CANARY))[1]["notices"]
+    ctx.check("what cannot take effect is reported by name only",
+              len(notices) == 2 and notices[0].startswith("VISION_TIMEOUT_SECONDS ")
+              and notices[1].startswith("MODEL_PROFILES_FILE ") and CANARY not in str(notices)
+              and "918273" not in str(notices))
+
+    original = file.read_text(encoding="utf-8")
+    file.write_text(original + "".join(
+        f'\n[[plugins]]\nid="{name}"\nnamespace="{namespace}"\nprogram={json.dumps(sys.executable)}\nargs=[]\n'
+        "grants=[]\n" for name, namespace in (("added", "someone.added"), ("env", "official.env"))), encoding="utf-8")
+    ctx.equal("PLUGIN_SYSTEM_ENABLED turns off what a person added and nothing official",
+              doctor(PLUGIN_SYSTEM_ENABLED="false")[1]["notices"], ["PLUGIN_SYSTEM_ENABLED turns plugin added off"])
+    file.write_text(original, encoding="utf-8")
+
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    with owner.running(environment={**clean, "app_port": str(port), "YUKI_CHARACTER_NAME": "Mio"}):
+        ctx.equal("APP_PORT replaces the file's port and leaves its address", owner.address, f"127.0.0.1:{port}")
+        ctx.equal("a new deployment's character has YUKI_CHARACTER_NAME",
+                  fetch(owner.address, "/client/v1/meta")[1]["character"]["display_name"], "Mio")
+    with owner.running(environment={**clean, "YUKI_CHARACTER_NAME": "Rin"}):
+        ctx.equal("an existing character keeps its name",
+                  fetch(owner.address, "/client/v1/meta")[1]["character"]["display_name"], "Mio")
+    ctx.equal("no variable is written to the file", file.read_text(encoding="utf-8"), original)

@@ -5,13 +5,13 @@ fn revision(content: &str) -> String {
     format!("sha256:{}", hash(content))
 }
 fn snapshot(service: &Service) -> Result<Value> {
-    let file = service.root.snapshot("SOUL.md")?;
+    let file = service.soul.snapshot("SOUL.md")?;
     let content = String::from_utf8(file.data).map_err(|_| "soul_document_invalid")?;
     Ok(json!({"revision":revision(&content),"content":content}))
 }
 pub(super) async fn start(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
     if get(db, "control-soul-active-operation").await?.is_none() {
-        if service.root.snapshot_optional("SOUL.md")?.is_none() {
+        if service.soul.snapshot_optional("SOUL.md")?.is_none() {
             return Ok(json!({"status":"unavailable"}));
         }
         put(db, "character-soul-active", &snapshot(service)?).await?;
@@ -25,10 +25,10 @@ pub(super) async fn read(db: &mut SqliteConnection, service: &Service) -> Result
     let active = get(db, "character-soul-active")
         .await?
         .ok_or("soul_unavailable")?;
-    let writable = service.root.writable()?;
+    let writable = service.soul.writable()?;
     // The modified timestamp comes from the same pinned directory, not an arbitrary path.
     let modified = service
-        .root
+        .soul
         .modified("SOUL.md")?
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
@@ -57,7 +57,7 @@ pub(super) async fn prepare(
     if get(db, "control-soul-active-operation").await?.is_some() {
         return Err("version_conflict".into());
     }
-    if !service.root.writable()? {
+    if !service.soul.writable()? {
         return Err("configuration_not_writable".into());
     }
     let before = snapshot(service)?;
@@ -104,17 +104,17 @@ pub(super) async fn commit(
         .ok_or("original_soul_operation_unavailable")?;
     if current["revision"] != pending["after"] {
         let staged = format!(".soul-{id}.tmp");
-        if let Some(old) = service.root.snapshot_optional(&staged)? {
+        if let Some(old) = service.soul.snapshot_optional(&staged)? {
             if old.digest != hash(content) {
                 return Err("precondition_failed".into());
             }
         } else {
-            service.root.stage(&staged, content.as_bytes())?
+            service.soul.stage(&staged, content.as_bytes())?
         }
         if snapshot(service)?["revision"] != pending["before"] {
             return Err("version_conflict".into());
         }
-        service.root.replace(&staged, "SOUL.md")?;
+        service.soul.replace(&staged, "SOUL.md")?;
     }
     #[cfg(test)]
     crate::store::tests::commit_barrier("soul-renamed-before-activation").await;

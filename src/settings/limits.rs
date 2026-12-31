@@ -1,0 +1,33 @@
+//! How often people may ask, how long a message may be, how many model calls run at once.
+//! Unset, none of them is limited.
+use super::{Env, Family, Unsupported};
+use crate::Result;
+
+pub(crate) struct Settings {
+    /// Model calls in flight at once, of every kind.
+    pub(crate) model_calls: Option<usize>,
+    /// Messages Main answers within a minute.
+    pub(crate) per_user: Option<i64>,
+    pub(crate) per_group: Option<i64>,
+    pub(crate) input_characters: Option<usize>,
+}
+
+impl Family for Settings {
+    const WITHOUT_EFFECT: &'static [Unsupported] =
+        &[Unsupported("MAX_OUTPUT_CHARACTERS", &["12000"])];
+    fn read(env: &Env) -> Result<Self> {
+        let most = tokio::sync::Semaphore::MAX_PERMITS as i64;
+        Ok(Self {
+            model_calls: env
+                .integer("GLOBAL_LLM_CONCURRENCY", 1..=most)?
+                .map(usize::try_from)
+                .transpose()?,
+            per_user: env.integer("PER_USER_REQUESTS_PER_MINUTE", 1..=i64::MAX)?,
+            per_group: env.integer("PER_GROUP_REQUESTS_PER_MINUTE", 1..=i64::MAX)?,
+            input_characters: env
+                .integer("MAX_INPUT_CHARACTERS", 1..=i64::MAX)?
+                .map(usize::try_from)
+                .transpose()?,
+        })
+    }
+}

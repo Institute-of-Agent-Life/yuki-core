@@ -24,12 +24,17 @@ pub(crate) use tools::{View, append_image, native_image as append_native_image, 
 pub struct Config {
     pub input_root: Option<PathBuf>,
     pub gateway_transfer_directory: Option<String>,
+    /// Where the receiver's transfer directory is on this side, when it is not in the data
+    /// directory. The receiver runs under another account, so the files in it are readable.
+    #[serde(default)]
+    pub transfer_directory: Option<PathBuf>,
     #[serde(default)]
     pub download_origins: Vec<String>,
 }
 pub struct Runtime {
     inputs: Arc<Root>,
     transfer: Arc<Root>,
+    shared: bool,
     gateway: Option<String>,
     origins: Vec<reqwest::Url>,
     client: reqwest::Client,
@@ -37,13 +42,18 @@ pub struct Runtime {
 impl Runtime {
     pub fn open(data: &Path, cfg: Config) -> Result<Arc<Self>> {
         let local = data.join("media-inputs");
-        let transfer = data.join("media-transfer");
-        for dir in [&local, &transfer] {
-            match std::fs::create_dir(dir) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e.into()),
-            }
+        let shared = cfg.transfer_directory.is_some();
+        let transfer = cfg
+            .transfer_directory
+            .unwrap_or_else(|| data.join("media-transfer"));
+        if !transfer.is_absolute() {
+            return Err("configured transfer directory must be absolute".into());
+        }
+        for dir in [&local, &transfer]
+            .into_iter()
+            .chain(&crate::settings::get().directories.workspace)
+        {
+            std::fs::create_dir_all(dir)?;
         }
         let inputs = cfg.input_root.as_deref().unwrap_or(&local);
         if !inputs.is_absolute() {
@@ -78,6 +88,7 @@ impl Runtime {
         Ok(Arc::new(Self {
             inputs: Arc::new(Root::open(inputs)?),
             transfer: Arc::new(Root::open(&transfer)?),
+            shared,
             gateway: cfg.gateway_transfer_directory,
             origins,
             client: reqwest::Client::builder()
@@ -683,9 +694,13 @@ async fn bind(store: &Store, exec: &str, actor: &str, v: &Value) -> Result<()> {
             .to_owned();
         let root = rt.transfer.clone();
         let name = rel.clone();
-        let staged = tokio::task::spawn_blocking(move || root.stage(&name, &bytes))
-            .await
-            .unwrap_or_else(|e| Err(e.into()));
+        let shared = rt.shared;
+        let staged = tokio::task::spawn_blocking(move || {
+            root.stage(&name, &bytes)?;
+            if shared { root.share(&name) } else { Ok(()) }
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.into()));
         if let Err(error) = staged {
             write(store, Change::Abandon(rel)).await?;
             return Err(error);

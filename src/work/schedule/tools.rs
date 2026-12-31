@@ -145,6 +145,13 @@ async fn create(
     task: Task,
     now: i64,
 ) -> Result<Value> {
+    if !crate::settings::get().automation.enabled {
+        return Err(crate::tools::contract::Refusal::new(
+            "automation_disabled",
+            "自动化功能当前未启用",
+        )
+        .into());
+    }
     let source:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM persons WHERE id=?1 AND enabled) OR EXISTS(SELECT 1 FROM main_origins WHERE ref=?1 AND kind='self' AND enabled)")
         .bind(&scope.principal).fetch_one(&mut *conn).await?;
     if !source {

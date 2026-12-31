@@ -830,6 +830,44 @@ def images(wire):
             for part in m["content"] if part.get("type") == "image_url"]
 
 
+def bundled_manager(ctx):
+    """The environment plugin an image carries: declared in the file YUKI_BUNDLED_PLUGINS names, so a deployment
+    has the environment's tools although its yuki.toml declares no plugin and upstream's switch is off."""
+    owner = Owner(ctx, "bundled-manager", 63)
+    peer = Manager(owner, ctx.working / "bundled-peer")
+    declarations = ctx.working / "bundled-plugins.toml"
+    declaration = peer.config(ctx, ["environment_status"], grants='["tool.call"]', plugin="env")
+    environment = {**os.environ, "YUKI_BUNDLED_PLUGINS": str(declarations), "PLUGIN_SYSTEM_ENABLED": "false"}
+
+    def refused(text):
+        declarations.write_text(text, encoding="utf-8")
+        done = subprocess.run([*owner.svc.checked_argv(), "doctor"], env=environment, capture_output=True, text=True,
+                              timeout=20)
+        return done.returncode != 0 and "YUKI_BUNDLED_PLUGINS" in done.stderr and str(declarations) not in done.stderr
+
+    with Recorder() as model:
+        owner.config(model, binding=False)
+        ctx.check("an image declares only official plugins", refused(declaration))
+        ctx.check("an unreadable declaration of the image's plugins is refused", refused("private = 1"))
+        declarations.write_text(declaration.replace('namespace="env"', 'namespace="official.env"'), encoding="utf-8")
+        with owner.svc.running(environment=environment):
+            owner.until(lambda: (peer.folder / "ready.json").is_file())
+            event = owner.human("环境好了吗")
+            wire, answer = owner.wire(model)
+            ctx.check("the plugin an image carries backs the environment's built-in tool",
+                      "get_environment" in wire_names(wire) and "environment_status" not in wire_names(wire))
+            reply(answer, calls=[call("bundled-status", "get_environment", {})])
+            frame = peer.take()
+            ctx.equal("the call reaches the image's plugin", frame["params"]["name"], "environment_status")
+            peer.answer(frame, {"sandbox": "ready"})
+            wire, answer = owner.wire(model)
+            ctx.equal("the image's plugin answers the model",
+                      results(wire, {"bundled-status"})[0]["bundled-status"]["sandbox"], "ready")
+            reply(answer, "done")
+            owner.finished(event)
+    return {"plugin": "official.env", "tool": "environment_status"}
+
+
 def image_result(ctx):
     """read_result on a stored result that holds an image shows the image to the request it feeds,
     once its handle and version are checked; after the result's source is erased the same handle
@@ -1531,6 +1569,7 @@ def run(ctx):
     ctx.write("direct-page-reader.json", direct_page(ctx))
     evidence["self_memory"] = self_memory(ctx)
     hosted = manager(ctx)
+    evidence["bundled_manager"] = bundled_manager(ctx)
     evidence["image_result"] = image_result(ctx)
     names = registration(ctx)
     names["approved_v63_install"] = approved_install(ctx)

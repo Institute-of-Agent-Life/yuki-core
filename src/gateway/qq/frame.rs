@@ -280,10 +280,17 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     } else {
         None
     };
+    // Upstream's OBSERVE_ENABLED_GROUPS=false: what nobody addressed to the Bot is not kept.
+    if group && kind == Kind::Message && !accept && !crate::settings::get().qq.observes {
+        return Ok(());
+    }
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis())?;
     let occurred = packet["time"]
         .as_i64()
         .and_then(|sec| sec.checked_mul(1000));
+    if inner.adopted && kind == Kind::Message {
+        super::adopt::meet(inner, &actor, packet, occurred.unwrap_or(now).min(now)).await?;
+    }
     // A name that is not text is no name, and only a message observes one.
     let group_name = packet["group_name"]
         .as_str()

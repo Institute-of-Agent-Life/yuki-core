@@ -14,6 +14,7 @@ mod model;
 mod operator;
 mod privacy;
 mod runtime;
+mod settings;
 mod social;
 mod store;
 mod tools;
@@ -241,6 +242,16 @@ async fn execute(args: Args) -> Result<()> {
         return Err("stable plugin base requires its own initialized data directory".into());
     }
     host::grants::select_base(stable || marked)?;
+    if matches!(
+        args.command,
+        Action::Run
+            | Action::Doctor
+            | Action::Migrate { .. }
+            | Action::Cutover { .. }
+            | Action::ImportModels(_)
+    ) {
+        settings::load()?;
+    }
     match args.command {
         Action::PluginSurface
         | Action::Setup { .. }
@@ -274,24 +285,33 @@ async fn execute(args: Args) -> Result<()> {
             let version = store::bootstrap(&owner.data).await?;
             let mut report = json!({"status":"migrated","schema_version":version});
             // A name the character had before an upgrade outranks the installer's.
-            if let Some(name) = upgrade::character(&owner.data)?.or(character_name) {
+            let given = settings::get().app.character_name.clone();
+            if let Some(name) = upgrade::character(&owner.data)?
+                .or(character_name)
+                .or(given)
+            {
                 report["character"] = store::name_character(&owner.data, &name).await?;
             }
             println!("{report}");
         }
         Action::Doctor => {
             let config = config::Config::read(&data)?;
-            println!(
-                "{}",
-                json!({"configured":true,"format_version":config.format_version,
+            let mut report = json!({"configured":true,"format_version":config.format_version,
                 "database_present":data.join("core.sqlite").is_file(),
-                "external_probes":false,"mutation_attempted":false})
-            );
+                "external_probes":false,"mutation_attempted":false});
+            let notices = settings::get().notices(&config, &data);
+            if !notices.is_empty() {
+                report["notices"] = json!(notices);
+            }
+            println!("{report}");
         }
         Action::Operator { command } => operator::invoke(&data, command).await?,
         Action::Run => {
             let mut config = config::Config::read(&data)?;
             let owner = config::Owner::acquire(&data)?;
+            for notice in settings::get().notices(&config, &owner.data) {
+                eprintln!("{}", json!({"notice":notice}));
+            }
             gateway::snowluma::start()?;
             #[cfg(unix)]
             let mut terminate =
@@ -341,6 +361,11 @@ async fn execute(args: Args) -> Result<()> {
             let vectors = memory::embedding::start(&mut store, config.memory).await?;
             let extraction = memory::extract::start(store.clone(), config.extraction).await?;
             store.search = model::search::start(config.search)?;
+            store
+                .write(store::Mutation::TraceRetention(
+                    settings::get().logging.trace_days,
+                ))
+                .await?;
             let qq = gateway::qq::Hub::new(store.clone(), config.qq, &owner.data).await?;
             host::Hub::start(&mut store, config.plugins, &owner.data, qq.clone()).await?;
             let stop = Arc::new(Notify::new());
@@ -381,7 +406,8 @@ async fn execute(args: Args) -> Result<()> {
             let history = history::start(store.clone());
             if let Some(domain) = &store.control {
                 for name in ["work", "automation", "subagents"] {
-                    domain.worker(name, store.main.is_some(), runner.as_ref());
+                    let on = name != "automation" || settings::get().automation.enabled;
+                    domain.worker(name, on && store.main.is_some(), runner.as_ref());
                 }
                 domain.worker("history", true, Some(&history));
                 domain.worker("media", true, Some(&media));

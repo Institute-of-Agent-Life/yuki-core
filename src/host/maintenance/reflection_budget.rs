@@ -29,6 +29,20 @@ impl ReflectionBudget {
         Ok(())
     }
 
+    /// Take each value that is given and keep the others.
+    pub(crate) fn replace(
+        &mut self,
+        timezone: &Option<String>,
+        max_daily_calls: Option<u32>,
+        quiet_seconds: Option<u32>,
+    ) {
+        if let Some(timezone) = timezone {
+            self.timezone.clone_from(timezone);
+        }
+        self.max_daily_calls = max_daily_calls.unwrap_or(self.max_daily_calls);
+        self.quiet_seconds = quiet_seconds.or(self.quiet_seconds);
+    }
+
     pub(crate) fn quiet_seconds(&self) -> Option<u32> {
         self.quiet_seconds
     }

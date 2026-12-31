@@ -29,7 +29,12 @@ pub(crate) async fn name_character(db: &mut SqliteConnection, name: &str) -> Res
 }
 pub(super) async fn start(db: &mut SqliteConnection, service: &Service) -> Result<()> {
     if get(db, "character-profile").await?.is_none() {
-        create(db, &service.name).await?;
+        match &service.first_name {
+            Some(name) => {
+                name_character(db, name).await?;
+            }
+            None => create(db, &service.name).await?,
+        }
     } else if get(db, "character-name-managed").await?.is_none() {
         let mut value = read(db).await?;
         value["display_name"] = json!(service.name);

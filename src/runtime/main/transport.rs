@@ -532,6 +532,7 @@ pub async fn run(
     hub: &crate::gateway::qq::Hub,
 ) -> Result<()> {
     let mut audio_deadline = None;
+    let soul_file = crate::settings::get().directories.soul_file(data);
     loop {
         if *cancel.borrow() {
             return Ok(());
@@ -547,7 +548,7 @@ pub async fn run(
         } else {
             None
         };
-        let soul = std::fs::read_to_string(data.join("SOUL.md"))?;
+        let soul = std::fs::read_to_string(&soul_file)?;
         let step = write(store, cfg, Change::Prepare(exec.to_owned(), soul, audio)).await?;
         if step["audio_input_changed"] == true {
             continue;

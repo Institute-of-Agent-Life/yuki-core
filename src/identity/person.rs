@@ -45,6 +45,12 @@ pub enum Action {
 pub enum Change {
     Rename(String, String),
     Create(String, String),
+    /// A person for an account that never had one, from its first message.
+    Meet {
+        account: String,
+        name: String,
+        at: i64,
+    },
     Merge(String, String),
     Enable(String, bool),
     Admin(String, bool),
@@ -131,6 +137,23 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .execute(conn)
                 .await?;
             Ok(json!({"original":id,"root":id}))
+        }
+        Change::Meet { account, name, at } => {
+            let known: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assignments WHERE account_id=?)")
+                    .bind(account)
+                    .fetch_one(&mut *conn)
+                    .await?;
+            if known {
+                return Ok(Value::Null);
+            }
+            let id = super::new_id(conn).await?;
+            sqlx::query("INSERT INTO persons(id,name) VALUES(?,?)")
+                .bind(&id)
+                .bind(name)
+                .execute(&mut *conn)
+                .await?;
+            super::assignment::insert(conn, account, &Some(id), None, *at, None).await
         }
         Change::Merge(from, into) => {
             let source = root(conn, from).await?;

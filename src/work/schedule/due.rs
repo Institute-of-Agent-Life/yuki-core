@@ -7,13 +7,14 @@ use crate::{
 use serde_json::json;
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
-pub async fn ready(pool: &SqlitePool, now: i64) -> Result<Vec<i64>> {
+/// Schedules with an occurrence to settle, and, where tasks may start, one that is due.
+pub async fn ready(pool: &SqlitePool, now: i64, start: bool) -> Result<Vec<i64>> {
     Ok(sqlx::query_scalar("SELECT id FROM (
-      SELECT s.id, s.next_due AS due FROM schedules s WHERE s.status='active' AND s.next_due<=? AND NOT EXISTS(SELECT 1 FROM schedule_occurrences o WHERE o.schedule=s.id AND o.status='running')
+      SELECT s.id, s.next_due AS due FROM schedules s WHERE ?2 AND s.status='active' AND s.next_due<=?1 AND NOT EXISTS(SELECT 1 FROM schedule_occurrences o WHERE o.schedule=s.id AND o.status='running')
       UNION ALL SELECT o.schedule,o.planned_utc FROM schedule_occurrences o JOIN executions x ON x.id=o.execution LEFT JOIN work_nodes w ON w.id=x.work_id
       WHERE o.status='running' AND ((x.work_id IS NOT NULL AND o.work IS NULL) OR
         (x.work_id IS NULL AND (x.state IN('completed','held') OR x.cancelled)) OR w.status IN('completed','failed','cancelled')))
-      ORDER BY due,id LIMIT 32").bind(now).fetch_all(pool).await?)
+      ORDER BY due,id LIMIT 32").bind(now).bind(start).fetch_all(pool).await?)
 }
 
 async fn settle(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool> {

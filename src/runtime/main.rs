@@ -423,11 +423,8 @@ pub fn start(
         data,
         active: HashMap::new(),
         tasks: tokio::task::JoinSet::new(),
-        watchdog_interval: watchdog::interval(
-            std::env::var("WATCHDOG_CHECK_INTERVAL_SECONDS")
-                .ok()
-                .as_deref(),
-        )?,
+        watchdog_interval: crate::settings::get().work.watchdog_interval,
+        schedules_last: None,
         watchdog_last: None,
     };
     Ok(Some(tokio::spawn(runner.serve())))
@@ -446,7 +443,8 @@ struct Runner {
     data: PathBuf,
     active: HashMap<String, Job>,
     tasks: tokio::task::JoinSet<String>,
-    watchdog_interval: u64,
+    watchdog_interval: Duration,
+    schedules_last: Option<std::time::Instant>,
     watchdog_last: Option<std::time::Instant>,
 }
 impl Runner {
@@ -477,8 +475,21 @@ impl Runner {
         }
     }
 
-    async fn settle_schedules(&self, timestamp: i64) -> Result<()> {
-        for schedule in crate::work::schedule::due::ready(self.store.readers(), timestamp).await? {
+    async fn settle_schedules(&mut self, timestamp: i64) -> Result<()> {
+        let settings = &crate::settings::get().automation;
+        if let Some(poll) = settings.poll {
+            if self
+                .schedules_last
+                .is_some_and(|last| last.elapsed() < poll)
+            {
+                return Ok(());
+            }
+            self.schedules_last = Some(std::time::Instant::now());
+        }
+        for schedule in
+            crate::work::schedule::due::ready(self.store.readers(), timestamp, settings.enabled)
+                .await?
+        {
             write(
                 &self.store,
                 &self.cfg,
@@ -509,10 +520,10 @@ impl Runner {
             .await?
             .ok_or("Main not configured")?;
         let timestamp = now()?;
-        if self.watchdog_interval != 0
+        if !self.watchdog_interval.is_zero()
             && self
                 .watchdog_last
-                .is_none_or(|last| last.elapsed().as_secs() >= self.watchdog_interval)
+                .is_none_or(|last| last.elapsed() >= self.watchdog_interval)
         {
             self.watchdog_last = Some(std::time::Instant::now());
             // Scheduling a report never changes the Work or blocks normal admission.
@@ -548,7 +559,7 @@ impl Runner {
             JOIN assignments a ON a.id=e.actor_stage AND a.status='active' JOIN assignments b ON b.id=e.bot_stage AND b.status='active'
             JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id)
             WHERE p.enabled AND r.enabled AND d.closed_at IS NULL AND NOT EXISTS(SELECT 1 FROM main_inputs WHERE event=s.event_id)
-            AND NOT EXISTS(SELECT 1 FROM compact_manual WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM work_explicit_answers WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM work_wait_routed WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM host_command_events WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM main_controls WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=s.event_id)
+            AND NOT EXISTS(SELECT 1 FROM compact_manual WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM work_explicit_answers WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM work_wait_routed WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM host_command_events WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM main_controls WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=s.event_id)
             AND NOT EXISTS(SELECT 1 FROM executions x WHERE x.source=s.event_id AND (x.state!='pending' OR x.cancelled))
             AND NOT EXISTS(SELECT 1 FROM main_admission_delays WHERE event=s.event_id AND retry_after>?) ORDER BY s.event_id LIMIT 64").bind(timestamp).fetch_all(self.store.readers()).await?;
         for event in events {

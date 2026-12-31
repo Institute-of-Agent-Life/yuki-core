@@ -42,6 +42,17 @@ fn age() -> u32 {
     3600
 }
 impl Config {
+    /// The job's own limits over a model profile.
+    pub(crate) fn new(profile: Profile) -> Self {
+        Self {
+            profile,
+            mode: Mode::FunctionTool,
+            trigger_count: trigger_count(),
+            max_events: trigger_count(),
+            max_characters: chars(),
+            max_wait_seconds: age(),
+        }
+    }
     pub fn validate(&self) -> Result<()> {
         self.profile.validate()?;
         if self.profile.native_web_search

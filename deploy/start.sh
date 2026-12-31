@@ -102,6 +102,11 @@ elif [ ! -e "$data/SOUL.md" ]; then
     cp "$soul" "$data/.SOUL.md.new"
     mv "$data/.SOUL.md.new" "$data/SOUL.md"
 fi
+# The Host reads the persona Compose names instead, and does not start a character without one.
+if [ -n "${SOUL_FILE:-}" ] && [ ! -e "$SOUL_FILE" ]; then
+    mkdir -p "$(dirname "$SOUL_FILE")"
+    cp "$data/SOUL.md" "$SOUL_FILE"
+fi
 chown -R "$yuki_uid:$yuki_gid" "$app/character"
 # The admin API writes model settings here; the installer created them as its own user.
 chown -R "$yuki_uid:$yuki_gid" "$app/webui-config"

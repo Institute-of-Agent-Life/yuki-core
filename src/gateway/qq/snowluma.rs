@@ -24,11 +24,11 @@ struct Endpoint {
 }
 
 pub(super) fn routes(hub: Hub) -> Router {
-    let key = std::env::var("ONEBOT_ACCESS_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(|s| credentials::digest(&s));
+    let key = crate::settings::get()
+        .qq
+        .token
+        .as_deref()
+        .map(credentials::digest);
     let mut router = Router::new().route("/onebot/v11/snowluma/lifecycle-state", get(lifecycle));
     if key.is_some() {
         router = router
@@ -60,14 +60,23 @@ async fn lifecycle(State(endpoint): State<Endpoint>, headers: HeaderMap) -> Resp
         )
             .into_response();
     }
-    let Some(inner) = endpoint.hub.0 else {
+    let Some(inner) = endpoint.hub.inner() else {
+        // A deployment that waits for its Bot is up, as upstream's is before the first connection.
+        if endpoint.hub.0.adoption.is_some() {
+            return Json(offline()).into_response();
+        }
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"detail":"unavailable"})),
         )
             .into_response();
     };
-    Json(inner.monitor.state(&inner)).into_response()
+    Json(inner.monitor.state(inner)).into_response()
+}
+
+fn offline() -> Value {
+    json!({"connected":false,"online":false,"good":false,"in_flight_count":0,"quiet_seconds":86400.0,
+        "display_active":crate::host::personal::snowluma_display::active()})
 }
 
 pub(super) async fn refuse(mut socket: WebSocket, reason: &'static str) {
@@ -92,7 +101,11 @@ async fn upgrade(
         };
         return ws.on_upgrade(move |socket| refuse(socket, reason));
     };
-    let Some(inner) = endpoint.hub.0 else {
+    let Some(inner) = endpoint.hub.inner().cloned() else {
+        if endpoint.hub.0.adoption.is_some() {
+            let token = token.to_owned();
+            return super::adopt::upgrade(endpoint.hub, token, &headers, ws);
+        }
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let bot = headers
@@ -150,20 +163,12 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
-    pub(super) fn new() -> Result<Self> {
-        let max_age = std::env::var("ONEBOT_RECONNECT_CATCHUP_MAX_AGE_SECONDS")
-            .ok()
-            .map(|s| s.parse::<i64>())
-            .transpose()?
-            .unwrap_or(3600);
-        if max_age < 0 {
-            return Err("invalid OneBot catch-up age".into());
-        }
-        Ok(Self {
+    pub(super) fn new() -> Self {
+        Self {
             activity: Arc::default(),
-            max_age,
+            max_age: crate::settings::get().qq.catchup_seconds,
             started: now_millis(),
-        })
+        }
     }
 
     pub(super) fn disconnected(&self, bot: &str) {
@@ -238,7 +243,7 @@ fn now() -> i64 {
     now_millis() / 1000
 }
 
-fn now_millis() -> i64 {
+pub(super) fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

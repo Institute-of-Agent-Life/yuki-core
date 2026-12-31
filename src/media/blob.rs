@@ -108,6 +108,18 @@ impl Root {
         f.sync_all()?;
         Ok(())
     }
+    /// Let every account read a staged file, as upstream does for a receiver in another container.
+    pub fn share(&self, name: &str) -> Result<()> {
+        let file = self.file(name)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        }
+        #[cfg(not(unix))]
+        let _ = file;
+        Ok(())
+    }
     /// A directory below this one, opened one component at a time and never through a link.
     pub fn directory(&self, relative: &str) -> Result<Self> {
         let mut directory = self.0.try_clone()?;

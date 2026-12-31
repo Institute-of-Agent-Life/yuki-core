@@ -852,9 +852,10 @@ type Channel = BufReader<tokio::io::DuplexStream>;
 #[cfg(unix)]
 async fn socket() -> Result<Channel> {
     use std::os::unix::fs::FileTypeExt;
-    let path = std::path::PathBuf::from(
-        std::env::var_os("YUKI_ENV_MANAGER_SOCKET").ok_or("plugin_grant_unavailable")?,
-    );
+    let path = std::env::var_os("YUKI_ENV_MANAGER_SOCKET")
+        .map(std::path::PathBuf::from)
+        .or_else(|| crate::settings::get().directories.sandbox_socket.clone())
+        .ok_or("plugin_grant_unavailable")?;
     if !path.is_absolute()
         || !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket())
     {

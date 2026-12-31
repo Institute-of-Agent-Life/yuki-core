@@ -17,6 +17,9 @@ pub struct Config {
     pub listen: std::net::SocketAddr,
     #[serde(default)]
     pub plugins: Vec<crate::host::Install>,
+    /// What PLUGIN_SYSTEM_ENABLED leaves out of `plugins`.
+    #[serde(skip)]
+    pub(crate) plugins_off: Vec<crate::host::Install>,
     #[serde(default)]
     pub main: Option<crate::runtime::main::Config>,
     #[serde(default)]
@@ -45,6 +48,7 @@ impl Config {
         if config.format_version != 1 {
             return Err("unsupported configuration format".into());
         }
+        crate::settings::get().apply(&mut config, data)?;
         if crate::host::grants::stable_base() {
             let methods = crate::host::grants::methods()["methods"]
                 .as_object()
