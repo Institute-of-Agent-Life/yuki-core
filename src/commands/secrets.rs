@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn a_full_place_gives_way_to_a_new_message_only() {
-        // The values of one test stand in the same place as every other's, so this one alone fills it.
+        // The place is the whole process's, so no other test here holds a value.
         for n in 0..MOST {
             hold("hold-test", &n.to_string(), "set KEY value");
             // The next one is later on every clock.
