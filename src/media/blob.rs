@@ -181,7 +181,7 @@ impl Root {
         std::os::unix::fs::fchown(&self.0, Some(uid), Some(gid))?;
         Ok(())
     }
-    fn file(&self, relative: &str) -> Result<File> {
+    pub(super) fn file(&self, relative: &str) -> Result<File> {
         let names = components(relative)?;
         let mut directory = self.0.try_clone()?;
         for (n, name) in names.iter().enumerate() {

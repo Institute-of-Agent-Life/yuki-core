@@ -212,21 +212,33 @@ fn scalar(first: &str, more: &[&str]) -> std::result::Result<Scalar, Refusal> {
     let first = first.trim();
     if let Some(style) = first.strip_prefix(['|', '>']) {
         let style = style.split(" #").next().unwrap_or("").trim();
-        if !style
-            .chars()
-            .all(|c| matches!(c, '+' | '-') || c.is_ascii_digit())
-        {
-            return Err(malformed());
+        // One digit says how far the text is indented, one sign what becomes of its end.
+        let (mut told, mut end) = (None, None);
+        for c in style.chars() {
+            let twice = match c {
+                '1'..='9' => told.replace(c as usize - '0' as usize).is_some(),
+                '+' | '-' => end.replace(c).is_some(),
+                _ => true,
+            };
+            if twice {
+                return Err(malformed());
+            }
         }
         let folded = first.starts_with('>');
-        let indent = more
-            .iter()
-            .find(|line| !line.trim().is_empty())
-            .map_or(0, |line| line.len() - line.trim_start_matches(' ').len());
-        let lines: Vec<&str> = more
-            .iter()
-            .map(|line| line.get(indent..).unwrap_or(""))
-            .collect();
+        let depth = |line: &str| line.len() - line.trim_start_matches(' ').len();
+        let indent = told.unwrap_or_else(|| {
+            more.iter()
+                .find(|line| !line.trim().is_empty())
+                .map_or(0, |line| depth(line))
+        });
+        let mut lines = Vec::new();
+        for line in more {
+            let own = depth(line);
+            if own < indent && !line.trim().is_empty() {
+                return Err(malformed());
+            }
+            lines.push(&line[own.min(indent)..]);
+        }
         // A purpose becomes one line and a name has none to fold, so blank runs need no more care.
         let mut text = lines.join(if folded { " " } else { "\n" });
         text.truncate(text.trim_end().len());
@@ -416,6 +428,9 @@ mod tests {
                 "description: |\n  once a\n  week\nmetadata:\n  a: 1",
                 "once a week",
             ),
+            ("description: |2-\n    once a\n  week", "once a week"),
+            ("description: >-2\n    每周\n\n  总结", "每周 总结"),
+            ("description: >1 # note\n   每周\n 总结时", "每周 总结时"),
         ] {
             let found = file(&format!("name: weekly-report\n{written}")).unwrap();
             assert_eq!(
@@ -439,6 +454,10 @@ mod tests {
             "name: weekly\ndescription: [a, b]",
             "name: weekly\ndescription: a: b",
             "name: weekly\ndescription: \"open",
+            "name: weekly\ndescription: |0\n  text",
+            "name: weekly\ndescription: |22\n  text",
+            "name: weekly\ndescription: |3\n  text",
+            "name: weekly\ndescription: |\n    text\n  less",
             "just words",
         ] {
             assert!(file(header).is_err(), "{header}");

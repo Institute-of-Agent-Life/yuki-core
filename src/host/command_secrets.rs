@@ -21,7 +21,7 @@ use sqlx::{Row, SqliteConnection};
 use std::collections::BTreeSet;
 
 /// Bookkeeping of the Manager that says nothing to the model.
-const INTERNAL: [&str; 4] = ["retryable", "uncertain", "error", "completion"];
+const INTERNAL: [&str; 5] = ["retryable", "uncertain", "error", "completion", "manager"];
 
 pub(super) fn named(request: &calls::Request) -> bool {
     request.method == "tool.call"
@@ -35,16 +35,11 @@ pub(super) async fn run(
     generation: &str,
     handle: &str,
 ) -> Result<Value> {
-    let perform = perform(store, request, generation, handle);
+    let perform = perform(store, request, handle);
     device_link::carry(store, request, generation, handle, perform).await
 }
 
-async fn perform(
-    store: &Store,
-    request: &calls::Request,
-    generation: &str,
-    handle: &str,
-) -> Result<Outcome> {
+async fn perform(store: &Store, request: &calls::Request, handle: &str) -> Result<Outcome> {
     let names: Option<BTreeSet<String>> = request.args["secrets"].as_array().and_then(|names| {
         names
             .iter()
@@ -89,6 +84,12 @@ async fn perform(
     if let Some(work) = work {
         args["env"] = json!({"YUKI_WORK_ID":work});
     }
+    if let Some(manager) = devices_api::manager().await {
+        let handle = handle.to_owned();
+        let towards = super::terminal_work::Found::Towards { handle, manager };
+        write(store, Change::CommandFound(towards)).await?;
+    }
+    let mut lost = false;
     let mut answer = match devices_api::submit_private(&args, &values, handle).await {
         Submitted::Answer(answer) => answer,
         Submitted::Unsent => {
@@ -99,6 +100,7 @@ async fn perform(
         }
         // Looked up under its original request, never sent again.
         Submitted::Lost => {
+            lost = true;
             devices_api::rpc(
                 "get_code_run_by_request",
                 json!({"request_id":handle}),
@@ -109,17 +111,15 @@ async fn perform(
     };
     let run = answer["run_id"].as_str().map(str::to_owned);
     if let Some(run) = &run {
-        write(
-            store,
-            Change::Callback(
-                request.plugin.clone(),
-                generation.into(),
-                "terminal.bind".into(),
-                json!({"handle":handle,"request_id":handle,"run_id":run}),
-                None,
-            ),
-        )
-        .await?;
+        // The Host handed it over itself, so its record does not depend on the plugin that names it.
+        let (handle, run) = (handle.to_owned(), run.clone());
+        let manager = answer["manager"].as_str().map(str::to_owned);
+        let runs = super::terminal_work::Found::Runs {
+            handle,
+            run,
+            manager,
+        };
+        write(store, Change::CommandFound(runs)).await?;
     }
     let error = answer["error"]
         .as_str()
@@ -127,7 +127,7 @@ async fn perform(
         .map(str::to_owned);
     if answer["uncertain"] == true
         || error.is_some() && answer["status"] == "unknown"
-        || run.is_none() && !error.as_deref().is_some_and(super::terminal_work::unsent)
+        || run.is_none() && (lost || answer["admitted"] != false)
     {
         return Ok(Outcome::Unknown);
     }
