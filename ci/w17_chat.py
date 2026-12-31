@@ -1272,6 +1272,39 @@ merge_ms=2
                 proved("image", route="paint")
                 change("route image_generation auto", lambda d: d["routes"].get("image_generation"), None)
                 check(json.loads(ask("image"))["mode"] == "auto", "route kept")
+            typed = []
+
+            def give(text, **kw):
+                """One `/ai secret` message with a value no other message has. Its answer never repeats it."""
+                typed.append(f"typed-canary-{len(typed)}")
+                answer = scene.answer(scene.send(f"/ai secret {text} {typed[-1]}", **kw)["event"])
+                check(answer.endswith("请撤回平台上的原消息。") and typed[-1] not in answer, "wrong reminder")
+                return answer
+
+            with trial.run("model keys"):
+                kept = document.read_bytes(), secret.read_bytes()
+                check("只限超级管理员" in give("model head", other=True), "member saved a model key")
+                check(give("model head", group="700").startswith("只接受本人私聊设置密钥，未保存。"), "saved in a group")
+                check("没有这项配置" in give("model missing"), "unknown profile accepted")
+                check((document.read_bytes(), secret.read_bytes()) == kept, "refused key had an effect")
+                for action, line, read in (
+                        ("model", "head", lambda d: d["profiles"]["head"]),
+                        ("provider", f"second custom second-model chat_completions {url}", lambda d: d["profiles"]["second"]),
+                        ("auto", f"{url}/chat/completions auto-model", lambda d: d["profiles"]["custom"]),
+                        ("semantic", "observer", lambda d: d["semantic_observation"]["connections"]["observer"]),
+                        ("embedding", f"{url} embedding-model 8", lambda d: d["embedding"]),
+                        ("connection", "embedding", lambda d: d["embedding"])):
+                    check(give(f"{action} {line}").startswith("密钥已保存"), "key refused: " + action)
+                    alias = read(saved())["api_key_env"]
+                    check(alias.startswith("YUKI_PRIVATE_")
+                          and json.loads(secret.read_text())["keys"][alias] == typed[-1], "key not saved: " + action)
+                    trial.observe("/ai secret " + action, "Rust ingress", private_alias=True, member_refused=True,
+                                  group_refused=True)
+                check(saved()["profiles"]["custom"]["base_url"] == url
+                      and saved()["embedding"]["dimensions"] == 8, "wrong connection")
+                check(json.loads(secret.read_text())["keys"]["MODEL_FIXTURE_KEY"] == "fixture-canary", "shared key replaced")
+            envelopes = "".join(r[0] for r in scene.rows("SELECT envelope FROM events"))
+            check(not any(value in envelopes for value in typed), "typed key in an event")
         stored = "".join(r[0] for r in scene.rows("SELECT payload FROM operations WHERE operation_id LIKE 'memory-reply:%'"))
         check("fixture-canary" not in stored, "model key in an answer")
 
