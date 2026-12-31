@@ -916,6 +916,13 @@ async fn open(method: &str, args: Value, key: Option<&str>) -> Result<(Value, Ch
         .map_err(|_| "plugin_grant_unavailable")?
         .map_err(|_| "plugin_grant_unavailable".into())
 }
+/// Whether the environment's Manager answers its socket. True where none is configured.
+pub(crate) async fn environment_reachable() -> bool {
+    manager_path().is_none()
+        || timeout(Duration::from_secs(7), socket())
+            .await
+            .is_ok_and(|opened| opened.is_ok())
+}
 /// One file of Yuki's own environment, as its Manager reads it. None where no Manager is configured.
 pub(crate) async fn environment_file(path: &str) -> Result<Option<Vec<u8>>> {
     use crate::media::blob::MAX_BYTES;

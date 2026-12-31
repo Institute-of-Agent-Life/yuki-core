@@ -33,6 +33,8 @@ const PART: usize = 32 * 1024;
 /// How long a picture waits for a plugin or a receiver that is not connected.
 const PATIENCE: Duration = Duration::from_secs(120);
 const TRIES: u8 = 3;
+/// What the plugin and the Host both call an environment whose Manager does not answer.
+const ENVIRONMENT: &str = "sandbox_unavailable";
 
 pub enum Change {
     /// The plugin's one choice for a picture: execution, picture, choice.
@@ -398,12 +400,12 @@ impl Hub {
             }
             Err(error) => {
                 let otherwise = if error.is::<Away>() {
-                    "sticker_library_unavailable"
+                    "sticker_library_unavailable".into()
                 } else {
-                    "bot_unavailable"
+                    code(&error, "bot_unavailable")
                 };
                 let over = since.is_some_and(|at| at.elapsed() >= PATIENCE);
-                (over.then(|| ("failed", Some(otherwise.to_owned()))), true)
+                (over.then(|| ("failed", Some(otherwise))), true)
             }
         };
         if let Some((state, error)) = outcome {
@@ -468,7 +470,9 @@ impl Hub {
             .await;
         let found = match answer {
             Ok(found) => found["sticker"].clone(),
-            Err(error) if error.is::<Away>() => return Err(error),
+            Err(error) if error.is::<Away>() || error.to_string() == ENVIRONMENT => {
+                return Err(error);
+            }
             Err(error) => return Ok(refused(code(&error, "sticker_index_failed"))),
         };
         if found.is_null() {
@@ -505,6 +509,9 @@ impl Hub {
         {
             if storage(&error) {
                 return Err(error);
+            }
+            if !super::personal::devices_api::environment_reachable().await {
+                return Err(ENVIRONMENT.into());
             }
             return Ok(refused(code(&error, "sticker_file_missing")));
         }
@@ -729,7 +736,7 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
             let error = match hub.hand_in(&store, &qq, &plugin, &row).await {
                 Ok(()) => None,
                 // The plugin or the environment behind it is not up: all of them wait.
-                Err(error) if error.is::<Away>() || error.to_string() == "sandbox_unavailable" => {
+                Err(error) if error.is::<Away>() || error.to_string() == ENVIRONMENT => {
                     break;
                 }
                 Err(error) if error.is::<Unread>() || storage(&error) => {

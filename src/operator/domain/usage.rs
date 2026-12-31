@@ -24,6 +24,9 @@ pub(super) struct Query {
     provider: Option<String>,
     model: Option<String>,
     profile_id: Option<String>,
+    /// Also the one line `/ai admin usage` says of it.
+    #[serde(default)]
+    text: bool,
 }
 fn group_model() -> String {
     "model".into()
@@ -83,6 +86,43 @@ impl Stats {
         value
     }
 }
+/// What the line counts beside the statistics: calls that moved to a spare, and what vendors said
+/// their drawings cost.
+#[derive(Default)]
+struct Extra {
+    moved: i64,
+    costs: BTreeMap<String, i64>,
+    unpriced: i64,
+}
+/// Upstream's line. A drawing without a reported cost is counted as such, never as free.
+fn line(total: &Stats, extra: &Extra) -> String {
+    let cache = if total.paired_input > 0 {
+        let share = total.paired_cache as f64 * 100. / total.paired_input as f64;
+        format!("{share:.1}%").replace(".0%", "%")
+    } else {
+        "未知".into()
+    };
+    let mut text = format!(
+        "请求 {} 次，失败 {} 次，转到备用 {} 次，输入 {}，输出 {}，缓存命中 {cache}",
+        total.calls,
+        total.calls - total.successes,
+        extra.moved,
+        total.fields[0],
+        total.fields[1]
+    );
+    if total.unknown > 0 {
+        text += &format!("，{} 次用量不全", total.unknown);
+    }
+    for (provider, micros) in &extra.costs {
+        let value = format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000);
+        let value = value.trim_end_matches('0').trim_end_matches('.');
+        text += &format!("，{provider} 画图费用 {value}（供应商计费单位）");
+    }
+    if extra.unpriced > 0 {
+        text += &format!("，画图 {} 次未报费用", extra.unpriced);
+    }
+    text
+}
 fn instant(text: &str) -> Result<DateTime<Utc>> {
     if let Ok(t) = DateTime::parse_from_rfc3339(text) {
         return Ok(t.with_timezone(&Utc));
@@ -139,7 +179,7 @@ pub(super) async fn read(db: &mut SqliteConnection, args: &Value) -> Result<Valu
     // fallbacks keeps one invocation under its route's dimensions. A request names the
     // purpose it served; rows from before 0068 keep the dimension captured for them.
     let rows=sqlx::query("SELECT d.logical,coalesce(r.route_task,d.task) AS task,coalesce(t.provider,d.provider) AS provider,coalesce(t.model,d.model) AS model,
-        coalesce(t.profile_id,d.profile_id) AS profile_id,t.hop,t.ordinal,t.state,t.usage_json,EXISTS(SELECT 1 FROM model_usage_unbilled u WHERE u.attempt=t.id) AS unbilled,
+        coalesce(t.profile_id,d.profile_id) AS profile_id,t.refusal,t.hop,t.ordinal,t.state,t.usage_json,EXISTS(SELECT 1 FROM model_usage_unbilled u WHERE u.attempt=t.id) AS unbilled,
         t.dispatched_at,t.received_at FROM model_usage_dimensions d JOIN model_requests r ON r.id=d.logical JOIN model_attempts t ON t.logical=d.logical ORDER BY d.logical,t.ordinal").fetch_all(db).await?;
     let mut logical = BTreeMap::<
         (String, i64),
@@ -151,15 +191,26 @@ pub(super) async fn read(db: &mut SqliteConnection, args: &Value) -> Result<Valu
             Stats,
         ),
     >::new();
+    let chosen = |d: &Dimensions| {
+        [&q.task, &q.provider, &q.model, &q.profile_id]
+            .into_iter()
+            .zip([&d.0, &d.1, &d.2, &d.3])
+            .all(|(filter, actual)| filter.as_ref().is_none_or(|f| f == actual))
+    };
+    let mut extra = Extra::default();
     for row in rows {
         let id: (String, i64) = (row.try_get("logical")?, row.try_get("hop")?);
-        let dims = (
+        let dims: Dimensions = (
             row.try_get("task")?,
             row.try_get("provider")?,
             row.try_get("model")?,
             row.try_get("profile_id")?,
         );
         let dispatched = instant(row.try_get("dispatched_at")?)?;
+        let spare = id.1 > 0 && !logical.contains_key(&id);
+        let counted = chosen(&dims);
+        let drawing = counted && dims.0 == "image_generation";
+        let provider = dims.1.clone();
         let item =
             logical
                 .entry(id)
@@ -181,6 +232,18 @@ pub(super) async fn read(db: &mut SqliteConnection, args: &Value) -> Result<Valu
             .map(serde_json::from_str::<Value>)
             .transpose()?
             .unwrap_or(Value::Null);
+        if item.3 != "dispatched" {
+            extra.moved += i64::from(spare && counted);
+            if drawing && row.try_get::<Option<&str>, _>("refusal")? != Some("connect_failed") {
+                match usage["billed_microusd"].as_i64().filter(|n| *n >= 0) {
+                    Some(micros) => {
+                        let sum = extra.costs.entry(provider).or_default();
+                        *sum = sum.checked_add(micros).ok_or("usage_overflow")?;
+                    }
+                    None => extra.unpriced += 1,
+                }
+            }
+        }
         let mut known = [false; 7];
         for (i, (_, field)) in FIELDS.iter().enumerate() {
             if let Some(n) = usage[*field].as_i64().filter(|n| *n >= 0) {
@@ -227,11 +290,7 @@ pub(super) async fn read(db: &mut SqliteConnection, args: &Value) -> Result<Valu
     let mut summary = Stats::default();
     let mut groups = BTreeMap::<Vec<String>, (Stats, Vec<Value>)>::new();
     for (d, stats) in sources {
-        if [&q.task, &q.provider, &q.model, &q.profile_id]
-            .into_iter()
-            .zip([&d.0, &d.1, &d.2, &d.3])
-            .any(|(filter, actual)| filter.as_ref().is_some_and(|f| f != actual))
-        {
+        if !chosen(&d) {
             continue;
         }
         summary.add(&stats)?;
@@ -248,9 +307,35 @@ pub(super) async fn read(db: &mut SqliteConnection, args: &Value) -> Result<Valu
     }
     let mut groups=groups.into_iter().map(|(key,(stats,sources))|json!({"task":if q.group_by=="task"{Some(&key[0])}else{None},"provider":if q.group_by=="model"{Some(&key[0])}else{None},"model":key.get(1),"stats":stats.value(),"sources":sources})).collect::<Vec<_>>();
     groups.sort_by_key(|g| std::cmp::Reverse(g["stats"]["total_tokens"].as_i64().unwrap_or(0)));
-    Ok(
-        json!({"range":{"range":q.range,"timezone":q.timezone,"start":start.map(|t|t.to_rfc3339()),"end":end.to_rfc3339()},"group_by":q.group_by,
+    let mut report = json!({"range":{"range":q.range,"timezone":q.timezone,"start":start.map(|t|t.to_rfc3339()),"end":end.to_rfc3339()},"group_by":q.group_by,
         "filters":{"task":q.task,"provider":q.provider,"model":q.model,"profile_id":q.profile_id},
-        "options":{"tasks":tasks,"models":models.into_iter().map(|(provider,model)|json!({"provider":provider,"model":model})).collect::<Vec<_>>()},"summary":summary.value(),"groups":groups}),
-    )
+        "options":{"tasks":tasks,"models":models.into_iter().map(|(provider,model)|json!({"provider":provider,"model":model})).collect::<Vec<_>>()},"summary":summary.value(),"groups":groups});
+    if q.text {
+        report["line"] = json!(line(&summary, &extra));
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drawing_without_a_reported_cost_is_never_free() {
+        let mut total = Stats {
+            calls: 3,
+            successes: 2,
+            ..Stats::default()
+        };
+        (total.fields[0], total.fields[1]) = (40, 200);
+        let extra = Extra {
+            moved: 1,
+            costs: BTreeMap::from([("openrouter".into(), 12_345)]),
+            unpriced: 1,
+        };
+        assert_eq!(
+            line(&total, &extra),
+            "请求 3 次，失败 1 次，转到备用 1 次，输入 40，输出 200，缓存命中 未知，openrouter 画图费用 0.012345（供应商计费单位），画图 1 次未报费用"
+        );
+    }
 }

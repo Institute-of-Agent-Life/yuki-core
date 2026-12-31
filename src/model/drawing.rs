@@ -663,6 +663,13 @@ async fn begin(
         references.push(prepared.map_err(|(code, reason)| unusable(code, reason))?);
         sources.push(source.clone());
     }
+    if !crate::host::personal::devices_api::environment_reachable().await {
+        return Err(Refusal::new(
+            "sandbox_unavailable",
+            "你的环境现在连不上，画好的图没处放，没有画图，也没有付费",
+        )
+        .into());
+    }
     if !drawings::writable(store).await.unwrap_or(false) {
         return Err(Refusal::new(
             "workspace_unavailable",
