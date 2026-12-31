@@ -29,6 +29,7 @@ pub(crate) mod stickers;
 mod storage;
 pub(crate) mod terminal_exits;
 pub(crate) mod terminal_work;
+mod vision;
 use crate::{
     Result,
     store::{Mutation, Store},
@@ -69,6 +70,7 @@ pub enum Change {
     ActivityDispatch(activity::Gate, String, String),
     CommandDone(i64, String),
     Sticker(stickers::Change),
+    Vision(Box<vision::plugins::Change>),
     Reported(i64, String),
     /// The sender of a message the deployment's limits refused was told, with this outcome.
     LimitReported(i64, String),
@@ -348,6 +350,7 @@ impl Hub {
                 .await?
         {
             write(store, Change::Configure(installs.clone(), off)).await?;
+            vision::plugins::recover(store).await?;
         }
         let slots = installs
             .into_iter()

@@ -25,8 +25,9 @@ pub(crate) async fn is(conn: &mut SqliteConnection, frame: &Frame) -> Result<boo
                 account: Some(account),
                 ..
             } => {
+                // A Bot that is switched off is still her, as upstream's normalizer.py:310 has every presence.
                 sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM assignments WHERE account_id=? AND kind='self' AND status='active')",
+                    "SELECT EXISTS(SELECT 1 FROM assignments WHERE account_id=? AND kind='self')",
                 )
                 .bind(account)
                 .fetch_one(&mut *conn)
@@ -46,6 +47,14 @@ pub(crate) async fn is(conn: &mut SqliteConnection, frame: &Frame) -> Result<boo
         shown.spans(),
         &crate::operator::domain::names(conn).await?,
     ))
+}
+
+/// The same of a stored message.
+pub(crate) async fn stored(conn: &mut SqliteConnection, envelope: &str) -> Result<bool> {
+    match serde_json::from_str(envelope) {
+        Ok(frame) => is(conn, &frame).await,
+        Err(_) => Ok(false),
+    }
 }
 
 /// Whether the message this reply names is the Bot's: one it sent through this Host, or its account said

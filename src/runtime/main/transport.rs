@@ -46,7 +46,8 @@ struct Dispatch {
     hub: crate::gateway::qq::Hub,
 }
 impl Dispatch {
-    async fn one(self, t: Intent) -> Result<()> {
+    /// `read` says that the call changes nothing.
+    async fn one(self, t: Intent, read: bool) -> Result<()> {
         let Self {
             store,
             cfg,
@@ -55,6 +56,14 @@ impl Dispatch {
             actor,
             hub,
         } = self;
+        if !read && interrupted(&store, &exec, &t).await? {
+            // Upstream NEW_INPUT_REFUSAL.
+            let refusal = crate::tools::contract::Refusal::new(
+                "new_input_before_execution",
+                "有新消息到了，这次没有执行；先处理新消息，仍然需要时再调用。",
+            );
+            return crate::tools::refuse(&store, &exec, &actor, &t.operation_id, &refusal).await;
+        }
         let id = t.operation_id;
         if store
             .write(crate::store::Mutation::ToolBudget(
@@ -90,7 +99,7 @@ impl Dispatch {
             if let Some(code) = code {
                 let refusal = crate::tools::contract::Refusal::new(
                     code,
-                    "主动私聊只向当前收件人报告，未执行此操作。",
+                    "这次主动私聊只汇报，不执行操作；对方同意后会在普通对话里处理。",
                 );
                 return crate::tools::refuse(&store, &exec, &actor, &id, &refusal).await;
             }
@@ -232,7 +241,6 @@ impl Dispatch {
             }
             request @ (Request::Members(_)
             | Request::Contacts(_)
-            | Request::Conversations(_)
             | Request::Status
             | Request::Manage(_)
             | Request::ShortNote(_)
@@ -600,6 +608,27 @@ impl Effect {
         Ok(())
     }
 }
+/// Whether the person of a Work said something after the model decided this call, and it has not begun. The
+/// message is read first (upstream `admit_dispatch`). What only manages Works goes on, and a wait is settled where
+/// its Work next asks the model.
+async fn interrupted(store: &Store, exec: &str, t: &Intent) -> Result<bool> {
+    if matches!(
+        t.name(),
+        "get_tasks" | "manage_task" | "start_subtask" | "message_task" | "wait"
+    ) {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM operations o JOIN work_runs r ON r.execution=o.namespace
+          JOIN main_inputs i ON i.execution=o.namespace AND NOT i.consumed
+          JOIN events e ON e.id=i.event JOIN entries d ON d.id=e.entry_id AND d.scope='private'
+          WHERE o.namespace=? AND o.operation_id=? AND o.state='intent')",
+    )
+    .bind(exec)
+    .bind(&t.operation_id)
+    .fetch_one(store.readers())
+    .await?)
+}
 async fn pair(
     store: &Store,
     cfg: &Config,
@@ -639,8 +668,9 @@ async fn pair(
             start + 1
         };
         let width = crate::settings::get().tooling.parallel;
-        crate::tools::batch::execute(&intents[start..end], width, |intent| {
-            dispatch.clone().one(intent)
+        crate::tools::batch::execute(&intents[start..end], width, |intent: Intent| {
+            let read = safe(&intent);
+            dispatch.clone().one(intent, read)
         })
         .await?;
         #[cfg(test)]
@@ -698,7 +728,9 @@ pub async fn run(
             None
         };
         let soul = std::fs::read_to_string(&soul_file)?;
-        let step = write(store, cfg, Change::Prepare(exec.to_owned(), soul, audio)).await?;
+        let changed = crate::media::changed_files(store, exec).await?;
+        let next = Change::Prepare(exec.to_owned(), soul, audio, changed);
+        let step = write(store, cfg, next).await?;
         if step["audio_input_changed"] == true {
             continue;
         }
@@ -888,6 +920,7 @@ pub async fn run(
                 .map(|d| d.intents)
                 .unwrap_or_else(|_| json!([]))
                 .to_string();
+            let answered = attempt_id.clone();
             attempt::invoke(
                 store,
                 Action::Response {
@@ -898,6 +931,17 @@ pub async fn run(
                 },
             )
             .await?;
+            // The watchdog reads this row, so it looks once the answer is stored.
+            let replaced: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM model_attempts a JOIN model_attempts head ON head.logical=a.logical AND head.hop=0
+                  WHERE a.id=? AND a.hop>0 AND head.refusal IN('model_unavailable','authentication'))",
+            )
+            .bind(answered)
+            .fetch_one(store.readers())
+            .await?;
+            if replaced {
+                store.active_turns.watchdog.check();
+            }
             #[cfg(test)]
             crate::store::tests::commit_barrier("profile-paid-response").await;
             #[cfg(test)]

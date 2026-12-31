@@ -91,7 +91,8 @@ fn configuration(namespace: &str, native: &str, stage: &str) -> Config {
             stage: stage.into(),
             token_env: Some(TOKEN.into()),
             token_file: None,
-            typing_private: false,
+            // Upstream's SnowLuma gateway always has it (`typing_private`), and no setting turns it off.
+            typing_private: true,
         }],
         reply: settings.reply(Default::default()),
         groups: settings.groups(),

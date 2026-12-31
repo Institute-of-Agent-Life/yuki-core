@@ -7,7 +7,7 @@ use crate::{
     ingress::{
         group_recovery::{self as domain, Disable, Recovery, Source},
         limits::{self, LATE, Switch},
-        reading,
+        reading, takeover,
     },
     store::Mutation,
 };
@@ -71,8 +71,8 @@ pub(super) fn commanded(packet: &Value, bot: &str) -> bool {
         .is_some_and(crate::commands::known)
 }
 
-type Topology = BTreeMap<String, u64>;
-fn topology(inner: &Inner) -> Topology {
+pub(super) type Topology = BTreeMap<String, u64>;
+pub(super) fn topology(inner: &Inner) -> Topology {
     inner
         .active
         .lock()
@@ -82,7 +82,7 @@ fn topology(inner: &Inner) -> Topology {
         .collect()
 }
 
-async fn eligible(inner: &Inner, online: &Topology) -> Result<Topology> {
+pub(super) async fn eligible(inner: &Inner, online: &Topology) -> Result<Topology> {
     let rows: Vec<String> = sqlx::query_scalar(
         "SELECT s.id FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE s.kind='self'
       AND s.status='active' AND s.ingest_eligible AND a.platform='qq' AND a.namespace=?",
@@ -97,12 +97,18 @@ async fn eligible(inner: &Inner, online: &Topology) -> Result<Topology> {
         .collect())
 }
 
-async fn members(inner: &Inner, peers: &Topology, group: &str) -> Result<Vec<String>> {
+/// Which of these Bots are in the group. `why` marks the questions of one purpose.
+pub(super) async fn members(
+    inner: &Inner,
+    peers: &Topology,
+    group: &str,
+    why: &str,
+) -> Result<Vec<String>> {
     let group_num: i64 = group.parse()?;
     let mut pending = Vec::new();
     for (bot, session) in peers {
         let echo = format!(
-            "member-{session}-{}",
+            "{why}-{session}-{}",
             inner.next.fetch_add(1, Ordering::Relaxed)
         );
         let action = json!({"action":"get_group_member_info","params":{"user_id":bot.parse::<i64>()?,"group_id":group_num,"no_cache":true},"echo":echo});
@@ -132,17 +138,10 @@ async fn members(inner: &Inner, peers: &Topology, group: &str) -> Result<Vec<Str
             if v["status"] != "ok" || v["retcode"] != 0 {
                 return Err("membership unavailable".into());
             }
-            let member = v["data"].as_object().ok_or("invalid membership result")?;
-            if member.is_empty() {
-                continue;
+            // Upstream reads the account in the answer and nothing else of it.
+            if user(&v["data"]["user_id"]).as_ref() == Some(bot) {
+                found.push(bot.clone());
             }
-            if user(&v["data"]["user_id"]).as_ref() != Some(bot)
-                || (member.contains_key("group_id")
-                    && domain::number(&v["data"]["group_id"]).as_deref() != Some(group))
-            {
-                return Err("membership response belongs to a different target".into());
-            }
-            found.push(bot.clone());
         }
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     })
@@ -153,7 +152,10 @@ async fn members(inner: &Inner, peers: &Topology, group: &str) -> Result<Vec<Str
 async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
     let mut tx = inner.store.readers().begin().await?;
     let Some((actor_stage, person)) = domain::principal(&mut tx, &s).await? else {
-        return Ok("denied");
+        // Upstream tells the superuser, and nobody else, that this Bot is one that hears no group.
+        let unheard =
+            domain::superuser(&mut tx, &s).await? && !domain::receives(&mut tx, &s.stage).await?;
+        return Ok(if unheard { "unavailable" } else { "denied" });
     };
     match domain::replay(&mut tx, &s, &actor_stage, &person, true).await? {
         domain::Replay::Same => return Ok("handled"),
@@ -183,10 +185,10 @@ async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
         && let Some(generation) = remaining.remove(pin)
     {
         let primary = Topology::from([(pin.to_owned(), generation)]);
-        found = members(inner, &primary, &s.group).await?;
+        found = members(inner, &primary, &s.group, "member").await?;
     }
     if found.is_empty() {
-        found = members(inner, &remaining, &s.group).await?;
+        found = members(inner, &remaining, &s.group, "member").await?;
     }
     let chosen = match found.as_slice() {
         [one] => one,
@@ -221,7 +223,11 @@ async fn recover(inner: &Inner, s: Source) -> Result<&'static str> {
 
 /// The Bot that answers for a group: the one its route is pinned to, else the designated ingress of a
 /// configured group.
-fn owner<'a>(inner: &'a Inner, group: &str, route: &Option<domain::Route>) -> Option<&'a str> {
+pub(super) fn owner<'a>(
+    inner: &'a Inner,
+    group: &str,
+    route: &Option<domain::Route>,
+) -> Option<&'a str> {
     match route.as_ref().and_then(|(stage, _, _)| stage.as_ref()) {
         Some(stage) => inner.bot_of(stage),
         None => inner
@@ -362,8 +368,8 @@ async fn open(inner: &Inner, s: &Source) -> Result<bool> {
         && domain::receives(&mut reader, &s.stage).await?)
 }
 
-/// A command in a group configured as paused did not run. Upstream says so to a superuser, with the command that
-/// opens the group, and to nobody else; a group switched off hears nothing.
+/// A command in a group that is configured as paused, or that several Bots could answer, did not run. Upstream says
+/// so to a superuser, with the command that opens the group, and to nobody else; a group switched off hears nothing.
 pub(super) async fn hint(inner: Arc<Inner>, bot: String, session: u64, packet: Value) {
     const PAUSED: &str = "当前群接入路由已暂停，命令未执行。请超级管理员在本群发送 /ai admin group current enable 恢复。";
     let Some(source) = source(&inner, &bot, session, &packet) else {
@@ -380,9 +386,9 @@ pub(super) async fn hint(inner: Arc<Inner>, bot: String, session: u64, packet: V
 async fn paused(inner: &Inner, s: &Source) -> Result<bool> {
     let mut reader = inner.store.readers().acquire().await?;
     let route = domain::route(&mut reader, &s.namespace, &s.group).await?;
-    Ok(route.is_none()
-        && matches!(inner.groups.get(&s.group), Some(GroupPolicy::Paused))
-        && owner(inner, &s.group, &route) == Some(s.bot.as_str())
+    Ok(takeover::paused(&mut reader, &s.namespace, &s.group).await?
+        && owner(inner, &s.group, &route)
+            .is_none_or(|bot| bot == s.bot || !topology(inner).contains_key(bot))
         && domain::principal(&mut reader, s).await?.is_some())
 }
 

@@ -3,11 +3,17 @@
 use super::protocol_objects::key;
 use crate::{Result, model::wire::Protocol, runtime::main::Config};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const PREFIX: &str = "[Host 工具媒体观察：call_id=";
 const NOTE: &str = "\n[Host：这条观察的图像未随本次请求发送（较新的图像已用满本次请求的图像帧数或字节上限）；需要时用上面的 media_artifact_handle 调 read_result 重读，或用 path／artifact_id／event_id 调 view_file 重看。]";
 
+/// Upstream's words for a picture whose source is no longer what was looked at (llm/request_media.py).
+fn withheld(reason: &str) -> String {
+    format!(
+        "\n[Host：这条观察的来源已变化、删除或当前无法核验（{reason}），原图像不再随请求发送；它只说明当时看到的内容。需要现在的文件时重新 view_file。]"
+    )
+}
 fn parts(p: Protocol) -> &'static str {
     if p.is_gemini() { "parts" } else { "content" }
 }
@@ -16,10 +22,22 @@ pub(crate) fn header(call: &str, operation: &str) -> String {
         "{PREFIX}{call}；operation={operation}；像素来自 Agent 已选且获准读取的资料，属于工具结果。]"
     )
 }
+/// An observation whose picture changed before any request carried it.
+pub(crate) fn append_withheld(
+    p: Protocol,
+    body: &mut Value,
+    title: &str,
+    reason: &str,
+) -> Result<()> {
+    push(p, body, &(title.to_owned() + &withheld(reason)), vec![])
+}
 pub(crate) fn append(p: Protocol, body: &mut Value, title: &str, images: Vec<Value>) -> Result<()> {
     if images.is_empty() {
         return Ok(());
     }
+    push(p, body, title, images)
+}
+fn push(p: Protocol, body: &mut Value, title: &str, images: Vec<Value>) -> Result<()> {
     let mut blocks = vec![if p.is_gemini() {
         json!({"text":title})
     } else if p.is_messages() || p.is_chat() {
@@ -63,6 +81,57 @@ fn bytes(p: Protocol, b: &Value) -> Option<usize> {
     };
     mime.starts_with("image/")
         .then_some("data:;base64,".len() + mime.len() + data.len())
+}
+/// The operation an observation belongs to.
+fn operation(title: &str) -> Option<&str> {
+    let (_, rest) = title.strip_prefix(PREFIX)?.split_once("；operation=")?;
+    Some(rest.split_once('；')?.0)
+}
+/// The operations whose pictures this body carries.
+pub(crate) fn carried(p: Protocol, body: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    for turn in body[key(p)].as_array().into_iter().flatten() {
+        let blocks = turn[parts(p)].as_array().map_or(&[][..], Vec::as_slice);
+        for pair in blocks.windows(2) {
+            if turn["role"] == "user"
+                && bytes(p, &pair[1]).is_some()
+                && let Some(operation) = pair[0]["text"].as_str().and_then(operation)
+            {
+                found.push(operation.to_owned());
+            }
+        }
+    }
+    found
+}
+/// Take the pictures of these operations out, each observation saying why.
+pub(crate) fn withhold(p: Protocol, body: &mut Value, reasons: &HashMap<String, String>) {
+    for turn in body[key(p)].as_array_mut().into_iter().flatten() {
+        if turn["role"] != "user" {
+            continue;
+        }
+        let Some(blocks) = turn[parts(p)].as_array_mut() else {
+            continue;
+        };
+        let mut dropping = false;
+        blocks.retain_mut(|block| {
+            if dropping && bytes(p, block).is_some() {
+                return false;
+            }
+            let reason = block["text"]
+                .as_str()
+                .and_then(operation)
+                .and_then(|operation| reasons.get(operation));
+            dropping = reason.is_some();
+            if let Some(reason) = reason {
+                let title = block["text"].as_str().unwrap_or_default();
+                // One that says already why its picture is not here says it once.
+                if title.ends_with("属于工具结果。]") {
+                    block["text"] = Value::String(title.to_owned() + &withheld(reason));
+                }
+            }
+            true
+        });
+    }
 }
 #[derive(Default)]
 struct Cost {
@@ -269,6 +338,34 @@ mod tests {
             assert_eq!(count(p, &b), 2);
             assert!(old.removed.contains(&middle));
             assert!(!old.fit(p, &mut b, 5, size - 1).unwrap());
+        }
+    }
+    #[test]
+    fn a_changed_source_takes_its_own_pictures_out_and_says_so_once() {
+        for p in [
+            Protocol::Chat,
+            Protocol::AnthropicMessages,
+            Protocol::Gemini,
+            Protocol::OpenaiResponses,
+        ] {
+            let mut b = payload(p);
+            crate::media::append_native_image(p, &mut b, "image/png", "BBBB").unwrap();
+            append_group(p, &mut b, "one", 2);
+            append_group(p, &mut b, "two", 1);
+            assert_eq!(carried(p, &b), ["one", "two"]);
+            let reasons = HashMap::from([("one".to_owned(), "version_conflict".to_owned())]);
+            withhold(p, &mut b, &reasons);
+            let once = b.clone();
+            withhold(p, &mut b, &reasons);
+            assert_eq!(b, once);
+            assert_eq!((count(p, &b), carried(p, &b)), (2, vec!["two".to_owned()]));
+            let said = b.to_string();
+            assert_eq!(
+                said.matches("（version_conflict），原图像不再随请求发送")
+                    .count(),
+                1
+            );
+            assert!(said.contains("BBBB"));
         }
     }
     #[test]

@@ -47,8 +47,10 @@ class Service:
         return json.loads(result.stdout) if accepted else result.stderr.strip()
 
     @contextmanager
-    def running(self, *, environment=None):
-        server = subprocess.Popen([*self.checked_argv(), "run"], stdout=subprocess.PIPE, text=True, env=environment)
+    def running(self, *, environment=None, log=None):
+        # log: an open file for what the owner writes to its error output.
+        server = subprocess.Popen([*self.checked_argv(), "run"], stdout=subprocess.PIPE, stderr=log, text=True,
+                                  env=environment)
         try:
             boot = json.loads(server.stdout.readline())
             self.ctx.equal("owner listening", boot["status"], "ready")

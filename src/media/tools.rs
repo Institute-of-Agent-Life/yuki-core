@@ -9,6 +9,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
+use std::collections::HashMap;
 
 pub(crate) fn material(data: &Snapshot, content_type: &str, vision: bool) -> Value {
     if content_type == "text/plain" {
@@ -20,6 +21,18 @@ pub(crate) fn material(data: &Snapshot, content_type: &str, vision: bool) -> Val
         json!({"state":"native_image"})
     } else {
         json!({"state":"unread","reason":if content_type.starts_with("image/"){"profile_has_no_vision"}else{"codec_unavailable"}})
+    }
+}
+/// An animation is told by what it is, and by its still picture or that there is none.
+fn animated(out: &mut Value, facts: Value) {
+    out["format"] = facts["format"].clone();
+    if out["shown"] == "static_preview" {
+        out["preview"] = json!("platform_static_thumbnail");
+    } else {
+        out["mode"] = json!("sticker_metadata");
+        out["status"] = json!("preview_unavailable");
+        out["width"] = facts["width"].clone();
+        out["height"] = facts["height"].clone();
     }
 }
 /// The one file view_file reads.
@@ -94,6 +107,7 @@ async fn inspect(
             .ok_or("missing media type")?
             .to_owned();
         let mut out = material(&data, &kind, cfg.vision_input);
+        let animation = super::stickers::lottie(&data.data);
         // An animated sticker is no picture a model reads: the platform's still one is shown, and said to be one.
         if cfg.vision_input && out["reason"] == "codec_unavailable" {
             let source = proof["source"].as_i64().zip(proof["slot"].as_i64());
@@ -110,6 +124,16 @@ async fn inspect(
                 out = json!({"state":"native_image","shown":"static_preview"});
                 proof["shown"] = json!({"digest":still.digest,"mime":super::mime(&still)});
             }
+        }
+        if let Some(facts) = animation {
+            let summary: Option<String> =
+                sqlx::query_scalar("SELECT summary FROM sticker_sources WHERE event=? AND slot=?")
+                    .bind(proof["source"].as_i64())
+                    .bind(proof["slot"].as_i64())
+                    .fetch_optional(store.readers())
+                    .await?;
+            animated(&mut out, facts);
+            out["summary"] = json!(summary);
         }
         out["event_id"] = json!(event);
         out["attachment_index"] = json!(slot);
@@ -160,6 +184,9 @@ async fn inspect(
     let row=sqlx::query("SELECT v.digest,v.mime,v.filename,b.bytes FROM media_versions v JOIN media_objects b ON b.digest=v.digest JOIN media_version_readers r ON r.version=v.id WHERE v.id=? AND r.reader=?").bind(&id).bind(exec).fetch_one(store.readers()).await?;
     let data = Snapshot::new(row.get("bytes"))?;
     let mut out = material(&data, row.get("mime"), cfg.vision_input);
+    if let Some(facts) = super::stickers::lottie(&data.data) {
+        animated(&mut out, facts);
+    }
     out["artifact_id"] = json!(id);
     out["sha256"] = json!(data.digest);
     out["mime"] = json!(row.get::<String, _>("mime"));
@@ -288,7 +315,10 @@ pub async fn append_image(
     if !cfg.vision_input || !crate::host::selected_processor::presentable(conn, exec, op).await? {
         return Ok(());
     }
+    // A picture an edit has replaced since it was looked at is no longer shown (upstream `attachment_source_changed`).
     let rows=sqlx::query("SELECT r.mime,b.bytes,0 AS n FROM media_reads r JOIN media_sources s ON s.event=r.source AND s.slot=r.slot JOIN media_objects b ON b.digest=r.digest WHERE r.execution=?1 AND r.operation=?2 AND s.state='cached' AND s.expires>?3
+        AND EXISTS(SELECT 1 FROM media_handles h WHERE h.source=s.event AND h.source_slot=s.slot
+         AND h.event=coalesce((SELECT original FROM media_edits WHERE event=s.event),s.event))
        UNION ALL SELECT v.mime,b.bytes,0 FROM media_version_reads r JOIN media_versions v ON v.id=r.version JOIN media_objects b ON b.digest=v.digest WHERE r.execution=?1 AND r.operation=?2
        UNION ALL SELECT v.mime,b.bytes,p.ordinal FROM host_calls h JOIN host_media_presentations p ON p.handle=h.handle AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE h.execution=?1 AND h.operation=?2
        UNION ALL SELECT v.mime,b.bytes,p.ordinal FROM result_image_reads r JOIN host_media_presentations p ON p.handle=r.handle AND p.ordinal=r.ordinal AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE r.execution=?1 AND r.operation=?2
@@ -301,7 +331,91 @@ pub async fn append_image(
         images.push(image_block(cfg.protocol, &content_type, &encoded));
     }
     use crate::context::request_media;
-    request_media::append(cfg.protocol, body, &request_media::header(call, op), images)
+    let title = request_media::header(call, op);
+    if images.is_empty() && replaced(conn, exec, op).await? {
+        return request_media::append_withheld(cfg.protocol, body, &title, REPLACED);
+    }
+    request_media::append(cfg.protocol, body, &title, images)
+}
+/// Whether an edit has replaced what this operation looked at.
+async fn replaced(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM media_reads r WHERE r.execution=? AND r.operation=? AND r.digest IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM media_handles h WHERE h.source=r.source AND h.source_slot=r.slot
+          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=r.source),r.source)))",
+    )
+    .bind(exec)
+    .bind(op)
+    .fetch_one(conn)
+    .await?)
+}
+const REPLACED: &str = "attachment_source_changed";
+
+/// What a request still carries of files and attachments that are no longer what was looked at leaves it, with the
+/// reason in its place (upstream turn_execution.py `_withheld_observations`). `files` are those of `changed_files`.
+pub(crate) async fn withhold(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    p: Protocol,
+    body: &mut Value,
+    files: &HashMap<String, String>,
+) -> Result<()> {
+    use crate::context::request_media;
+    let mut reasons = HashMap::new();
+    for op in request_media::carried(p, body) {
+        if let Some(reason) = files.get(&op) {
+            reasons.insert(op, reason.clone());
+        } else if replaced(conn, exec, &op).await? {
+            reasons.insert(op, REPLACED.into());
+        }
+    }
+    if !reasons.is_empty() {
+        request_media::withhold(p, body, &reasons);
+    }
+    Ok(())
+}
+
+/// Yuki's own files this turn looked at by path and that are gone, changed or out of reach now: operation and reason.
+pub(crate) async fn changed_files(store: &Store, exec: &str) -> Result<HashMap<String, String>> {
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT r.operation,o.target,o.payload,v.digest FROM media_version_reads r
+         JOIN operations o ON o.namespace=r.execution AND o.operation_id=r.operation
+         JOIN media_versions v ON v.id=r.version
+         WHERE r.execution=? AND o.action='external' AND v.digest IS NOT NULL",
+    )
+    .bind(exec)
+    .fetch_all(store.readers())
+    .await?;
+    let (mut now, mut changed) = (HashMap::<String, _>::new(), HashMap::new());
+    for (op, target, payload, digest) in rows {
+        let Ok(crate::tools::lower::Request::View(View::Path(path))) =
+            crate::tools::lower::stored(&target, &payload)
+        else {
+            continue;
+        };
+        let found = match now.get(&path) {
+            Some(found) => found.clone(),
+            None => {
+                let found: std::result::Result<String, String> =
+                    super::environment_snapshot(store, &path)
+                        .await
+                        .map(|file| file.digest)
+                        .map_err(|error| super::blob::unreadable(error.as_ref()));
+                now.insert(path, found.clone());
+                found
+            }
+        };
+        match found {
+            Ok(found) if found == digest => {}
+            Ok(_) => {
+                changed.insert(op, "version_conflict".into());
+            }
+            Err(reason) => {
+                changed.insert(op, reason);
+            }
+        }
+    }
+    Ok(changed)
 }
 pub(crate) fn image_block(p: Protocol, mime: &str, encoded: &str) -> Value {
     if p.is_messages() {

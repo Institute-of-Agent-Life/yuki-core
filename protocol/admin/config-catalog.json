@@ -138,7 +138,8 @@
   "settings_fields": [
    "context_compact_trigger_tokens"
   ],
-  "category": "context"
+  "category": "context",
+  "default": "96000"
  },
  {
   "key": "memory.retrieval_enabled",
@@ -178,7 +179,8 @@
   "settings_fields": [
    "memory_lexical_candidate_limit"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "50"
  },
  {
   "key": "memory.context_limit_per_entity",
@@ -197,7 +199,8 @@
   "settings_fields": [
    "memory_context_limit_per_entity"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "4"
  },
  {
   "key": "memory.overview_limit_per_entity",
@@ -235,7 +238,8 @@
   "settings_fields": [
    "memory_query_term_limit"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "12"
  },
  {
   "key": "memory.semantic_enabled",
@@ -273,7 +277,8 @@
   "settings_fields": [
    "memory_semantic_candidate_limit"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "50"
  },
  {
   "key": "memory.hybrid_lexical_weight",
@@ -330,7 +335,8 @@
   "settings_fields": [
    "memory_hybrid_rrf_k"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "60"
  },
  {
   "key": "memory.maintenance_enabled",
@@ -739,7 +745,8 @@
   "settings_fields": [
    "vision_per_user_requests_per_minute"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "20"
  },
  {
   "key": "vision.per_group_requests_per_minute",
@@ -760,7 +767,8 @@
   "settings_fields": [
    "vision_per_group_requests_per_minute"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "60"
  },
  {
   "key": "reply.hard_max_messages",
@@ -800,7 +808,8 @@
   "settings_fields": [
    "conversation_auto_reply_enabled"
   ],
-  "category": "conversation"
+  "category": "conversation",
+  "default": "true"
  },
  {
   "key": "conversation.proactive_wakeup_enabled",
@@ -818,7 +827,8 @@
   "settings_fields": [
    "conversation_proactive_wakeup_enabled"
   ],
-  "category": "conversation"
+  "category": "conversation",
+  "default": "true"
  },
  {
   "key": "conversation.self_wakeup_interval_seconds",
@@ -853,7 +863,8 @@
   "settings_fields": [
    "conversation_autonomous_enabled"
   ],
-  "category": "conversation"
+  "category": "conversation",
+  "default": "true"
  },
  {
   "key": "conversation.semantic_participation_enabled",
@@ -1220,7 +1231,8 @@
   "settings_fields": [
    "vision_queue_max_pending"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "32"
  },
  {
   "key": "vision.queue_timeout_seconds",
@@ -1318,7 +1330,8 @@
   "settings_fields": [
    "automation_enabled"
   ],
-  "category": "automation"
+  "category": "automation",
+  "default": "true"
  },
  {
   "key": "automation.poll_seconds",
@@ -1371,7 +1384,8 @@
   "settings_fields": [
    "memory_self_reflection_enabled"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "true"
  },
  {
   "key": "memory.dream_enabled",
@@ -1390,7 +1404,8 @@
   "settings_fields": [
    "memory_dream_enabled"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "true"
  },
  {
   "key": "agent.subagents_enabled",
@@ -1407,7 +1422,8 @@
   "settings_fields": [
    "subagents_enabled"
   ],
-  "category": "agent"
+  "category": "agent",
+  "default": "true"
  },
  {
   "key": "agent.subagent_concurrency",
@@ -1733,7 +1749,8 @@
   "settings_fields": [
    "memory_self_reflection_event_threshold"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "50"
  },
  {
   "key": "memory.self_reflection_character_threshold",
@@ -1750,7 +1767,8 @@
   "settings_fields": [
    "memory_self_reflection_character_threshold"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "8000"
  },
  {
   "key": "memory.self_reflection_max_wait_seconds",
@@ -1767,7 +1785,8 @@
   "settings_fields": [
    "memory_self_reflection_max_wait_seconds"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "28800.0"
  },
  {
   "key": "memory.self_reflection_max_events",
@@ -1784,7 +1803,8 @@
   "settings_fields": [
    "memory_self_reflection_max_events"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "200"
  },
  {
   "key": "memory.self_reflection_max_characters",
@@ -1801,7 +1821,8 @@
   "settings_fields": [
    "memory_self_reflection_max_characters"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "16000"
  },
  {
   "key": "memory.self_reflection_max_output_tokens",
@@ -1886,7 +1907,8 @@
   "settings_fields": [
    "memory_dream_schedule_hour"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "5"
  },
  {
   "key": "memory.dream_timezone",
@@ -1937,7 +1959,8 @@
   "settings_fields": [
    "memory_dream_max_clusters_per_run"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "48"
  },
  {
   "key": "memory.dream_max_model_calls_per_run",
@@ -1954,7 +1977,8 @@
   "settings_fields": [
    "memory_dream_max_model_calls_per_run"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "48"
  },
  {
   "key": "memory.dream_similarity_threshold",
@@ -1971,7 +1995,8 @@
   "settings_fields": [
    "memory_dream_similarity_threshold"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "0.7"
  },
  {
   "key": "memory.dream_max_cluster_size",
@@ -1988,7 +2013,8 @@
   "settings_fields": [
    "memory_dream_max_cluster_size"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "6"
  },
  {
   "key": "memory.dream_max_input_characters",
@@ -2005,7 +2031,8 @@
   "settings_fields": [
    "memory_dream_max_input_characters"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "24000"
  },
  {
   "key": "memory.dream_max_output_tokens",
@@ -2022,7 +2049,8 @@
   "settings_fields": [
    "memory_dream_max_output_tokens"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "16384"
  },
  {
   "key": "memory.dream_evidence_per_fact",
@@ -2039,7 +2067,8 @@
   "settings_fields": [
    "memory_dream_evidence_per_fact"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "2"
  },
  {
   "key": "memory.dream_evidence_excerpt_characters",
@@ -2056,7 +2085,8 @@
   "settings_fields": [
    "memory_dream_evidence_excerpt_characters"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "300"
  },
  {
   "key": "memory.resident_max_selections_per_run",
@@ -2073,7 +2103,8 @@
   "settings_fields": [
    "memory_resident_max_selections_per_run"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "24"
  },
  {
   "key": "memory.embedding_request_timeout_seconds",
@@ -2124,7 +2155,8 @@
   "settings_fields": [
    "memory_embedding_worker_enabled"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "true"
  },
  {
   "key": "memory.embedding_worker_interval_seconds",
@@ -2369,7 +2401,8 @@
   "settings_fields": [
    "asr_global_concurrency"
   ],
-  "category": "asr"
+  "category": "asr",
+  "default": "2"
  },
  {
   "key": "asr.queue_max_pending",
@@ -2418,7 +2451,8 @@
   "settings_fields": [
    "tooling_max_parallel_calls"
   ],
-  "category": "tooling"
+  "category": "tooling",
+  "default": "8"
  },
  {
   "key": "tooling.result_token_budget",
@@ -2469,7 +2503,8 @@
   "settings_fields": [
    "tooling_result_artifact_enabled"
   ],
-  "category": "tooling"
+  "category": "tooling",
+  "default": "true"
  },
  {
   "key": "tooling.result_artifact_retention_seconds",

@@ -88,6 +88,33 @@ async fn blocker(
         .bind(run).fetch_one(&mut *db).await?;
     Ok(if intact { None } else { Some("state_mismatch") })
 }
+/// What refuses a resume of this Work, or None when its original run can go on.
+pub(crate) async fn blocked(db: &mut SqliteConnection, id: &str) -> Result<Option<&'static str>> {
+    let row = sqlx::query(&format!("{SELECT} AND w.id=?"))
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?;
+    match row {
+        Some(row) => blocker(db, &row).await,
+        None => Ok(Some("precondition_failed")),
+    }
+}
+/// The run of a Work stopped where it stood. Each stop is one of its own, so that a Work that goes on and
+/// stops again is told again.
+pub(crate) async fn stopped(db: &mut SqliteConnection, run: &str) -> Result<()> {
+    let work: Option<String> = sqlx::query_scalar(
+        "UPDATE work_nodes SET updated=? WHERE id=(SELECT work FROM work_runs WHERE execution=?) AND status IN('active','queued') RETURNING id",
+    )
+    .bind(super::tree::tick()?)
+    .bind(run)
+    .fetch_optional(&mut *db)
+    .await?;
+    sqlx::query("UPDATE personal_work_revisions SET revision=revision+1 WHERE work=?")
+        .bind(work)
+        .execute(db)
+        .await?;
+    Ok(())
+}
 async fn view(
     db: &mut SqliteConnection,
     row: &sqlx::sqlite::SqliteRow,
@@ -102,8 +129,13 @@ async fn view(
     let sent:i64=sqlx::query_scalar("SELECT count(*) FROM social_outbound o JOIN work_runs r ON r.execution=o.namespace WHERE r.work=? AND o.observed_at IS NOT NULL").bind(id).fetch_one(&mut *db).await?;
     let active:Option<i64>=sqlx::query_scalar("SELECT CASE WHEN count(*)=count(a.active_ms) THEN sum(a.active_ms+CASE WHEN a.running_since IS NULL THEN 0 ELSE max(0,CAST(unixepoch('subsec')*1000 AS INTEGER)-a.running_since) END) END FROM work_runs r LEFT JOIN work_run_activity a ON a.execution=r.execution WHERE r.work=?")
         .bind(id).fetch_one(&mut *db).await?;
-    let reason = row
-        .try_get::<Option<&str>, _>("suspension")?
+    let failed = if status == "failed" {
+        row.try_get::<Option<&str>, _>("management_reason")?
+    } else {
+        None
+    };
+    let reason = failed
+        .or(row.try_get::<Option<&str>, _>("suspension")?)
         .or(
             if row.try_get::<Option<&str>, _>("run_state")? == Some("held") {
                 row.try_get::<Option<&str>, _>("diagnostic")?
@@ -139,7 +171,7 @@ async fn view(
         } else {
             Value::Null
         };
-        result["actions"] = json!({"resume":(!terminal||status=="failed")&&blocked.is_none(),"resume_blocked_by":blocked,"cancel":!terminal});
+        result["actions"] = json!({"resume":(!terminal||status=="failed")&&blocked.is_none(),"resume_blocked_by":blocked,"cancel":!terminal||status=="failed"});
     }
     Ok(result)
 }
@@ -248,7 +280,7 @@ pub(crate) async fn mutate(
     let manager: &str = row.try_get("owner_execution")?;
     let result = match action {
         "work.cancel" => {
-            if matches!(status, "completed" | "cancelled" | "failed") {
+            if matches!(status, "completed" | "cancelled") {
                 return Err("precondition_failed".into());
             }
             // The state the Work took: an observation only stops watching.
@@ -270,6 +302,7 @@ pub(crate) async fn mutate(
                 return Err(reason.into());
             }
             let run = original_run(db, id).await?;
+            let said = super::failed::resumed(db, id).await?;
             sqlx::query("DELETE FROM work_suspensions WHERE work=?")
                 .bind(id)
                 .execute(&mut *db)
@@ -280,16 +313,7 @@ pub(crate) async fn mutate(
                 .await
                 .map_err(|_| "precondition_failed")?;
             sqlx::query("UPDATE work_waits SET state='cancelled' WHERE work=? AND state IN('proposed','armed')").bind(id).execute(&mut *db).await?;
-            super::mailbox::put(
-                db,
-                id,
-                &run,
-                key,
-                "operator_control",
-                "Resume the original Work",
-                None,
-            )
-            .await?;
+            super::mailbox::put(db, id, &run, key, "operator_control", said, None).await?;
             sqlx::query("UPDATE executions SET state='pending' WHERE id=? AND NOT cancelled")
                 .bind(&run)
                 .execute(&mut *db)

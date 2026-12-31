@@ -76,6 +76,8 @@ impl Default for Query {
     }
 }
 pub(crate) struct Scope {
+    /// Whether the reader reads every original conversation, as Main does.
+    pub(crate) whole: bool,
     pub(crate) home: String,
     pub(crate) entries: Vec<String>,
     pub(crate) subject: String,
@@ -94,6 +96,7 @@ pub(crate) async fn scope(conn: &mut SqliteConnection, exec: &str, actor: &str) 
     // is its subject.
     if let Some(home) = self_home(conn, exec).await? {
         return Ok(Scope {
+            whole: false,
             entries: vec![home.clone()],
             home,
             subject: String::new(),
@@ -123,6 +126,7 @@ pub(crate) async fn for_person(
         OR (d.scope='group' AND EXISTS(SELECT 1 FROM upgrade_members m JOIN persons p ON p.id=m.person WHERE m.space=d.space AND p.enabled AND coalesce(p.current_root,p.id)=root.id))) ORDER BY d.id")
       .bind(subject).bind(delegated).bind(entry).fetch_all(conn).await?;
     Ok(Scope {
+        whole: false,
         home: entry.to_owned(),
         entries,
         subject: subject.to_owned(),
@@ -130,32 +134,39 @@ pub(crate) async fn for_person(
 }
 
 /// What Main's own read tools reach (upstream `social/history_sources.py`): a turn of hers reads every
-/// original conversation, a turn a plugin's notice woke reads the one it was published to, and a run
-/// she delegated keeps the narrower scope of `scope`. The private conversations of a person who asked
-/// to be forgotten are gone for every reader.
+/// original conversation, and so does a Work or a run she delegated (`services/subagent_execution.py`
+/// gives only a plugin's run a `read_target_id`). What a plugin's notice woke, and what was delegated
+/// from there, reads the conversation it was published to. What a plugin started keeps the narrower
+/// scope of `scope`. The private conversations of a person who asked to be forgotten are gone for every
+/// reader.
 pub(crate) async fn reach(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Result<Scope> {
     effects::authorize(conn, exec, actor, false).await?;
-    let own: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT o.kind,o.ref,o.conversation FROM executions x JOIN main_origins o ON o.ref=x.origin WHERE x.id=?",
+    let first: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "WITH RECURSIVE up(origin) AS(SELECT origin FROM executions WHERE id=?
+           UNION SELECT x.origin FROM up JOIN main_origins o ON o.ref=up.origin AND o.kind IN('work','child') JOIN executions x ON x.id=o.parent)
+         SELECT o.kind,o.ref,o.conversation FROM up LEFT JOIN main_origins o ON o.ref=up.origin
+         WHERE o.ref IS NULL OR o.kind NOT IN('work','child') OR o.parent IS NULL",
     )
     .bind(exec)
-    .fetch_optional(&mut *conn)
+    .fetch_one(&mut *conn)
     .await?;
-    match own {
-        None => {}
-        Some((kind, _, _)) if matches!(kind.as_str(), "self" | "schedule") => {}
-        Some((kind, notice, Some(home)))
+    match first {
+        (None, _, _) => {}
+        (Some(kind), _, _) if matches!(kind.as_str(), "self" | "schedule") => {}
+        (Some(kind), Some(notice), Some(home))
             if kind == "plugin" && notice.starts_with("notification:") =>
         {
             return Ok(Scope {
+                whole: false,
                 entries: vec![home.clone()],
                 home,
                 subject: String::new(),
             });
         }
-        Some(_) => return scope(conn, exec, actor).await,
+        _ => return scope(conn, exec, actor).await,
     }
     let mut reached = members::scope(conn, exec, actor).await?;
+    reached.whole = true;
     reached.entries = sqlx::query_scalar(
         "SELECT d.id FROM entries d LEFT JOIN assignments a ON a.id=d.actor_stage LEFT JOIN persons p ON p.id=a.original_person
          WHERE NOT EXISTS(SELECT 1 FROM forgotten_people f WHERE f.person IN(p.id,p.current_root)) ORDER BY d.id",

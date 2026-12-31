@@ -12,9 +12,10 @@ import sys
 import time
 import uuid
 from itertools import count
+from pathlib import Path
 from urllib.request import Request, urlopen
 
-from tests.harness import sticker_previews
+from tests.harness import CaseFailure, sticker_previews
 from tests.harness.compact import call, reply
 from tests.harness.drawing import BLUE, GREEN, RED, answer_of, inline, picture
 from tests.harness.sticker_recovery import quiet
@@ -24,7 +25,6 @@ from tests.peers.chat.recorder import Recorder
 APP = "tests/unit/test_app_stickers.py::"
 KEEPS = PLATFORMS + "test_telegram_current_and_reply_stickers_keep_original_format"
 BOT, PERSON = "80002", "10002"
-APPLICATION = {"application": BOT}
 WEBP = b"RIFF" + (24).to_bytes(4, "little") + b"WEBPVP8L" + bytes(16)
 TGS = gzip.compress(json.dumps({"v": "5", "layers": [], "w": 64, "h": 64}).encode(), mtime=0)
 WEBM = b"\x1a\x45\xdf\xa3" + bytes(range(64)) * 700  # more than one page of a gateway's transfer
@@ -35,28 +35,29 @@ FORMATS = (("flags0-image-static-image/webp", "image", WEBP, "笑"),
 
 
 class Telegram:
-    def __init__(self, stage, name="telegram-stand-in"):
+    def __init__(self, stage, name="telegram-stand-in", bot=BOT, plugin="telegram-stand-in", namespace="stand-in"):
         self.stage, self.folder, self.numbers = stage, stage.ctx.working / name, count(21)
         (self.folder / "originals").mkdir(parents=True)
+        self.plugin, self.application = plugin, {"application": bot}
         o = stage.o
-        with o.svc.running(environment=stage.env):
-            self.bot = o.op("account", "open", "telegram", "stand-in", BOT, 1, "--start", 1,
+        with stage.opening():
+            self.bot = o.op("account", "open", "telegram", namespace, bot, 1, "--start", 1,
                             name="open Yuki's Telegram account")
-            o.op("account", "open", "telegram", "stand-in", PERSON, 1, "--person", o.actor, "--start", 1,
+            o.op("account", "open", "telegram", namespace, PERSON, 1, "--person", o.actor, "--start", 1,
                  name="the same person's Telegram account")
         program = [str(stage.ctx.root / "tests/peers/stickers/telegram.py"), str(self.folder),
                    str(stage.ctx.root / "sdk/python")]
         grants = ["gateway.inbound", "gateway.media", "gateway.send", "media.open", "forget.owner"]
         with (stage.studio.data / "yuki.toml").open("a") as settings:
-            settings.write('\n[[plugins]]\nid="telegram-stand-in"\nnamespace="stand-in"\nplatform="telegram"\n'
+            settings.write(f'\n[[plugins]]\nid="{plugin}"\nnamespace="{namespace}"\nplatform="telegram"\n'
                            'bot_stage=' + json.dumps(self.bot["assignment"])
                            + "\nprogram=" + json.dumps(sys.executable) + "\nargs="
                            + json.dumps(program) + "\ngrants=" + json.dumps(grants)
-                           + f'\n[plugins.gateway_media]\napplication="{BOT}"\n')
+                           + f'\n[plugins.gateway_media]\napplication="{bot}"\n')
 
     def online(self):
         self.stage.o.until(lambda: self.stage.o.rows(
-            "SELECT 1 FROM host_installations WHERE plugin='telegram-stand-in' AND online"))
+            "SELECT 1 FROM host_installations WHERE plugin=? AND online", self.plugin))
 
     def read(self, name):
         """How often this original was asked for."""
@@ -71,7 +72,7 @@ class Telegram:
         receipt.unlink(missing_ok=True)
         frame = {"source": native, "native_id": native, "sender": PERSON, "kind": "edit" if edits else "message",
                  "native_version": str(number) if edits else None, "accept": accept,
-                 "occurred": 1_700_000_000_000 + number, "segments": segments, "media_identity": APPLICATION}
+                 "occurred": 1_700_000_000_000 + number, "segments": segments, "media_identity": self.application}
         staged = self.folder / "frame.part"
         staged.write_text(json.dumps(frame, ensure_ascii=False), encoding="utf-8")
         staged.replace(self.folder / "frame.json")
@@ -129,6 +130,50 @@ def received(ctx, stage, telegram):
     ctx.equal("collecting Telegram stickers asks no model and says nothing", (stage.paid(), telegram.sent()), (0, []))
     ctx.equal("without a vision connection no sticker waits to be described",
               (o.rows("SELECT count(*) FROM sticker_descriptions"), stage.asked("annotate")), ([(0,)], []))
+
+
+def streamed(ctx, stage, telegram):
+    """An original of eight MiB passes through the owner in pieces."""
+    o, mib = stage.o, 1024 * 1024
+    owner, = (int(entry.name) for entry in Path("/proc").iterdir() if entry.name.isdigit()
+              and str(stage.studio.data).encode() in (said := command_line(entry)) and said.endswith(b"\0run\0"))
+
+    def anonymous():
+        return next(int(line.split()[1]) * 1024 for line in Path(f"/proc/{owner}/status").read_text().splitlines()
+                    if line.startswith("RssAnon"))
+
+    def collect(name, size, color):
+        data = picture(color)
+        data += b"x" * (size - len(data))
+        (telegram.folder / "originals" / name).write_bytes(data)
+        before, most = anonymous(), 0
+        event = telegram.say([{"type": "media", "kind": "image", "reference": name, "sticker": {"summary": "大图"}}])
+        until = time.monotonic() + 90
+        while not (rows := o.rows("SELECT state,error FROM sticker_sources WHERE event=? AND state!='queued'", event)):
+            most = max(most, anonymous())
+            if time.monotonic() > until:
+                raise CaseFailure(f"{name} was not collected in time")
+            time.sleep(0.01)
+        return data, rows, max(most, anonymous()) - before
+
+    collect("three-mib", 3 * mib, (3, 3, 3))  # the store's page caches are full after this one
+    data, rows, grown = collect("eight-mib", 8 * mib, (8, 8, 8))
+    file = stage.studio.workspace / "stickers/telegram/files" / (digest(data) + ".png")
+    whole = "an original of eight MiB is collected byte for byte without a vision connection"
+    ctx.equal(whole, (rows, file.stat().st_size, digest(file.read_bytes()) == digest(data),
+                      o.rows("SELECT count(*) FROM sticker_descriptions")), ([("collected", None)], 8 * mib, True, [(0,)]))
+    small = "while it passes through, the owner's memory grows by less than four MiB"
+    ctx.check(small, grown < 4 * mib)
+    ctx.witness("tests/unit/test_sticker_library.py::test_real_eight_mib_original_without_vision_stays_streamed",
+                whole, small)
+    return grown
+
+
+def command_line(entry):
+    try:
+        return (entry / "cmdline").read_bytes()
+    except OSError:
+        return b""  # it has ended since
 
 
 def telling(ctx, stage, telegram):
@@ -368,6 +413,7 @@ def scenes(ctx):
         with stage.running():
             telegram.online()
             received(ctx, stage, telegram)
+            grown = streamed(ctx, stage, telegram)
             execution, sent = telling(ctx, stage, telegram)
         stage.sees()
         http.wires = Chat()
@@ -391,5 +437,5 @@ def scenes(ctx):
         described = [inline(body)[0] for body in http.wires.described]
         ctx.equal("a model that sees is asked once about each new sticker with a picture, and about nothing else",
                   (len(described), len(set(described)), stage.paid(vision=True)), (6, 6, 6))
-        return {"telegram": "stand-in for the installed gateway", "sent": telegram.sent(), "images":
+        return {"telegram": "stand-in for the installed gateway", "eight_mib_growth": grown, "sent": telegram.sent(), "images":
                 stage.o.rows("SELECT state,error,count(*) FROM social_images GROUP BY state,error ORDER BY 1,2")}

@@ -1,6 +1,9 @@
 """Upstream's compaction scenes: which of the two compactions a turn buys, when, and what the next request carries."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
+
+from tests.harness import capacity_nodes, continuity_nodes
 
 from tests.harness.compact_rounds import (EXECUTION_CHECKPOINT, FAR, GOAL, KINDS, PUBLIC_CHECKPOINT, Rounds, calls_of,
                                           followed_below, kinds, recorded, times)
@@ -253,30 +256,33 @@ def replayed(body):
                  + len(json.dumps(declared, ensure_ascii=False).encode()) / 4.75)
 
 
-def calibrated(ctx):
-    """A group chat that grows under the default trigger is compacted where upstream measured real usage to be."""
-    r = Rounds(ctx, "chat", "calibration")
+def calibrated(ctx, name, ascii_count, cjk_count, expected, node):
+    """A group chat that grows under the default trigger is compacted where upstream measured real usage to be.
+    Its first lines come twenty to a message: the trigger reads tokens, and near it every message is one line, as
+    upstream's are."""
+    r = Rounds(ctx, "chat", "calibration-" + name)
     with r.running():
-        for name, ascii_count, cjk_count, expected, node in (
-                ("chinese", 120, 300, (72000, 90000), "chinese-120-300-expected0"),
-                ("mixed", 500, 250, (85000, 100000), "mixed-500-250-expected1")):
-            r.group += 1
-            line = (MIXED * (ascii_count // len(MIXED) + 1))[:ascii_count]
-            line += (CJK * (cjk_count // len(CJK) + 1))[:cjk_count]
-            sizes, first = [], None
-            while first is None and len(sizes) < 400:
-                sizes += [(fact["kind"], fact["estimate"], fact["usage"])
-                          for fact in r.turn(f"{len(sizes) + 1:05d} {line}", r.quiet, r.group, usage=replayed)]
-                first = next((n for n, size in enumerate(sizes) if size[0] == "public_compact"), None)
-            ctx.write(f"compact-calibration-{name}.json", sizes)
-            ctx.check(f"a growing {name} chat is compacted under the default trigger", first is not None)
-            before, bought, after = sizes[first - 1:first + 2]
-            near = f"the default trigger compacts a growing {name} chat near upstream's real usage, never below it"
-            ctx.equal(near, (before[0], before[1] < 96000, bought[1] >= 96000 * 0.95, after[0], after[1] < 96000,
-                             expected[0] <= bought[2] <= expected[1],
-                             all(size >= used for kind, size, used in sizes if kind == "main")),
-                      ("main", True, True, "main", True, True, True))
-            ctx.witness(ESTIMATE + f"test_default_trigger_compacts_near_eighty_thousand_real_tokens[{node}]", near)
+        r.group += 1
+        line = (MIXED * (ascii_count // len(MIXED) + 1))[:ascii_count]
+        line += (CJK * (cjk_count // len(CJK) + 1))[:cjk_count]
+        sizes, first, lines = [], None, 0
+        while first is None and lines < 400:
+            count = 20 if not sizes or sizes[-1][1] < 80000 else 1
+            text = "\n".join(f"{n:05d} {line}" for n in range(lines + 1, lines + count + 1))
+            lines += count
+            sizes += [(fact["kind"], fact["estimate"], fact["usage"])
+                      for fact in r.turn(text, r.quiet, r.group, usage=replayed)]
+            first = next((n for n, size in enumerate(sizes) if size[0] == "public_compact"), None)
+        ctx.write(f"compact-calibration-{name}.json", sizes)
+        ctx.check(f"a growing {name} chat is compacted under the default trigger", first is not None)
+        before, bought, after = sizes[first - 1:first + 2]
+        near = f"the default trigger compacts a growing {name} chat near upstream's real usage, never below it"
+        ctx.equal(near, (before[0], 90000 < before[1] < 96000, bought[1] >= 96000 * 0.95, after[0], after[1] < 96000,
+                         expected[0] <= bought[2] <= expected[1],
+                         all(size >= used for kind, size, used in sizes if kind == "main")),
+                  ("main", True, True, "main", True, True, True))
+        ctx.witness(ESTIMATE + f"test_default_trigger_compacts_near_eighty_thousand_real_tokens[{node}]", near)
+    return r
 
 
 KEY = "context.compact_trigger_tokens"
@@ -289,10 +295,11 @@ def configured(ctx):
     def value(scope="", group=None):
         return r.config_command(f"get {KEY} {scope}".strip(), group).splitlines()[0].removeprefix(KEY + " = ")
 
-    for given in ("2097153", "1"):
-        with r.running(CONTEXT_COMPACT_TRIGGER_TOKENS=given):
-            bound = f"a trigger of {given} in the environment is taken as it is"
-            ctx.equal(bound, value(), given)
+    for given in ("2097153", "1", None):
+        with r.running(**{"CONTEXT_COMPACT_TRIGGER_TOKENS": given} if given else {}):
+            bound = f"a trigger of {given} in the environment is taken as it is" if given \
+                else "without one in the environment the trigger is 96000"
+            ctx.equal(bound, value(), given or "96000")
             ctx.witness(SETTING + "test_compact_trigger_environment_and_domain_have_only_positive_bound"
                         f"[{given}]", bound)
     with r.running():
@@ -301,7 +308,7 @@ def configured(ctx):
         refused = "a trigger of 0 is refused in chat and nothing is stored"
         ctx.equal(refused, ("没有修改" in zero, "已立即生效" in zero, value(),
                             r.d.rows("SELECT count(*) FROM config_overrides WHERE key=?", KEY)),
-                  (True, False, "默认", [(0,)]))
+                  (True, False, "96000", [(0,)]))
         ctx.witness(SETTING + "test_hot_trigger_rejects_nonpositive_values", refused)
 
         # Between the person's 70000 and the default trigger, so only the person's own value would compact it.
@@ -327,6 +334,7 @@ def configured(ctx):
         ctx.witness(SETTING + "test_hot_trigger_uses_existing_scope_owners_and_reverts_without_restart",
                     scoped, shared, back)
         named(ctx, r)
+    return r
 
 
 def authority(ctx, r):
@@ -383,26 +391,34 @@ def named(ctx, r):
     ctx.witness(CONTINUITY + "test_explicit_accept_after_host_admission_does_not_create_second_work", one, goal)
 
 
-def scenes(ctx):
-    measured = {}
-    for kind in KINDS:
-        r = Rounds(ctx, kind)
-        with r.running():
-            for entry in ENTRIES:
-                middle(ctx, r, entry)
-                if kind in ("chat", "deepseek"):
-                    choice(ctx, r, entry)
-                if kind == "responses":
-                    retrigger(ctx, r, entry)
+def protocol(ctx, kind):
+    r = Rounds(ctx, kind)
+    with r.running():
+        for entry in ENTRIES:
+            middle(ctx, r, entry)
             if kind in ("chat", "deepseek"):
-                by_hand(ctx, r)
+                choice(ctx, r, entry)
+            if kind == "responses":
+                retrigger(ctx, r, entry)
         if kind in ("chat", "deepseek"):
-            hard(ctx, r)
-        if kind == "responses":
-            with r.running("max_input_tokens=40000\n"):
-                for entry in ENTRIES:
-                    retained(ctx, r, entry)
-        measured[kind] = {"requests": r.calls, "groups": r.group - 700}
-    calibrated(ctx)
-    configured(ctx)
-    return measured
+            by_hand(ctx, r)
+    if kind in ("chat", "deepseek"):
+        hard(ctx, r)
+    if kind == "responses":
+        with r.running("max_input_tokens=40000\n"):
+            for entry in ENTRIES:
+                retained(ctx, r, entry)
+    return r
+
+
+def scenes(ctx):
+    """Each job has an owner, a store and a model of its own, so four of them run side by side, the longest first."""
+    jobs = [(kind, protocol, kind) for kind in KINDS] + [
+        ("calibration-chinese", calibrated, "chinese", 120, 300, (72000, 90000), "chinese-120-300-expected0"),
+        ("calibration-mixed", calibrated, "mixed", 500, 250, (85000, 100000), "mixed-500-250-expected1"),
+        ("continuity", continuity_nodes.scenes), ("settings", configured),
+        ("capacity", capacity_nodes.scenes), ("native-capacity", capacity_nodes.native)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        done = [(name, pool.submit(job, ctx, *args)) for name, job, *args in jobs]
+        rounds = [(name, future.result()) for name, future in done]
+    return {name: {"requests": r.calls, "groups": r.group - 700} for name, r in rounds}

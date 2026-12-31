@@ -477,6 +477,7 @@ async fn request(store: &Store, job: &Job) -> Result<Drawn> {
                             "connect_failed"
                         }
                         .into(),
+                        diagnostic: None,
                     },
                 )
                 .await?;

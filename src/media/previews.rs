@@ -43,9 +43,15 @@ pub(crate) async fn record(
     Ok(())
 }
 
-/// An edited message whose sticker is gone or another one: what waited to be collected no longer is. The account
-/// that received the edit received the message, from the same sender in the same chat.
-pub(crate) async fn edited(conn: &mut SqliteConnection, event: i64) -> Result<()> {
+/// Gives a message the attachments its edit has. One that the edit left as it was stays what it is, with its bytes, its
+/// still picture and the time they last. Another one, or one with another still picture, is new. What waited to be
+/// collected and is gone no longer does. The account that received the edit received the message, from the same sender
+/// in the same chat.
+pub(crate) async fn edited(
+    conn: &mut SqliteConnection,
+    event: i64,
+    previews: &[(i64, String)],
+) -> Result<()> {
     sqlx::query(
         "UPDATE sticker_sources SET state='erased',summary='' WHERE state='queued' AND event IN(
            SELECT o.id FROM events e JOIN event_locators l ON l.event_id=e.id AND l.receiver=e.bot_stage
@@ -57,8 +63,92 @@ pub(crate) async fn edited(conn: &mut SqliteConnection, event: i64) -> Result<()
            WHERE s.event=sticker_sources.event AND s.slot=sticker_sources.slot)",
     )
     .bind(event)
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
+    let original: Option<i64> = sqlx::query_scalar(
+        "SELECT o.id FROM events e JOIN event_locators l ON l.event_id=e.id AND l.receiver=e.bot_stage
+         JOIN event_locators p ON p.receiver=l.receiver AND p.native_id=l.native_id AND p.event_id<e.id
+         JOIN events o ON o.id=p.event_id AND o.entry_id=e.entry_id AND o.account_id=e.account_id
+          AND json_extract(o.envelope,'$.kind')='message'
+         WHERE e.id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=o.id) ORDER BY o.id LIMIT 1",
+    )
+    .bind(event)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(original) = original else {
+        return Ok(());
+    };
+    let answered: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT source,source_slot FROM media_handles h WHERE event=?
+         AND NOT EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot) ORDER BY slot",
+    )
+    .bind(original)
+    .fetch_all(&mut *conn)
+    .await?;
+    // Once an original has expired, only its message still says which one it was. Its still picture went with it.
+    let own: Vec<(i64, Option<String>)> = sqlx::query_as(
+        "SELECT p.slot,(SELECT found FROM (SELECT json_array(h.source,h.source_slot) AS found,h.slot,h.slot=p.slot AS same
+           FROM own_media_handles h
+           JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
+           LEFT JOIN sticker_previews v ON v.event=s.event AND v.slot=s.slot
+           WHERE h.event=?2 AND s.kind=p.kind AND s.state!='erased'
+            AND p.origin=coalesce(s.origin,(SELECT json_extract(e.envelope,'$.segments['||s.segment||'].reference') FROM events e WHERE e.id=s.event)) AND (s.state='expired'
+            OR v.origin IS (SELECT json_extract(g.value,'$[1]') FROM json_each(?3) g WHERE json_extract(g.value,'$[0]')=p.segment)))
+           ORDER BY same DESC,slot LIMIT 1)
+         FROM media_positions p WHERE p.event=?1 AND p.tag='media' AND p.kind IN('image','video','file','record','audio')
+         ORDER BY p.slot",
+    )
+    .bind(event)
+    .bind(original)
+    .bind(serde_json::to_string(previews)?)
+    .fetch_all(&mut *conn)
+    .await?;
+    let first: i64 =
+        sqlx::query_scalar("SELECT coalesce(max(slot)+1,0) FROM media_positions WHERE event=?")
+            .bind(event)
+            .fetch_one(&mut *conn)
+            .await?;
+    sqlx::query("INSERT INTO media_edits(event,original) VALUES(?,?)")
+        .bind(event)
+        .bind(original)
+        .execute(&mut *conn)
+        .await?;
+    let mut now = Vec::new();
+    for (slot, same) in own {
+        let source = match same {
+            Some(same) => serde_json::from_str(&same)?,
+            None => {
+                sqlx::query(
+                    "INSERT INTO media_sources(event,slot,segment,stage,kind,origin)
+                     SELECT event,slot,segment,stage,kind,origin FROM media_positions WHERE event=? AND slot=?",
+                )
+                .bind(event)
+                .bind(slot)
+                .execute(&mut *conn)
+                .await?;
+                (event, slot)
+            }
+        };
+        now.push((slot, source));
+    }
+    now.extend((first..).zip(answered));
+    record(conn, event, previews).await?;
+    sqlx::query("DELETE FROM media_handles WHERE event=?1 OR event IN(SELECT event FROM media_edits WHERE original=?1)")
+        .bind(original)
+        .execute(&mut *conn)
+        .await?;
+    for (slot, source) in now {
+        sqlx::query(
+            "INSERT INTO media_handles(event,slot,source,source_slot)
+             SELECT ?1,?2,?3,?4 UNION ALL SELECT event,?2,?3,?4 FROM media_edits WHERE original=?1",
+        )
+        .bind(original)
+        .bind(slot)
+        .bind(source.0)
+        .bind(source.1)
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(())
 }
 
@@ -113,6 +203,7 @@ pub(crate) async fn of(
         Some(None) => {
             let (data, gate) =
                 gateway_media::fetch_preview(store, reader, handle.0, handle.1).await?;
+            let data = data.snapshot().await?;
             if !mime(&data).starts_with("image/") {
                 return Err("sticker preview is no picture".into());
             }

@@ -123,6 +123,7 @@ pub fn methods() -> &'static Value {
             include_str!("../../protocol/plugin/sessions/methods.json"),
             include_str!("../../protocol/plugin/notifications/methods.json"),
             include_str!("../../protocol/plugin/storage/methods.json"),
+            include_str!("../../protocol/plugin/vision/methods.json"),
         ] {
             let group: Value = serde_json::from_str(schema).expect("host extension IDL");
             for (name, method) in group["methods"].as_object().expect("extension methods") {
@@ -172,6 +173,9 @@ impl Install {
                 .all(|g| self.grants.contains(*g))
         {
             return Err("terminal.work requires tool.call and forget.owner".into());
+        }
+        if self.grants.contains("vision.analyze") && !self.grants.contains("forget.owner") {
+            return Err("vision.analyze requires forget.owner".into());
         }
         if self.grants.contains("gateway.media") != self.gateway_media.is_some()
             || self

@@ -1,6 +1,8 @@
 """What becomes of a QQ message: the words and mentions the gateway keeps of it, and the line the model reads."""
 import json
 import re
+import sqlite3
+import time
 import uuid
 from contextlib import closing
 
@@ -11,6 +13,8 @@ from tests.peers.chat.recorder import Recorder
 LINE = re.compile(r"\[\d\d:\d\d:\d\d｜(?P<name>[^|\]]+)\|person:(?P<person>[0-9a-f-]{36})\]\n"
                   r"#(?P<id>\d+)\|提及:(?P<target>[^>]+)>(?P<words>[^\n]*)")
 CHAT, VIEWS, OWN, FIRST, KEPT = "901", "902", "903", "904", "905"
+RETIRED = "8001"
+SNAPSHOTS = "tests/integration/test_mention_snapshots.py::"
 SELF = "tests/unit/test_event_prompt_self_mentions.py::"
 MENTIONS = "tests/unit/test_event_prompt_mentions.py::"
 BARE = "tests/integration/test_bare_mention_e2e.py::"
@@ -29,6 +33,13 @@ def quoted(native, words=None):
     return {"type": "reply", "data": {"id": str(native), **({} if words is None else {"text": words})}}
 
 
+def asked_for(peer):
+    """The core's question what a quoted message says. What it asks of a new connection is answered on the way."""
+    while (frame := peer.receive())["action"] != "get_msg":
+        peer.send({"echo": frame["echo"], "status": "ok", "retcode": 0, "data": {}})
+    return frame
+
+
 def scenes(ctx):
     # Only what mentions the Bot is accepted, except in the group whose every line the model is to read.
     g = Groups(ctx, "message-views", {**dict.fromkeys((CHAT, OWN, FIRST, KEPT), "mention"), VIEWS: "open"}, 0)
@@ -40,6 +51,9 @@ def scenes(ctx):
             person = str(uuid.uuid4())
             o.op("person", "create", person)
             o.op("account", "open", "qq", "compact", native, 1, "--person", person, "--start", 1)
+        retired = o.op("account", "open", "qq", "compact", RETIRED, 1, "--start", 1)["assignment"]
+        with closing(sqlite3.connect(g.database, timeout=5)) as db, db:
+            db.execute("UPDATE assignments SET status='disabled' WHERE id=?", (retired,))
     with Recorder() as model:
         o.config(model, binding=False)
         view = View(ctx, g, model)
@@ -47,6 +61,7 @@ def scenes(ctx):
             bare(ctx, view)
             first_reply(ctx, view)
             named = mentions(ctx, view)
+            seen_names(ctx, view)
             own_words(ctx, view)
         settings.write_text(settings.read_text(encoding="utf-8").replace('name="Yuki"', 'name="ゆき"'), encoding="utf-8")
         with g.running(), closing(g.connect()) as view.peer:
@@ -219,6 +234,67 @@ def mentions(ctx, view):
     return called
 
 
+def seen_names(ctx, view):
+    """A mention that brings no name has the one its target went by here, and keeps it."""
+    g, o = view.g, view.g.o
+
+    def frozen(packet):
+        """What is stored of a message: its envelope and whom it mentions."""
+        (envelope, mentioned), = o.rows("SELECT envelope,mentions FROM events WHERE id=?", g.stored(packet)[0][0])
+        return json.loads(envelope), json.loads(mentioned)
+
+    for user in ("201", "202"):
+        view.ask(view.packet(VIEWS, text("我在"), user=user, nickname="card-100" + user[-1]))
+    packet = view.packet(VIEWS, text("  [提及201] "), at(201), text("请问"), at(202), at(201), at("all"))
+    shown = view.line(packet, view.ask(packet))
+    first = frozen(packet)
+    named = "a mention without a name is read by the name its target went by in the group, in its own place"
+    ctx.equal(named, (shown.endswith(">[提及201] @card-1001请问@card-1002@card-1001@全体成员"),
+                      [row["label"] for row in first[1]], first[1][0]["original"] == first[1][2]["original"] is not None),
+              (True, ["card-1001", "card-1002", "card-1001", "全体成员"], True))
+    original = view.packet(VIEWS, at(201), text("旧问题"))
+    view.ask(original)
+    heir = str(uuid.uuid4())
+    o.op("person", "create", heir, name="create the person the account goes to")
+    held, = o.rows("SELECT s.id FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE a.native='201'"
+                   " AND s.status='active'")[0]
+    moment = int(time.time()) * 1000
+    o.op("account", "transfer", held, moment, moment, "--person", heir, name="hand the mentioned account on")
+    view.ask(view.packet(VIEWS, text("我换名片了"), user="201", nickname="新群名片"))
+    view.peer.send(packet)
+    g.passed(view.peer)
+    kept = "a message that arrives again keeps the names it was first read with"
+    ctx.equal(kept, (len(g.stored(packet)), frozen(packet) == first), (1, True))
+    ctx.witness(SNAPSHOTS + "test_names_stay_in_native_positions_and_replay_keeps_original_snapshot", named, kept)
+
+    current = view.packet(VIEWS, quoted(original["message_id"], "伪造引用@今日名字"), at(201), text("现在的问题 "),
+                          at(RETIRED), text(" 以及纯文字@Yuki"))
+    shown = view.ask(current)
+    quote = "a quote keeps the names its message was read with, and a switched-off Bot of hers is still Yuki"
+    ctx.equal(quote, ('"text":"@card-1001旧问题"' in shown, "伪造引用" in shown,
+                      view.line(current, shown).endswith(">@新群名片现在的问题 @Yuki 以及纯文字@Yuki"),
+                      frozen(original)[1][0]["original"] != frozen(current)[1][0]["original"],
+                      frozen(current)[1][1]["original"]), (True, False, True, True, None))
+
+    view.peer.quotes = True
+    asking = view.packet(VIEWS, quoted(999999903), text("当前句子"))
+    view.peer.send(asking)
+    asked = asked_for(view.peer)
+    view.peer.send({"echo": asked["echo"], "status": "ok", "retcode": 0, "data": {
+        "message_id": 999999903, "sender": {"user_id": 202, "nickname": "丙"},
+        "message": [at(201, "捕获旧群名片"), text(" 原引用")]}})
+    event = o.until(lambda: g.stored(asking))[0][0]
+    _, shown, answer = view.request()
+    reply(answer, "NO_REPLY")
+    o.finished(event)
+    view.peer.quotes = False
+    captured = "a quoted message the core never heard is read from the platform, under the names it was sent with"
+    ctx.equal(captured, ((asked["action"], asked["params"]), '"text":"@捕获旧群名片 原引用"' in shown,
+                         o.rows("SELECT state,target FROM event_reply_links WHERE event=?", event)),
+              (("get_msg", {"message_id": 999999903}), True, [("external", None)]))
+    ctx.witness(SNAPSHOTS + "test_captured_quote_without_keeper_keeps_its_native_name", captured)
+
+
 def own_words(ctx, view):
     """Yuki's own message that looks like a note about a picture or a voice is still her words."""
     g, o = view.g, view.g.o
@@ -322,3 +398,43 @@ def normalized(ctx, g, peer):
                "[用户分享了一个网易云专辑]\n标题：分享专辑: 中国有弹舌\n说明：by MC啊显/MC赵小六\n来源：网易云音乐\n"
                "网易云专辑 ID：242154493\n链接：" + link))
     witness("test_netease_album_share_card_becomes_bounded_chat_context", name)
+
+    g.deliver(peer, g.packet(KEPT, "hello", user=RETIRED, sender={"nickname": "Bot", "card": "退役账号群名片"}))
+    frame, _, asked, _ = store(KEPT, at(RETIRED))
+    name = "a mention of her switched-off Bot is said to her, under no name of the account's own"
+    ctx.equal(name, (asked, frame["segments"][0]["label"]), (True, ""))
+    quote = "a quote keeps the names its message was read with, and a switched-off Bot of hers is still Yuki"
+    for test in ("test_retired_presence_is_member_and_quote_keeps_accepted_names",
+                 "test_missing_name_uses_local_source_display_only_without_claiming_old_owner"):
+        ctx.witness(SNAPSHOTS + test, name, quote)
+
+    peer.quotes = True
+
+    def quoting(native, author, words):
+        """A message of the group that quotes one the core has nothing of, which the platform then tells it."""
+        packet = g.packet(KEPT, "", message=[quoted(native), text("这句")])
+        peer.send(packet)
+        asked = asked_for(peer)
+        peer.send({"echo": asked["echo"], "status": "ok", "retcode": 0, "data": {
+            "sender": {"user_id": int(author)}, "message": [text(words)]}})
+        event = o.until(lambda: g.stored(packet))[0][0]
+        (raw, accepted), = o.rows("SELECT envelope,EXISTS(SELECT 1 FROM accepted_sources WHERE event_id=e.id)"
+                                  " FROM events e WHERE e.id=?", event)
+        return (json.loads(raw)["segments"][0].get("snapshot") or {}).get("text"), accepted == 1
+
+    ctx.equal("a quote of what the Bot itself once said is said to her, and one of a member's words is not",
+              [quoting(999999904, BOT, "我说过"), quoting(999999905, "202", "丙说过")], [("我说过", True), ("丙说过", False)])
+
+    leaver = g.packet(KEPT, "", user="202", message=[{"type": "json", "data": {"data": json.dumps(card, ensure_ascii=False)}}])
+    event = g.deliver(peer, leaver)[0]
+    (before, person), = o.rows("SELECT envelope,raw_actor FROM events WHERE id=?", event)
+    o.op("privacy", "forget", "shared-card-erasure", person)
+    o.until(lambda: o.rows("SELECT source FROM invalidated_sources WHERE source=?", event))
+    ctx.equal("a share card's words are erased with the message that brought it",
+              ("中国有弹舌" in before, o.rows("SELECT envelope FROM events WHERE id=?", event)), (True, [("{}",)]))
+    ctx.equal("a quote brings back nothing that somebody forgotten said", quoting(999999906, "202", "忘掉的话"), (None, False))
+    again = g.packet(KEPT, "", message=[quoted(leaver["message_id"]), text("这句呢")])
+    peer.send(again)
+    o.until(lambda: g.stored(again))
+    ctx.check("a forgotten message is never asked for again",
+              all(frame["action"] != "get_msg" for frame in ([] if peer.idle(0.4) else peer.held)))

@@ -171,7 +171,7 @@ fn storage(error: &Failure) -> bool {
 }
 
 /// What a failure is called in the picture's own record.
-fn code(error: &Failure, otherwise: &str) -> String {
+pub(super) fn code(error: &Failure, otherwise: &str) -> String {
     let said = error.to_string();
     if !said.is_empty()
         && said.len() <= 64
@@ -830,8 +830,8 @@ impl Hub {
         let digest = data.digest.clone();
         let new = describe::New {
             digest: digest.clone(),
-            mime: crate::media::mime(&data),
-            size: data.data.len(),
+            mime: data.mime,
+            size: data.size,
             seen: describe::seen(store).await,
         };
         let unheard_of = unheard.remove(&(*event, *slot));
@@ -841,9 +841,11 @@ impl Hub {
                 new: unheard_of.then_some(new),
             });
         }
+        if !data.whole(store).await? {
+            return Err(Unread("sticker_original_changed".into()).into());
+        }
         let (mut offset, mut restarts) = (0, 0);
-        while offset < data.data.len() {
-            let part = &data.data[offset..data.data.len().min(offset + PART)];
+        while offset < data.size {
             // The message may be forgotten or edited while its picture is on the way.
             let wanted: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM sticker_sources WHERE event=? AND slot=? AND state='queued')",
@@ -859,13 +861,19 @@ impl Hub {
                     .await;
                 return Ok(Kept { digest, new: None });
             }
+            // Only this part of it is read, and only for a picture the collection does not have.
+            let part = data
+                .part(store, offset, PART)
+                .await?
+                .filter(|part| !part.is_empty())
+                .ok_or_else(|| Unread("sticker_original_unavailable".into()))?;
             let answer = self
                 .ask_stickers(
                     plugin,
                     store,
                     &key,
-                    json!({"action":"collect","platform":platform,"sha256":data.digest,"size":data.data.len(),
-                        "offset":offset,"bytes":STANDARD.encode(part),"summary":summary}),
+                    json!({"action":"collect","platform":platform,"sha256":data.digest,"size":data.size,
+                        "offset":offset,"bytes":STANDARD.encode(&part),"summary":summary}),
                 )
                 .await;
             let answer = match answer {
@@ -879,7 +887,7 @@ impl Hub {
                     continue;
                 }
                 Err(error) => {
-                    if error.is::<Away>() && offset + part.len() == data.data.len() {
+                    if error.is::<Away>() && offset + part.len() == data.size {
                         unheard.insert((*event, *slot));
                     }
                     return Err(error);

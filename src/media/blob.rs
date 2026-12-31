@@ -14,6 +14,26 @@ pub struct Snapshot {
     pub data: Vec<u8>,
     pub digest: String,
 }
+/// Why a file cannot be read now, in upstream's words. Never what the system said of it.
+pub(crate) fn unreadable(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    use std::io::ErrorKind;
+    let kind = error
+        .downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind);
+    #[cfg(unix)]
+    let kind = kind.or_else(|| {
+        let errno = error.downcast_ref::<rustix::io::Errno>()?;
+        Some(std::io::Error::from(*errno).kind())
+    });
+    match kind {
+        Some(ErrorKind::NotFound) => "FileNotFoundError",
+        Some(ErrorKind::PermissionDenied) => "PermissionError",
+        Some(_) => "OSError",
+        None if error.to_string() == "sandbox_unavailable" => "sandbox_unavailable",
+        None => "source_file_unavailable",
+    }
+    .into()
+}
 impl Snapshot {
     pub fn new(data: Vec<u8>) -> Result<Self> {
         if data.len() > MAX_BYTES {

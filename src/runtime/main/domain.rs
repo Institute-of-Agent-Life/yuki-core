@@ -271,6 +271,9 @@ pub async fn admit_human(
         return Ok(());
     }
     let group = row.try_get::<&str, _>("scope")? == "group";
+    if !group {
+        super::watchdog::supersede(conn, &entry).await?;
+    }
     let waits = crate::settings::stored::of_entry(conn, &entry)
         .await?
         .conversation
@@ -281,7 +284,8 @@ pub async fn admit_human(
     }
     let previous = format!("SELECT x.id,x.state,x.work_id,t.ready_after,{} AS crossed
       FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.original_actor=? AND t.conversation=? AND t.window=?
-        AND x.state IN ('pending','running') AND NOT x.cancelled ORDER BY t.rowid DESC LIMIT 1", quiet::CROSSED);
+        AND x.state IN ('pending','running') AND NOT x.cancelled
+        AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=x.work_id) ORDER BY t.rowid DESC LIMIT 1", quiet::CROSSED);
     let previous = sqlx::query(&previous)
         .bind(&actor)
         .bind(&entry)
@@ -289,12 +293,20 @@ pub async fn admit_human(
         .fetch_optional(&mut *conn)
         .await?;
     let mut target = None;
+    let asked = group && addressed::stored(conn, &envelope).await?;
     if let Some(p) = previous {
         let id: String = p.try_get("id")?;
         let state: String = p.try_get("state")?;
         if state == "pending" && now <= p.try_get::<i64, _>("ready_after")? {
             target = Some(id);
-        } else if state == "running" && row.try_get::<String, _>("scope")? == "private" {
+        } else if state == "running"
+            && asked
+            && p.try_get::<Option<String>, _>("work_id")?.is_some()
+        {
+            // In a group a person speaks into their own running Work by speaking to the Bot (upstream
+            // `stage_work_input`). Open talk joins a turn where it next asks the model: `observed::join`.
+            target = Some(id);
+        } else if state == "running" && !group {
             if p.try_get::<Option<String>, _>("work_id")?.is_some()
                 || p.try_get::<bool, _>("crossed")?
             {
@@ -343,8 +355,6 @@ pub async fn admit_human(
         exec.to_string()
     };
     if let Some(pause) = waits {
-        let frame: admit::Frame = serde_json::from_str(&envelope)?;
-        let asked = addressed::is(conn, &frame).await?;
         quiet::wait(conn, &target, fresh, asked, now + pause, now + cfg.merge_ms).await?;
     }
     sqlx::query("INSERT INTO main_inputs(event,execution) VALUES(?,?)")
