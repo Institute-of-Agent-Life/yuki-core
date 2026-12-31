@@ -434,6 +434,7 @@ def management(trial, scene):
     with host.running():
         first = scene.send("/ai ping")["event"]
         scene.answer(first)
+        cited = json.loads(scene.answer(scene.send("/ai memory add fixture roof garden")["event"]))["fact"]
         computer = host.pair(actor, "connector")["device_id"]
         execution, entry = scene.rows("""SELECT x.id,e.entry_id FROM executions x JOIN events e ON e.id=x.source
                                          WHERE e.id=?""", first)[0]
@@ -458,6 +459,15 @@ def management(trial, scene):
                        (row.lastrowid, FIXTURE + name, FIXTURE + name, '{"type":"after","seconds":7200}'))
         db.execute("""INSERT INTO schedule_occurrences(schedule,version,planned_utc,execution,owner,entry,status,profile)
                       VALUES(?,1,1700000000000,?,?,?,'succeeded','{}')""", (tasks["own"], execution, actor, entry))
+        # Two versions of the person's private profile, as a Dream run would leave them: one empty, one line.
+        number, = db.execute("SELECT number FROM memory_facts WHERE id=?", (cited,)).fetchone()
+        stamp = "2026-01-01T00:00:00Z"
+        db.execute("""INSERT INTO memory_profiles(person,audience,version,created_at,updated_at)
+                      VALUES(?,'private',2,?,?)
+                      ON CONFLICT(person,audience) DO UPDATE SET version=2""", (actor, stamp, stamp))
+        for version, entries in ((1, []), (2, [dict(text="fixture roof garden", fact_ids=[number])])):
+            db.execute("INSERT INTO memory_profile_versions VALUES(?,'private',?,?,'[]','program',?,NULL,?)",
+                       (actor, version, json.dumps(entries), FIXTURE + "profile", stamp))
         instance = key()
         db.execute("INSERT INTO agent_instances(id,device,local_id,catalog,epoch) VALUES(?,?,'fixture',?,1)",
                    (instance, computer, json.dumps(dict(label="fixture agent", driver="codex"))))
@@ -526,7 +536,7 @@ token_env="CLI_CHAT_QQ"
             number, = scene.rows("SELECT number FROM memory_facts WHERE id=?", fact)[0]
             for prefix in ("/ai ", admin):
                 items = chat.data(prefix + f"memory list before {number + 1}")["items"]
-                check([i["fact"] for i in items] == [fact], "wrong filtered list")
+                check({i["fact"] for i in items} == {fact, cited}, "wrong filtered list")
                 check(chat.data(prefix + f"memory history {number}")["versions"][0]["body"] == "fixture green tea",
                       "wrong versions")
                 chat.proved(prefix + "memory history")
@@ -543,8 +553,27 @@ token_env="CLI_CHAT_QQ"
             check(chat.data(admin + "memory embedding status")["mode"] == "lexical-only", "wrong index mode")
             chat.proved(admin + "memory embedding status")
 
+        with trial.run("own layers"):
+            for prefix in ("/ai ", admin):
+                chat.data(prefix + "memory resident status")
+                chat.proved(prefix + "memory resident status", read_only=True)
+                check(chat.data(prefix + "memory episodes status")["row"] is None, "invented episode")
+                chat.proved(prefix + "memory episodes status", episodes=0)
+
         with trial.run("own profile"):
             sql = "SELECT locked FROM memory_profiles WHERE person=? AND audience='private'"
+            for prefix in ("/ai ", admin):
+                changed = chat.data(prefix + "memory profile diff private 1 2")
+                check(len(changed["added"]) == 1 and not changed["removed"], "wrong profile difference")
+                chat.proved(prefix + "memory profile diff")
+            # Back to the empty version under one prefix, then to the full one under the other.
+            for prefix, target, now, lines in (("/ai ", 1, 3, 0), (admin, 2, 4, 1)):
+                chat.data(prefix + f"memory profile rollback private {target}")
+                row, = scene.rows("""SELECT p.version,json_array_length(v.entries) FROM memory_profiles p
+                    JOIN memory_profile_versions v USING(person,audience,version)
+                    WHERE p.person=? AND p.audience='private'""", actor)
+                check(row == (now, lines), "profile not rolled back")
+                chat.proved(prefix + "memory profile rollback", version=now)
             for prefix in ("/ai ", admin):
                 check(chat.data(prefix + "memory profile show private")["person_id"] == actor, "wrong profile")
                 chat.proved(prefix + "memory profile show")
@@ -627,7 +656,7 @@ token_env="CLI_CHAT_QQ"
             chat.proved(admin + "device revoke")
 
         with trial.run("memory management"):
-            fact, = scene.rows("SELECT id FROM memory_facts WHERE person=?", actor)[0]
+            fact, = scene.rows("SELECT id FROM memory_facts WHERE person=? ORDER BY number DESC", actor)[0]
             found = chat.data(admin + f"memory search person {actor} green")["items"]
             check([i["fact"] for i in found] == [fact], "wrong memory search")
             check(not chat.data(admin + f"memory search person {other} green")["items"], "search left its person")
@@ -1064,7 +1093,8 @@ def scenarios(root, source, lease):
         base = Path(tmp)
         with trial.run("skills"):
             skills(trial, binary, root / "ext", base / "skills")
-        for name, case in (("controls", controls), ("management", management), ("models", models), ("groups", groups), ("forget", forget),
+        for name, case in (("controls", controls), ("management", management), ("models", models),
+                           ("groups", groups), ("forget", forget),
                            ("memory", lambda t, s: memory(t, s, False)),
                            ("admin-memory", lambda t, s: memory(t, s, True))):
             with trial.run(name):
