@@ -26,8 +26,6 @@ pub struct Recovery {
     pub source: Source,
     pub actor_stage: String,
     pub person: String,
-    pub online_stages: Vec<String>,
-    pub eligible_stages: Vec<String>,
     pub before: Option<Route>,
 }
 
@@ -259,6 +257,7 @@ pub(crate) async fn admit_native(
         frame.sender = None;
         frame.segments = vec![Segment::Opaque {
             kind: format!("group-suppressed:{fingerprint:x}"),
+            card: None,
         }];
     }
     let receipt =
@@ -364,7 +363,7 @@ pub async fn principal(
     Ok(sqlx::query_as("SELECT actor.id,p.id FROM assignments actor JOIN accounts h ON actor.account_id=h.id
       JOIN persons p ON p.id=actor.original_person JOIN persons root ON root.id=coalesce(p.current_root,p.id)
       JOIN assignments bot ON bot.id=? JOIN accounts self ON self.id=bot.account_id WHERE h.native=? AND h.namespace=? AND h.platform='qq'
-      AND self.native=? AND self.platform=h.platform AND self.namespace=h.namespace AND bot.kind='self' AND bot.status='active'
+      AND self.native=? AND self.platform=h.platform AND self.namespace=h.namespace AND bot.kind='self' AND bot.status='active' AND bot.ingest_eligible
       AND actor.kind='person' AND actor.status='active' AND p.enabled AND root.enabled AND root.admin
       AND coalesce(actor.started_at,actor.first_observed)<=? AND coalesce(bot.started_at,bot.first_observed)<=?
       AND (SELECT status FROM assignment_states WHERE stage=actor.id AND at<=? ORDER BY at DESC LIMIT 1)='active'
@@ -384,6 +383,27 @@ pub enum Replay {
 
 /// `enable` is the switch this control asks for; a receipt's action is the switch its after
 /// state holds, since an enable always leaves the group on and a disable off.
+/// Whether a Bot is one that receives messages now.
+pub(crate) async fn receives(conn: &mut SqliteConnection, stage: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM assignments WHERE id=? AND kind='self' AND status='active' AND ingest_eligible)",
+    )
+    .bind(stage)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// What the person who switched a group by a command reads: from, to, and the command that undoes it.
+pub(crate) fn switched(space: &str, before: bool, after: bool) -> String {
+    let state = |on| if on { "启用" } else { "停用" };
+    let back = if after { "disable" } else { "enable" };
+    format!(
+        "已{1}群 {space}：{0} → {1}，已立即生效。撤回：/ai admin group {space} {back}",
+        state(before),
+        state(after)
+    )
+}
+
 pub async fn replay(
     conn: &mut SqliteConnection,
     s: &Source,
@@ -411,19 +431,17 @@ pub async fn replay(
 pub async fn apply(conn: &mut SqliteConnection, r: &Recovery) -> Result<Value> {
     let s = &r.source;
     if principal(conn, s).await?.as_ref() != Some(&(r.actor_stage.clone(), r.person.clone())) {
-        return Ok(json!("denied"));
+        // The Bot this was proved for may no longer receive; otherwise its sender may no longer ask.
+        return Ok(json!(if receives(conn, &s.stage).await? {
+            "denied"
+        } else {
+            "conflict"
+        }));
     }
     match replay(conn, s, &r.actor_stage, &r.person, true).await? {
-        Replay::Same => return Ok(json!("enabled")),
+        Replay::Same => return Ok(json!("handled")),
         Replay::Conflict => return Ok(json!("conflict")),
         Replay::Fresh => {}
-    }
-    for stage in &r.online_stages {
-        let enabled:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assignments WHERE id=? AND kind='self' AND status='active')")
-            .bind(stage).fetch_one(&mut *conn).await?;
-        if enabled != r.eligible_stages.contains(stage) {
-            return Ok(json!("conflict"));
-        }
     }
     if route(conn, &s.namespace, &s.group).await? != r.before {
         return Ok(json!("conflict"));
@@ -449,7 +467,7 @@ pub async fn disable(conn: &mut SqliteConnection, r: &Disable) -> Result<Value> 
     };
     match replay(conn, s, &actor_stage, &person, false).await? {
         Replay::Same => return Ok(json!("disabled")),
-        Replay::Conflict => return Ok(json!("conflict")),
+        Replay::Conflict => return Ok(json!("used")),
         Replay::Fresh => {}
     }
     if route(conn, &s.namespace, &s.group).await? != r.before {

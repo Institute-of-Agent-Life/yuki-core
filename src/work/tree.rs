@@ -65,7 +65,7 @@ pub(super) async fn provenance(
 pub async fn detail(conn: &mut SqliteConnection, s: &Scope, id: &str) -> Result<Value> {
     authorize(conn, s, id).await?;
     let r =
-        sqlx::query("SELECT id,root,parent,goal,status,note,summary,revision FROM work_nodes JOIN personal_work_revisions ON work=id WHERE id=?")
+        sqlx::query("SELECT id,root,parent,goal,CASE WHEN status IN('active','need_input','queued') AND EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=work_nodes.id) THEN 'suspended' ELSE status END AS status,note,summary,revision FROM work_nodes JOIN personal_work_revisions r ON r.work=id WHERE id=?")
             .bind(id)
             .fetch_one(&mut *conn)
             .await?;

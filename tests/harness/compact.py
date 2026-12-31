@@ -42,7 +42,7 @@ def approx(body):
     }
     raw = json.dumps(view, ensure_ascii=False)
     ascii = sum(c.isascii() for c in raw)
-    return (ascii + 2) // 3 + 2 * (len(raw) - ascii)
+    return (ascii + 2) // 3 + len(raw) - ascii
 
 
 def sha(v):

@@ -2,7 +2,7 @@
 mod bindings;
 mod character;
 mod health;
-pub(crate) use character::{name_character, names};
+pub(crate) use character::{character_name, name_character, names};
 #[cfg(test)]
 pub(crate) use health::assert_history_isolation;
 pub(crate) mod http;
@@ -750,6 +750,9 @@ pub(crate) fn save_held(
         if method == "person.forget" && crate::privacy::secrets::clear(store).await.is_err() {
             return Err(crate::privacy::secrets::UNAVAILABLE.into());
         }
+        if method == "person.merge" {
+            crate::settings::stored::reread(store).await?;
+        }
         if matches!(
             method.as_str(),
             "plugin.enable" | "plugin.disable" | "plugin.approve" | "plugin.doctor"
@@ -840,7 +843,7 @@ pub(crate) async fn personal_soul_revisions(
     source: &str,
 ) -> Result<Option<Value>> {
     if !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM persons WHERE id=? AND enabled AND admin)",
+        "SELECT EXISTS(SELECT 1 FROM persons WHERE id=? AND current_root IS NULL AND enabled AND admin)",
     )
     .bind(source)
     .fetch_one(&mut *db)

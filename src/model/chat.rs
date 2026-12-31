@@ -81,7 +81,8 @@ pub fn decode(raw: &str, task: Option<&Task>) -> Result<Turn> {
         .ok_or("missing finish reason")?;
     if !body["error"].is_null()
         || !message["refusal"].is_null()
-        || message["role"] != "assistant"
+        || !message.is_object()
+        || !message["role"].is_null() && message["role"] != "assistant"
         || !matches!(finish, "stop" | "tool_calls")
     {
         return Err("incomplete choice".into());
@@ -94,11 +95,7 @@ pub fn decode(raw: &str, task: Option<&Task>) -> Result<Turn> {
     if (finish == "tool_calls") == calls.is_empty() {
         return Err("tool calls disagree with finish reason".into());
     }
-    let content = match &message["content"] {
-        Value::Null => "",
-        Value::String(s) => s,
-        _ => return Err("unsupported assistant content".into()),
-    };
+    let content = said(&message["content"]).ok_or("unsupported assistant content")?;
     let mut seen = HashSet::new();
     let mut intents = Vec::new();
     let mut emitted = None;
@@ -135,16 +132,68 @@ pub fn decode(raw: &str, task: Option<&Task>) -> Result<Turn> {
         let value = if task.mode == Mode::FunctionTool {
             emitted.ok_or("missing emit_result")?
         } else {
-            serde_json::from_str(content)?
+            serde_json::from_str(&content)?
         };
         validate_result(task, value)?
     } else {
-        message.clone()
+        read(message, content)
     };
     Ok(Turn {
         intents: Value::Array(intents),
         result,
     })
+}
+
+/// The words of an assistant message. Some vendors answer in blocks, and only their text is the
+/// answer (oracle OpenAICompatibleProvider).
+pub(super) fn said(content: &Value) -> Option<String> {
+    match content {
+        Value::Null => Some(String::new()),
+        Value::String(words) => Some(words.clone()),
+        Value::Array(blocks) => Some(
+            blocks
+                .iter()
+                .filter(|block| matches!(block["type"].as_str(), Some("text" | "output_text")))
+                .filter_map(|block| block["text"].as_str())
+                .collect::<String>()
+                .trim()
+                .to_owned(),
+        ),
+        _ => None,
+    }
+}
+
+/// The answer as the turn keeps it: its text apart from its thinking, and the pages it cites. The
+/// vendor's own message is what a later request replays.
+pub(super) fn read(message: &Value, content: String) -> Value {
+    let mut result = message.clone();
+    if let Some(blocks) = message["content"].as_array() {
+        let thought: Vec<&str> = blocks
+            .iter()
+            .filter(|block| block["type"] == "thinking")
+            .filter_map(|block| block["thinking"].as_array())
+            .flatten()
+            .filter_map(|chunk| chunk["text"].as_str())
+            .collect();
+        if !thought.is_empty() {
+            result["reasoning_content"] = json!(thought.join("\n"));
+        }
+        result["content"] = json!(content);
+    }
+    let cited: Vec<Value> = message["annotations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|note| note["type"] == "url_citation")
+        .map(|note| {
+            let page = note.get("url_citation").unwrap_or(note);
+            json!({"type":"url_citation","url":page["url"],"title":page["title"]})
+        })
+        .collect();
+    if !cited.is_empty() {
+        result["citations"] = json!(cited);
+    }
+    result
 }
 
 pub fn usage(raw: &str) -> Value {

@@ -27,8 +27,12 @@ def run(ctx):
         person("bind-device", device, a)
         before = person("check-device", device)
         person("set-admin", a, "true")
-        person("merge", a, b)
+        refused = person("merge", a, b, accepted=False)
+        ctx.equal("an administrator is not merged into a person who is none",
+                  ("superuser_merge_direction" in refused, person("get", a)["root"], person("get", a)["admin"]), (True, a, True))
         ctx.check("merge cannot transfer management", not person("get", b)["admin"])
+        person("set-admin", b, "true")
+        person("merge", a, b)
         ctx.check("merged original loses management", not person("check-device", device)["admin"])
         person("set-admin", a, "true", accepted=False)
         person("set-admin", b, "false")

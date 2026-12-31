@@ -230,6 +230,11 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
                 .await?;
             sqlx::query("UPDATE entries SET closed_at=? WHERE closed_at IS NULL AND (actor_stage=? OR bot_stage=?)")
                 .bind(at).bind(stage).bind(stage).execute(&mut *conn).await?;
+            // Whoever was written to there of Yuki's own accord is not from now on, until they choose again.
+            sqlx::query("UPDATE proactive_routes SET enabled=0 WHERE entry IN(SELECT id FROM entries WHERE actor_stage=?)")
+                .bind(stage)
+                .execute(&mut *conn)
+                .await?;
             insert(conn, &account, person, Some(*at), *observed, Some(stage)).await
         }
         Action::Resolve { .. } => Err("resolution requires a reader".into()),

@@ -784,7 +784,7 @@ pub async fn run(
                     store,
                     Action::Dispatch {
                         logical: logical.into(),
-                        attempt: format!("{logical}:http:{}", hop.index),
+                        attempt: format!("{logical}:http:{}", hop.key()),
                         next: Some(hop),
                     },
                 )
@@ -801,7 +801,12 @@ pub async fn run(
             },
             |hop, body| hop.protocol.usage(body),
         )
-        .await?;
+        .await;
+        // A turn cancelled between two sends is dispatched no more, and that is no failure of its own.
+        if walked.is_err() && *cancel.borrow() {
+            return Ok(());
+        }
+        let walked = walked?;
         // The tools an answer asks for may call a model themselves.
         drop(place);
         let chain::Walk::Answer(answer) = walked else {

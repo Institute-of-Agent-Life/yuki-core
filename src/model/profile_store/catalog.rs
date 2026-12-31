@@ -17,6 +17,9 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
         "../../../protocol/baseline-v4/admin-openapi.json"
     ))
     .expect("fixed v4 Admin schema");
+    // The fixture is older than the chains; 4.2.1's document has them (oracle admin_api/model_models.py).
+    api["components"]["schemas"]["ModelDocument"]["properties"]["fallbacks"] = json!({
+        "type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}});
     // Keep the v4 fixture intact. Yuki 704dd0b domain/audio.py defines the
     // persisted ASR protocol names independently of chat and runtime support.
     let fields = &mut api["components"]["schemas"]["ASRConnection"]["properties"];
@@ -137,8 +140,11 @@ impl Catalog {
                 })
                 .collect(),
         );
+        if public["fallbacks"].is_null() {
+            public["fallbacks"] = json!({});
+        }
         validate_document(&public)?;
-        let fallbacks = fallbacks(&raw, &public)?;
+        let fallbacks = fallbacks(&public)?;
         Ok(Self {
             original,
             public,
@@ -154,6 +160,17 @@ impl Catalog {
             && let Some(original) = self.raw["routes"].get("conversation_compaction")
         {
             effective["routes"]["conversation_compaction"] = original.clone();
+        }
+        // An older client does not know the field; only a value it gives, an empty one too, changes
+        // what is saved (oracle admin/config_files.py).
+        if effective["fallbacks"].is_null() {
+            effective["fallbacks"] = self.raw["fallbacks"].clone();
+        }
+        if effective["fallbacks"]
+            .as_object()
+            .is_some_and(Map::is_empty)
+        {
+            effective["fallbacks"] = Value::Null;
         }
         let mut root = Item::Table(self.original.as_table().clone());
         patch_schema(&mut root, &effective, schema("ModelDocument"))?;
@@ -186,7 +203,9 @@ impl Catalog {
             .collect()
     }
 
-    /// Set or remove named places, each only while it still has the value it is said to replace.
+    /// Set or remove named places, each only while it still has the value it is said to replace. `whole` tells the
+    /// digest of a profile as it was, what is never shown among it: one that goes must still be it, and one that
+    /// comes back must be it again.
     /// A place outside the public document is reached the same way; everything else stays as written.
     pub(super) fn edit(mut self, edits: &[Value]) -> Result<String> {
         for edit in edits {
@@ -209,20 +228,38 @@ impl Catalog {
                 fields.remove("headers");
             }
             if before != edit["before"]
-                || edit["whole"].is_string() && edit["whole"] != json!(self.whole(&path))
+                || edit["whole"].is_string()
+                    && edit["after"].is_null()
+                    && edit["whole"] != json!(self.whole(&path))
             {
                 return Err("version_conflict".into());
             }
             place(self.original.as_table_mut(), &path, &edit["after"])?;
-            if let (Some(from), ["profiles", to]) = (edit["headers_of"].as_str(), path.as_slice()) {
-                let headers = self.original["profiles"][from].get("headers").cloned();
+            if let (Some(from), ["profiles", to], false) = (
+                edit["headers_of"].as_str(),
+                path.as_slice(),
+                edit["after"].is_null(),
+            ) {
+                let source = self.original["profiles"].get(from);
+                let headers = source.and_then(|profile| profile.get("headers")).cloned();
                 if let Some(headers) = headers {
                     self.original["profiles"][*to]["headers"] = headers;
                 }
             }
         }
         let text = self.original.to_string();
-        Self::parse(&text)?;
+        let written = Self::parse(&text)?;
+        for edit in edits.iter().filter(|edit| !edit["after"].is_null()) {
+            let path = &edit["path"];
+            let name = path[1]
+                .as_str()
+                .filter(|_| path[0] == "profiles" && path[2].is_null());
+            if let (Some(whole), Some(name)) = (edit["whole"].as_str(), name)
+                && written.whole(&["profiles", name]) != whole
+            {
+                return Err(crate::refused("它原有的请求头已经找不回来，没有修改。"));
+            }
+        }
         Ok(text)
     }
 }
@@ -464,11 +501,10 @@ fn validate_document(document: &Value) -> Result<()> {
     Ok(())
 }
 
-/// The fixed v4 Admin document has no field for a chain, so it lives in the TOML's own
-/// `[fallbacks]` table, which an Admin save keeps as it keeps every unknown table.
-fn fallbacks(raw: &Value, public: &Value) -> Result<BTreeMap<String, Vec<String>>> {
+/// The chains of the document's `[fallbacks]` table, each one that could work.
+fn fallbacks(public: &Value) -> Result<BTreeMap<String, Vec<String>>> {
     let mut chains = BTreeMap::new();
-    let Some(table) = raw.get("fallbacks") else {
+    let Some(table) = public.get("fallbacks") else {
         return Ok(chains);
     };
     let profiles = public["profiles"].as_object().ok_or("validation_error")?;
@@ -561,6 +597,17 @@ mod tests {
         for (text, kept) in [(&saved, true), (&changed, false)] {
             assert_eq!(Catalog::parse(text).unwrap().edit(&back).is_ok(), kept);
         }
+        // Taken back and put there again it is the same, its headers too, or it is not put there.
+        let without = Catalog::parse(&saved).unwrap().edit(&back).unwrap();
+        let again = [
+            json!({"path":["profiles","copy"],"before":null,"after":back[0]["before"],
+            "whole":added[0].1,"headers_of":"primary"}),
+        ];
+        let restored = Catalog::parse(&without).unwrap().edit(&again).unwrap();
+        let restored = Catalog::parse(&restored).unwrap();
+        assert_eq!(restored.raw["profiles"], written.raw["profiles"]);
+        let other = without.replace("header-canary", "another");
+        assert!(Catalog::parse(&other).unwrap().edit(&again).is_err());
     }
 
     #[test]
@@ -592,18 +639,30 @@ mod tests {
     }
 
     #[test]
-    fn fallbacks_stay_outside_the_admin_document_and_survive_its_save() {
+    fn fallbacks_are_part_of_the_admin_document_and_survive_a_save_without_them() {
         let chained = ORIGINAL.replace(
             "[routes]",
             "[profiles.backup]\nprovider = 'fixture'\nbase_url = 'http://127.0.0.1:12002/v1'\nmodel = 'backup'\ntimeout_seconds = 30.0\nmax_retries = 0\ndefault_temperature = 0.1\ndefault_max_output_tokens = 128\ncapabilities = ['tools']\n\n[fallbacks]\nchat_agent = ['backup'] # chain annotation\n\n[routes]",
         );
         let original = Catalog::parse(&chained).unwrap();
-        assert!(original.public.get("fallbacks").is_none());
+        assert_eq!(
+            original.public["fallbacks"],
+            json!({"chat_agent":["backup"]})
+        );
         assert_eq!(original.fallbacks["chat_agent"], ["backup"]);
         let mut public = original.public.clone();
         public["profiles"]["primary"]["model"] = json!("after");
-        let saved = original.patch(&public).unwrap();
-        assert!(saved.contains("chat_agent = ['backup'] # chain annotation"));
+        // What an older client sends, which knows no chains.
+        let mut older = public.clone();
+        older.as_object_mut().unwrap().remove("fallbacks");
+        for sent in [&public, &older] {
+            let saved = Catalog::parse(&chained).unwrap().patch(sent).unwrap();
+            assert!(saved.contains("chat_agent = ['backup'] # chain annotation"));
+        }
+        let mut cleared = public.clone();
+        cleared["fallbacks"] = json!({});
+        let saved = original.patch(&cleared).unwrap();
+        assert!(Catalog::parse(&saved).unwrap().fallbacks.is_empty());
         // Removing a profile a chain names is refused, not silently dropped from the chain.
         let original = Catalog::parse(&chained).unwrap();
         let mut public = original.public.clone();

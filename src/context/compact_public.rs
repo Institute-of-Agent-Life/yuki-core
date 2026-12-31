@@ -37,7 +37,8 @@ impl Cost {
         self.media += c.media;
     }
     fn tokens(self) -> u64 {
-        self.ascii.div_ceil(3) + 2 * self.non_ascii + self.media
+        // Upstream's measured rates: three ASCII characters or one other character to a token.
+        self.ascii.div_ceil(3) + self.non_ascii + self.media
     }
     fn value(v: &Value) -> Self {
         let mut c = Self::default();

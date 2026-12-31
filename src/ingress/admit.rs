@@ -82,6 +82,9 @@ pub enum Segment {
     },
     Opaque {
         kind: String,
+        /// What a share card says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card: Option<Box<Card>>,
     },
     Face {
         id: String,
@@ -92,6 +95,16 @@ pub enum Segment {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snapshot: Option<ReplySnapshot>,
     },
+}
+
+/// A share card's words, bounded, and where it leads.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Card {
+    pub text: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// The platform said this image is a sticker, and what it calls it.
@@ -240,7 +253,7 @@ impl Frame {
                 Segment::Mention {
                     account, native, ..
                 } => account.is_some() || native.is_some(),
-                Segment::Opaque { .. } => false,
+                Segment::Opaque { card, .. } => card.is_some(),
                 Segment::Media { reference, .. } => !reference.is_empty(),
                 Segment::Face { id, .. } => !id.is_empty(),
                 Segment::Reply { native_id, .. } => !native_id.is_empty(),
@@ -254,6 +267,34 @@ pub struct Facts {
     actor: Option<String>,
     current: bool,
     mentions: Value,
+}
+
+async fn enabled(conn: &mut SqliteConnection, person: Option<&str>) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id)
+      WHERE p.id=? AND p.enabled AND r.enabled)",
+    )
+    .bind(person)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// Whether this message is from an account that is paused now, or whose person is. Upstream drops one. So is one
+/// that somebody forgotten since sent while the account was theirs.
+pub(crate) async fn paused(conn: &mut SqliteConnection, f: &Frame) -> Result<bool> {
+    let actor = assignment::resolve(conn, &f.account, f.observed, f.occurred).await?;
+    let person = actor["original"].as_str();
+    Ok(match actor["status"].as_str() {
+        Some("disabled") => person.is_some(),
+        Some("active") => person.is_some() && !enabled(conn, person).await?,
+        Some("ended") => {
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM forgotten_people WHERE person=?)")
+                .bind(person)
+                .fetch_one(conn)
+                .await?
+        }
+        _ => false,
+    })
 }
 
 async fn facts(conn: &mut SqliteConnection, f: &Frame) -> Result<Facts> {
@@ -284,14 +325,7 @@ async fn facts(conn: &mut SqliteConnection, f: &Frame) -> Result<Facts> {
     }
     let actor = assignment::resolve(conn, &f.account, f.observed, f.occurred).await?;
     let person = actor["original"].as_str();
-    let enabled: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id)
-      WHERE p.id=? AND p.enabled AND r.enabled)",
-    )
-    .bind(person)
-    .fetch_one(&mut *conn)
-    .await?;
-    let current = enabled
+    let current = enabled(conn, person).await?
         && bot.try_get::<String, _>("status")? == "active"
         && actor["status"] == "active"
         && actor["status_at_source"] == "active";
@@ -452,10 +486,28 @@ async fn entry_for(
         .await?;
         return Ok(entry["entry"].as_str().map(str::to_owned));
     }
-    Ok(sqlx::query_scalar(
+    let known: Option<String> = sqlx::query_scalar(
         "SELECT id FROM entries WHERE actor_stage=? AND bot_stage=? AND topic IS ?
         ORDER BY closed_at IS NULL DESC,closed_at DESC LIMIT 1",
     )
+    .bind(stage)
+    .bind(&f.bot_stage)
+    .bind(&f.topic)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if known.is_some() || f.kind != Kind::Message {
+        return Ok(known);
+    }
+    // The first that is heard of somebody who had the account before. It is said in their conversation, which
+    // ended with their time and takes no answer; whoever has the account now never sees it.
+    let id = new_id(conn).await?;
+    Ok(sqlx::query_scalar(
+        "INSERT INTO entries(id,scope,actor_stage,bot_stage,topic,closed_at)
+         SELECT ?1,'private',a.id,?3,?4,a.ended_at FROM assignments a JOIN persons p ON p.id=a.original_person
+         WHERE a.id=?2 AND a.status='ended' AND NOT EXISTS(SELECT 1 FROM forgotten_people WHERE person=p.id)
+         RETURNING id",
+    )
+    .bind(id)
     .bind(stage)
     .bind(&f.bot_stage)
     .bind(&f.topic)
@@ -535,6 +587,11 @@ async fn taken_over(conn: &mut SqliteConnection, f: &Frame) -> Result<Option<Val
 const EARLIER_RECEIVERS: &str = "SELECT a.id FROM assignments now
      JOIN qq_account_spellings s ON s.stands_for=now.account_id
      JOIN assignments a ON a.account_id=s.account AND a.kind='self' WHERE now.id=?1";
+
+/// SQL: those, and the ones it had under this number before somebody else had it for a while.
+const FORMER_RECEIVERS: &str = "SELECT a.id FROM assignments now
+     JOIN assignments a ON a.kind='self' AND a.id<>now.id AND (a.account_id=now.account_id
+      OR a.account_id IN(SELECT account FROM qq_account_spellings WHERE stands_for=now.account_id)) WHERE now.id=?1";
 
 /// The keys a private message could have been stored with under another spelling of its sender's number or of
 /// the Bot's. An earlier assignment counts only when it was this person's, whoever else had the number.
@@ -639,9 +696,9 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         },
         _ => Vec::new(),
     };
-    // So it is under another spelling of the Bot's number or, in private, of the sender's.
+    // So it is under an earlier assignment or another spelling of the Bot's number or, in private, of the sender's.
     let receivers: Vec<String> = if existing.is_none() && request.shared_image.is_none() {
-        sqlx::query_scalar(EARLIER_RECEIVERS)
+        sqlx::query_scalar(FORMER_RECEIVERS)
             .bind(&f.bot_stage)
             .fetch_all(&mut *conn)
             .await?
@@ -680,7 +737,9 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         original.space =
             group_recovery::canonical(conn, original.space.as_deref(), &original.bot_stage).await?;
         spell_accounts(conn, &mut original).await?;
-        // Taken in by the Bot under its other spelling, whose assignment is closed: it is not accepted now.
+        // What the sender is called may differ on redelivery too; the first copy stays as it is.
+        original.sender.clone_from(&f.sender);
+        // Taken in by the Bot under an earlier assignment, which is closed: it is not accepted now.
         let elsewhere = receivers.contains(&original.bot_stage);
         if elsewhere {
             original.bot_stage.clone_from(&f.bot_stage);
@@ -694,6 +753,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
             cleaned = Some(again);
         }
         let f = cleaned.as_ref().unwrap_or(f);
+        original.sender.clone_from(&f.sender);
         let hidden=original!=*f && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM event_reply_links WHERE event=? AND state!='external')")
             .bind(row.try_get::<i64,_>("id")?).fetch_one(&mut *conn).await?;
         let shared_peer = request.shared_image.is_some() && original.bot_stage != f.bot_stage;
@@ -741,6 +801,13 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
             .bind(mentions.to_string()).fetch_one(&mut *conn).await?;
         if let (Some(entry), Some(name)) = (&entry, &request.group_name) {
             space_name::observe(conn, entry, &f.bot_stage, name).await?;
+        }
+        if facts.current
+            && f.kind == Kind::Message
+            && let (Some(stage), Some(sender)) = (&facts.stage, &f.sender)
+        {
+            let name = sender.nickname.as_deref().unwrap_or("");
+            crate::identity::person::observe(conn, stage, name).await?;
         }
         if let Some(entry) = entry.as_ref().filter(|_| f.kind == Kind::Message) {
             crate::runtime::main::quiet::interrupt(conn, entry).await?;

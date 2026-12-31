@@ -46,7 +46,7 @@ class Telegram:
                  name="the same person's Telegram account")
         program = [str(stage.ctx.root / "tests/peers/stickers/telegram.py"), str(self.folder),
                    str(stage.ctx.root / "sdk/python")]
-        grants = ["gateway.inbound", "gateway.media", "gateway.send", "media.open"]
+        grants = ["gateway.inbound", "gateway.media", "gateway.send", "media.open", "forget.owner"]
         with (stage.studio.data / "yuki.toml").open("a") as settings:
             settings.write('\n[[plugins]]\nid="telegram-stand-in"\nnamespace="stand-in"\nplatform="telegram"\n'
                            'bot_stage=' + json.dumps(self.bot["assignment"])

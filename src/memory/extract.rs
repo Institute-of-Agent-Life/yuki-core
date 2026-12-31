@@ -189,7 +189,7 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
                 store,
                 attempt::Action::Dispatch {
                     logical: logical.into(),
-                    attempt: format!("{logical}:http:{}", hop.index),
+                    attempt: format!("{logical}:http:{}", hop.key()),
                     next: Some(hop),
                 },
             )
@@ -220,6 +220,7 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
                 unbilled_before_model: false,
                 body: text,
                 usage,
+                retry_after: None,
             },
         )
         .await?;

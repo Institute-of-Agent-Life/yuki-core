@@ -182,26 +182,34 @@ pub(super) async fn write(
             return Err("version_conflict".into());
         }
         if method == "binding.transfer" {
-            if before["status"] == "ended" {
+            // An App or ACP account is its person's by its devices, not by who is written to there.
+            if before["status"] == "ended"
+                || matches!(before["platform"].as_str(), Some("app" | "acp"))
+            {
                 return Err("precondition_failed".into());
             }
             let target = body["to_person"].as_str().ok_or("validation_error")?;
+            // A paused person can take an account over; it waits with them.
             let owner = identity::read(db, "person.get", &json!({"id":target})).await?;
-            if owner["enabled"] != true || owner["source_enabled"] != true {
+            if identity::forgotten(db, target).await? {
                 return Err("precondition_failed".into());
             }
-            let now = transition_time(db, &id).await?;
-            let next = assignment::apply(
-                db,
-                &Action::Transfer {
-                    stage: id.clone(),
-                    at: now,
-                    observed: now,
-                    person: Some(target.into()),
-                },
-            )
-            .await?;
-            json!({"old_binding_id":id,"binding_id":next["assignment"],"person_id":target,"replay":false})
+            if owner["id"] == before["current_person_id"] {
+                json!({"old_binding_id":id,"binding_id":id,"person_id":before["person_id"],"replay":false})
+            } else {
+                let now = transition_time(db, &id).await?;
+                let next = assignment::apply(
+                    db,
+                    &Action::Transfer {
+                        stage: id.clone(),
+                        at: now,
+                        observed: now,
+                        person: Some(target.into()),
+                    },
+                )
+                .await?;
+                json!({"old_binding_id":id,"binding_id":next["assignment"],"person_id":target,"replay":false})
+            }
         } else {
             match method {
                 "binding.unbind" => {

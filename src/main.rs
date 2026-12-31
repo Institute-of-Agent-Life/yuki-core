@@ -232,6 +232,7 @@ async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
     health["runtime_work"] = store.active_turns.runtime_status(work, work_running);
     health["watchdog"] = store.active_turns.watchdog.status();
     health["plugin_system_enabled"] = json!(store.host.is_some());
+    health["llm_configured"] = json!(model::profile_store::runtime::configured(&store).await);
     health["web_configured"] = json!(
         store
             .main

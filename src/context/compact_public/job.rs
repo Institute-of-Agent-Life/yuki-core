@@ -13,27 +13,31 @@ async fn permitted(conn: &mut SqliteConnection, event: i64) -> Result<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM events e JOIN entries d ON d.id=e.entry_id JOIN persons p ON p.id=e.raw_actor JOIN persons root ON root.id=coalesce(p.current_root,p.id) WHERE e.id=? AND p.enabled AND root.enabled AND (d.scope='private' OR root.admin))")
         .bind(event).fetch_one(conn).await?)
 }
-/// Someone asked for this compaction and may no longer have it. Its next step rejects it.
+/// Whoever asked for this compaction may no longer have it, or its session is over. Its next step ends it.
 #[derive(Debug)]
 pub(crate) struct Withdrawn;
 impl std::fmt::Display for Withdrawn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("compact_admin_required")
+        f.write_str("compact_withdrawn")
     }
 }
 impl std::error::Error for Withdrawn {}
 
-/// Read the right of whoever asked for the compaction `logical` belongs to once more, with its first dispatch.
+/// With the first dispatch of the compaction `logical` belongs to, read once more that it still stands in its session
+/// and that whoever asked for it still may.
 pub(crate) async fn may_send(conn: &mut SqliteConnection, logical: &str) -> Result<()> {
-    let asked: Option<i64> = sqlx::query_scalar(
-        "SELECT coalesce(m.event,j.asked) FROM compact_jobs j LEFT JOIN compact_manual m ON m.execution=j.execution
-         WHERE j.logical=?1 AND coalesce(m.event,j.asked) IS NOT NULL AND NOT EXISTS(SELECT 1 FROM model_attempts WHERE logical=?1)",
+    let job: Option<(Option<i64>, bool)> = sqlx::query_as(
+        "SELECT coalesce(m.event,j.asked),j.state='pending'
+          AND j.generation=coalesce((SELECT generation FROM main_windows WHERE conversation=j.entry),1)
+         FROM compact_jobs j LEFT JOIN compact_manual m ON m.execution=j.execution
+         WHERE j.logical=?1 AND NOT EXISTS(SELECT 1 FROM model_attempts WHERE logical=?1)",
     )
     .bind(logical)
     .fetch_optional(&mut *conn)
     .await?;
-    match asked {
-        Some(event) if !permitted(conn, event).await? => Err(Box::new(Withdrawn)),
+    match job {
+        Some((_, false)) => Err(Box::new(Withdrawn)),
+        Some((Some(event), _)) if !permitted(conn, event).await? => Err(Box::new(Withdrawn)),
         _ => Ok(()),
     }
 }
@@ -348,10 +352,9 @@ pub async fn consider(
         .iter()
         .filter(|r| r.get::<i64, _>("item") > last)
         .collect();
-    let items: Vec<Value> = rows
-        .iter()
-        .map(|r| serde_json::from_str(r.get("message")))
-        .collect::<std::result::Result<_, _>>()?;
+    // A message may hold several rows: `ends` says how many are behind each message's end.
+    let (items, ends): (Vec<Value>, Vec<usize>) =
+        history::shown(rows.iter().copied())?.into_iter().unzip();
     let p = shape.protocol;
     let mut opaque = wire::opaque(p, body);
     // What only its provider can read back never moves behind another prefix: as with a private compaction, the
@@ -460,7 +463,7 @@ pub async fn consider(
         // A cut that cannot fit even with an empty summary goes to E.
         let mut following = next.unwrap_or_else(|| body.clone());
         let before = actual.unwrap_or_default();
-        let mut after = vec![checkpoint("", rows[cut - 1].try_get("item")?)];
+        let mut after = vec![checkpoint("", rows[ends[cut - 1] - 1].try_get("item")?)];
         after.extend_from_slice(&items[cut..]);
         if wire::replace(&mut following, shape.protocol, &before, &after).is_err()
             || wire::estimate(shape, &following) >= trigger
@@ -468,7 +471,7 @@ pub async fn consider(
             return Ok(None);
         }
     }
-    let selected = &rows[..cut];
+    let selected = &rows[..ends[cut - 1]];
     let stamp = json!([
         entry,
         generation,
@@ -593,11 +596,15 @@ async fn carried(
             row.try_get("summary")?,
             row.try_get("coverage")?,
         )];
-        for item in fragments {
-            if item.try_get::<i64, _>("item")? > last {
-                prefix.push(serde_json::from_str(item.try_get("message")?)?);
-            }
-        }
+        let kept: Vec<_> = fragments
+            .iter()
+            .filter(|row| row.get::<i64, _>("item") > last)
+            .collect();
+        prefix.extend(
+            history::shown(kept)?
+                .into_iter()
+                .map(|(message, _)| message),
+        );
         if holds(&prefix) {
             return Ok(Some(prefix));
         }
@@ -726,10 +733,15 @@ async fn head_and_items(
             row.try_get("coverage")?,
         ));
     }
-    let recorded:Vec<String>=sqlx::query_scalar("SELECT message FROM compact_view_items WHERE execution=? AND message IS NOT NULL ORDER BY ordinal").bind(exec).fetch_all(conn).await?;
-    for raw in recorded {
-        original.push(serde_json::from_str(&raw)?);
-    }
+    let recorded = sqlx::query("SELECT item,message FROM compact_view_items WHERE execution=? AND message IS NOT NULL ORDER BY ordinal")
+        .bind(exec)
+        .fetch_all(conn)
+        .await?;
+    original.extend(
+        history::shown(&recorded)?
+            .into_iter()
+            .map(|(message, _)| message),
+    );
     Ok(original)
 }
 
@@ -771,6 +783,48 @@ mod tests {
                 .fetch_all(&mut *db)
                 .await?;
             assert_eq!(closed, ["compact:job"]);
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_compaction_is_not_sent_once_its_session_is_over() {
+        crate::commands::tests::opened("compact-window", async |db| {
+            sqlx::raw_sql(
+                r#"UPDATE executions SET state='running' WHERE id='turn-3';
+                 INSERT INTO main_windows(conversation,generation) VALUES('private',1);
+                 INSERT INTO main_turns(execution,conversation,window,ready_after) VALUES('turn-3','private',1,0);
+                 INSERT INTO compact_manual(event,execution,focus) VALUES(3,'turn-3','');
+                 INSERT INTO compact_views(execution,entry,generation,static_program) VALUES('turn-3','private',1,'');
+                 INSERT INTO compact_jobs(id,execution,entry,generation,source_hash,profile,coverage,last_item,logical,state)
+                  VALUES('job','turn-3','private',1,'h','p',1,1,'compact:job','pending');"#,
+            )
+            .execute(&mut *db)
+            .await?;
+            may_send(db, "compact:job").await?;
+            // `/ai new` while the request waits for its place.
+            sqlx::query("UPDATE main_windows SET generation=2")
+                .execute(&mut *db)
+                .await?;
+            assert!(may_send(db, "compact:job").await.unwrap_err().is::<Withdrawn>());
+            // The step that follows has nothing to resume and ends the command.
+            let cfg = head(None);
+            assert_eq!(recover(db, &cfg, "turn-3", "actor").await?, None);
+            let mut body = json!({"messages":[]});
+            let measure = crate::context::trigger::Measure::default();
+            let step = consider(db, &cfg, &cfg, "turn-3", "actor", &mut body, false, measure);
+            assert_eq!(step.await?, Some(Value::Null));
+            let ended: (String, String) = sqlx::query_as(
+                "SELECT x.state,t.diagnostic FROM executions x JOIN main_turns t ON t.execution=x.id WHERE x.id='turn-3'",
+            )
+            .fetch_one(&mut *db)
+            .await?;
+            assert_eq!(ended, ("completed".to_owned(), "window_reset".to_owned()));
+            let closed: i64 = sqlx::query_scalar("SELECT count(*) FROM closed_local_compacts")
+                .fetch_one(&mut *db)
+                .await?;
+            assert_eq!(closed, 1);
             Ok(())
         })
         .await;

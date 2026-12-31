@@ -45,7 +45,7 @@ pub enum Action {
 pub enum Change {
     Rename(String, String),
     Create(String, String),
-    /// A person for an account that never had one, from its first message.
+    /// A person for an account that is nobody's now, from its first message since.
     Meet {
         account: String,
         name: String,
@@ -67,7 +67,12 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
         Action::SetAdmin { id, admin } => Change::Admin(id, admin),
         Action::BindDevice { device, original } => Change::BindDevice(device, original),
     };
-    store.write(Mutation::Person(change)).await
+    let merged = matches!(change, Change::Merge(..));
+    let result = store.write(Mutation::Person(change)).await?;
+    if merged {
+        crate::settings::stored::reread(store).await?;
+    }
+    Ok(result)
 }
 
 async fn view(pool: &SqlitePool, id: &str) -> Result<Value> {
@@ -105,6 +110,58 @@ async fn device_principal(pool: &SqlitePool, device: &str) -> Result<Value> {
     )
 }
 
+/// Whether an account is somebody's, or was still when this was said. After the last known end of what it was,
+/// whoever speaks from it is somebody new and never the person it belonged to.
+pub(crate) async fn held(conn: &mut SqliteConnection, account: &str, at: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM assignments WHERE account_id=? AND (status<>'ended' OR ended_at>?))",
+    )
+    .bind(account)
+    .bind(at)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// What an account was called when it spoke. The account goes by its latest name; a person keeps the first one
+/// anybody or any message gave them.
+pub(crate) async fn observe(conn: &mut SqliteConnection, stage: &str, raw: &str) -> Result<()> {
+    let name = crate::ingress::space_name::clean(raw);
+    if name.is_empty() {
+        return Ok(());
+    }
+    let known: Option<(String, i64)> = sqlx::query_as(
+        "SELECT display_name,revision FROM assignments WHERE id=? AND kind='person' AND status<>'ended'",
+    )
+    .bind(stage)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((before, revision)) = known else {
+        return Ok(());
+    };
+    if before != name {
+        // The name is the account's: it is no change of the binding, whose revision stays.
+        sqlx::query("UPDATE assignments SET display_name=? WHERE id=?")
+            .bind(&name)
+            .bind(stage)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("UPDATE assignments SET revision=? WHERE id=?")
+            .bind(revision)
+            .bind(stage)
+            .execute(&mut *conn)
+            .await?;
+    }
+    sqlx::query(
+        "UPDATE persons SET name=?,revision=revision+1 WHERE name='' AND enabled AND id=(
+          SELECT coalesce(p.current_root,p.id) FROM assignments a JOIN persons p ON p.id=a.original_person WHERE a.id=?)",
+    )
+    .bind(&name)
+    .bind(stage)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 async fn root(conn: &mut SqliteConnection, id: &str) -> Result<String> {
     Ok(
         sqlx::query_scalar("SELECT coalesce(current_root,id) FROM persons WHERE id=?")
@@ -139,12 +196,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             Ok(json!({"original":id,"root":id}))
         }
         Change::Meet { account, name, at } => {
-            let known: bool =
-                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assignments WHERE account_id=?)")
-                    .bind(account)
-                    .fetch_one(&mut *conn)
-                    .await?;
-            if known {
+            if held(conn, account, *at).await? {
                 return Ok(Value::Null);
             }
             let id = super::new_id(conn).await?;
@@ -159,7 +211,39 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             let source = root(conn, from).await?;
             let target = root(conn, into).await?;
             if source != target {
-                // Superuser authority belongs to its original principal, never to a merge target.
+                // Superuser authority belongs to its original principal, never to a merge target. A merged
+                // person's own mark stays as it was and gives nothing: only a current person is a superuser.
+                let lost: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM persons s JOIN persons t ON t.id=?2
+                    WHERE s.id=?1 AND s.admin AND NOT t.admin)",
+                )
+                .bind(&source)
+                .bind(&target)
+                .fetch_one(&mut *conn)
+                .await?;
+                if lost {
+                    return Err("superuser_merge_direction".into());
+                }
+                let mut dropped = crate::settings::stored::merge(conn, &source, &target).await?;
+                dropped.extend(crate::host::configuration::merge(conn, &source, &target).await?);
+                if !dropped.is_empty() {
+                    // The one trace of values that the other person's own replaced, until either is forgotten.
+                    let id = super::new_id(conn).await?;
+                    crate::operator::domain::put(
+                        conn,
+                        &format!("person-merge:{id}"),
+                        &json!({"person_id":source,"to_person":target,"discarded_configurations":dropped}),
+                    )
+                    .await?;
+                }
+                crate::runtime::main::watchdog::merge(conn, &source, &target).await?;
+                // The name a merged person had still finds them.
+                sqlx::query(
+                    "INSERT OR IGNORE INTO person_names SELECT id,name FROM persons WHERE id=? AND name<>''",
+                )
+                .bind(&source)
+                .execute(&mut *conn)
+                .await?;
                 sqlx::query(
                     "UPDATE persons SET
                     name=CASE WHEN name='' THEN (SELECT name FROM persons WHERE id=?) ELSE name END,
@@ -170,7 +254,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .execute(&mut *conn)
                 .await?;
                 sqlx::query(
-                    "UPDATE persons SET current_root=?, admin=0, revision=revision+1
+                    "UPDATE persons SET current_root=?, revision=revision+1
                     WHERE id=? OR current_root=?",
                 )
                 .bind(&target)

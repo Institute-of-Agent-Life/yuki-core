@@ -27,10 +27,18 @@ impl Binding {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Credentials {
     pub key: Option<String>,
     pub headers: BTreeMap<String, String>,
+    /// The profile names a key that is not there: it loads, and fails at its first use, unsent.
+    #[serde(skip_serializing_if = "present")]
+    pub missing: bool,
+}
+
+/// Left out of the digest of a connection that has what it needs, whose identity is kept in records.
+fn present(missing: &bool) -> bool {
+    !missing
 }
 
 /// A field as it takes effect: the variable it names, else what the file says.
@@ -131,7 +139,7 @@ pub(super) fn options(profile: &Value) -> Result<Value> {
     Ok(options)
 }
 
-pub(super) fn validate_profiles(catalog: &Catalog, keys: &BTreeMap<String, String>) -> Result<()> {
+pub(super) fn validate_profiles(catalog: &Catalog) -> Result<()> {
     let metadata = super::catalog::metadata()?;
     let validator = jsonschema::validator_for(&metadata["profile_schema"])?;
     for (id, profile) in catalog.public["profiles"]
@@ -159,17 +167,6 @@ pub(super) fn validate_profiles(catalog: &Catalog, keys: &BTreeMap<String, Strin
             {
                 return Err("validation_error".into());
             }
-        }
-        if let Some(alias) = profile["api_key_env"]
-            .as_str()
-            .filter(|alias| !alias.is_empty())
-            && keys
-                .get(alias)
-                .cloned()
-                .or_else(|| std::env::var(alias).ok())
-                .is_none_or(|secret| secret.is_empty())
-        {
-            return Err("provider_credential_unavailable".into());
         }
         if let Some(options) = profile["wire_options"].as_object() {
             let (allowed, modes): (&[&str], &[&str]) =
@@ -236,7 +233,7 @@ pub(super) fn compile(
     catalog: &Catalog,
     keys: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, Config>> {
-    validate_profiles(catalog, keys)?;
+    validate_profiles(catalog)?;
     let mut profiles = BTreeMap::new();
     for id in catalog.public["profiles"]
         .as_object()
@@ -268,7 +265,7 @@ pub(super) fn compile(
         for fallback in catalog.fallbacks.get(task).into_iter().flatten() {
             // A fallback only answers the head's request; search stays the head's.
             let fallback = original.get(fallback).ok_or("validation_error")?.clone();
-            fits(&route, &fallback)?;
+            fits(task, &route, &fallback)?;
             route
                 .profile_binding
                 .as_mut()
@@ -287,11 +284,18 @@ pub(super) fn compile(
 /// A fallback must offer what every request of its route is built to need, or it could never
 /// be sent and the route is refused when it is installed: the tools or the structured output
 /// the head's structured mode asks for (oracle profiles.py), and a format for a plain JSON
-/// mode. Each hop builds its own body for its own protocol from the logical request, so a
-/// fallback of another protocol carries the same request; what a single request needs beyond
-/// this (a schema mode its purpose sets, native search, media) skips the hop before it is
-/// reserved.
-fn fits(head: &Config, fallback: &Config) -> Result<()> {
+/// mode. Each hop builds its own body for its own protocol from the logical request; what a
+/// single request needs beyond this (a schema mode its purpose sets, native search, media)
+/// skips the hop before it is reserved. Plain Chat tool calls carry no provider state, so a
+/// tool-calling chain that a Chat profile answered returns to its head, and a head of another
+/// protocol is not asked to replay that history (oracle fallback_problem).
+fn fits(task: &str, head: &Config, fallback: &Config) -> Result<()> {
+    if matches!(task, "chat_agent" | "plugin_agent_session")
+        && fallback.protocol.is_chat()
+        && !head.protocol.is_chat()
+    {
+        return Err("validation_error".into());
+    }
     let profile = |cfg: &Config| -> Result<Value> {
         Ok(cfg
             .profile_binding
@@ -427,10 +431,10 @@ pub(super) fn compile_connection(
     let alias = profile["api_key_env"]
         .as_str()
         .filter(|value| !value.is_empty());
-    let key = alias.and_then(|name| keys.get(name).cloned().or_else(|| std::env::var(name).ok()));
-    if alias.is_some() && key.as_ref().is_none_or(|key| key.is_empty()) {
-        return Err("provider_credential_unavailable".into());
-    }
+    let key = alias
+        .and_then(|name| keys.get(name).cloned().or_else(|| std::env::var(name).ok()))
+        .filter(|key| !key.is_empty());
+    let missing = alias.is_some() && key.is_none();
     let headers: BTreeMap<String, String> = catalog.raw["profiles"][id]
         .get("headers")
         .cloned()
@@ -466,7 +470,11 @@ pub(super) fn compile_connection(
             .ok_or("validation_error")?;
         profile["connect_timeout_seconds"] = json!(connect.min(timeout));
     }
-    let credentials = Arc::new(Credentials { key, headers });
+    let credentials = Arc::new(Credentials {
+        key,
+        headers,
+        missing,
+    });
     let hash = super::digest(&serde_json::to_vec(&*credentials)?);
     if retain_credentials {
         service
@@ -633,6 +641,20 @@ pub(crate) fn ready(store: &Store, cfg: &mut Config) -> Result<()> {
     Ok(())
 }
 
+/// Whether chat has a model with what it needs to be asked; nobody is asked (oracle `ModelClientPool.configured`).
+pub(crate) async fn configured(store: &Store) -> bool {
+    match current(store).await {
+        Ok(Some(cfg)) => {
+            !cfg.credentials.as_ref().is_some_and(|held| held.missing)
+                && cfg
+                    .key_env
+                    .as_ref()
+                    .is_none_or(|name| std::env::var(name).is_ok_and(|key| !key.is_empty()))
+        }
+        _ => false,
+    }
+}
+
 pub(crate) async fn current(store: &Store) -> Result<Option<Arc<Config>>> {
     let mut cfg = if let Some(service) = &store.profile_files {
         let value: String =
@@ -738,7 +760,7 @@ mod tests {
         assert!(value["profile_binding"].get("fallbacks").is_none());
         let mut chained = head.clone();
         let fallback = profile("backup", "backup-model", 2, 0.4);
-        fits(&chained, &fallback).unwrap();
+        fits("chat_agent", &chained, &fallback).unwrap();
         chained
             .profile_binding
             .as_mut()
@@ -754,31 +776,34 @@ mod tests {
         let mut responses = profile("responses", "responses-model", 2, 0.9);
         responses.protocol = Protocol::OpenaiResponses;
         responses.max_output = 256;
-        fits(&head, &responses).unwrap();
+        fits("chat_agent", &head, &responses).unwrap();
         // Each hop builds its own body from the logical request, so a Chat fallback serves a
-        // Gemini head's stateless requests, and the head rebuilds what a plain answer leaves.
+        // Gemini head's one-shot requests. A chain of tool calls would return to that head with
+        // a history it did not write, so the oracle refuses it there.
         let mut gemini = head.clone();
         gemini.protocol = Protocol::Gemini;
-        fits(&gemini, &head).unwrap();
+        fits("memory_dream", &gemini, &head).unwrap();
+        assert!(fits("chat_agent", &gemini, &head).is_err());
+        assert!(fits("plugin_agent_session", &gemini, &head).is_err());
         // Messages has no plain JSON format: a text_json head cannot fall back to it.
         let mut plain = head.clone();
         plain.profile_binding.as_mut().unwrap().profile["structured_output_mode"] =
             json!("text_json");
         let mut messages = profile("messages", "messages-model", 4, 0.4);
         messages.protocol = Protocol::AnthropicMessages;
-        assert!(fits(&plain, &messages).is_err());
-        fits(&plain, &responses).unwrap();
+        assert!(fits("chat_agent", &plain, &messages).is_err());
+        fits("chat_agent", &plain, &responses).unwrap();
         // A head that builds its structured requests with tools needs a fallback with tools.
         let mut bare = profile("bare", "bare-model", 3, 0.4);
         bare.profile_binding.as_mut().unwrap().profile["capabilities"] = json!([]);
-        assert!(fits(&head, &bare).is_err());
+        assert!(fits("chat_agent", &head, &bare).is_err());
         let mut schema = head.clone();
         schema.profile_binding.as_mut().unwrap().profile["structured_output_mode"] =
             json!("json_schema");
-        assert!(fits(&schema, &responses).is_err());
+        assert!(fits("chat_agent", &schema, &responses).is_err());
         responses.profile_binding.as_mut().unwrap().profile["capabilities"] =
             json!(["structured_output"]);
-        fits(&schema, &responses).unwrap();
+        fits("chat_agent", &schema, &responses).unwrap();
     }
 
     #[test]

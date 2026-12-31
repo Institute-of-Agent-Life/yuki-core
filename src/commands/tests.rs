@@ -3,6 +3,7 @@ use super::{catalog, changes, model, wishes};
 use crate::{
     Result,
     operator::config::{Authority, authorize},
+    runtime::main::admit_human,
     work::management::stop_open,
 };
 use sqlx::{Connection, SqliteConnection};
@@ -92,7 +93,7 @@ async fn a_boundary_ends_everything_that_was_open_in_the_conversation_when_it_ca
           JOIN personal_work_revisions r ON r.work=w.id JOIN work_admin_metadata m ON m.work=w.id ORDER BY w.id";
         let before: Vec<Seen> =
             sqlx::query_as(state).fetch_all(&mut *db).await?;
-        assert_eq!(stop_open(db, "private", 2, "stop").await?, 4);
+        assert_eq!(stop_open(db, "private", Some(2), "stop").await?, 4);
         let after: Vec<Seen> =
             sqlx::query_as(state).fetch_all(&mut *db).await?;
         for (was, is) in before.into_iter().zip(&after) {
@@ -109,7 +110,7 @@ async fn a_boundary_ends_everything_that_was_open_in_the_conversation_when_it_ca
                 .fetch_one(&mut *db)
                 .await?;
         assert_eq!(run, ("running".into(), false));
-        assert_eq!(stop_open(db, "private", 2, "stop").await?, 0);
+        assert_eq!(stop_open(db, "private", Some(2), "stop").await?, 0);
         Ok(())
     })
     .await;
@@ -215,9 +216,9 @@ async fn a_new_session_starts_once_for_a_turn_that_completed() {
             .await?,
             1
         );
-        // The Work of the session that ended went with it, and what the asking turn accepted did not.
+        // The Work of the session that ended went with it, and what the asking turn accepted too.
         assert_eq!(status(db, "work-1").await?, "cancelled");
-        assert_eq!(status(db, "work-3").await?, "active");
+        assert_eq!(status(db, "work-3").await?, "cancelled");
         // It was asked in the session that is over by now.
         wishes::apply(db, stop, None).await?;
         assert_eq!(
@@ -272,34 +273,63 @@ async fn a_group_session_is_reset_by_one_who_still_is_an_administrator() {
     .await;
 }
 
-/// Message 4, said while the turn of message 3 ran, waits in a turn of its own that has also read message 3.
+/// Said while the turn of message 3 ran: message 4 waits in a turn with message 1, and message 5 in one of its own.
 const LATER: &str = "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,envelope,mentions)
-  SELECT 4,source_scope,4,entry_id,account_id,raw_actor,actor_stage,bot_stage,4000,4000,envelope,mentions FROM events WHERE id=3;
- INSERT INTO accepted_sources(event_id) VALUES(4);
+  SELECT n.value,source_scope,n.value,entry_id,account_id,raw_actor,actor_stage,bot_stage,n.value*1000,n.value*1000,
+   json_set(envelope,'$.source',cast(n.value AS TEXT)),mentions FROM events,json_each('[4,5]') n WHERE events.id=3;
+ INSERT INTO accepted_sources(event_id) VALUES(4),(5);
  INSERT INTO executions(id,source,original_actor,state) VALUES('mixed',1,'00000000-0000-4000-8000-000000000001','pending'),
-  ('early',2,'00000000-0000-4000-8000-000000000001','pending');
- INSERT INTO main_turns(execution,conversation,window,ready_after) VALUES('mixed','private',1,0),('early','private',1,0);
- INSERT INTO main_inputs(event,execution) VALUES(1,'mixed'),(4,'mixed'),(2,'early');";
+  ('whole',5,'00000000-0000-4000-8000-000000000001','pending');
+ INSERT INTO main_turns(execution,conversation,window,ready_after) VALUES('mixed','private',1,0),('whole','private',1,0);
+ INSERT INTO main_inputs(event,execution) VALUES(1,'mixed'),(4,'mixed'),(5,'whole');
+ INSERT INTO main_dependencies(event,execution) VALUES(1,'mixed'),(4,'mixed'),(5,'whole');";
+
+async fn turns(db: &mut SqliteConnection) -> Result<Vec<(i64, i64, bool)>> {
+    Ok(sqlx::query_as(
+        "SELECT x.source,t.window,x.cancelled FROM executions x JOIN main_turns t ON t.execution=x.id
+         WHERE x.source<>3 ORDER BY x.source",
+    )
+    .fetch_all(db)
+    .await?)
+}
+
+fn head() -> crate::runtime::main::Config {
+    serde_json::from_value(
+        serde_json::json!({"endpoint":"http://127.0.0.1:9/v1/chat/completions","model":"fixture",
+        "name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":100000,"max_output":128}),
+    )
+    .unwrap()
+}
 
 #[tokio::test]
-async fn a_turn_not_started_moves_whole_by_its_newest_message_and_the_others_end() {
+async fn a_turn_not_started_is_split_where_the_new_session_starts() {
     opened("session-wish-turns", async |db| {
-        sqlx::raw_sql("DELETE FROM work_nodes; DELETE FROM executions WHERE id IN('turn-1','turn-2')")
+        sqlx::raw_sql("DELETE FROM work_nodes; DELETE FROM executions WHERE id='turn-1'")
             .execute(&mut *db)
             .await?;
         sqlx::raw_sql(TURN).execute(&mut *db).await?;
         sqlx::raw_sql(LATER).execute(&mut *db).await?;
         let new = wished(db, "new", "session new").await?;
         wishes::apply(db, new, None).await?;
-        let turns: Vec<(String, i64, bool)> = sqlx::query_as(
-            "SELECT x.id,t.window,x.cancelled FROM executions x JOIN main_turns t ON t.execution=x.id
-             WHERE x.id IN('early','mixed') ORDER BY x.id",
-        )
-        .fetch_all(&mut *db)
-        .await?;
-        let expected: Vec<(String, i64, bool)> =
-            vec![("early".into(), 1, true), ("mixed".into(), 2, false)];
-        assert_eq!(turns, expected);
+        assert_eq!(turns(db).await?, [(1, 1, true), (5, 2, false)]);
+        for kept in [
+            "SELECT group_concat(event) FROM main_inputs WHERE execution='mixed'",
+            "SELECT group_concat(event) FROM main_dependencies WHERE execution='mixed'",
+        ] {
+            let kept: String = sqlx::query_scalar(kept).fetch_one(&mut *db).await?;
+            assert_eq!(kept, "1");
+        }
+        // What came after is admitted again, in the new session and on its own.
+        let ready: Vec<i64> = sqlx::query_scalar(crate::runtime::main::ADMISSIBLE)
+            .bind(0)
+            .fetch_all(&mut *db)
+            .await?;
+        assert_eq!(ready, [4]);
+        admit_human(db, &head(), 4, 10).await?;
+        assert_eq!(
+            turns(db).await?,
+            [(1, 1, true), (4, 2, false), (5, 2, false)]
+        );
         Ok(())
     })
     .await;
@@ -373,23 +403,87 @@ async fn the_work_the_host_makes_of_a_private_message_keeps_its_person() {
     .await;
 }
 
+/// Message 2 stops the conversation and nobody has carried it out yet. Message 3 is an ordinary one, and message 4 is
+/// `/ai new`. None has a turn.
+async fn stopping(db: &mut SqliteConnection) -> Result<()> {
+    sqlx::raw_sql(
+        "DELETE FROM work_nodes; DELETE FROM executions WHERE id IN('turn-1','turn-3');
+         INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,envelope,mentions)
+          SELECT 4,source_scope,4,entry_id,account_id,raw_actor,actor_stage,bot_stage,4000,4000,
+           json_set(envelope,'$.source','4','$.segments[0].text','/ai new'),mentions FROM events WHERE id=3;
+         INSERT INTO accepted_sources(event_id) VALUES(4);",
+    )
+    .execute(&mut *db)
+    .await?;
+    super::route(db, 2, "/ai admin session stop").await
+}
+
+const HELD: &str = "SELECT count(*) FROM executions WHERE source=1 AND state='held' AND cancelled";
+
 #[tokio::test]
-async fn a_stop_bounds_messages_by_their_order_until_it_is_done() {
+async fn a_stop_bounds_messages_once_it_is_done() {
     opened("stop-order", async |db| {
-        sqlx::query(
-            "INSERT INTO chat_commands(event,execution,state) VALUES(2,'turn-2','pending')",
+        stopping(db).await?;
+        for event in [3, 4] {
+            admit_human(db, &head(), event, 10).await?;
+        }
+        assert_eq!(number(db, "SELECT count(*) FROM executions WHERE source>2").await?, 0);
+        assert_eq!(number(db, "SELECT count(*) FROM main_controls").await?, 0);
+        super::apply(db, &super::Change::Perform(2)).await?;
+        for event in [1, 3, 4] {
+            admit_human(db, &head(), event, 10).await?;
+        }
+        assert_eq!(number(db, HELD).await?, 1);
+        // Message 3 had its turn in the session that `/ai new` ended after it.
+        let turns: Vec<(i64, i64, bool)> = sqlx::query_as(
+            "SELECT x.source,t.window,x.cancelled FROM main_turns t JOIN executions x ON x.id=t.execution",
+        )
+        .fetch_all(&mut *db)
+        .await?;
+        assert_eq!(turns, [(3, 1, true)]);
+        assert_eq!(number(db, GENERATION).await?, 2);
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_stop_that_did_nothing_bounds_nothing() {
+    opened("stop-refused", async |db| {
+        stopping(db).await?;
+        super::apply(db, &super::Change::Abandon(2)).await?;
+        for event in [1, 3] {
+            admit_human(db, &head(), event, 10).await?;
+        }
+        assert_eq!(number(db, HELD).await?, 0);
+        assert_eq!(
+            number(db, "SELECT count(*) FROM main_inputs WHERE event IN(1,3)").await?,
+            2
+        );
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn messages_behind_a_stop_leave_room_for_the_other_conversations() {
+    opened("stop-room", async |db| {
+        stopping(db).await?;
+        sqlx::raw_sql(
+            "INSERT INTO entries(id,scope,actor_stage,bot_stage,topic) VALUES('other','private','alice-stage','bot-stage','7');
+             WITH RECURSIVE n(value) AS(SELECT 10 UNION ALL SELECT value+1 FROM n WHERE value<100)
+             INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,envelope,mentions)
+              SELECT n.value,source_scope,n.value,CASE WHEN n.value=100 THEN 'other' ELSE entry_id END,account_id,raw_actor,actor_stage,
+               bot_stage,n.value*1000,n.value*1000,envelope,mentions FROM events,n WHERE id=3;
+             INSERT INTO accepted_sources(event_id) SELECT id FROM events WHERE id>=10;",
         )
         .execute(&mut *db)
         .await?;
-        assert!(super::stopped(db, "private", 1, true).await?);
-        assert!(!super::stopped(db, "private", 3, true).await?);
-        assert!(super::stopped(db, "private", 3, false).await?);
-        assert!(!super::stopped(db, "group", 1, true).await?);
-        sqlx::query("UPDATE chat_commands SET state='done'")
-            .execute(&mut *db)
+        let ready: Vec<i64> = sqlx::query_scalar(crate::runtime::main::ADMISSIBLE)
+            .bind(0)
+            .fetch_all(&mut *db)
             .await?;
-        assert!(super::stopped(db, "private", 1, true).await?);
-        assert!(!super::stopped(db, "private", 3, false).await?);
+        assert_eq!(ready, [1, 100]);
         Ok(())
     })
     .await;
@@ -409,7 +503,7 @@ async fn a_boundary_tells_each_of_several_observations_on_its_own() {
         )
         .execute(&mut *db)
         .await?;
-        assert_eq!(stop_open(db, "private", 2, "stop").await?, 2);
+        assert_eq!(stop_open(db, "private", Some(2), "stop").await?, 2);
         assert_eq!(
             number(db, "SELECT count(DISTINCT work) FROM work_native_controls WHERE intent='detach'").await?,
             2

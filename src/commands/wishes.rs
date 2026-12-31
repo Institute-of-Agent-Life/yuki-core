@@ -186,9 +186,9 @@ pub(super) async fn apply(
     }
     let entry: &str = row.try_get("conversation")?;
     let generation: i64 = row.try_get("generation")?;
-    // The turn that asked has ended, and Work it accepted itself came after the message, so neither is stopped.
+    // Upstream (`cancel_in_session`) ends the Work open when this is carried out, the turn's own with it.
     let key = format!("session-{action}:{}", who.source());
-    crate::work::management::stop_open(conn, entry, who.event, &key).await?;
+    crate::work::management::stop_open(conn, entry, None, &key).await?;
     let after = if action == "new" {
         let since: i64 = row.try_get("since")?;
         let next: i64 = sqlx::query_scalar(
@@ -197,11 +197,11 @@ pub(super) async fn apply(
         .bind(entry)
         .fetch_one(&mut *conn)
         .await?;
-        // A turn that has not started and holds something said since then goes to the new session as it is.
+        // A turn that has not started and holds only what was said since then goes to the new session as it is.
         sqlx::query(
             "UPDATE main_turns SET window=?1 WHERE conversation=?2 AND window=?3 AND execution IN(
               SELECT x.id FROM executions x WHERE x.state='pending' AND NOT x.cancelled AND x.work_id IS NULL
-               AND max(x.source,coalesce((SELECT max(event) FROM main_inputs WHERE execution=x.id),0))>?4
+               AND x.source>?4 AND NOT EXISTS(SELECT 1 FROM main_inputs WHERE execution=x.id AND event<=?4)
                AND NOT EXISTS(SELECT 1 FROM compact_views v WHERE v.execution=x.id))",
         )
         .bind(next)
@@ -210,6 +210,21 @@ pub(super) async fn apply(
         .bind(since)
         .execute(&mut *conn)
         .await?;
+        // Another that ends keeps what came before. What it has not read of the rest is admitted again on its own.
+        for table in ["main_dependencies", "main_inputs"] {
+            sqlx::query(&format!(
+                "DELETE FROM {table} WHERE (execution,event) IN(
+                  SELECT i.execution,i.event FROM main_inputs i JOIN executions x ON x.id=i.execution
+                   JOIN main_turns t ON t.execution=x.id
+                   WHERE t.conversation=?1 AND t.window<?2 AND i.event>?3 AND NOT i.consumed AND i.event<>x.source
+                    AND NOT x.cancelled AND x.state IN('pending','running') AND x.work_id IS NULL AND x.origin IS NULL)",
+            ))
+            .bind(entry)
+            .bind(next)
+            .bind(since)
+            .execute(&mut *conn)
+            .await?;
+        }
         leave(conn, entry, next).await?;
         json!(next)
     } else {

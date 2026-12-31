@@ -2,11 +2,13 @@
 those of the upstream test it witnesses in test_subagent_lifecycle.py or test_work_settlement_writer.py; the case passes
 its Bench and helpers in."""
 
+import os
 import time
 
 from tests.harness.compact import call, reply
 
 NODE = "tests/unit/test_subagent_lifecycle.py::test_"
+CHECKPOINT = "tests/unit/test_subagent_result_checkpoint.py::test_"
 SETTLED = "tests/unit/test_work_settlement_writer.py::test_"
 
 
@@ -67,6 +69,10 @@ def scenes(Bench, results, texts, armed):
             return [self.o.rows("SELECT o.state FROM operations o JOIN model_tool_intents i ON i.operation_id=o.operation_id "
                                 "AND i.execution=o.namespace WHERE i.call_id=?", self.id(c)) for c in calls]
 
+        def requests(self, work):
+            return self.o.rows("SELECT count(*) FROM model_requests q JOIN work_runs r ON q.activation='main:'||r.execution "
+                               "WHERE r.work=?", work)[0][0]
+
         def waits_for_parent(self):
             """Whether the question's receipt says the worker waits on its parent."""
             return self.o.rows("SELECT json_extract(o.result,'$.status') FROM operations o JOIN model_tool_intents i "
@@ -93,9 +99,9 @@ def scenes(Bench, results, texts, armed):
         def witness(self, node, *whats, file=NODE):
             self.ctx.witness(file + node, *(f"{self.s.name} behaviour: {what}" for what in whats))
 
-    def staged(path, *parts):
+    def staged(path, *parts, environment=None):
         def scenario(ctx, s):
-            with Bench(ctx, s, path, tools=("probe",), binding=True) as b, b.running():
+            with Bench(ctx, s, path, tools=("probe",), binding=True) as b, b.running(environment):
                 s.behaviour()
                 for part in parts:
                     part(Pair(ctx, s, b, part.__name__.replace("_", " ")))
@@ -103,11 +109,17 @@ def scenes(Bench, results, texts, armed):
         return scenario
 
     def dispatched_beside_the_end(t):
+        """The one worker slot is taken by another Work's worker, so this one has not begun when its parent ends."""
+        slot = Pair(t.ctx, t.s, t.b, "worker slot")
+        sq, busy = slot.pair()
+        reply(sq, calls=[call(slot.id("wait"), "wait", {"for": [{"seconds": 3600}]})])
+        slot.until("the other Work waits", lambda: slot.o.rows(armed, slot.P))
         q = t.begin()
         reply(q, calls=[finish(t.id("done")),
                         call(t.id("spawn"), "start_subtask", {"goal": "dispatch original child"})])
-        body, cq = t.wire("the child started beside the finish is asked")
         t.ends(t.P, "completed")
+        reply(busy, "好的")
+        body, cq = t.wire("the child started beside the finish is asked")
         child = t.o.rows("SELECT status,goal FROM work_nodes WHERE parent=?", t.P)
         ran = t.equal("the parent completes and its one child still runs",
                       (t.status(t.P)[0], t.confirmed("spawn"), child, "dispatch original child" in texts(body)),
@@ -164,10 +176,15 @@ def scenes(Bench, results, texts, armed):
         t.ends(t.P, "completed")
 
     def closed(t):
+        """The parent completes while its worker only waits, which holds no finish; the worker then goes on."""
         q, cq = t.pair()
+        reply(cq, calls=[call(t.id("later"), "wait", {"for": [{"seconds": 4}]})])
+        t.until("the worker waits", lambda: t.o.rows(armed, t.C))
         reply(q, calls=[finish(t.id("closed"))])
         t.ends(t.P, "completed")
-        return cq, t.node(t.P)
+        before = t.node(t.P)
+        _, cq = t.wire("the worker goes on after its parent is over")
+        return cq, before
 
     def question_to_a_closed_parent(t):
         cq, before = closed(t)
@@ -226,6 +243,43 @@ def scenes(Bench, results, texts, armed):
         reply(theirs[0][1], "晚到的回复")
         t.witness("child_question_wakes_parent_from_owned_wait_then_answer_resumes_original_child", woke, goes)
 
+    def resumed(t, state, stops):
+        """The parent resumes its stopped worker with no new instruction."""
+        q, cq = t.pair()
+        reply(cq, calls=[stops])
+        t.until("the worker stops", lambda: t.stopped())
+        facts = "SELECT goal,note,budget,parent FROM work_nodes WHERE id=?"
+        before, asked = t.o.rows(facts, t.C), t.requests(t.C)
+        reply(q, calls=[call(t.id("resume"), "manage_task", {"action": "resume", "id": t.C})])
+        two = [t.wire("the parent and its resumed worker are asked") for _ in range(2)]
+        mine = [(body, q) for body, q in two if results(body, {t.id("resume")})]
+        theirs = [(body, q) for body, q in two if not results(body, {t.id("resume")})]
+        t.s.check(t.name("the parent and the resumed worker each have a request"), len(mine) == 1 and len(theirs) == 1)
+        said = results(mine[0][0], {t.id("resume")})[t.id("resume")]
+        goes = t.equal("the worker goes on with its original goal, and with no new input",
+                       (said.get("status"), t.o.rows(facts, t.C) == before, "original child goal " + t.tag in texts(theirs[0][0]),
+                        t.o.rows("SELECT count(*) FROM work_mail WHERE work=?", t.C), t.requests(t.C) - asked),
+                       ("queued", True, True, [(0,)], 1))
+        reply(theirs[0][1], "好的")
+        t.ends(t.C, "completed")
+        reply(mine[0][1], calls=[finish(t.id("early"))])
+        _, q = t.wire("the parent is asked over its worker's result")
+        reply(q, calls=[finish(t.id("over"))])
+        t.ends(t.P, "completed")
+        t.witness(f"paused_child_resumes_original_goal_without_a_new_instruction[{state}]", goes, file=CHECKPOINT)
+
+    def paused_then_resumed(t):
+        t.stopped = lambda: t.o.rows("SELECT 1 FROM work_suspensions WHERE work=?", t.C)
+        resumed(t, "suspended", call(t.id("stop"), "manage_task", {"action": "pause"}))
+
+    def asking_then_resumed(t):
+        t.stopped = lambda: t.status(t.C)[0] == "need_input"
+        resumed(t, "waiting_user", t.question("which one?"))
+
+    def failed_then_resumed(t):
+        t.stopped = lambda: t.status(t.C)[0] == "failed"
+        resumed(t, "failed", call(t.id("stop"), "manage_task", {"action": "fail", "text": "缺少资料"}))
+
     def sent(t, text):
         """A Work that sent `text` and is asked again: its open request."""
         q, before = t.begin(), len(t.model.deliveries)
@@ -270,6 +324,9 @@ def scenes(Bench, results, texts, armed):
 
     return [("work-endings", staged("endings", answered_then_final, answered_then_finish, said_it_was_saved, empty_final,
                                     empty_final_to_the_caller)),
-            ("worker-questions", staged("workers", dispatched_beside_the_end, worker_ends_with_everything,
-                                        question_before_the_parents_end, question_to_a_closed_parent, end_then_question_live,
+            ("worker-resumed", staged("resumed", paused_then_resumed, asking_then_resumed, failed_then_resumed)),
+            # One worker at a time: a grandchild begins only after the worker that started it is over.
+            ("worker-dispatch", staged("dispatch", dispatched_beside_the_end, worker_ends_with_everything,
+                                       environment={**os.environ, "SUBAGENT_CONCURRENCY": "1"})),
+            ("worker-questions", staged("workers", question_before_the_parents_end, question_to_a_closed_parent, end_then_question_live,
                                         end_then_question_closed, question_wakes_a_waiting_parent))]

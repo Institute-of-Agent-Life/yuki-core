@@ -200,6 +200,11 @@ pub async fn admit_human(
         .bind(event).fetch_one(&mut *conn).await?;
     let (entry, actor): (String, String) = (row.try_get("entry_id")?, row.try_get("raw_actor")?);
     let envelope: String = row.try_get("envelope")?;
+    // The messages and the session commands of a conversation take effect in their order.
+    if crate::commands::stopping(conn, &entry, event).await? {
+        return Ok(());
+    }
+    let over = crate::commands::over(conn, &entry, event).await?;
     // Which of the session commands it is, when it was read as one.
     let session = match serde_json::from_str(&envelope) {
         Ok(frame) => {
@@ -231,7 +236,7 @@ pub async fn admit_human(
                 crate::work::management::stop_open(
                     conn,
                     &entry,
-                    event,
+                    Some(event),
                     &format!("chat-new:{event}"),
                 )
                 .await?;
@@ -248,24 +253,19 @@ pub async fn admit_human(
                 .await?;
             return Ok(());
         }
+        _ if over => {
+            admit::claim(conn, event).await?;
+            sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE source=?")
+                .bind(event)
+                .execute(conn)
+                .await?;
+            return Ok(());
+        }
         Some(crate::commands::Session::Compact(focus)) => {
             crate::context::compact_public::job::manual(conn, cfg, event, &focus).await?;
             return Ok(());
         }
         None => {}
-    }
-    // A stop bounds the messages by their order, however late either is read here: an earlier one starts nothing,
-    // and a later one waits until the stop is done, so that it joins no turn from before it.
-    if crate::commands::stopped(conn, &entry, event, true).await? {
-        admit::claim(conn, event).await?;
-        sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE source=?")
-            .bind(event)
-            .execute(conn)
-            .await?;
-        return Ok(());
-    }
-    if crate::commands::stopped(conn, &entry, event, false).await? {
-        return Ok(());
     }
     if crate::work::wait::route_event(conn, event).await? {
         return Ok(());
@@ -301,6 +301,14 @@ pub async fn admit_human(
             if p.try_get::<Option<String>, _>("work_id")?.is_some()
                 || p.try_get::<bool, _>("crossed")?
             {
+                // A Work waiting out an outage is asked at once when its person says something.
+                sqlx::query(
+                    "UPDATE main_turns SET ready_after=min(ready_after,?) WHERE execution=?",
+                )
+                .bind(now)
+                .bind(&id)
+                .execute(&mut *conn)
+                .await?;
                 target = Some(id);
             } else {
                 sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE id=?")

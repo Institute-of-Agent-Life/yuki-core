@@ -18,7 +18,7 @@ const LATEST: &str =
  JOIN executions e ON e.id=run.execution JOIN main_turns t ON t.execution=e.id";
 /// Nothing waits for the Work and nobody stopped it, so its held run is where it ended.
 const STOPPED: &str =
-    "w.status='active' AND e.state='held' AND NOT e.cancelled AND t.diagnostic IS NOT NULL
+    "w.status IN('active','queued') AND e.state='held' AND NOT e.cancelled AND t.diagnostic IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=w.id)
  AND NOT EXISTS(SELECT 1 FROM work_waits a WHERE a.work=w.id AND a.state IN('armed','proposed'))";
 /// Nothing is told about a source somebody had erased.

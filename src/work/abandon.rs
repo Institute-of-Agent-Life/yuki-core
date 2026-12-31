@@ -147,7 +147,9 @@ async fn transition(
     }
     let status: &str = row.try_get("status")?;
     // A Work an error stopped is held with its run and stays open; it has failed all the same.
-    if status == "active" && crate::runtime::main::watchdog::stopped(db, target).await? {
+    if matches!(status, "active" | "queued")
+        && crate::runtime::main::watchdog::stopped(db, target).await?
+    {
         control::halt(db, None, exec, op, target, "cancelled", REASON, false).await?;
     } else if status == "failed" {
         sqlx::query("UPDATE work_nodes SET status='cancelled',updated=? WHERE id=?")

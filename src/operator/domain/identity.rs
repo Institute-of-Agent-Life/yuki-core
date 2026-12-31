@@ -34,6 +34,15 @@ pub(super) fn dto(body: &Value, schema: &str) -> Result<Value> {
     validate(schema, &value)?;
     Ok(value)
 }
+/// Whether this person or whoever they became was forgotten: nothing is given to them any more.
+pub(super) async fn forgotten(db: &mut SqliteConnection, person: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM persons p JOIN forgotten_people f ON f.person IN(p.id,p.current_root) WHERE p.id=?)",
+    )
+    .bind(person)
+    .fetch_one(db)
+    .await?)
+}
 pub(super) async fn read(db: &mut SqliteConnection, method: &str, args: &Value) -> Result<Value> {
     if method == "person.list" {
         let after = args["after"].as_str().unwrap_or("");

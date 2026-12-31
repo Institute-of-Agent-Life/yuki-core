@@ -2,7 +2,7 @@
 
 A message put in frame.json is handed to the Host and its receipt written to handed.json. Originals are the files of
 originals/, each fetch is a line of read.log, and one waits while `hold-<its name>` exists. While `full-<its name>`
-exists the gateway has no room for it. Every dispatched part is
+exists the gateway has no room for it, and while `hold-forget` exists it is busy with a forgetting. Every dispatched part is
 logged to sent.jsonl with its bytes' digest. While `lose-pictures` exists a picture's answer is lost, and while
 `hold-start` exists the plugin does not start."""
 
@@ -85,6 +85,8 @@ def serve(frame):
     params, answers = frame["params"], {"gateway.media": original, "gateway.dispatch_part": dispatch,
                                         "gateway.plan_send": lambda p: plan(p["arguments"])}
     if frame["method"] == "forget.request":
+        while (folder / "hold-forget").exists():
+            time.sleep(0.02)
         result = {"key": params["key"], "watermark": params["watermark"], "proof": "telegram-stand-in-keeps-nothing"}
     else:
         if frame["method"] == "gateway.media" and (folder / ("full-" + params["reference"])).exists():

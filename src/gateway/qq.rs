@@ -2,6 +2,7 @@ mod actions;
 pub use actions::NotEnqueued;
 mod activity;
 mod adopt;
+mod card;
 mod credentials;
 mod early;
 mod frame;
@@ -771,7 +772,13 @@ async fn inbound(
                             }
                             continue;
                         }
-                        if frame::receive(inner,bot,&packet).await.is_err(){break}
+                        match frame::receive(inner,bot,&packet).await {
+                            Err(_) => break,
+                            Ok(None) if controls.len()<8 && !frame::ignored(&packet) && recovery::commanded(&packet,bot) => {
+                                controls.spawn(recovery::hint(inner.clone(),bot.to_owned(),session,packet));
+                            }
+                            Ok(_) => {}
+                        }
                     }else if let Some(echo)=packet["echo"].as_str(){
                         if let Some(child)=echo.strip_prefix("social:") && packet["retcode"].as_i64().is_some() {
                             // Commit the original physical receipt even if its in-memory waiter timed out.
