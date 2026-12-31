@@ -160,6 +160,7 @@ pub async fn wake(
     {
         return Ok(exec);
     }
+    let stopped = crate::runtime::main::watchdog::stopped(conn, work).await?;
     // #712: a finish the Work deferred is superseded by the run woken after it; that run's own
     // finish is the one that commits.
     sqlx::query("DELETE FROM work_deferred_completions WHERE work=?")
@@ -206,6 +207,12 @@ pub async fn wake(
     // Why it had failed is over with that.
     sqlx::query("UPDATE work_admin_metadata SET reason=NULL WHERE work=?1 AND EXISTS(SELECT 1 FROM work_nodes WHERE id=?1 AND status='failed')")
         .bind(work)
+        .execute(&mut *conn)
+        .await?;
+    // One that failed and stayed open has changed as well: whoever read it before has not read this.
+    sqlx::query("UPDATE personal_work_revisions SET revision=revision+1 WHERE work=?1 AND ?2 AND EXISTS(SELECT 1 FROM work_nodes WHERE id=?1 AND status='active')")
+        .bind(work)
+        .bind(stopped)
         .execute(&mut *conn)
         .await?;
     sqlx::query("UPDATE work_nodes SET status='active',updated=? WHERE id=?")

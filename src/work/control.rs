@@ -104,10 +104,15 @@ pub(super) async fn halt(
     reason: &str,
     every_run: bool,
 ) -> Result<Value> {
-    let branch:Vec<(String,bool)>=sqlx::query_as("WITH RECURSIVE branch(id,depth) AS(SELECT ?,0 UNION ALL SELECT w.id,b.depth+1 FROM work_nodes w JOIN branch b ON w.parent=b.id) SELECT b.id,w.status='failed' FROM branch b JOIN work_nodes w ON w.id=b.id ORDER BY b.depth DESC,b.id").bind(id).fetch_all(&mut *conn).await?;
+    let stopped = crate::runtime::main::watchdog::stopped_work("w.id");
+    let branch:Vec<(String,bool,bool)>=sqlx::query_as(&format!("WITH RECURSIVE branch(id,depth) AS(SELECT ?,0 UNION ALL SELECT w.id,b.depth+1 FROM work_nodes w JOIN branch b ON w.parent=b.id) SELECT b.id,w.status='failed',w.status IN('active','queued') AND {stopped} FROM branch b JOIN work_nodes w ON w.id=b.id ORDER BY b.depth DESC,b.id")).bind(id).fetch_all(&mut *conn).await?;
     let mut out = json!({"work_id":id,"status":status});
-    for (node, failed) in &branch {
-        // A failed Work is given up only by name; under another one it stays failed.
+    for (node, failed, stopped) in &branch {
+        // A failed Work is given up only by name; under another one it stays failed, and what an error stopped
+        // stays where it stands.
+        if *stopped && node != id {
+            continue;
+        }
         let closing = match (node == id, *failed) {
             (true, _) => status,
             (false, true) => "failed",
@@ -136,7 +141,11 @@ pub(super) async fn halt(
         .await?;
         tree::terminal(conn, node, exec, &format!("{op}:{node}"), closing, reason).await?;
     }
-    let nodes: Vec<&String> = branch.iter().map(|(node, _)| node).collect();
+    let nodes: Vec<&String> = branch
+        .iter()
+        .filter(|(node, _, stopped)| !stopped || node == id)
+        .map(|(node, ..)| node)
+        .collect();
     // An end the Work decided itself is a result its parent reads; one decided for it is not. What the
     // stopped turns held above them may commit.
     let own = super::bound(conn, exec).await?.as_deref() == Some(id);

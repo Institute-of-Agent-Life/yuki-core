@@ -385,10 +385,13 @@ async fn control(
     Ok(key.to_owned())
 }
 
+/// The requests of a record's current turn, and which of them wait for an answer its parent may give.
+pub(crate) const ASKED: &str =
+    "work_delegation_requests r JOIN work_delegations d ON d.work=r.work AND d.turn=r.turn";
+pub(crate) const UNANSWERED: &str = "d.relationship!='observe' AND r.answer_at IN('yuki_or_user','deny_only') AND r.answer_state='open'";
 /// The open requests of a record's current turn that its parent may answer, oldest first.
 pub async fn unanswered(conn: &mut SqliteConnection, work: &str) -> Result<Vec<Value>> {
-    let rows = sqlx::query("SELECT r.permission,r.kind,r.tool,r.received,r.answer_at FROM work_delegation_requests r JOIN work_delegations d ON d.work=r.work AND d.turn=r.turn
-        WHERE r.work=? AND d.relationship!='observe' AND r.answer_at IN('yuki_or_user','deny_only') AND r.answer_state='open' ORDER BY r.received,r.permission")
+    let rows = sqlx::query(&format!("SELECT r.permission,r.kind,r.tool,r.received,r.answer_at FROM {ASKED} WHERE r.work=? AND {UNANSWERED} ORDER BY r.received,r.permission"))
         .bind(work)
         .fetch_all(conn)
         .await?;

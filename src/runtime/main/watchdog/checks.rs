@@ -243,7 +243,7 @@ async fn delegations(store: &Store, now: i64, pace: &Pace, found: &mut Observati
     let db = &mut *read;
     let cutoff = now - pace.window;
     let records = sqlx::query(
-        "SELECT d.work,d.device,d.relationship,d.state,d.reason,d.turn,w.parent,w.updated,d.created,
+        "SELECT d.work,d.device,d.relationship,d.state,d.reason,w.parent,w.updated,d.created,
           (SELECT max(received) FROM work_delegation_events v WHERE v.work=d.work) AS last_event
          FROM work_delegations d JOIN work_nodes w ON w.id=d.work
          WHERE w.status NOT IN('completed','failed','cancelled') AND w.goal IS NOT NULL
@@ -278,12 +278,14 @@ async fn delegations(store: &Store, now: i64, pace: &Pace, found: &mut Observati
         let base = json!({"record_id":id,"parent_work_id":parent,
             "state":if state == "waiting_parent" {"waiting_user"} else {"waiting_external"},"reason":reason.map(code)});
         if state == "waiting_parent" {
-            let requests: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
-                "SELECT permission,kind,tool,received FROM work_delegation_requests
-                  WHERE work=? AND turn=? AND answer_state='open' ORDER BY received,permission",
-            )
+            // Known by the ID stored here: the device's own is free text.
+            let requests: Vec<(i64, String, Option<String>, i64)> = sqlx::query_as(&format!(
+                "SELECT p.id,r.kind,r.tool,r.received FROM {} JOIN agent_permission_ids p USING(work,turn,permission)
+                  WHERE r.work=? AND {} ORDER BY r.received,p.id",
+                crate::work::delegation::ASKED,
+                crate::work::delegation::UNANSWERED
+            ))
             .bind(id)
-            .bind(record.try_get::<Option<&str>, _>("turn")?)
             .fetch_all(&mut *db)
             .await?;
             if requests.first().is_some_and(|oldest| oldest.3 < cutoff) {
@@ -292,7 +294,7 @@ async fn delegations(store: &Store, now: i64, pace: &Pace, found: &mut Observati
                     .iter()
                     .take(LISTED_IDS)
                     .map(|(permission, kind, tool, received)| {
-                        json!({"permission_id":permission,"kind":code(kind),"tool":tool.as_deref().map(code),
+                        json!({"permission_id":permission.to_string(),"kind":code(kind),"tool":tool.as_deref().map(code),
                             "received_at":iso(*received)})
                     })
                     .collect();
@@ -466,9 +468,9 @@ async fn parts(store: &Store, hub: &crate::gateway::qq::Hub) -> Result<Vec<(Stri
     }
     if crate::host::maintenance_state(store).await?["dream"]["enabled"] == true {
         let last: Option<String> = sqlx::query_scalar(
-            "SELECT status FROM (SELECT status,coalesce(completed_at,started_at) AS stamp FROM memory_dream_runs
-              UNION ALL SELECT status,published_at FROM maintenance_dream_runs)
-             WHERE status!='running' ORDER BY julianday(stamp) DESC LIMIT 1",
+            "SELECT status FROM (SELECT status,coalesce(completed_at,started_at) AS stamp,rowid AS number FROM memory_dream_runs
+              UNION ALL SELECT status,finished_at,rowid FROM maintenance_dream_runs)
+             WHERE status!='running' ORDER BY julianday(stamp) DESC,number DESC LIMIT 1",
         )
         .fetch_optional(store.readers())
         .await?;
