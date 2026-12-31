@@ -214,6 +214,15 @@ def failing(ctx, gallery):
     ctx.equal("a failure that comes with an answer is no plain refusal: it is unknown and not asked for again",
               (gallery.ended(torn), gallery.silent(), gallery.tags(gallery.digest(torn))),
               (("unknown", None), True, ["[原来的]"]))
+    deleted = gallery.give("deleted", noise(24, 8), 223)
+    gallery.collected(deleted)
+    digest = gallery.digest(deleted)
+    _, _, answer = gallery.asked()
+    gallery.edit(lambda items: items.pop(f"qq:{digest}"))
+    answer.put(seen(["白写"]))
+    ctx.equal("a description whose sticker was deleted meanwhile is not recorded as written down",
+              (gallery.ended(deleted), gallery.silent(), gallery.tags(digest)),
+              (("failed", "sticker_metadata_missing"), True, None))
     return lost
 
 
