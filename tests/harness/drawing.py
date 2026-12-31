@@ -304,7 +304,11 @@ def failures(ctx, evidence):
                       seen["worked-cost"]["attempts"][0]["usage"]["billed_microusd"], 12345)
 
             zero = {"error": {"code": "rate_limit_exceeded"}, "usage": {"total_tokens": 0}}
-            studio.draw({"prompt": "画一张"}, (first, answered(429, zero)), (second, drawn(green)))
+            def moved():
+                return int(re.search(r"转到备用 (\d+) 次", usage_line(studio))[1])
+
+            earlier = moved()
+            switched = studio.draw({"prompt": "画一张"}, (first, answered(429, zero)), (second, drawn(green)))
             fact = studio.o.op("profiles", "fallbacks").get("model_fallback:image_generation")
             ctx.equal("a drawing the spare answered is reported as a switch", fact,
                       {"chain": ["art", "spare"], "healthy": False, "state": "spare", "durable": True})
@@ -313,8 +317,13 @@ def failures(ctx, evidence):
             fact = studio.o.op("profiles", "fallbacks").get("model_fallback:image_generation")
             ctx.equal("the next drawing asks the head again and clears the switch",
                       (got.shown, fact.get("state"), fact.get("healthy")), ([blue], "art", True))
-            moved = usage_line(studio, profile_id="spare")
-            ctx.check("the usage line counts the calls that moved to the spare", re.search(r"转到备用 [1-9]", moved))
+            summed = "a fallback is one switch in the usage line, and the refusal's zero usage is kept"
+            ctx.equal(summed, (moved() - earlier, studio.attempts(switched.result)[0]["usage"]["total"], switched.shown,
+                               [len(item.asked) for item in (switched, got)], second.wires.empty()),
+                      (1, 0, [green], [2, 1], True))
+            ctx.witness(E2E + "test_image_fallback_is_one_switch_and_the_next_call_uses_the_head",
+                        "a drawing the spare answered is reported as a switch",
+                        "the next drawing asks the head again and clears the switch", summed)
             studio.close()
     evidence["failures"] = seen
 

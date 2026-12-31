@@ -314,9 +314,9 @@ def illustrating(ctx, stage):
     small = "a private sticker reaches QQ as a small sticker and nothing more"
     ctx.equal(small, gateway.sent[-1], ("send_private_msg", wire(red, user_id=200)))
     ctx.equal("choosing and sending a sticker asks no model", (stage.paid(), stage.http.wires.empty()), (before, True))
-    ctx.witness(SOCIAL + "test_real_agent_finishes_work_without_waiting_for_illustration[正文先到-False]",
+    ctx.witness(SOCIAL + "test_real_agent_finishes_work_without_waiting_for_illustration[\\u6b63\\u6587\\u5148\\u5230-False]",
                 at_once, ended, followed)
-    ctx.witness(ORDINARY + "test_ordinary_main_admits_and_delivers_without_registering_a_work[正文先发]",
+    ctx.witness(ORDINARY + "test_ordinary_main_admits_and_delivers_without_registering_a_work[\\u6b63\\u6587\\u5148\\u53d1]",
                 at_once, followed)
 
     # The same operation again, as a restart or a second caller would ask it.
