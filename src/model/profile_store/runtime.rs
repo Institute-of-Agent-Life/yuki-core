@@ -844,8 +844,13 @@ mod tests {
         baseline.bridge_search = true;
         baseline.bridge_search_limit = Some(5);
         baseline.profile_binding = None;
-        let mut service =
-            Service::open(work.path(), Path::new("models.toml"), None, baseline).unwrap();
+        let mut service = Service::open(
+            work.path(),
+            std::path::Path::new("models.toml"),
+            None,
+            baseline,
+        )
+        .unwrap();
         for own in [true, false] {
             Arc::get_mut(&mut service).unwrap().own_search = own;
             for (vendor, offered) in [
