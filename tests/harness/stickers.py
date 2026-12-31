@@ -125,7 +125,7 @@ class Stage:
                 str(inputs)]
         transfer = "gateway_transfer_directory=" + json.dumps(str(ctx.working / name / "media-transfer")) + "\n"
         plugin = (transfer + '\n[[plugins]]\nid="stickers"\nnamespace="official.stickers"\nprogram=' + json.dumps(sys.executable)
-                  + "\nargs=" + json.dumps(argv) + "\nerasure_args=" + json.dumps(argv) + '\ngrants=["tool.call","forget.owner"]\n'
+                  + "\nargs=" + json.dumps(argv) + '\ngrants=["tool.call","forget.owner"]\n'
                   '[[plugins.tools]]\nname="sticker_catalog"\ndescription="Collect a sticker or pick one."\n'
                   'parallel_read=false\ncacheable=false\nschema={type="object"}\n')
         self.studio = Studio(ctx, name, http, {"main": self.blind()},
@@ -353,8 +353,8 @@ def illustrating(ctx, stage):
     reply(stage.studio.answer, calls=[call("read-sent", "read_chat", {})])
     stage.studio.body, stage.studio.answer = o.wire(stage.http)
     history = json.dumps(answer_of(stage.studio.body, "read-sent"), ensure_ascii=False)
-    named = "Yuki's history says that she sent a sticker, and none of its tags"
-    ctx.equal(named, ("[表情: 静态]" in history, "[开心]" in history), (True, False))
+    named = "Yuki's history names the sticker she sent by its tags"
+    ctx.check(named, "[表情: [开心]]" in history)
     ctx.witness(SOCIAL + "test_text_returns_while_selection_never_finishes", at_once, followed, named)
 
     def plain_and_file(where):
@@ -641,9 +641,9 @@ def restarts(ctx, stage, source):
                   (stage.settled(execution)["state"], gateway.sent[-1][1]), ("confirmed", wire(picture(RED), user_id=200)))
         o.op("privacy", "erase", "sticker-source", o.actor, json.dumps([source]), name="erase the message a sticker came in")
         execution, _ = stage.once("忘掉来源以后", HAPPY)
-        ctx.equal("forgetting one message of a sticker takes that message away and leaves it to the other that has it",
+        ctx.equal("forgetting the message takes what it said of the sticker and leaves Yuki's own file",
                   (o.rows("SELECT summary,state FROM sticker_sources WHERE event=?", source),
-                   stage.settled(execution)["state"]), ([("", "erased")], "confirmed"))
+                   stage.settled(execution)["state"]), ([("", "collected")], "confirmed"))
 
         text = o.op("host", "stickers")["text"]
         ctx.equal("an administrator reads the collection's size", text, "qq · 2 个表情 · 索引已建立")

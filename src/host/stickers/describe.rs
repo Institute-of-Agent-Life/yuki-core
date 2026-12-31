@@ -97,10 +97,11 @@ pub(super) async fn apply(conn: &mut SqliteConnection, change: &Change) -> Resul
                 .bind(digest)
                 .execute(&mut *conn)
                 .await?;
-            // The last message that had the picture went while its request was out.
+            // The last message that had the picture was forgotten while its request was out. The row stays, so that
+            // it is not bought again.
             sqlx::query(
-                "DELETE FROM sticker_descriptions WHERE digest=?1 AND state IN('answered','failed')
-                 AND NOT EXISTS(SELECT 1 FROM sticker_sources WHERE digest=?1 AND state IN('queued','collected'))",
+                "UPDATE sticker_descriptions SET state='skipped',error='sticker_source_removed',result=NULL WHERE digest=?1
+                 AND state='answered' AND NOT EXISTS(SELECT 1 FROM sticker_sources WHERE digest=?1)",
             )
             .bind(digest)
             .execute(conn)
@@ -242,7 +243,7 @@ pub(super) async fn admit(
     sqlx::query(
         "INSERT INTO sticker_descriptions(digest,event,at,state,error) VALUES(?,?,?,?,?)
          ON CONFLICT(digest) DO UPDATE SET event=excluded.event,at=excluded.at,state=excluded.state,error=excluded.error
-         WHERE state='skipped' AND error='sticker_source_removed'",
+         WHERE state='skipped' AND error='sticker_source_removed' AND logical IS NULL",
     )
     .bind(&new.digest)
     .bind(event)

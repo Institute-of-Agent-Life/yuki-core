@@ -151,8 +151,8 @@ def telling(ctx, stage, telegram):
     reply(stage.studio.answer, calls=[call("read-telegram", "read_chat", {})])
     stage.studio.body, stage.studio.answer = o.wire(stage.http)
     history = json.dumps(answer_of(stage.studio.body, "read-telegram"), ensure_ascii=False)
-    named = "Yuki's history says that she sent a video sticker after its text, and none of its tags"
-    ctx.equal(named, (0 <= history.find(text) < history.find("[表情: 视频]"), "[表情: 得意]" in history), (True, False))
+    named = "Yuki's history names the Telegram sticker by its tags, after its text"
+    ctx.check(named, 0 <= history.find(text) < history.find("[表情: 得意]"))
     stage.close()
     ctx.witness(RECOVERY + "test_native_telegram_parts_and_work_projection_use_original_delivery_vector[False]",
                 at_once, follows, named)
@@ -267,7 +267,7 @@ def desktop(ctx, stage, device):
     ctx.equal(chosen, (done["state"], asked["platform"], asked["shared"], '"sticker": {"status": "accepted"}' in said),
               ("confirmed", "app", True, True))
     reads = "the App reads it as a sticker of its own message after the text"
-    ctx.equal(reads, device.said(), [("给你一个", []), ("[表情: 静态]", [(True, "image/png")])])
+    ctx.equal(reads, device.said(), [("给你一个", []), ("[表情: [开心]]", [(True, "image/png")])])
     ctx.witness(APP + "test_desktop_sticker_comes_from_any_catalog_and_reads_as_a_sticker", chosen, reads)
 
     stage.studio.file("/workspace/plain.png").write_bytes(picture(BLUE))
@@ -333,7 +333,7 @@ def resumed(ctx, stage, telegram, execution, tools, before):
 
 
 def absent(ctx, stage, telegram):
-    """The gateway a sticker came through is gone for longer than a broken original is tried."""
+    """The gateway a sticker came through is gone for longer than an original that cannot be read is tried."""
     o, hold, data = stage.o, telegram.folder / "hold-absent", picture((7, 70, 170))
     hold.touch()
     (telegram.folder / "originals" / "absent").write_bytes(data)
@@ -342,11 +342,16 @@ def absent(ctx, stage, telegram):
     os.kill(int((telegram.folder / "pid").read_text()), signal.SIGKILL)
     o.until(lambda: not o.rows("SELECT 1 FROM host_installations WHERE plugin='telegram-stand-in' AND online"))
     hold.unlink()
-    time.sleep(16)
 
-    def state():
+    def state(event=event):
         return o.rows("SELECT state,error FROM sticker_sources WHERE event=?", event)[0]
 
+    # A QQ sticker nobody has the picture of uses up its tries meanwhile, some ten seconds.
+    unreadable = stage.say([sticker("never-there", sub_type=1)], QUIET)
+    given_up = time.monotonic() + 40
+    while state(unreadable)[0] == "queued" and time.monotonic() < given_up:
+        time.sleep(0.2)
+    ctx.equal("an original that cannot be read is given up", state(unreadable)[0], "failed")
     away = state()
     o.op("host", "restart", "telegram-stand-in")
     telegram.online()
