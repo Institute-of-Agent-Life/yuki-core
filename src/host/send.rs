@@ -235,7 +235,7 @@ impl Hub {
         }
         // These two bind a mention to its place in the text; another gateway may send the names as they are written.
         let binds = matches!(row.try_get::<&str, _>("platform")?, "feishu" | "lark");
-        let (rendered, mentions) = crate::social::native_content::prepare(
+        let (rendered, mut mentions) = crate::social::native_content::prepare(
             &mut tx,
             &plugin,
             row.get("entry_id"),
@@ -289,11 +289,18 @@ impl Hub {
         .bind(format!("{operation}:gateway:0"))
         .fetch_optional(store.readers())
         .await?;
-        let merged = frozen
+        let frozen = frozen
             .as_deref()
             .map(serde_json::from_str::<Value>)
-            .transpose()?
-            .is_some_and(|plan| plan.get("media").is_some());
+            .transpose()?;
+        // Whom it names was settled then too, whatever they are called now.
+        if let Some(plan) = &frozen
+            && let Some(text) = plan["message"].get("text")
+        {
+            message["text"] = text.clone();
+            mentions = crate::social::native_content::decode(plan)?;
+        }
+        let merged = frozen.is_some_and(|plan| plan.get("media").is_some());
         // An image is its own effect on every platform, as on QQ: text with its quote and mentions
         // is planned and sent first, then the image alone. A file, or an image sent as a file,
         // keeps its caption.
