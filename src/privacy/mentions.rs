@@ -450,6 +450,11 @@ pub(crate) fn withhold(
     annotate(rows, frame, hits);
 }
 
+/// The same for words that were written from such a message.
+pub(crate) fn withheld(text: &str, names: &BTreeSet<String>) -> String {
+    clean(text, names)
+}
+
 /// What stands in a text for somebody who was forgotten. Upstream writes the same words.
 pub(crate) const FORGOTTEN: &str = MARKER;
 

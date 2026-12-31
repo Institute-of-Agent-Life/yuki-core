@@ -139,10 +139,33 @@ async fn holding(
 /// stored here; none for what only upstream wrote there.
 type Shown = (char, Option<(usize, usize)>);
 
+/// The text of a message stored without one, from its segments. Words on both sides of a mention or a picture are
+/// not next to each other.
+fn rebuilt(envelope: &Value) -> String {
+    let mut text = String::new();
+    let mut apart = false;
+    for segment in envelope["segments"].as_array().into_iter().flatten() {
+        match segment["text"]
+            .as_str()
+            .filter(|_| segment["type"] == "text")
+        {
+            Some(part) => {
+                if apart && !text.is_empty() {
+                    text.push(char::REPLACEMENT_CHARACTER);
+                }
+                text.push_str(part);
+                apart = false;
+            }
+            None => apart = true,
+        }
+    }
+    text
+}
+
 /// The words of a message that a Python Yuki quoted, as they are stored here, or None when the message does not
-/// hold them. Upstream took a quotation from the text with what was heard in it under a heading, or from the
-/// same with Yuki's own mention under her character's name, and mostly kept it on one line. What this answers
-/// is a quote `find_quote` finds.
+/// hold them. The whole stored text decides, as it did upstream, and never the text segments alone. Upstream took
+/// a quotation from the text with what was heard in it under a heading, or from the same with Yuki's own mention
+/// under her character's name, and mostly kept it on one line. What this answers is a quote `find_quote` finds.
 pub(crate) async fn quoted_before(
     conn: &mut SqliteConnection,
     id: i64,
@@ -156,13 +179,17 @@ pub(crate) async fn quoted_before(
         .bind(id)
         .fetch_one(&mut *conn)
         .await?;
-    if holding(conn, id, &envelope, quote).await?.is_some() {
-        return Ok(Some(quote.into()));
-    }
     let raw: Value = serde_json::from_str(&envelope)?;
-    let text = raw["text"].as_str().unwrap_or_default();
+    let text = match raw["text"].as_str().filter(|text| !text.is_empty()) {
+        Some(text) => text.to_owned(),
+        None => rebuilt(&raw),
+    };
+    let text = text.as_str();
     let speech = speech(conn, id).await?;
     let stored = with_speech(text, &speech);
+    if stored.contains(quote) && holding(conn, id, &envelope, quote).await?.is_some() {
+        return Ok(Some(quote.into()));
+    }
     let mut found = located(&upstream_form(text, &speech, &[], ""), quote);
     if let (None, Some(name)) = (found, character) {
         let own = crate::context::event::own_spans(conn, id, &envelope).await?;
@@ -437,6 +464,17 @@ mod tests {
         assert_eq!(found(&[], heading), None);
         assert_eq!(found(&[], "不喜欢橘子"), None);
         assert_eq!(found(&[], " \n"), None);
+    }
+
+    #[test]
+    fn words_around_a_mention_are_not_one_quotation() {
+        let message = json!({"segments":[{"type":"text","text":"甲"},{"type":"mention","label":"丙"},
+            {"type":"text","text":"乙"},{"type":"text","text":"丁"}]});
+        let text = rebuilt(&message);
+        let found = |quote: &str| located(&upstream_form(&text, &[], &[], ""), quote).is_some();
+        assert!(!found("甲乙"));
+        assert!(found("乙丁"));
+        assert_eq!(rebuilt(&json!({"segments":[{"type":"media"}]})), "");
     }
 
     #[test]

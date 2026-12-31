@@ -1,5 +1,5 @@
 //! What Yuki was taught to do.
-use super::{Import, Row};
+use super::{Import, Row, may_stay};
 use crate::{
     Result,
     skills::{self, Kept},
@@ -84,9 +84,11 @@ impl Import {
     }
 
     fn skill_version(&self, version: &Row) -> bool {
-        version
-            .number("source_event_id")
-            .is_none_or(|event| self.said.contains_key(&event))
+        let source = version.number("source_event_id");
+        let names = self.names(source.as_slice());
+        let words = ["purpose", "body"].map(|name| version.string(name));
+        words.iter().all(|words| may_stay(&names, words))
+            && source.is_none_or(|event| self.said.contains_key(&event))
             && version
                 .text("author_person_id")
                 .is_none_or(|person| self.roots.contains_key(person))

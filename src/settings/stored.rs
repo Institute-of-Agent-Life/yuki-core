@@ -440,10 +440,12 @@ pub(crate) async fn rows(conn: &mut SqliteConnection) -> Result<Vec<Stored>> {
 /// a notice for each value that no longer reads and is left out: refusing the start over one would
 /// leave no chat to correct it in.
 pub(crate) async fn start(data: &Path) -> Result<Vec<String>> {
-    let file = data.join("core.sqlite");
+    let database = data.join("core.sqlite");
     let mut stored = Vec::new();
-    if file.is_file() {
-        let options = SqliteConnectOptions::new().filename(&file).read_only(true);
+    if database.is_file() {
+        let options = SqliteConnectOptions::new()
+            .filename(&database)
+            .read_only(true);
         let mut conn = SqliteConnection::connect_with(&options).await?;
         // A store from before these settings has no such table until it is migrated.
         let known: bool = sqlx::query_scalar(

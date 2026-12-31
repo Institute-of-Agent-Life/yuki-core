@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[allow(unused_imports)] // The import calls it from a branch of its own.
-pub(crate) use taken::taken_over;
+pub(crate) use taken::{reached, taken_over};
 
 /// Facts of one partition a page compares; the changed and the newest come first.
 const PARTITION: usize = 1500;
@@ -204,6 +204,7 @@ async fn open_at(
         // Nobody to ask: the slot stays open until a model is configured.
         return none("no_model");
     }
+    crate::upgrade::opened(db).await?;
     let run = new_id(db).await?;
     let phase = if kind == "dream" {
         "episodes"

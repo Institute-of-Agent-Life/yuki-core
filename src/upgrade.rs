@@ -13,7 +13,7 @@
 //! A finished takeover is not repeated: from then on this store is the newer one. The same Python
 //! database is left alone, a changed one is refused with the two ways out.
 mod live;
-pub(crate) use live::{import, milliseconds, taken_back};
+pub(crate) use live::{import, milliseconds, now, room, taken_back};
 
 use crate::{
     Result, config::Owner, handoff, media::blob::Root, model::profile_store::deployment, store,
@@ -24,7 +24,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env,
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -35,6 +35,10 @@ const RECEIPT: &str = ".python-upgrade.json";
 /// Without the record a run was killed while it read, and made nothing anywhere else.
 const WORK: &str = ".python-upgrade-";
 const RECORD: &str = "operation.json";
+/// The first file of such a directory. One that holds anything without it was not made by a run.
+const BEGUN: &str = "begun.json";
+/// What a conversion of the model file is about to install, beside it until both files are there.
+const CONVERSION: &str = ".python-upgrade-models.json";
 /// What a run makes there, each SQLite file with whatever SQLite puts beside it.
 const DATABASES: [&str; 3] = ["source.sqlite", CORE, HISTORY];
 /// Where the converted model file goes, below the deployment root. start.sh names the same place.
@@ -134,6 +138,16 @@ enum Python {
 /// The previous image makes this file before it opens the database, and keeps it locked while it runs. `make`
 /// makes it here too, so that both look at the same one; without it a missing file means that no Bot ever ran.
 fn python(source: &Path, make: bool) -> Result<Python> {
+    let lock = locked(source, make)?;
+    // A Bot can have made the file since. Then it has made its database too, or stops at the lock.
+    if matches!(lock, Python::Stopped(None))
+        && (sidecar(source, ".application.lock").try_exists()? || source.try_exists()?)
+    {
+        return locked(source, true);
+    }
+    Ok(lock)
+}
+fn locked(source: &Path, make: bool) -> Result<Python> {
     let path = sidecar(source, ".application.lock");
     let file = match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() => File::open(path)?,
@@ -195,18 +209,15 @@ fn no_unfinished(data: &Path, receipt: Option<&Value>) -> Result<()> {
 /// previous image would make a new one.
 pub(crate) fn host_guard(data: &Path) -> Result<Option<File>> {
     let source = data.join(SOURCE);
-    let receipt = receipt(data)?;
-    no_unfinished(data, receipt.as_ref())?;
-    let absent = state(&source)?.is_null();
-    if absent && receipt.is_none() {
-        return Ok(None);
-    }
-    let Python::Stopped(held) = python(&source, true)? else {
+    // The lock comes first, and what the files say is read under it. Where no Python Bot ever was, there is none.
+    let Python::Stopped(held) = python(&source, receipt(data)?.is_some())? else {
         return Err(crate::refused(
             "the Python Bot of this directory still runs; stop it first",
         ));
     };
-    if absent {
+    let receipt = receipt(data)?;
+    no_unfinished(data, receipt.as_ref())?;
+    if state(&source)?.is_null() {
         return Ok(held);
     }
     let now = state(&source)?;
@@ -261,6 +272,8 @@ async fn unmarked(data: &Path) -> Result<()> {
 struct Operation {
     data: PathBuf,
     id: String,
+    /// Whether its own first file, or its record, is there.
+    own: bool,
     /// Once both stores are whole: the digest they were made from, the model file, and the receipt.
     record: Option<Value>,
 }
@@ -286,6 +299,7 @@ impl Operation {
             let mut operation = Self {
                 data: data.to_owned(),
                 id: id.to_owned(),
+                own: false,
                 record: None,
             };
             if !item.file_type()?.is_dir() {
@@ -297,10 +311,15 @@ impl Operation {
                         .ok()
                         .filter(|record| record["operation"] == id && record["receipt"].is_object())
                         .ok_or_else(|| operation.foreign())?;
+                    operation.own = true;
                     operation.record = Some(record);
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
+            }
+            if let Some(begun) = optional(&item.path().join(BEGUN))? {
+                operation.own |= serde_json::from_slice::<Value>(&begun)
+                    .is_ok_and(|begun| begun == operation.begun());
             }
             found.push(operation);
         }
@@ -310,6 +329,7 @@ impl Operation {
         let begun = Self {
             data: data.to_owned(),
             id: crate::host::personal::credentials::random::<24>()?,
+            own: true,
             record: None,
         };
         let mut builder = fs::DirBuilder::new();
@@ -319,7 +339,13 @@ impl Operation {
             builder.mode(0o700);
         }
         builder.create(begun.work())?;
+        // Before anything of the Python database is in it.
+        let first = serde_json::to_vec(&begun.begun())?;
+        publish(&begun.work(), &begun.id, &[(BEGUN, first.as_slice())])?;
         Ok(begun)
+    }
+    fn begun(&self) -> Value {
+        json!({"made_by":"yuki-core upgrade","operation":self.id})
     }
     fn name(&self) -> String {
         format!("{WORK}{}", self.id)
@@ -340,15 +366,17 @@ impl Operation {
         self.record = Some(record);
         Ok(())
     }
-    /// Remove what a run makes, and only that. The record goes last, so that this can be interrupted too.
+    /// Remove what a run makes, and only that, from a directory a run made. What says so goes last, so that this can
+    /// be interrupted too.
     fn clean(&self) -> Result<()> {
         let directory = self.work();
-        let mut known: BTreeSet<String> = [MODEL_FILE, deployment::SECRETS, RECORD]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        known.insert(staged(RECORD, &self.id));
-        for name in DATABASES {
+        // Killed while it wrote its first file, it has only that one, under a name nobody else gives it.
+        let mut known = BTreeSet::from([staged(BEGUN, &self.id)]);
+        if self.own {
+            known.extend([RECORD, BEGUN].map(str::to_owned));
+            known.insert(staged(RECORD, &self.id));
+        }
+        for name in DATABASES.iter().filter(|_| self.own) {
             for suffix in ["", "-wal", "-shm", "-journal"] {
                 known.insert(format!("{name}{suffix}"));
             }
@@ -367,7 +395,7 @@ impl Operation {
             }
             names.push(name);
         }
-        names.sort_by_key(|name| name == RECORD);
+        names.sort_by_key(|name| (name == BEGUN, name == RECORD));
         for name in names {
             fs::remove_file(directory.join(name))?;
         }
@@ -426,7 +454,7 @@ impl Operation {
             return self.refuse("data/yuki.db, which it was reading, is missing");
         }
         if receipt["source"] != now {
-            if *digest != settled(&self.data, source).await?.as_str() || state(source)? != now {
+            if compared(&self.data, source, &receipt).await?.is_none() || state(source)? != now {
                 return self.refuse("data/yuki.db has changed since it was read");
             }
             receipt["source"] = now;
@@ -435,28 +463,22 @@ impl Operation {
         if made.is_null() {
             return Ok((receipt, None));
         }
-        let configuration = fs::read(self.work().join(MODEL_FILE))?;
+        models.recover()?;
+        let again = models.convert()?;
+        if again.mark() != *made {
+            return self
+                .refuse("the model file MODEL_PROFILES_FILE names, or its keys, have changed");
+        }
         if models.target().try_exists()? {
-            if fs::read(models.target())? != configuration {
-                return self.refuse("another converted model file is in the way of its own");
+            if !models.holds(made)? {
+                return self.refuse(&format!(
+                    "the model file in {MODELS}, or the keys beside it, are not the ones it made"
+                ));
             }
             return Ok((receipt, None));
         }
-        let secrets = match fs::read(self.work().join(deployment::SECRETS)) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
-        match models.converted()? {
-            Some(again)
-                if made["revision"] == again.revision
-                    && again.configuration == configuration
-                    && again.secrets == secrets =>
-            {
-                Ok((receipt, Some(again)))
-            }
-            _ => self.refuse("the model file MODEL_PROFILES_FILE names has changed"),
-        }
+        again.fits(&models.source, &models.directory)?;
+        Ok((receipt, Some(again)))
     }
 
     /// Install the model file and move both stores to where the Host looks for them, then end with the receipt.
@@ -474,10 +496,32 @@ impl Operation {
         }
         #[cfg(unix)]
         File::open(&self.data)?.sync_all()?;
+        // The previous image writes into its database before it takes its lock, and nothing here can stop that.
+        still(source, &receipt["source"])?;
         let bytes = serde_json::to_vec(&receipt)?;
         publish(&self.data, &self.id, &[(RECEIPT, bytes.as_slice())])?;
+        still(source, &receipt["source"])?;
         self.clean()?;
         Ok(receipt)
+    }
+}
+
+/// Say so when something wrote the Python database while it was taken over. The next run compares it.
+fn still(source: &Path, before: &Value) -> Result<()> {
+    if state(source)? == *before {
+        return Ok(());
+    }
+    Err(crate::refused(
+        "data/yuki.db was written while it was taken over, so this is not called complete. The previous image writes it when its container \
+         starts, before its Bot does: stop that container and switch off its restart, then run this again",
+    ))
+}
+
+fn optional(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -493,7 +537,7 @@ fn uncommitted(source: &Path) -> Result<Option<i64>> {
         Ok(file) => file.take(136).read_to_end(&mut header)?,
         // That file is gone after an orderly stop, and in a copy of only the database and its WAL.
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(whole_frames(source)?.then_some(0));
+            return committed(source);
         }
         Err(error) => return Err(error.into()),
     };
@@ -512,24 +556,45 @@ fn uncommitted(source: &Path) -> Result<Option<i64>> {
     })
 }
 
-/// Whether the WAL ends where a frame does. A shorter one was cut.
-fn whole_frames(source: &Path) -> Result<bool> {
-    let file = match File::open(sidecar(source, "-wal")) {
+/// The frame that ends the last commit the WAL itself speaks of; SQLite must find as many. What follows it is an
+/// unfinished transaction, or left of an earlier round under another salt. None when the WAL was cut or has no header.
+fn committed(source: &Path) -> Result<Option<i64>> {
+    let mut file = match File::open(sidecar(source, "-wal")) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(0)),
         Err(error) => return Err(error.into()),
     };
     let size = file.metadata()?.len();
-    let mut header = Vec::new();
-    file.take(32).read_to_end(&mut header)?;
-    if header.is_empty() {
-        return Ok(true);
+    if size == 0 {
+        return Ok(Some(0));
     }
-    if header.len() < 32 {
-        return Ok(false);
+    let mut header = [0u8; 32];
+    if size < 32 {
+        return Ok(None);
     }
+    file.read_exact(&mut header)?;
     let page = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
-    Ok(page >= 512 && (size - 32).is_multiple_of(24 + u64::from(page)))
+    let step = 24 + u64::from(page);
+    if header[..3] != [0x37, 0x7f, 0x06]
+        || !matches!(header[3], 0x82 | 0x83)
+        || page < 512
+        || !(size - 32).is_multiple_of(step)
+    {
+        return Ok(None);
+    }
+    let mut last = 0;
+    for number in 1..=(size - 32) / step {
+        let mut frame = [0u8; 24];
+        file.seek(SeekFrom::Start(32 + (number - 1) * step))?;
+        file.read_exact(&mut frame)?;
+        if frame[8..16] != header[16..24] {
+            break;
+        }
+        if frame[4..8] != [0; 4] {
+            last = i64::try_from(number)?;
+        }
+    }
+    Ok(Some(last))
 }
 
 /// Whether a transaction was cut off in the middle. SQLite leaves an empty journal, or one with an empty header,
@@ -543,10 +608,23 @@ fn interrupted(source: &Path) -> Result<bool> {
     }
 }
 
-/// The digest of the Python database as it stands, with its WAL in it. This is what tells two of them apart.
-async fn settled(data: &Path, source: &Path) -> Result<String> {
+/// Whether the Python database, with its WAL in it, is still the one a receipt speaks of: false when it is the same
+/// file, true when the previous image has only opened it or brought its schema up to date, none when a person, a
+/// message, a memory, a skill or a task in it is another.
+async fn compared(data: &Path, source: &Path, receipt: &Value) -> Result<Option<bool>> {
     let operation = Operation::begin(data)?;
-    let read = async { handoff::raw_digest(&snapshot(&operation, source).await?) }.await;
+    let read: Result<_> = async {
+        let copy = snapshot(&operation, source).await?;
+        if receipt["source_sha256"] == handoff::raw_digest(&copy)?.as_str() {
+            return Ok(Some(false));
+        }
+        let taken = &receipt["taken"];
+        Ok(
+            (taken.is_object() && live::taken(&copy, Some(&taken["columns"])).await? == *taken)
+                .then_some(true),
+        )
+    }
+    .await;
     operation.clean()?;
     read
 }
@@ -812,6 +890,56 @@ impl Models {
     fn target(&self) -> PathBuf {
         self.directory.join(MODEL_FILE)
     }
+    fn convert(&self) -> Result<deployment::Converted> {
+        deployment::convert(&self.source).map_err(|error| {
+            crate::refused(self.unnamed(&format!(
+                "the model file MODEL_PROFILES_FILE names: {}",
+                crate::said(&*error)
+            )))
+        })
+    }
+    /// Whether the installed file and its keys are the ones of this mark.
+    fn holds(&self, mark: &Value) -> Result<bool> {
+        let digest = |name: &str| -> Result<Option<String>> {
+            Ok(optional(&self.directory.join(name))?.map(|bytes| deployment::digest(&bytes)))
+        };
+        Ok(json!([digest(MODEL_FILE)?, digest(deployment::SECRETS)?])
+            == json!([mark["configuration"], mark["secrets"]]))
+    }
+    /// Finish or undo what a killed conversion began, by the record it wrote first. Only its own files go.
+    fn recover(&self) -> Result<()> {
+        let Some(bytes) = optional(&self.directory.join(CONVERSION))? else {
+            return Ok(());
+        };
+        let record: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let Some(id) = record["operation"]
+            .as_str()
+            .filter(|id| !id.is_empty() && !id.contains(['/', '\\']))
+        else {
+            return Err(crate::refused(format!(
+                "{MODELS}/{CONVERSION} is damaged; move it away and run this again"
+            )));
+        };
+        let root = Root::open(&self.directory)?;
+        for name in [MODEL_FILE, deployment::SECRETS] {
+            root.unlink(&staged(name, id))?;
+        }
+        if self.target().try_exists()? {
+            if !self.holds(&record["mark"])? {
+                return Err(crate::refused(format!(
+                    "{MODELS}/{MODEL_FILE}, or {} beside it, is not what an interrupted conversion made; \
+                     put the keys back, or move both files and {CONVERSION} away, and run this again",
+                    deployment::SECRETS
+                )));
+            }
+        } else if record["keys_were_there"] == false
+            && let Some(keys) = optional(&self.directory.join(deployment::SECRETS))?
+            && record["mark"]["secrets"] == deployment::digest(&keys).as_str()
+        {
+            root.unlink(deployment::SECRETS)?;
+        }
+        root.unlink(CONVERSION)
+    }
     fn converted(&self) -> Result<Option<deployment::Converted>> {
         if self.target().try_exists()? {
             deployment::verify(&self.target()).map_err(|error| {
@@ -821,17 +949,13 @@ impl Models {
             })?;
             return Ok(None);
         }
-        let converted = deployment::convert(&self.source).map_err(|error| {
-            crate::refused(self.unnamed(&format!(
-                "the model file MODEL_PROFILES_FILE names: {}",
-                crate::said(&*error)
-            )))
-        })?;
+        let converted = self.convert()?;
         converted.fits(&self.source, &self.directory)?;
         Ok(Some(converted))
     }
     /// Convert and install the file unless its new form is there; what that left out.
     fn bring(&self) -> Result<Vec<String>> {
+        self.recover()?;
         let Some(converted) = self.converted()? else {
             return Ok(Vec::new());
         };
@@ -855,32 +979,54 @@ impl Models {
     fn install(&self, converted: &deployment::Converted, id: &str) -> Result<()> {
         fs::create_dir_all(&self.directory)?;
         converted.fits(&self.source, &self.directory)?;
+        let mark = converted.mark();
+        let there = self.directory.join(deployment::SECRETS).try_exists()?;
+        let record = json!({"operation":id,"mark":mark,"keys_were_there":there});
+        // It has digests and no key, so its own staged name need not be found again.
+        let record = serde_json::to_vec(&record)?;
+        publish(&self.directory, "new", &[(CONVERSION, record.as_slice())])?;
         let mut files = Vec::new();
         if let Some(secrets) = &converted.secrets {
             files.push((deployment::SECRETS, secrets.as_slice()));
         }
         // The Host opens this one, so it is there only when both are.
         files.push((MODEL_FILE, converted.configuration.as_slice()));
-        publish(&self.directory, id, &files)
+        publish(&self.directory, id, &files)?;
+        if !self.holds(&mark)? {
+            return Err(crate::refused(format!(
+                "{MODELS} was written while the model file was converted; run this again"
+            )));
+        }
+        Root::open(&self.directory)?.unlink(CONVERSION)
     }
 }
 
+/// Whether nothing of a store an upgrade filled has run yet.
+pub(crate) const UNOPENED: &str =
+    "SELECT EXISTS(SELECT 1 FROM upgrade_imports WHERE opened IS NULL)";
+
 /// Settle what only the first start of the Host can: this store was made earlier, perhaps days ago, and nothing in
-/// it ran in between. Whatever fell due is over, and is not caught up on. Done once.
-pub(crate) async fn opened(db: &mut SqliteConnection) -> Result<()> {
+/// it ran in between. Whatever fell due is over, and is not caught up on. A start that fails before anything ran
+/// is not the first one, so the next settles again.
+pub(crate) async fn settle_first(db: &mut SqliteConnection) -> Result<()> {
     let mut tx = db.begin().await?;
-    let clock = live::now();
-    let first = sqlx::query("UPDATE upgrade_imports SET opened=? WHERE opened IS NULL")
-        .bind(clock)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-        > 0;
+    let first: bool = sqlx::query_scalar(UNOPENED).fetch_one(&mut *tx).await?;
     if first {
+        let clock = live::now();
         live::overdue(&mut tx, clock).await?;
-        crate::memory::upkeep::taken_over(&mut tx, 0, &[], &[], clock).await?;
+        crate::memory::upkeep::reached(&mut tx, &[], &[], clock).await?;
     }
     tx.commit().await?;
+    Ok(())
+}
+
+/// Tasks and night work are about to run, in this transaction or right after it. From here on what falls due while
+/// the Host is down is the Host's own, and is caught up on like any other.
+pub(crate) async fn opened(db: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("UPDATE upgrade_imports SET opened=? WHERE opened IS NULL")
+        .bind(live::now())
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -915,8 +1061,11 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
     };
     let data = owner.data.as_path();
     let source = data.join(SOURCE);
+    // A deployment that was set up and never started has the file from now on, so that no Bot starts beside this.
+    let expected = receipt(data)?.is_some()
+        || !data.join(CORE).try_exists()? && deployment::needed(&models.source);
+    let lock = python(&source, expected)?;
     let receipt = receipt(data)?;
-    let lock = python(&source, receipt.is_some() || source.try_exists()?)?;
     let running = matches!(lock, Python::Runs);
     let (mut unfinished, left): (Vec<_>, Vec<_>) = Operation::all(data)?
         .into_iter()
@@ -955,6 +1104,9 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
         ["yes", "true", "1"].contains(&value.trim().to_ascii_lowercase().as_str())
     });
     let mut refused = Vec::new();
+    if !running {
+        models.recover()?;
+    }
     let converted = models.converted().unwrap_or_else(|error| {
         refused.push(crate::said(&*error));
         None
@@ -1051,20 +1203,21 @@ async fn finished(
         killed.clean()?;
     }
     let now = state(source)?;
+    let mut touched = false;
     if !now.is_null() && receipt["source"] != now {
-        if receipt["source_sha256"] != settled(data, source).await?.as_str() {
-            return Err(crate::refused(format!(
+        touched = compared(data, source, &receipt).await?.ok_or_else(|| {
+            crate::refused(format!(
                 "data/yuki.db has changed since it was taken over, which happens once; nothing was changed. \
                  Put the data/yuki.db back that was taken over, or, {}",
                 start_over("")
-            )));
-        }
+            ))
+        })?;
         if state(source)? != now {
             return Err(crate::refused(
                 "data/yuki.db changed while it was read; stop whatever writes it",
             ));
         }
-        // The same content in a file of another age.
+        // The same people, messages and memories in a file of another age.
         receipt["source"] = now;
         let id = receipt["operation"]
             .as_str()
@@ -1075,10 +1228,15 @@ async fn finished(
             &[(RECEIPT, serde_json::to_vec(&receipt)?.as_slice())],
         )?;
     }
+    models.recover()?;
     if !models.target().try_exists()? {
         left_out = json!(models.bring()?);
     }
-    Ok(json!({"status":"complete","replayed":true,"left_out":left_out}))
+    let mut report = json!({"status":"complete","replayed":true,"left_out":left_out});
+    if touched {
+        report["the_previous_image_opened_its_database_again"] = json!(true);
+    }
+    Ok(report)
 }
 
 /// A receipt counts only beside the two stores it was written for.
@@ -1172,6 +1330,7 @@ impl Taking<'_> {
         let memory = store::take_over(&work, &copy, &found, &mark)
             .await
             .map_err(|error| refusal(&[crate::said(&*error)]))?;
+        let taken = live::taken(&copy, None).await?;
         let history =
             handoff::import_upgrade(&work.join(HISTORY), copy, found.last_event, &mark).await?;
         for name in [CORE, HISTORY] {
@@ -1187,13 +1346,8 @@ impl Taking<'_> {
         let mut left_out = Vec::new();
         let mut models = Value::Null;
         if let Some(converted) = self.converted {
-            let root = Root::open(&work)?;
-            root.stage(MODEL_FILE, &converted.configuration)?;
-            if let Some(secrets) = &converted.secrets {
-                root.stage(deployment::SECRETS, secrets)?;
-            }
             left_out.clone_from(&converted.left_out);
-            models = json!({"revision":converted.revision});
+            models = converted.mark();
         }
         let only_there: BTreeMap<_, _> = found
             .rows
@@ -1201,7 +1355,7 @@ impl Taking<'_> {
             .filter(|(name, _)| !handoff::reads(name))
             .collect();
         let receipt = json!({"version":3,"operation":operation.id,"source_sha256":digest,"imported":carried,"live":memory,
-            "source":self.before,"revision":found.revision,"character":found.character,"history":history,
+            "source":self.before,"taken":taken,"revision":found.revision,"character":found.character,"history":history,
             "only_in_python_database":only_there,"model_profiles":format!("{MODELS}/{MODEL_FILE}"),"left_out":left_out});
         Ok(
             json!({"operation":operation.id,"source_sha256":digest,"models":models,"receipt":receipt}),

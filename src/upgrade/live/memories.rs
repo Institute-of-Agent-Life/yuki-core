@@ -1,8 +1,7 @@
 //! Memories with their evidence, and what Dream and the owner made of them.
-use super::{Fact, Import, Row, stamp};
+use super::{Fact, Import, Names, Row, may_stay, stamp};
 use crate::{
     Result,
-    history::normalize::fold,
     memory::{evidence, scope::hash},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -17,8 +16,8 @@ const PAGE: i64 = 500;
 struct Ground {
     /// The message a person said it in; none when Yuki or a tool did.
     event: Option<i64>,
-    /// The message the evidence names, whoever said it; none when only a tool did.
-    message: Option<i64>,
+    /// Every message its words can be from: the one it names, and all that a tool read.
+    events: Vec<i64>,
     /// Yuki's own thought about that message, in her words.
     reflected: bool,
     place: u32,
@@ -103,8 +102,9 @@ impl Import {
                 let rows = evidence.remove(&number).unwrap_or_default();
                 match self.admit_fact(row, &rows, &receipts) {
                     Ok((grounds, subject, from)) => {
-                        let words = self.stands(db, row, &grounds, &from).await?;
-                        self.add_fact(db, row, number, &grounds, subject, &from, words)
+                        let names = self.names(&from);
+                        let words = self.stands(db, row, &grounds, &names).await?;
+                        self.add_fact(db, row, number, &grounds, subject, (&from, names), words)
                             .await?;
                         if let Some(old) = row.number("supersedes_id") {
                             successors.push((number, old, authority(row)));
@@ -205,7 +205,7 @@ impl Import {
             }
             grounds.push(Ground {
                 event: direct.filter(|_| said.person.is_some()),
-                message: direct,
+                events: events.clone(),
                 reflected: row.string("relation") == "agent_reflection",
                 place: said.place,
                 author: self.speaker(said).map(str::to_owned),
@@ -257,7 +257,7 @@ impl Import {
         db: &mut SqliteConnection,
         row: &Row,
         grounds: &[Ground],
-        from: &[i64],
+        names: &Names,
     ) -> Result<bool> {
         if row.string("status") == "invalidated" {
             return Ok(false);
@@ -271,14 +271,17 @@ impl Import {
             return Ok(false);
         }
         for ground in grounds {
-            let Some(event) = ground.message else {
+            if !ground.events.iter().any(|event| self.cut.contains(event)) {
                 continue;
-            };
-            if self.withheld.contains_key(&event)
-                && evidence::quoted_before(db, event, &ground.quote, self.character.as_deref())
-                    .await?
-                    .is_none()
-            {
+            }
+            let mut proven = false;
+            for event in &ground.events {
+                proven |=
+                    evidence::quoted_before(db, *event, &ground.quote, self.character.as_deref())
+                        .await?
+                        .is_some();
+            }
+            if !proven {
                 self.count(
                     "memory_facts",
                     "also_kept_no_word_its_quotation_left_with_somebody_forgotten",
@@ -286,18 +289,8 @@ impl Import {
                 return Ok(false);
             }
         }
-        let words = fold(&format!(
-            "{} {} {}",
-            row.string("title"),
-            row.string("prompt_before_title"),
-            row.string("content")
-        ));
-        if from
-            .iter()
-            .filter_map(|event| self.withheld.get(event))
-            .flatten()
-            .any(|name| words.contains(name.as_str()))
-        {
+        let words = ["title", "prompt_before_title", "content"].map(|name| row.string(name));
+        if !words.iter().all(|words| may_stay(names, words)) {
             self.count("memory_facts", "also_named_somebody_who_was_forgotten");
             return Ok(false);
         }
@@ -383,7 +376,7 @@ impl Import {
         number: i64,
         grounds: &[Ground],
         subject: Subject,
-        from: &[i64],
+        (from, names): (&[i64], Names),
         words: bool,
     ) -> Result<()> {
         let status = row.string("status");
@@ -406,10 +399,12 @@ impl Import {
         .bind(&subject.space)
         .bind(subject.visibility)
         .bind(&subject.visible_in)
-        .bind(if words {
+        .bind(if !words {
+            format!("withdrawn-{number}")
+        } else if may_stay(&names, &row.string("memory_key")) {
             row.string("memory_key")
         } else {
-            format!("withdrawn-{number}")
+            format!("memory-{number}")
         })
         .bind(&execution)
         .bind(revision)
@@ -418,7 +413,7 @@ impl Import {
         .bind(row.text("prompt_before_title").filter(|_| words))
         .execute(&mut *db)
         .await?;
-        self.details(db, row, &id, words).await?;
+        self.details(db, row, &id, words, &names).await?;
         for at in 1..=revision {
             let time = if at == 1 { "created_at" } else { "updated_at" };
             sqlx::query("INSERT INTO memory_versions(fact,revision,body,confidence,execution,created_at) VALUES(?,?,?,?,?,coalesce(?,CURRENT_TIMESTAMP))")
@@ -470,7 +465,7 @@ impl Import {
                 .execute(&mut *db)
                 .await?;
         }
-        self.facts.insert(number, Fact { id, words });
+        self.facts.insert(number, Fact { id, names, words });
         self.count(
             "memory_facts",
             if words {
@@ -488,6 +483,7 @@ impl Import {
         row: &Row,
         id: &str,
         words: bool,
+        names: &Names,
     ) -> Result<()> {
         sqlx::query(
             "INSERT INTO extract_fact_details(fact,category,kind,importance,temporal_mode,valid_from,valid_until) VALUES(?,?,?,?,?,?,?)
@@ -495,7 +491,10 @@ impl Import {
              temporal_mode=excluded.temporal_mode,valid_from=excluded.valid_from,valid_until=excluded.valid_until",
         )
         .bind(id)
-        .bind(row.text("category").filter(|_| words))
+        .bind(
+            row.text("category")
+                .filter(|category| words && may_stay(names, category)),
+        )
         .bind(row.text("kind"))
         .bind(row.number("importance"))
         .bind(if row.text("valid_until").is_some() { "temporary" } else { "persistent" })
@@ -657,8 +656,16 @@ impl Import {
             .filter_map(|number| self.told(number))
             .collect()
     }
+    /// Whoever was taken out of the messages these memories were made from.
+    fn names_in<'a>(&self, numbers: impl IntoIterator<Item = &'a i64>) -> Names {
+        numbers
+            .into_iter()
+            .filter_map(|number| self.facts.get(number))
+            .flat_map(|fact| fact.names.iter().cloned())
+            .collect()
+    }
     /// A sentence written from memories stays only when the words of all of them are here: it may repeat
-    /// them. Says too whether one did not stay.
+    /// them, and what they were made from. Says too whether one did not stay.
     fn sentences(&self, raw: Option<Value>, topics: bool) -> (Value, bool) {
         let all = match raw {
             Some(Value::Array(all)) => all,
@@ -668,7 +675,8 @@ impl Import {
             .iter()
             .filter_map(|item| {
                 let numbers = self.numbers(&item["fact_ids"])?;
-                if numbers.is_empty() || !item["text"].is_string() {
+                let text = item["text"].as_str()?;
+                if numbers.is_empty() || !may_stay(&self.names_in(&numbers), text) {
                     return None;
                 }
                 let mut kept = json!({"text":item["text"],"fact_ids":numbers});
@@ -686,8 +694,8 @@ impl Import {
             .into_iter()
             .flatten()
             .filter_map(|item| {
-                self.told(&item["fact_id"])?;
-                Some(item.clone())
+                let number = self.told(&item["fact_id"])?;
+                may_stay(&self.names_in([&number]), &item.to_string()).then(|| item.clone())
             })
             .collect()
     }
@@ -821,10 +829,24 @@ impl Import {
             // Why a version was written can repeat the line it removed, so from the first line that did
             // not come on, no reason does.
             let mut lost = false;
+            // It can also name whoever was taken out of a message behind any line there was so far.
+            let mut names = Names::new();
             for version in &written {
                 let (entries, some) = self.sentences(version.json("entries_json"), false);
                 let (topics, more) = self.sentences(version.json("topics_json"), true);
                 lost |= some || more;
+                for list in ["entries_json", "topics_json"] {
+                    let lines = version.json(list);
+                    let lines = lines.as_ref().and_then(Value::as_array);
+                    let cited: Vec<i64> = lines
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|line| line["fact_ids"].as_array())
+                        .flatten()
+                        .filter_map(Value::as_i64)
+                        .collect();
+                    names.extend(self.names_in(&cited));
+                }
                 sqlx::query("INSERT INTO memory_profile_versions(person,audience,version,entries,topics,source,reason,created_at) VALUES(?,?,?,?,?,?,?,?)")
                     .bind(&person)
                     .bind(&audience)
@@ -835,7 +857,7 @@ impl Import {
                     .bind(
                         version
                             .text("reason")
-                            .filter(|_| !lost)
+                            .filter(|reason| !lost && may_stay(&names, reason))
                             .unwrap_or("python-upgrade"),
                     )
                     .bind(version.time("created_at").and_then(stamp).unwrap_or_else(|| at.into()))
