@@ -56,7 +56,9 @@ def kept(ctx, owner, doctor):
 
 
 def decided_plugins(ctx, owner, clean):
-    """apply-plugins (upstream service.py:797-880): a stopped Host takes the decision, a running one keeps its lock."""
+    """apply-plugins (upstream service.py:797-880): a stopped Host takes the decision, a running one keeps its lock.
+    The installer asks before it turns the added plugins on, so all but the last start here has them off."""
+    clean = {key: value for key, value in clean.items() if key != "PLUGIN_SYSTEM_ENABLED"}
     file = owner.data / "yuki.toml"
     original = file.read_text(encoding="utf-8")
     table = {"id": "added", "namespace": "someone.added", "program": sys.executable, "args": [], "grants": []}
@@ -76,7 +78,7 @@ def decided_plugins(ctx, owner, clean):
     code, done = decide()
     ctx.equal("a stopped Host's plugin is switched off before its first start", (code, done["changed"]), (0, 1))
     ctx.equal("the same decision again changes nothing", decide()[1]["changed"], 0)
-    with owner.running(environment=clean):
+    with owner.running(environment={**clean, "PLUGIN_SYSTEM_ENABLED": "true"}):
         ctx.equal("a running Host holds its directory, and nothing is decided beside it", decide(enabled=True),
                   (0, {"running": True}))
         with closing(sqlite3.connect(f"file:{owner.data / 'core.sqlite'}?mode=ro", uri=True)) as db:
@@ -135,7 +137,7 @@ def scenes(ctx):
     ctx.equal(off, doctor()[1]["notices"], ["PLUGIN_SYSTEM_ENABLED is not set, so plugin added is off"])
     kept(ctx, owner, doctor)
     file.write_text(original, encoding="utf-8")
-    decided_plugins(ctx, owner, {**clean, "PLUGIN_SYSTEM_ENABLED": "true"})
+    decided_plugins(ctx, owner, clean)
 
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))

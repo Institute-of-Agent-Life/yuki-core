@@ -119,6 +119,73 @@ pub(crate) fn searches(raw: &str) -> Vec<Value> {
     made
 }
 
+/// How many searches the provider reports for this answer and how many pages it cites, counted as upstream
+/// counts `native_tool_events` and `citations`. `native` says whether the request offered the search.
+pub(crate) fn counted(raw: &str, native: bool) -> (usize, usize) {
+    let body: Value = serde_json::from_str(raw).unwrap_or_default();
+    let choice = &body["choices"][0];
+    let candidate = &body["candidates"][0];
+    if choice.is_object() {
+        let pages = noted(&choice["message"]["annotations"]);
+        let searched = native && pages > 0 && choice["finish_reason"] != "length";
+        return (usize::from(searched), pages);
+    }
+    if candidate.is_object() {
+        let grounding = &candidate["groundingMetadata"];
+        let pages = items(&grounding["groundingChunks"])
+            .filter(|chunk| page(&chunk["web"]["uri"]))
+            .count();
+        let made = items(&candidate["content"]["parts"])
+            .filter(|part| part["toolResponse"].is_object())
+            .count();
+        let asked = items(&grounding["webSearchQueries"]).any(Value::is_string);
+        let told = usize::from(native && (asked || pages > 0));
+        return (made.max(told), pages);
+    }
+    let mut pages = 0;
+    for block in items(&body["content"]) {
+        pages += items(&block["citations"])
+            .filter(|cited| cited["type"] == "web_search_result_location" && page(&cited["url"]))
+            .count();
+        if block["type"] == "web_search_tool_result" {
+            pages += items(&block["content"])
+                .filter(|found| found["type"] == "web_search_result" && page(&found["url"]))
+                .count();
+        }
+    }
+    for item in items(&body["output"]) {
+        if item["type"] == "web_search_call" {
+            let listed = Some(&item["action"]["sources"]).filter(|sources| sources.is_array());
+            pages += items(listed.unwrap_or(&item["result"]))
+                .filter(|source| page(&source["url"]) || page(&source["link"]))
+                .count();
+        } else if item["type"] == "message" {
+            pages += items(&item["content"])
+                .map(|part| noted(&part["annotations"]))
+                .sum::<usize>();
+        }
+    }
+    (searches(raw).len(), pages)
+}
+
+/// The annotations that cite a page.
+fn noted(annotations: &Value) -> usize {
+    items(annotations)
+        .filter(|note| note["type"] == "url_citation" || note["url_citation"].is_object())
+        .filter(|note| {
+            let source = note.get("url_citation").unwrap_or(note);
+            ["url", "source_url"]
+                .iter()
+                .any(|name| source[*name].as_str().is_some_and(|url| !url.is_empty()))
+        })
+        .count()
+}
+
+fn page(url: &Value) -> bool {
+    url.as_str()
+        .is_some_and(|url| url.starts_with("https://") || url.starts_with("http://"))
+}
+
 fn items(list: &Value) -> impl Iterator<Item = &Value> {
     list.as_array().into_iter().flatten()
 }
@@ -139,7 +206,7 @@ fn gathered(blocks: &Value, name: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{incomplete, searches};
+    use super::{counted, incomplete, searches};
     use serde_json::json;
 
     #[test]
@@ -159,6 +226,37 @@ mod tests {
         let whole = json!({"choices":[{"finish_reason":"stop","message":{"content":"all"}}]});
         assert!(incomplete(&whole.to_string()).is_none());
         assert!(incomplete("not json").is_none());
+    }
+
+    #[test]
+    fn searches_and_cited_pages_are_counted_in_each_protocol() {
+        let url = "https://example.org/a";
+        let note = json!({"type":"url_citation","url":url});
+        for (body, found) in [
+            (
+                json!({"choices":[{"finish_reason":"stop","message":{"annotations":[note]}}]}),
+                (1, 1),
+            ),
+            (
+                json!({"candidates":[{"groundingMetadata":{"webSearchQueries":["q"],
+                "groundingChunks":[{"web":{"uri":url}},{"web":{"uri":"file:///x"}}]}}]}),
+                (1, 1),
+            ),
+            (
+                json!({"content":[{"type":"server_tool_use","id":"s","input":{"query":"q"}},
+                {"type":"web_search_tool_result","tool_use_id":"s","content":[{"type":"web_search_result","url":url}]},
+                {"type":"text","citations":[{"type":"web_search_result_location","url":url}]}]}),
+                (1, 2),
+            ),
+            (
+                json!({"output":[{"type":"web_search_call","id":"s","action":{"sources":[{"url":url}]}},
+                {"type":"message","content":[{"type":"output_text","annotations":[note]}]}]}),
+                (1, 2),
+            ),
+            (json!({"choices":[{"message":{"content":"none"}}]}), (0, 0)),
+        ] {
+            assert_eq!(counted(&body.to_string(), true), found, "{body}");
+        }
     }
 
     #[test]

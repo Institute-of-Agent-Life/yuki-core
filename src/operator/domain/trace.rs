@@ -1,5 +1,6 @@
 //! Project original execution facts. Provider secrets and transport media are omitted.
 use super::*;
+use crate::model::answered;
 use sqlx::Row;
 
 const EXPORT_SCHEMA: &str = "yuki.trace.export/1";
@@ -124,10 +125,16 @@ async fn payload(
     Ok(Some(value))
 }
 
-/// What a turn came to: its counts, and whether it ended with words of its own. The words are not told.
+/// What a turn came to: its counts, how its Work stood when it ended, and whether it ended with words of its own.
+/// The words are not told. A turn that failed is no `completed` execution and has no such entry, so `outcome`,
+/// which upstream fills for a failure, is always null here.
 async fn ended(db: &mut SqliteConnection, execution: &str) -> Result<Value> {
     let row = sqlx::query(
-        "SELECT t.result,x.work_id IS NOT NULL OR EXISTS(SELECT 1 FROM work_runs w WHERE w.execution=x.id) AS worked,
+        "SELECT t.result,coalesce((SELECT work FROM work_runs WHERE execution=x.id),x.work_id) AS work,
+          (SELECT p.kind FROM work_proposals p WHERE p.execution=x.id AND p.logical=(SELECT m.id FROM model_requests m
+            JOIN activations a ON a.id=m.activation WHERE a.execution=x.id ORDER BY m.ordinal DESC LIMIT 1)
+            ORDER BY p.rowid DESC LIMIT 1) AS proposed,
+          x.work_id IS NOT NULL OR EXISTS(SELECT 1 FROM work_runs w WHERE w.execution=x.id) AS worked,
           (SELECT count(*) FROM model_requests m JOIN activations a ON a.id=m.activation WHERE a.execution=x.id) AS requests,
           (SELECT coalesce(sum(charged),0) FROM tool_charges WHERE execution=x.id) AS calls,
           (SELECT count(*) FROM operations o LEFT JOIN social_parts p ON p.namespace=o.namespace AND p.operation_id=o.operation_id
@@ -135,7 +142,7 @@ async fn ended(db: &mut SqliteConnection, execution: &str) -> Result<Value> {
          FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.id=?",
     )
     .bind(execution)
-    .fetch_one(db)
+    .fetch_one(&mut *db)
     .await?;
     let result: Value = row
         .try_get::<Option<&str>, _>("result")?
@@ -147,10 +154,45 @@ async fn ended(db: &mut SqliteConnection, execution: &str) -> Result<Value> {
         .find_map(Value::as_str)
         .unwrap_or("")
         .trim();
-    let silent = text.is_empty() || (text == "NO_REPLY" && !row.try_get::<bool, _>("worked")?);
+    // What the turn itself decided about its Work; its last words alone decide nothing that is told here.
+    let state = match row.try_get::<Option<&str>, _>("proposed")? {
+        _ if result["wait_id"].is_string() => Some("waiting_external"),
+        _ if result["suspended"].is_string() => Some("suspended"),
+        Some("need_input") => Some("waiting_user"),
+        other => other,
+    };
+    let (mut status, mut searches, mut pages) = ("completed", 0, 0);
+    if state.is_none() {
+        let answers: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT p.response,m.native_tools FROM model_attempts p JOIN model_requests m ON m.id=p.logical
+             JOIN activations a ON a.id=m.activation
+             WHERE a.execution=? AND p.response IS NOT NULL AND p.state IN('response','paired') ORDER BY m.ordinal,p.ordinal",
+        )
+        .bind(execution)
+        .fetch_all(db)
+        .await?;
+        for (raw, native) in &answers {
+            let (made, cited) = answered::counted(raw, *native);
+            searches += made;
+            pages += cited;
+        }
+        if answers
+            .last()
+            .is_some_and(|(raw, _)| answered::incomplete(raw).is_some())
+        {
+            status = "incomplete";
+        }
+    }
+    // A question to the person and a wait are no final text.
+    let silent = !matches!(state, None | Some("completed"))
+        || text.is_empty()
+        || (text == "NO_REPLY" && !row.try_get::<bool, _>("worked")?);
     Ok(json!({"tool_calls_used":row.try_get::<i64,_>("calls")?,
         "model_requests":row.try_get::<i64,_>("requests")?,
-        "messages_sent":row.try_get::<i64,_>("sent")?,"has_final_text":!silent}))
+        "messages_sent":row.try_get::<i64,_>("sent")?,"has_final_text":!silent,
+        "response_status":status,"suppress_delivery":state.is_some(),"work_state":state,
+        "work_id":row.try_get::<Option<&str>,_>("work")?,"outcome":null,
+        "native_tool_event_count":searches,"citation_count":pages}))
 }
 pub(super) async fn read(
     db: &mut SqliteConnection,
