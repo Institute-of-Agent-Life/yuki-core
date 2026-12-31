@@ -39,6 +39,7 @@ def exercise(ctx):
             commands(reach)
             threads(reach)
             once(reach)
+            quoted(reach)
             forgotten(reach)
             underway(reach)
             turn_material.exercise(reach)
@@ -380,6 +381,23 @@ def forgotten(reach):
     ctx.equal("in the group, whose window upstream starts anew, only read_chat still finds her answer",
               (answer in [event for event, _, _ in shown], [row["content"] for row in page["events"] if row["event_id"] == answer]),
               (False, ["群里答一句"]))
+
+
+def quoted(reach):
+    """Somebody answers a message of hers that no platform echoed: its number names it all the same."""
+    ctx, o = reach.ctx, reach.o
+    _, (account,) = reach.person("71030")
+    asked = reach.hears(account, "说点什么", "--accept")
+    _, q = o.wire(reach.model)
+    (said,), q = reach.send(q, "这是我说的")
+    reach.end(q, asked)
+    number, = o.rows("SELECT s.locator FROM social_outbound s JOIN personal_deliveries d ON d.outbound=s.id WHERE d.event=?", said)[0]
+    answer = reach.hears(account, "", "--accept", segments=[{"type": "reply", "native_id": number}, {"type": "text", "text": "真的吗"}])
+    wire, q = o.wire(reach.model)
+    shown = next(m["content"] for m in reversed(wire["messages"]) if isinstance(m.get("content"), str) and "真的吗" in m["content"])
+    ctx.equal("a reply to a message of hers names it and brings its words, though no platform echoed it",
+              ("#%d|回复:#%d" % (answer, said) in shown, "这是我说的" in shown, "账本外" in shown), (True, True, False))
+    reach.end(q, answer)
 
 
 def underway(reach):
