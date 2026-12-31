@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 
+from tests.harness import writer_nodes
 from tests.harness.compact import Owner
 from tests.harness.handoff import Snapshot
 from tests.harness.service import Service
@@ -173,6 +174,7 @@ os._exit(0)
                   owner.rows("SELECT id, EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id) "
                              "FROM events e WHERE id IN (?,?) ORDER BY id", first, second),
                   [(first, 0), (second, 1)])
+    writer_nodes.run(ctx)
     ctx.write("cutover-recovery.json", dict(clean=clean, prepared=prepared, forward=report,
                                              messages=[first, second], fixture_calls=paid))
     return report
