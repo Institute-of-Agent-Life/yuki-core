@@ -250,7 +250,7 @@ def scenes(ctx):
 def called(ctx):
     """Upstream's rule for a group that asks to be mentioned: a reply to the Bot and a call by its name count too.
     The inputs are those of its test_name_call_e2e.py, in the configuration that names: no automatic replies."""
-    d = Deployment(ctx, "called-by-name", ENABLED_GROUPS="700", CONVERSATION_AUTO_REPLY_ENABLED="false")
+    d = Deployment(ctx, "called-by-name", ENABLED_GROUPS="700,701", CONVERSATION_AUTO_REPLY_ENABLED="false")
     sent = []
 
     def answered(peer, packet):
@@ -272,8 +272,8 @@ def called(ctx):
             return True
         return False
 
-    def quoting(text, target):
-        packet = d.packet(text, 700)
+    def quoting(text, target, group=700):
+        packet = d.packet(text, group)
         packet["message"].insert(0, {"type": "reply", "data": {"id": str(target)}})
         return packet
 
@@ -301,11 +301,17 @@ def called(ctx):
             person["user_id"], person["sender"] = 4243, {"nickname": "C", "is_bot": True}
             ignored = [d.packet("Yukiko 你好", 700), d.packet("ayuki 和 yukihira", 700), member, robot, person,
                        quoting("同意", person["message_id"])]
+            # The Bot said something under this ID in group 700; here it is a person's.
+            namesake = d.packet("另一个群里的话", 701)
+            namesake["message_id"] = own
+            ignored += [namesake, quoting("同意", own, 701)]
             for packet in ignored:
                 peer.send(packet)
             d.until(lambda: d.event(ignored[-1]))
             ctx.equal("another word, another member's mention, a bot and a quoted name call nobody",
                       [d.event(packet)[0][1] for packet in ignored], [0] * len(ignored))
+            ctx.equal("a reply in another group to a person's message with the ID of the Bot's calls nobody",
+                      d.event(ignored[-1])[0][1], 0)
             ctx.check("the model is asked about none of them", silent())
 
             echo = {**d.packet("我在别的设备上说的", 700), "post_type": "message_sent", "user_id": 100}

@@ -311,7 +311,17 @@ pub async fn admit_human(
     };
     if let Some(pause) = waits {
         let frame: admit::Frame = serde_json::from_str(&envelope)?;
-        let asked = addressed::is(conn, &frame.bot_stage, &frame.segments, &text).await?;
+        let asked = addressed::is(
+            conn,
+            &frame.bot_stage,
+            (
+                frame.space.as_deref().unwrap_or_default(),
+                frame.topic.as_deref(),
+            ),
+            &frame.segments,
+            &text,
+        )
+        .await?;
         quiet::wait(conn, &target, fresh, asked, now + pause, now + cfg.merge_ms).await?;
     }
     sqlx::query("INSERT INTO main_inputs(event,execution) VALUES(?,?)")
