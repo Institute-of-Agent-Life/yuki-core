@@ -146,7 +146,7 @@ async fn public_health_does_not_require_history_tables_or_provider_access() {
     control.worker("memory_vectors", true, Some(&vectors));
     store.control = Some(control);
     // The probe sees only the singleton operational metadata table. The
-    // detailed vector, Work, Automation and Dream tables are all absent.
+    // detailed vector, Work, Automation and Dream tables are all absent, and stay so.
     let mut probe = store.clone();
     probe.readers = SqlitePool::connect("sqlite::memory:").await.unwrap();
     probe.probes = probe.readers.clone();
@@ -154,8 +154,20 @@ async fn public_health_does_not_require_history_tables_or_provider_access() {
         .execute(probe.probes())
         .await
         .unwrap();
+    // A registration table that cannot be read fails the answer, as upstream's health has it.
+    assert_eq!(
+        crate::health(State(probe.clone())).await.unwrap_err(),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    for table in [
+        "CREATE TABLE accounts(id TEXT,platform TEXT,native TEXT)",
+        "CREATE TABLE assignments(id TEXT,account_id TEXT,kind TEXT,status TEXT,display_name TEXT)",
+        "CREATE TABLE host_installations(platform TEXT,bot_stage TEXT,enabled INTEGER,online INTEGER)",
+    ] {
+        sqlx::query(table).execute(probe.probes()).await.unwrap();
+    }
     assert!(crate::memory::embedding::status(&probe).await.is_err());
-    let public = crate::health(State(probe.clone())).await.0;
+    let public = crate::health(State(probe.clone())).await.unwrap().0;
     assert_eq!(public["status"], "ok");
     assert_eq!(public["memory"], json!({"mode":"hybrid","degraded":false}));
     assert_eq!(
@@ -163,13 +175,13 @@ async fn public_health_does_not_require_history_tables_or_provider_access() {
         json!({"enabled":false,"running":false})
     );
     probe.readers.close().await;
-    let unavailable = crate::health(State(probe)).await.0;
+    let unavailable = crate::health(State(probe)).await.unwrap().0;
     assert_eq!(unavailable["database_read"], "unavailable");
     assert_eq!(unavailable["database_writer"], "accepting");
     assert_eq!(unavailable["status"], "degraded");
     vectors.abort();
     let _ = vectors.await;
-    let stopped = crate::health(State(store.clone())).await.0;
+    let stopped = crate::health(State(store.clone())).await.unwrap().0;
     assert_eq!(stopped["database"], "ok");
     assert_eq!(stopped["status"], "degraded");
     assert_eq!(stopped["memory"]["degraded"], true);
@@ -352,7 +364,10 @@ async fn r01_unknown_close_stops_new_writers_while_reader_works() {
     let health = store.health().await;
     assert!(health.reader_ok);
     assert!(!health.writer_accepting);
-    let public = crate::health(axum::extract::State(store.clone())).await.0;
+    let public = crate::health(axum::extract::State(store.clone()))
+        .await
+        .unwrap()
+        .0;
     assert_eq!(public["database_read"], "ok");
     assert_eq!(public["database_writer"], "stopped");
     assert_eq!(public["status"], "degraded");

@@ -721,6 +721,9 @@ pub(crate) async fn invoke(store: &Store, request: Request) -> Result<Value> {
             .await?;
         return Ok(value);
     }
+    if matches!(&request, Request::Read(_, method, _) if method == "platform.list") {
+        return platforms::connections(store, result).await;
+    }
     if let Some(args) = observation {
         let hub = store.host.as_ref().ok_or("observation_unavailable")?;
         let output = hub

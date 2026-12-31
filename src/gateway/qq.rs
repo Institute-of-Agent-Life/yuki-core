@@ -228,6 +228,25 @@ impl Hub {
     pub(crate) fn healthy(&self) -> Option<bool> {
         self.inner().map(|_| self.connected())
     }
+    /// The assignments of the connected Bots.
+    pub(crate) fn stages(&self) -> Vec<String> {
+        let Some(inner) = self.inner() else {
+            return Vec::new();
+        };
+        let bots: Vec<String> = inner.active.lock().unwrap().keys().cloned().collect();
+        bots.iter().map(|bot| inner.stage(bot)).collect()
+    }
+    /// How QQ is. None when nothing was connected yet and nothing here says that something will be.
+    pub(crate) fn health(&self) -> Option<super::health::Owner> {
+        self.inner()
+            .and_then(|inner| inner.monitor.health(inner))
+            .or_else(|| {
+                snowluma::configured().then(|| super::health::Owner {
+                    enabled: true,
+                    ..Default::default()
+                })
+            })
+    }
     pub(crate) fn connected(&self) -> bool {
         self.inner().is_some_and(|inner| {
             inner
