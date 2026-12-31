@@ -24,6 +24,12 @@ fn public_v6(ip: Ipv6Addr) -> bool {
     let s = ip.segments();
     (s[0] & 0xe000) == 0x2000 && !(s[0] == 0x2001 && (s[1] == 0xdb8 || s[1] <= 0x01ff))
 }
+pub(crate) fn public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => public_v4(ip),
+        IpAddr::V6(ip) => public_v6(ip),
+    }
+}
 /// A public http(s) URL without credentials, private or loopback hosts, and its host.
 pub(crate) fn public(raw: &str) -> Option<(String, String)> {
     let mut url = reqwest::Url::parse(raw).ok()?;
@@ -39,10 +45,7 @@ pub(crate) fn public(raw: &str) -> Option<(String, String)> {
         .trim_end_matches('.')
         .to_lowercase();
     if let Ok(ip) = host.parse::<IpAddr>() {
-        if !match ip {
-            IpAddr::V4(a) => public_v4(a),
-            IpAddr::V6(a) => public_v6(a),
-        } {
+        if !public_ip(ip) {
             return None;
         }
     } else if !host.contains('.')

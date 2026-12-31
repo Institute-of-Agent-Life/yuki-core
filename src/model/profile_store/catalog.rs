@@ -341,7 +341,16 @@ fn validate_document(document: &Value) -> Result<()> {
             .is_none_or(|name| !profiles.contains_key(name))
     }) || routes
         .keys()
-        .any(|task| task != "conversation_compaction" && !TASKS.contains(&task.as_str()))
+        .any(|task| {
+            !matches!(
+                task.as_str(),
+                "conversation_compaction" | super::images::TASK
+            ) && !TASKS.contains(&task.as_str())
+        })
+        // Drawing is optional; a route that names it names an existing profile.
+        || routes
+            .get(super::images::TASK)
+            .is_some_and(|id| id.as_str().is_none_or(|id| !profiles.contains_key(id)))
     {
         return Err("validation_error".into());
     }
@@ -370,7 +379,7 @@ fn fallbacks(raw: &Value, public: &Value) -> Result<BTreeMap<String, Vec<String>
         if task == "conversation_compaction" {
             continue;
         }
-        if !TASKS.contains(&task.as_str()) {
+        if task != super::images::TASK && !TASKS.contains(&task.as_str()) {
             return Err("validation_error".into());
         }
         let head = public["routes"][task].as_str().ok_or("validation_error")?;

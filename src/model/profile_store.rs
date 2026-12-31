@@ -2,6 +2,7 @@ mod boot;
 mod catalog;
 mod files;
 pub(crate) mod http;
+pub(crate) mod images;
 pub(crate) mod legacy;
 pub(crate) mod probe;
 pub(crate) mod runtime;
@@ -62,6 +63,15 @@ struct Record {
 }
 
 impl Service {
+    /// Keeps a credential for this process and returns the hash stored configurations name it by.
+    fn retain(&self, credentials: runtime::Credentials) -> Result<String> {
+        let hash = digest(&serde_json::to_vec(&credentials)?);
+        self.credentials
+            .write()
+            .map_err(|_| "configuration_unavailable")?
+            .insert(hash.clone(), Arc::new(credentials));
+        Ok(hash)
+    }
     pub(crate) fn connections_suspended(&self) -> bool {
         self.connections_suspended
     }
@@ -192,6 +202,7 @@ async fn prepare(
     let catalog = catalog::Catalog::parse(std::str::from_utf8(&plan.configuration)?)?;
     let keys = files::keys(plan.secrets.as_deref())?;
     let configurations = runtime::compile(service, &catalog, &keys)?;
+    images::compile(service, &catalog, &keys, &configurations)?;
     let connections = connection_identity(&catalog.public, &keys);
     let audit = new_id(db).await?;
     let record = Record {
@@ -355,6 +366,9 @@ async fn commit(
             &serde_json::to_string(&record.configurations["chat_agent"])?,
         )
         .await?;
+        // The recorded configurations were read back without their keys; these hold them.
+        let images = images::compile(service, &catalog, &applied.keys, &compiled?)?;
+        put(db, images::STORED, &serde_json::to_string(&images)?).await?;
         put(
             db,
             "model-profile-loaded-revision",
@@ -515,6 +529,8 @@ async fn start(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
     )
     .await?;
     put(db, "model-profile-routes", &serde_json::to_string(&cfg)?).await?;
+    let images = images::compile(service, &catalog, &bundle.keys, &cfg)?;
+    put(db, images::STORED, &serde_json::to_string(&images)?).await?;
     put(
         db,
         "model-profile-loaded-revision",

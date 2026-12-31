@@ -86,6 +86,30 @@ async fn store_blob(conn: &mut SqliteConnection, data: &Snapshot) -> Result<()> 
     .await?;
     Ok(())
 }
+/// Keeps a paid picture for the call that drew it, even one cancelled since: the caller has
+/// checked that its source was not erased.
+pub(crate) async fn keep_drawn(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    op: &str,
+    filename: &str,
+    data: &Snapshot,
+) -> Result<String> {
+    let id = new_id(conn).await?;
+    store_blob(conn, data).await?;
+    sqlx::query("INSERT INTO media_versions VALUES(?,?,?,NULL,NULL,?,?,?,?,'image',?)")
+        .bind(&id)
+        .bind(exec)
+        .bind(op)
+        .bind(&data.digest)
+        .bind(i64::try_from(data.data.len())?)
+        .bind(filename)
+        .bind(super::mime(data))
+        .bind(op)
+        .execute(conn)
+        .await?;
+    Ok(id)
+}
 pub struct Version<'a> {
     pub exec: &'a str,
     pub actor: &'a str,

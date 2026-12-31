@@ -1,4 +1,5 @@
 pub mod blob;
+pub(crate) mod drawings;
 pub(crate) mod handles;
 mod tools;
 use crate::{
@@ -33,6 +34,10 @@ pub struct Config {
 }
 pub struct Runtime {
     inputs: Arc<Root>,
+    /// Where `inputs` is, to make a directory in it.
+    workspace: PathBuf,
+    /// Yuki's environment, which runs under another account, reads the same directory.
+    published: bool,
     transfer: Arc<Root>,
     shared: bool,
     gateway: Option<String>,
@@ -87,6 +92,8 @@ impl Runtime {
         }
         Ok(Arc::new(Self {
             inputs: Arc::new(Root::open(inputs)?),
+            workspace: inputs.to_owned(),
+            published: crate::settings::get().directories.workspace.is_some(),
             transfer: Arc::new(Root::open(&transfer)?),
             shared,
             gateway: cfg.gateway_transfer_directory,
@@ -578,6 +585,10 @@ pub(crate) async fn bind_version_sources(
     sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT source FROM media_versions WHERE id=?2 UNION SELECT source FROM executions WHERE id=?3 UNION SELECT event FROM main_dependencies WHERE execution=?3)").bind(exec).bind(version).bind(producer).execute(conn).await?;
     Ok(())
 }
+/// Yuki names her files as her environment does; the root here is that same directory.
+pub(crate) fn in_workspace(path: &str) -> &str {
+    path.strip_prefix("/workspace/").unwrap_or(path)
+}
 /// The basis a send's file path is frozen under.
 pub(crate) fn path_basis(path: &str) -> String {
     fingerprint(&json!(["send_path", path]))
@@ -605,7 +616,7 @@ pub(crate) async fn freeze_send_path(
         v
     } else {
         let root = runtime(store)?.inputs.clone();
-        let relative = path.to_owned();
+        let relative = in_workspace(path).to_owned();
         let data = tokio::task::spawn_blocking(move || root.snapshot(&relative))
             .await?
             .map_err(|_| {

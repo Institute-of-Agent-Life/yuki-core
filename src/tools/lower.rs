@@ -12,7 +12,7 @@ use crate::{
         search_tool,
         tools::{self as memory, Evidence},
     },
-    model::search,
+    model::{drawing, search},
     work::{self, schedule, wait},
 };
 use chrono::{DateTime, Duration, FixedOffset};
@@ -34,6 +34,7 @@ pub enum Request {
     /// web_search, and read_webpage as a search over one URL.
     Search(search::Query),
     View(View),
+    Draw(drawing::Request),
     /// A Manager method and the arguments its RPC takes.
     Sandbox(Method, Value),
     Work(work::Request),
@@ -139,12 +140,24 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             Some("") | None => return Err(invalid("command 不能为空")),
             _ => return Err(unsupported("该管理命令")),
         },
-        Draw => {
-            return Err(Refusal::new(
-                "drawing_unavailable",
-                "没有可用的绘图服务，未生成或计费",
-            ));
-        }
+        // Whether anything can draw it, and each reference's source, is the drawing's to settle.
+        Draw => Request::Draw(drawing::Request {
+            prompt: text(args, "prompt").ok_or_else(|| invalid("参数 prompt：必填"))?,
+            aspect: text(args, "aspect"),
+            format: text(args, "format"),
+            references: args["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    Ok(drawing::Reference {
+                        what: text(item, "what")
+                            .ok_or_else(|| invalid("参数 references.what：必填"))?,
+                        source: copy::source(item),
+                    })
+                })
+                .collect::<Result<_, Refusal>>()?,
+        }),
         RunCommand if args.get("secrets").is_some() => {
             return Err(Refusal::new(
                 "private_input_unavailable",
@@ -679,6 +692,58 @@ pub fn stored(target: &str, payload: &str) -> crate::Result<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draw_lowers_every_declared_field_without_a_route() {
+        let draw = |args: Value| match lower(Builtin::Draw, &args) {
+            Ok(Request::Draw(request)) => request,
+            _ => panic!("draw did not lower: {args}"),
+        };
+        for aspect in ["square", "portrait", "landscape"] {
+            assert_eq!(
+                draw(json!({"prompt":"p","aspect":aspect}))
+                    .aspect
+                    .as_deref(),
+                Some(aspect)
+            );
+        }
+        for format in ["png", "jpeg", "webp"] {
+            assert_eq!(
+                draw(json!({"prompt":"p","format":format}))
+                    .format
+                    .as_deref(),
+                Some(format)
+            );
+        }
+        let request = draw(json!({"prompt":"p","references":[
+            {"what":"a","path":"/workspace/report.png"},
+            {"what":"b","artifact_id":"00000000-0000-4000-8000-000000000001"},
+            {"what":"c","event_id":42,"attachment":0},
+            {"what":"d","path":"x","artifact_id":"y"},
+            {"what":"e"}]}));
+        assert_eq!(
+            request
+                .references
+                .iter()
+                .map(|r| r.what.as_str())
+                .collect::<String>(),
+            "abcde"
+        );
+        assert_eq!(
+            request.references[2].source,
+            Ok(Source::Attachment {
+                event: 42,
+                index: 0
+            })
+        );
+        // Neither two sources nor none is chosen for the caller.
+        for wrong in &request.references[3..] {
+            assert_eq!(
+                wrong.source.as_ref().unwrap_err().error,
+                "choose_one_source"
+            );
+        }
+    }
 
     #[test]
     fn result_paths_keep_the_type_of_every_component() {

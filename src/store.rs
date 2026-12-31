@@ -110,6 +110,7 @@ pub enum Mutation {
     DisableGroup(Box<crate::ingress::group_recovery::Disable>),
     Privacy(crate::privacy::Action),
     Search(Box<crate::model::search::Change>),
+    Drawing(Box<crate::model::drawing::Change>),
     Model(Box<crate::model::attempt::Action>),
     Effect(crate::runtime::effects::Action),
     ObserveQqAccount(String, String),
@@ -334,6 +335,9 @@ impl Driver for SqliteDriver {
                 return crate::privacy::apply(self.connection(), action).await;
             }
             Mutation::Search(c) => return crate::model::search::apply(self.connection(), c).await,
+            Mutation::Drawing(change) => {
+                return crate::model::drawing::apply(self.connection(), change).await;
+            }
             Mutation::Model(action) => {
                 return crate::model::attempt::apply(self.connection(), action).await;
             }
@@ -458,6 +462,7 @@ impl Store {
         let ready = async {
             schema::verify(driver.connection()).await?;
             crate::model::attempt::recover_unanswered(driver.connection()).await?;
+            crate::model::drawing::recover(driver.connection()).await?;
             crate::social::send::recover(driver.connection()).await?;
             crate::work::management::recover(driver.connection()).await?;
             crate::work::delegation::recover(driver.connection()).await?;
