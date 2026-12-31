@@ -119,11 +119,15 @@ pub(super) async fn current(
 }
 pub(super) async fn bind(conn: &mut SqliteConnection, exec: &str, f: &Fragment) -> Result<()> {
     if let Some(event) = f.event {
-        sqlx::query("INSERT OR IGNORE INTO main_dependencies VALUES(?,?)")
-            .bind(exec)
-            .bind(event)
-            .execute(&mut *conn)
-            .await?;
+        // What nobody addressed to Yuki is only in her view: she acts for nobody by it, and its erasure
+        // cleans the turns that showed it (`redact_memory_reads`) without taking what they made.
+        sqlx::query(
+            "INSERT OR IGNORE INTO main_dependencies SELECT ?1,event_id FROM accepted_sources WHERE event_id=?2",
+        )
+        .bind(exec)
+        .bind(event)
+        .execute(&mut *conn)
+        .await?;
     }
     if let Some(producer) = &f.producer {
         sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)").bind(exec).bind(producer).execute(conn).await?;
@@ -303,9 +307,11 @@ pub async fn prepare(
         .bind(asked)
         .fetch_one(&mut *conn)
         .await?;
+        // Whatever was said here, to Yuki or not (upstream `prepare_prompt_snapshot`). What is only read
+        // starts nothing: the sources Main answers stay the accepted ones.
         let ids:Vec<i64>=sqlx::query_scalar(&format!("SELECT h.id FROM history_items h LEFT JOIN events e ON e.id=h.source_event LEFT JOIN social_outbound o ON o.id=h.outbound LEFT JOIN main_turns t ON t.execution=o.namespace
           WHERE h.entry=?1 AND h.visible AND h.id>?2 AND h.id<?3 AND (
-           (e.id IS NOT NULL AND EXISTS(SELECT 1 FROM accepted_sources WHERE event_id=e.id) AND e.id>coalesce((SELECT max(c.event) FROM session_starts c JOIN events ctrl ON ctrl.id=c.event WHERE ctrl.entry_id=?1 AND c.generation=?4),0)
+           (e.id IS NOT NULL AND e.id>coalesce((SELECT max(c.event) FROM session_starts c JOIN events ctrl ON ctrl.id=c.event WHERE ctrl.entry_id=?1 AND c.generation=?4),0)
             AND NOT {})
            OR (o.id IS NOT NULL AND (t.window=?4 OR EXISTS(SELECT 1 FROM notification_publications p WHERE p.delivery_execution=o.namespace AND p.window=?4)))) ORDER BY h.id",crate::context::event::command("e.id")))
             .bind(&entry).bind(since).bind(ceiling).bind(generation).fetch_all(&mut *conn).await?;

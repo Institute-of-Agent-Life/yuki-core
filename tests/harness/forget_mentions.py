@@ -175,8 +175,11 @@ def exercise(ctx):
             ctx.check("a later turn is shown the kept message with the marker",
                       f"说 {MARKER} 与 10012、21001" in shown and f"提及:{MARKER}," in shown)
             ctx.check("a later turn is shown Yuki's message with the marker", f"@{MARKER} {MARKER} 收到，10012 也在" in shown)
+            # The group's other messages are in the history too, these two with a number that is not Bob's.
+            others = "\\n".join(line for line in shown.split("\\n")
+                               if not line.startswith(("#%d" % newer, "#%d" % plain)))
             ctx.check("a later turn is shown neither the number nor the quoted words",
-                      not NUMBER.search(shown) and "Bob 的原话" not in shown and "同意这句" in shown)
+                      not NUMBER.search(others) and "Bob 的原话" not in shown and "同意这句" in shown)
             reply(q, "NO_REPLY")
             o.finished(asked)
     return {"watermark": forgotten["watermark"], "rewritten": [mentioning, late, undated], "kept": [newer, plain]}
