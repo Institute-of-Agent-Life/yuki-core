@@ -1,7 +1,11 @@
 use super::{GroupPolicy, Inner};
 use crate::{
     Result,
-    ingress::admit::{self, Frame, Kind, Segment, Sender},
+    ingress::{
+        admit::{self, Frame, Kind, Segment, Sender},
+        group_recovery::{Group, number},
+        space_name,
+    },
     store::Mutation,
 };
 use serde_json::{Value, json};
@@ -147,7 +151,41 @@ async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
     Ok(segments)
 }
 
+/// A rename notice names a known group of this connection's namespace. It is no message: it opens no
+/// turn, creates no account for its operator, and an unchanged name never takes the writer.
+async fn renamed(inner: &Inner, packet: &Value) -> Result<()> {
+    let (Some(native), Some(raw)) = (number(&packet["group_id"]), packet["name_new"].as_str())
+    else {
+        return Ok(());
+    };
+    let name = space_name::clean(raw);
+    if name.is_empty() {
+        return Ok(());
+    }
+    let group = Group {
+        namespace: inner.namespace.clone(),
+        native,
+    };
+    let stale = {
+        let mut reader = inner.store.readers().acquire().await?;
+        space_name::stale(&mut reader, &group, &name).await?
+    };
+    if stale.is_some() {
+        inner
+            .store
+            .write(Mutation::RenameGroup(group, name))
+            .await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<()> {
+    if packet["post_type"] == "notice"
+        && packet["notice_type"] == "notify"
+        && packet["sub_type"] == "group_name"
+    {
+        return renamed(inner, packet).await;
+    }
     let (kind, group) = match (
         packet["post_type"].as_str(),
         packet["message_type"].as_str(),
@@ -162,10 +200,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     };
     // The group is keyed by its number in one spelling from here on: route, policy and frame.
     let group_id = if group {
-        Some(
-            crate::ingress::group_recovery::number(&packet["group_id"])
-                .ok_or("missing native group")?,
-        )
+        Some(number(&packet["group_id"]).ok_or("missing native group")?)
     } else {
         None
     };
@@ -249,6 +284,11 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     let occurred = packet["time"]
         .as_i64()
         .and_then(|sec| sec.checked_mul(1000));
+    // A name that is not text is no name, and only a message observes one.
+    let group_name = packet["group_name"]
+        .as_str()
+        .filter(|_| group && kind != Kind::Recall)
+        .map(str::to_owned);
     let frame = Frame {
         source,
         native_id: Some(native),
@@ -269,6 +309,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         answer_work_id: None,
         reply_bot: route,
         text: Some(text),
+        group_name,
     };
     match admit::record_scoped(&inner.store, frame, accept, shared.map(|s| s.image.clone())).await {
         Err(error) if error.is::<crate::ingress::group_recovery::Closed>() => Ok(()),
