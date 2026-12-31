@@ -399,10 +399,11 @@ async fn lookup(
             json!({"user_id":member,"group_id":route.target,"no_cache":true}),
         ),
     };
-    let result = hub.request(&route.stage, name, params).await?;
+    let mut result = hub.request(&route.stage, name, params).await?;
     if result["status"] != "ok" || result["retcode"] != 0 {
         return Err("QQ lookup unavailable".into());
     }
+    crate::commands::secrets::scrub(&mut result["data"]);
     let mut tx = store.readers().begin().await?;
     let current = send::route(&mut tx, exec, actor).await?;
     if current.stage != route.stage
