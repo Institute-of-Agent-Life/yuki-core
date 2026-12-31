@@ -415,6 +415,8 @@ async fn execute(args: Args) -> Result<()> {
                 privacy::secrets::location(&owner.data, config.model_profiles_file.as_deref())?
                     .into(),
             );
+            store.data = Some(owner.data.as_path().into());
+            privacy::secrets::find(&store, config.model_profiles_file.as_deref()).await?;
             store.reflection_budget = config.reflection_budget.take();
             store.control = Some(operator::domain::Service::open(
                 &owner.data,
