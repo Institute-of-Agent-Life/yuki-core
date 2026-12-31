@@ -431,7 +431,7 @@ pub async fn aggregate(conn: &mut SqliteConnection, exec: &str, id: &str) -> Res
 }
 
 /// What a send says that ended between two of its parts.
-const STOPPED: &str = "delivery_uncertain";
+pub(crate) const STOPPED: &str = "delivery_uncertain";
 
 /// Ends a send of which something arrived and the rest may not go any more, as upstream's `stop_sequence`: the parts
 /// that did not leave stay as they were prepared, and the same call never sends them. False when it is not such a send.

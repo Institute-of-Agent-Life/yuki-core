@@ -9,6 +9,7 @@ pub(crate) mod devices_api;
 mod domains;
 mod grants;
 mod http;
+pub(crate) mod moves;
 mod native;
 mod profile_api;
 mod receipts;

@@ -13,7 +13,7 @@ mod progress;
 pub(crate) mod questions;
 pub mod schedule;
 pub mod signal;
-mod tree;
+pub(crate) mod tree;
 pub(crate) use tree::Scope;
 pub(crate) mod unnamed;
 pub(crate) mod wait;
@@ -63,6 +63,12 @@ pub enum Request {
         id: Option<String>,
         reason: String,
         cancel: bool,
+    },
+    /// Its sends that name no place go to this private conversation of the person from now on.
+    Move {
+        id: Option<String>,
+        target: Option<String>,
+        previous: Option<String>,
     },
     /// The task and its own turns stop until a resume; what it waits for goes on.
     Pause {
