@@ -12,7 +12,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
-from tests.harness import layer_nodes
+from tests.harness import layer_nodes, skills
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -61,6 +61,9 @@ def run(ctx):
     # Upstream's own resident and episode-index scenes, on a store of their own.
     with Recorder() as model:
         layer_nodes.run(ctx, model)
+    # Skills share the prompt's cached part and the night that rewrites it (EXT-048).
+    with Recorder() as model:
+        skills.run(ctx, model)
     ctx.write("resident-prefix-by-audience.json", prefix)
     ctx.write("memory-migration-counts.json", counts)
     ctx.write("domain-source-review.json", review)

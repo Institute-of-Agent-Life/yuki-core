@@ -1,7 +1,7 @@
 mod activity;
 mod aux_model;
 pub(crate) mod calls;
-mod command_secrets;
+pub(crate) mod command_secrets;
 mod commands;
 pub(crate) mod configuration;
 mod control;

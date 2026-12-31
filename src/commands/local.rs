@@ -13,7 +13,7 @@ const PAGE: i64 = 20;
 pub(super) fn holds(found: &Found) -> bool {
     match found.family.name.as_str() {
         "automation" | "share" | "computer" | "device" | "route" | "agent" | "delegation"
-        | "trace" | "changes" => true,
+        | "trace" | "changes" | "skill" | "preference" => true,
         "update" => !found.command.name.is_empty(),
         "memory" => crate::memory::commands::MORE.contains(&found.command.name.as_str()),
         _ => false,
@@ -61,12 +61,15 @@ pub(super) async fn apply(
     conn: &mut SqliteConnection,
     who: &Caller,
     found: &Found,
+    prefix: &'static str,
 ) -> Result<String> {
     let (name, rest) = (found.command.name.as_str(), found.rest.as_str());
     match found.family.name.as_str() {
         "automation" => automation(conn, who, name, rest).await,
         "delegation" => delegations(conn, who, name, rest).await,
         "trace" => trace(conn, who, name, rest).await,
+        "skill" => super::skills::chat(conn, who, found).await,
+        "preference" => super::preferences::chat(conn, who, found, prefix).await,
         "changes" => changes(conn, who, rest).await,
         "memory" => {
             let value = crate::memory::commands::more(

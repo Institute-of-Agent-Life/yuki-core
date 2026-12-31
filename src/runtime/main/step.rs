@@ -299,12 +299,13 @@ pub async fn prepare(
             Some("plugin" | "child" | "memory_extract") => Default::default(),
             _ => {
                 let conversation: String = turn.try_get("conversation")?;
-                crate::memory::layers::turn(conn, exec, &conversation, zone)
+                let layers = crate::memory::layers::turn(conn, exec, &conversation, zone)
                     .await
                     .unwrap_or_else(|e| {
                         eprintln!("memory_layers_render_failed: {e}");
                         Default::default()
-                    })
+                    });
+                crate::skills::directory::lead(conn, &conversation, layers).await
             }
         };
         let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
