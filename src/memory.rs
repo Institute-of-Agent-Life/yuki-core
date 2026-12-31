@@ -15,6 +15,7 @@ pub(crate) mod scope;
 pub(crate) mod search_tool;
 mod temporal;
 pub mod tools;
+pub(crate) mod upkeep;
 use crate::{
     Result,
     store::{Mutation, Store},

@@ -656,6 +656,7 @@ async fn queued_host_part_survives_process_exit_as_proven_unsent() {
     sqlx::raw_sql("INSERT INTO accepted_sources VALUES(1);
        INSERT INTO executions(id,source,original_actor,state) VALUES('run',1,'00000000-0000-4000-8000-000000000088','running')").execute(&mut *conn).await.unwrap();
     let install = Install {
+        bundled: false,
         external_search: None,
         gateway_media: None,
         notifications: None,
@@ -1019,6 +1020,7 @@ async fn queued_command(
        INSERT INTO executions(id,source,original_actor,state) VALUES('command',2,'00000000-0000-4000-8000-000000000088','running')")
         .execute(&mut *conn).await.unwrap();
     let install = Install {
+        bundled: false,
         external_search: None,
         gateway_media: None,
         notifications: None,
@@ -1220,4 +1222,115 @@ async fn a_command_open_before_a_disable_stays_refused_after_a_quick_enable() {
         ("not_dispatched", "intent", "refused"),
         "a command queued before a disable reached the plugin after a quick enable ({dispatched:?})"
     );
+}
+
+/// A night's consolidation on the real schema: planned inside one partition, applied once, and taken back.
+#[tokio::test]
+async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
+    use crate::memory::upkeep::{self, Claim, Reply};
+    let (_temp, mut driver, readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    sqlx::raw_sql(
+        "INSERT INTO executions(id,source,original_actor,state) VALUES('run',1,'00000000-0000-4000-8000-000000000088','running');
+         INSERT INTO memory_facts(id,kind,person,space,visibility,fact_key,created_execution,status) VALUES
+          ('one','person','00000000-0000-4000-8000-000000000088',NULL,'subject','drink','run','active'),
+          ('two','person','00000000-0000-4000-8000-000000000088',NULL,'subject','drink','run','active'),
+          ('here','person_group','00000000-0000-4000-8000-000000000088','room','subject','drink','run','active');
+         INSERT INTO memory_versions(fact,revision,body,confidence,execution) SELECT id,1,'likes green tea with honey',0.9,'run' FROM memory_facts;
+         INSERT INTO extract_fact_details(fact,category,kind,importance,temporal_mode) SELECT id,'preference','preference',3,'persistent' FROM memory_facts;
+         INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote)
+          SELECT id,'event','1','v'||id,'private','00000000-0000-4000-8000-000000000088','run',1,'canary' FROM memory_facts;",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let opened = upkeep::open(conn, "memory", "dream").await.unwrap();
+    let run = opened["run"].as_str().unwrap().to_owned();
+    let claim = upkeep::claim(conn, "memory", &run, "Yuki", "Asia/Shanghai", None)
+        .await
+        .unwrap();
+    assert!(matches!(claim, Claim::Idle(phase) if phase == "organize"));
+    let numbers: Vec<i64> = sqlx::query_scalar("SELECT number FROM memory_facts ORDER BY number")
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    let partitions = upkeep::partitions(conn, "memory", &run, "", None)
+        .await
+        .unwrap();
+    let page = upkeep::page(&partitions);
+    assert_eq!(page["partitions"].as_array().unwrap().len(), 2);
+    // The group's fact is never offered with the person's own, and naming them together is refused.
+    let mixed = [vec![numbers[0], numbers[2]]];
+    assert!(
+        upkeep::queue(conn, "memory", &run, &mixed, &[])
+            .await
+            .is_err()
+    );
+    let pair = [vec![numbers[0], numbers[1]]];
+    upkeep::queue(conn, "memory", &run, &pair, &[numbers[2]])
+        .await
+        .unwrap();
+    let claim = upkeep::claim(conn, "memory", &run, "Yuki", "Asia/Shanghai", None)
+        .await
+        .unwrap();
+    let Claim::New(id, prepared) = claim else {
+        panic!("a cluster is due")
+    };
+    sqlx::raw_sql(
+        "INSERT INTO main_origins(ref,kind,conversation) VALUES('upkeep','plugin','private');
+        INSERT INTO executions(id,origin,state) VALUES('call','upkeep','running')",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    upkeep::bind(conn, "call", &prepared).await.unwrap();
+    upkeep::opened(conn, "memory", &id, "call", &prepared)
+        .await
+        .unwrap();
+    upkeep::current(conn, "call").await.unwrap();
+    // An unusable reply gets one repair and changes nothing.
+    let (item, repair) = upkeep::settle(conn, "memory", &id, Reply::Value(json!([])))
+        .await
+        .unwrap();
+    assert!(repair && item.attempt == 2);
+    let merge = json!({"actions":[{"operation":"merge","source_refs":["memory_1","memory_2"],"anchor_ref":"memory_2"}]});
+    for _ in 0..2 {
+        let (item, repair) = upkeep::settle(conn, "memory", &id, Reply::Value(merge.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            (item.state.as_str(), item.reason, repair),
+            ("applied", None, false)
+        );
+    }
+    let states = "SELECT id,revision,status FROM memory_facts ORDER BY number";
+    let facts: Vec<(String, i64, String)> =
+        sqlx::query_as(states).fetch_all(&mut *conn).await.unwrap();
+    assert_eq!(facts[0], ("one".into(), 2, "retracted".into()));
+    assert_eq!(facts[1], ("two".into(), 1, "active".into()));
+    let proofs = "SELECT count(*) FROM memory_evidence WHERE fact='two'";
+    let count: i64 = sqlx::query_scalar(proofs)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    assert!(upkeep::current(conn, "call").await.is_err());
+    let undone = upkeep::rollback(conn, Some(&run), None).await.unwrap();
+    assert_eq!(undone["operations"][0]["rolled_back"], true);
+    let facts: Vec<(String, i64, String)> =
+        sqlx::query_as(states).fetch_all(&mut *conn).await.unwrap();
+    assert_eq!(facts[0], ("one".into(), 3, "active".into()));
+    let body: String =
+        sqlx::query_scalar("SELECT body FROM memory_versions WHERE fact='one' AND revision=3")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(body, "likes green tea with honey");
+    let count: i64 = sqlx::query_scalar(proofs)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    readers.close().await;
 }
