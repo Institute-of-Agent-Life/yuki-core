@@ -35,7 +35,7 @@ class Jobs:
         # What the Manager knows of each original request, how a private command ends, and whether it forgets an exit.
         self.known, self.private, self.forgets = {}, {}, True
         # The name of its store, how it refuses a private command, and what holds its answer to one back.
-        self.name, self.refusal, self.held = None, None, None
+        self.name, self.refusal, self.held = "only", None, None
 
     def become(self, name, known=None, outbox=None):
         """Another Manager answers at the same place; what the last one had, to bring it back."""

@@ -818,6 +818,8 @@ def manager(ctx):
                       (ran_on["foreign-run"].get("ok"), ran_on["foreign-run"].get("error")), (False, "device_not_authorized"))
             ctx.equal("only the command for the connected computer reached the Manager",
                       len(list(peer.folder.glob("call-*.json"))), 8)
+            ctx.equal("and the record says that the plugin carries it",
+                      owner.rows("SELECT way FROM terminal_work_calls WHERE handle=?", frame["params"]["handle"]), [("plugin",)])
             ctx.equal("the command the plugin carries to the computer has a record that no Work waits for",
                       owner.rows("SELECT stage,run,device,finish,settled FROM terminal_work_calls WHERE handle=?",
                                  frame["params"]["handle"]), [("bound", "device-run-1", mine, "keep", 1)])

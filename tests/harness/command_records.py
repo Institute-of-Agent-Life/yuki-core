@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from contextlib import closing
@@ -200,6 +201,13 @@ class Desk:
             db.execute("UPDATE terminal_work_calls SET doubted=doubted-? WHERE handle=?", (seconds, handle))
             db.commit()
 
+    def change(self, *steps):
+        """While the Host is stopped, what no command of the operator does by itself."""
+        with closing(sqlite3.connect(self.owner.svc.data / "core.sqlite")) as db:
+            for sql, args in steps:
+                db.execute(sql, args)
+            db.commit()
+
     def work(self, handle):
         return self.owner.rows("SELECT w.id,w.status FROM terminal_work_calls t JOIN work_nodes w ON w.id=t.work"
                                " WHERE t.handle=?", handle)[0]
@@ -355,6 +363,36 @@ def in_environment(ctx, manager):
             ctx.equal("the last exit is acknowledged after a restart, though no command runs any more",
                       (desk.record(killed), model.wires.empty()), (("ended", "run-killed", "succeeded", 0, 1), True))
         ctx.equal("no command was sent twice", [frames(h) for h in (nowhere, named, silent, paged, killed)], [1] * 5)
+
+        # Two finished Works that wait for their commands: one is forgotten without a forgotten message, as what a turn
+        # was shown is, and for the other the next Host has no environment any more.
+        (peer.folder / "ready.json").unlink()
+        with owner.svc.running(environment=env):
+            owner.until(lambda: (peer.folder / "ready.json").is_file())
+            waiting = []
+            for key in ("hidden", "stranded"):
+                desk.open("等着的一条 " + key)
+                handle, frame = send(key)
+                bind(handle, "run-" + key)
+                answer(frame, {"ok": True, "data": {"run_id": "run-" + key, "status": "running", "pending": True, "next_cursor": 0}})
+                desk.told(key)
+                desk.close()
+                waiting.append(handle)
+            hidden, stranded = waiting
+            ctx.equal("both accepted finishes wait for their commands", [desk.work(h)[1] for h in waiting], ["active"] * 2)
+        desk.change(
+            ("UPDATE work_deferred_completions SET summary='words of the turn'", ()),
+            ("INSERT INTO memory_read_redactions SELECT execution FROM host_calls WHERE handle=?", (hidden,)))
+        ctx.equal("a forgotten command keeps no run, and the finish that waits for it no words",
+                  (desk.record(hidden)[:4], owner.rows("SELECT d.work,d.summary FROM work_deferred_completions d ORDER BY d.rowid")),
+                  (("unknown", None, None, None),
+                   [(desk.work(hidden)[0], ""), (desk.work(stranded)[0], "words of the turn")]))
+        with owner.svc.running(environment={**env, "YUKI_ENV_MANAGER_SOCKET": ""}):
+            owner.until(lambda: [desk.work(h)[1] for h in waiting] == ["completed"] * 2 and desk.doubt(stranded) == "away")
+            ctx.equal("a finish that nothing holds any more commits, without forgotten words",
+                      [owner.rows("SELECT coalesce(summary,'') FROM work_nodes WHERE id=?", desk.work(h)[0]) for h in waiting],
+                      [[("",)], [("words of the turn",)]])
+            ctx.equal("without an environment its open command is not given up", desk.record(stranded)[:2], ("bound", "run-stranded"))
     return {"stages": owner.rows("SELECT stage,settled,count(*) FROM terminal_work_calls GROUP BY 1,2 ORDER BY 1,2"),
             "pages": pages, "manager": sorted({f["method"] for f in jobs.frames})}
 
@@ -421,6 +459,9 @@ def in_another_environment(ctx, manager):
             read, frame = send("read")
             ctx.equal("the record names the Manager before the command leaves",
                       owner.rows("SELECT manager FROM terminal_work_calls WHERE handle=?", read), [("first",)])
+            ctx.equal("a command says which Manager it is meant for, whoever carries it",
+                      (frame["params"]["arguments"].get("manager"),
+                       [f.get("manager") for f in jobs.sent("terminal_exec_private")]), ("first", ["first"]))
             jobs.end(read, "run-read")
             first = jobs.become("second")
             answer(frame, {"ok": True, "data": {"run_id": "run-read", "status": "succeeded", "pending": False,
@@ -466,6 +507,8 @@ def in_another_environment(ctx, manager):
             owner.until(lambda: desk.record(carried)[0] == "ended")
             ctx.equal("its late answer still ends its record", desk.record(carried)[:4],
                       ("ended", "private-" + carried, "succeeded", 0))
+            ctx.equal("an answer that came after its call was given up leaves the Work a notice",
+                      owner.rows("SELECT count(*) FROM work_mail WHERE source_key=?", "completion:" + carried), [(1,)])
             desk.told("carried")
             desk.close()
             ctx.equal("it was handed over once",
@@ -489,6 +532,33 @@ def in_another_environment(ctx, manager):
             owner.until(lambda: desk.record(orphan)[0] == "unknown")
             ctx.equal("after a bounded time its command is unknown and holds its Work no longer; a late word still counts",
                       (desk.record(orphan), desk.work(orphan)[1]), (("unknown", None, None, None, 0), "completed"))
+
+        # A Manager without a name cannot say that a command never was.
+        jobs.become(None)
+        (peer.folder / "ready.json").unlink()
+        with owner.svc.running(environment=env):
+            owner.until(lambda: (peer.folder / "ready.json").is_file())
+            desk.open("环境没有名字")
+            nameless, frame = send("nameless")
+            answer(frame, {})
+            desk.told("nameless")
+            desk.close()
+            owner.until(lambda: len(looked(nameless)) > 3)
+            ctx.equal("a Manager without a name ends no command by not knowing it",
+                      ("manager" in frame["params"]["arguments"], desk.record(nameless), desk.doubt(nameless), desk.work(nameless)[1]),
+                      (False, ("sent", None, None, None, 0), "untold", "active"))
+            jobs.end(nameless, "run-nameless")
+            owner.until(lambda: desk.work(nameless)[1] == "completed")
+            ctx.equal("its late report still counts", desk.record(nameless)[:4], ("ended", "run-nameless", "succeeded", 0))
+
+            desk.open("交给了别的环境")
+            replaced, frame = send("replaced")
+            answer(frame, {"ok": False, "error": "environment_replaced", "data": {"admitted": False, "manager": "second"}})
+            shown = desk.told("replaced")
+            desk.close()
+            ctx.equal("a command another Manager did not take is refused for certain, and the model reads no bookkeeping",
+                      (desk.record(replaced), shown["error"], {"admitted", "manager"} & set(shown), looked(replaced)),
+                      (("refused", None, None, None, 1), "environment_replaced", set(), []))
     return owner.rows("SELECT stage,settled,manager FROM terminal_work_calls ORDER BY rowid")
 
 
@@ -510,13 +580,15 @@ def pair_app(owner):
 class Shell(Computer):
     """A Connector whose commands go on until they are told to stop; `runs` outlives its connection."""
 
-    def __init__(self, address, paired, runs):
+    def __init__(self, address, paired, runs, *, mute=False, unsure=False):
         threading.Thread.__init__(self, daemon=True)
         host, port = address.rsplit(":", 1)
         self.wire, self.runs, self.turn = Daemon((host, int(port)), paired["token"]), runs, threading.Lock()
         self.commands, self.acks, self.failure = [], [], None
-        # Whether a start gives no answer, and how many stops have an outcome nobody knows.
-        self.slow, self.unsure = False, 0
+        # Whether a start gives no answer, and whether it goes away over a look or over a stop instead of answering.
+        self.slow, self.mute, self.unsure = False, mute, unsure
+        # How many new stops fail. Its journal answers a repeated request with the first receipt, a failure too.
+        self.failing, self.receipts = 0, {}
         self.send({"type": "hello", "protocol_version": 5, "device_id": paired["device_id"], "instances": [],
                    "device_capabilities": {}})
 
@@ -543,6 +615,10 @@ class Shell(Computer):
         self.wire.socket.shutdown(socket.SHUT_RDWR)
         self.join(timeout=5)
 
+    def hang_up(self):
+        time.sleep(0.5)
+        self.wire.socket.shutdown(socket.SHUT_RDWR)
+
     def answer(self, frame):
         run = frame["run_id"]
         match frame["resource"], frame["action"]:
@@ -553,6 +629,8 @@ class Shell(Computer):
             case "terminal", "exec":
                 self.runs[run] = {"run_id": run, "request_id": frame["id"], "admitted": True, "status": "running", "pending": True}
                 return self.runs[run]
+            case "terminal", "get" if self.mute:
+                return self.hang_up()
             case "terminal", "get":
                 return self.runs.get(frame["arguments"]["operation_id"], {"status": "not_found"})
             case "terminal", "read" if self.runs[run].get("reason") == "original_dispatch_not_confirmed":
@@ -561,8 +639,13 @@ class Shell(Computer):
             case "terminal", "read":
                 return {**self.runs[run], "output": "", "next_cursor": 0}
             case "terminal", "close" | "cancel" if self.unsure:
-                self.unsure -= 1
-                return {"run_id": run, "status": "unknown", "pending": True}
+                return self.hang_up()
+            case "terminal", "close" | "cancel" if frame["id"] in self.receipts:
+                return self.receipts[frame["id"]]
+            case "terminal", "close" | "cancel" if self.failing:
+                self.failing -= 1
+                self.receipts[frame["id"]] = {"status": "unknown", "reason": "native_result_not_confirmed", "error_type": "OSError"}
+                return self.receipts[frame["id"]]
             case "terminal", "close" | "cancel":
                 self.runs[run].update(status="cancelled", pending=False, exit_code=-9)
                 return self.runs[run]
@@ -655,6 +738,8 @@ def on_computer(ctx, manager, pair):
                       [("ended", awaited, "succeeded", 0, 1), ("bound", kept, None, None, 0),
                        ("ended", later, "cancelled", -9, 1), ("ended", closing_run, "cancelled", -9, 1),
                        ("ended", watched, "succeeded", 0, 1)])
+            ctx.equal("each record says that the Host carries its command there",
+                      owner.rows("SELECT DISTINCT way FROM terminal_work_calls WHERE device IS NOT NULL"), [("host",)])
             ctx.equal("each command went to the computer once", [r for c in links for r in c.did("exec")],
                       [("exec", r) for r in (*others, closing_run, watched)])
             ctx.equal("each close went to the computer once", [r for c in links for r in c.did("close", "cancel")],
@@ -686,9 +771,9 @@ def on_changing_computer(ctx, manager, pair):
             paired = pair(owner, owner.actor)
             app = pair_app(owner)
 
-            def connect():
+            def connect(**how):
                 before = owner.rows("SELECT connection FROM agent_links")
-                computer = Shell(owner.svc.address, paired, runs)
+                computer = Shell(owner.svc.address, paired, runs, **how)
                 computer.start()
                 owner.until(lambda: owner.rows("SELECT connection FROM agent_links") not in ([], before))
                 return computer
@@ -705,6 +790,11 @@ def on_changing_computer(ctx, manager, pair):
             computer.leave()
             desk.told("slow")
             desk.close()
+            computer = connect(mute=True)
+            computer.join(timeout=10)
+            time.sleep(2.5)
+            ctx.equal("a look that got no answer says nothing of the command, only that the computer is away",
+                      (desk.doubt(slow), computer.did("get")), ("away", [("get", slow)]))
             computer = connect()
             owner.until(lambda: len(computer.did("get")) > 3)
             ctx.equal("a command that is only starting on the computer is not lost",
@@ -729,10 +819,19 @@ def on_changing_computer(ctx, manager, pair):
             desk.close()
             desk.open("电脑上再来一条，用完就关")
             last = launch("last", "close")
-            computer.unsure = 2
+            links, computer.unsure = [computer], True
             desk.close()
+            computer.join(timeout=10)
+            links.append(connect(unsure=True))
+            links[1].join(timeout=10)
+            computer = connect()
+            links.append(computer)
+
+            def stops(run):
+                return [c["id"] for link in links for c in link.commands
+                        if c["action"] in ("close", "cancel") and c["run_id"] == run]
             owner.until(lambda: desk.record(last)[0] == "ended")
-            asked = [c["id"] for c in computer.commands if c["action"] in ("close", "cancel") and c["run_id"] == last]
+            asked = stops(last)
             ctx.equal("a stop that was not accepted is asked again as the same request", asked, ["worker-close:" + last] * 3)
 
             # Its report never comes, and the connection stays.
@@ -744,17 +843,51 @@ def on_changing_computer(ctx, manager, pair):
             ctx.equal("an exit without a report is found while the computer stays connected",
                       (desk.record(quiet), computer.failure), (("ended", quiet, "succeeded", 3, 1), None))
             owner.until(lambda: desk.record(stubborn)[0] == "ended")
-            ctx.equal("each command went to the computer once", sorted(r for a, r in computer.did("exec")),
+            ctx.equal("each command went to the computer once", sorted(r for link in links for a, r in link.did("exec")),
                       sorted((quiet, stubborn, last)))
+
+            desk.open("第一次没关掉")
+            stuck = launch("stuck", "close")
+            computer.failing = 1
+            desk.close()
+            owner.until(lambda: desk.record(stuck)[0] == "ended")
+            ctx.equal("a stop whose failure the computer keeps is ordered anew, under the number of the record",
+                      (stops(stuck), owner.rows("SELECT stops FROM terminal_work_calls WHERE handle=?", stuck)),
+                      (["worker-close:" + stuck, "worker-close:" + stuck + ":1"], [(1,)]))
+
+            desk.open("失联以后又有了结果")
+            vanished = launch("vanished", "wait")
+            runs[vanished].update(status="unknown", reason="process_owner_lost")
+            computer.leave()
+            computer = connect()
+
+            def notices():
+                return owner.rows("SELECT source_key,body IS NOT NULL FROM work_mail WHERE work=? ORDER BY id", desk.work(vanished)[0])
+            owner.until(lambda: desk.record(vanished)[0] == "unknown")
+            ctx.equal("a lost command leaves its Work a notice with a number of its own", notices(), [(f"lost:{vanished}:1", 1)])
+            del runs[vanished]["reason"]
+            computer.completed(vanished)
+            owner.until(lambda: desk.record(vanished)[0] == "ended")
+            ctx.equal("its end after all withdraws the unread notice of its loss", notices(),
+                      [(f"lost:{vanished}:1", 0), (f"completion:{vanished}", 1)])
+            desk.ask("look-vanished", "read_command", {"id": vanished})
+            desk.close()
+
             desk.open("启动到一半就没有下文")
-            far = launch("far", "wait")
+            far, idle = launch("far", "wait"), launch("idle", "keep")
             computer.slow = True
             reply(desk.answer, calls=[call("cut", "run_command", {"command": "serve", "device": paired["device_id"]})])
-            cut = owner.until(lambda: [r for _, r in computer.did("exec") if r not in (quiet, stubborn, last, far)])[0]
+            cut = owner.until(lambda: [r for _, r in computer.did("exec") if r not in (quiet, stubborn, last, stuck, far, idle)])[0]
             computer.leave()
             desk.told("cut")
             desk.close()
+            runs[far].update(status="unknown", reason="native_result_not_confirmed")
             computer = connect()
+            owner.until(lambda: computer.did("get").count(("get", far)) > 3)
+            ctx.equal("a look that failed at the computer does not end the command, however often",
+                      (desk.record(far)[0], desk.doubt(far)), ("bound", "untold"))
+            runs[far].update(status="running")
+            del runs[far]["reason"]
             owner.until(lambda: desk.doubt(cut) == "untold" and desk.doubt(far) is None)
             computer.leave()
             owner.until(lambda: desk.doubt(far) == "away")
@@ -763,7 +896,8 @@ def on_changing_computer(ctx, manager, pair):
                       ("untold", "sent", "bound", "active"))
             took = round(time.monotonic() - started, 1)
         desk.later(cut)
-        desk.later(far, 8 * 24 * 3600)
+        for run in (far, idle):
+            desk.later(run, 8 * 24 * 3600)
         with owner.svc.running():
             owner.until(lambda: desk.record(far)[0] == "unknown")
             ctx.equal("a computer that stays away for a week holds no Work by its command, and the shorter wait needs its word",
@@ -773,7 +907,25 @@ def on_changing_computer(ctx, manager, pair):
             owner.until(lambda: desk.record(cut)[0] == "unknown")
             ctx.equal("a start nobody can confirm is unknown after a bounded time, neither done nor refused",
                       (desk.record(cut), desk.work(cut)[1]), (("unknown", None, None, None, 0), "completed"))
+            ctx.equal("a kept command that nobody waits for is not given up", desk.record(idle)[0], "bound")
+            desk.open("后来加入任务的一条")
+            joined = desk.event
+            desk.close()
             computer.leave()
+
+        # A message that joined a Work after its command was sent is forgotten: the command is not known any more.
+        desk.change(("INSERT INTO work_sources VALUES(?,?)", (desk.work(vanished)[0], joined)))
+        with owner.svc.running():
+            def known():
+                return vanished in [r["run_id"] for r in http(owner, "/agents/v1/terminals", app)["items"]]
+            before = known()
+            owner.op("privacy", "erase", "joined-source", owner.actor, json.dumps([joined]))
+            try:
+                http(owner, "/agents/v1/terminals/" + vanished, app)
+                single = "shown"
+            except urllib.error.HTTPError as refused:
+                single = refused.code
+            ctx.equal("a command whose Work lost a source is in no list and cannot be read", (before, known(), single), (True, False, 404))
     return {"seconds": took, "listed": listed}
 
 
