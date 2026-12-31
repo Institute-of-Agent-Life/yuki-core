@@ -347,7 +347,8 @@ impl Cited {
             .into_iter()
             .collect();
         let mut facts = HashMap::new();
-        let current = layers::chains(conn, layers::DEFAULT_ZONE, &listed, &mut facts, false).await?;
+        let current =
+            layers::chains(conn, layers::DEFAULT_ZONE, &listed, &mut facts, false).await?;
         let evidence = layers::origins(conn, current.values().map(|(n, _, _)| *n)).await?;
         let walked: BTreeSet<i64> = listed
             .iter()
