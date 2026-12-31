@@ -67,7 +67,8 @@ async fn perform(
     let Some(path) = store.command_secrets.clone() else {
         return Ok(refused("secret_unavailable", "无法访问私有密钥文件。"));
     };
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     let wanted: Vec<String> = names.into_iter().collect();
     let values =
         tokio::task::spawn_blocking(move || secrets::resolve(&path, &owners, &wanted, &now))
