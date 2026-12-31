@@ -207,10 +207,7 @@ pub(super) fn fingerprint(facts: &[Fact]) -> String {
     ))
 }
 
-pub(super) async fn checkpoint(
-    db: &mut SqliteConnection,
-    facts: impl IntoIterator<Item = &Fact>,
-) -> Result<()> {
+pub(super) async fn checkpoint(db: &mut SqliteConnection, facts: &[&Fact]) -> Result<()> {
     for fact in facts {
         sqlx::query("INSERT INTO memory_upkeep_checkpoints(fact,signature) VALUES(?,?) ON CONFLICT(fact) DO UPDATE SET signature=excluded.signature")
             .bind(&fact.id).bind(&fact.signature).execute(&mut *db).await?;

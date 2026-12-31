@@ -920,7 +920,8 @@ async fn socket() -> Result<Channel> {
 
 /// The Manager's store, as it was last named on this socket. A Manager that starts again makes its socket
 /// anew, so the name holds for as long as the socket is the same one and answers.
-static NAMED: LazyLock<Mutex<Option<(Place, Option<String>)>>> = LazyLock::new(Mutex::default);
+static NAMED: LazyLock<Mutex<Option<Named>>> = LazyLock::new(Mutex::default);
+type Named = (Place, Option<String>);
 type Place = (u64, u64, i64, i64);
 #[cfg(unix)]
 fn place() -> Option<Place> {

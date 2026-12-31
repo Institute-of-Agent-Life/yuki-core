@@ -38,7 +38,7 @@ pub(crate) async fn taken_over(
     .await?;
     for some in brought.chunks(FACTS) {
         let found = facts::all(db, some).await?;
-        facts::checkpoint(db, found.values()).await?;
+        facts::checkpoint(db, &found.values().collect::<Vec<_>>()).await?;
     }
     profiles::settled(db, &brought.into_iter().collect()).await?;
     sqlx::query("DELETE FROM memory_distill_unread WHERE fact IN(SELECT h.fact FROM upgrade_vector_holds h JOIN memory_facts f ON f.id=h.fact AND f.revision=h.revision)")

@@ -611,7 +611,7 @@ pub(crate) async fn queue(
         queued += 1;
     }
     let isolated: Vec<Fact> = reviewed.iter().filter_map(|n| found.remove(n)).collect();
-    facts::checkpoint(db, &isolated).await?;
+    facts::checkpoint(db, &isolated.iter().collect::<Vec<_>>()).await?;
     phase(db, &mut run, "clusters").await?;
     Ok(json!({"queued":queued}))
 }

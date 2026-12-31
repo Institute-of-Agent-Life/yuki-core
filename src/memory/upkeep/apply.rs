@@ -411,7 +411,7 @@ async fn act(
     let kept = anchor(action, sources, all);
     let mut touched: BTreeSet<i64> = sources.iter().map(|f| f.number).collect();
     if action.operation == Operation::Keep {
-        facts::checkpoint(db, sources.iter().copied()).await?;
+        facts::checkpoint(db, sources).await?;
         return Ok(false);
     }
     let journal = Journal::open(
@@ -488,7 +488,7 @@ async fn act(
     let changed = journal.close(db, item, &created).await?;
     touched.extend(&created);
     let now = facts::load(db, Some(&touched.into_iter().collect::<Vec<_>>())).await?;
-    facts::checkpoint(db, now.values()).await?;
+    facts::checkpoint(db, &now.values().collect::<Vec<_>>()).await?;
     Ok(changed)
 }
 
@@ -974,6 +974,6 @@ pub(super) async fn rollback(
         .await?;
     // The next night looks at them again only when something else changes.
     let restored = facts::load(db, Some(&touched.into_iter().collect::<Vec<_>>())).await?;
-    facts::checkpoint(db, restored.values()).await?;
+    facts::checkpoint(db, &restored.values().collect::<Vec<_>>()).await?;
     Ok(answer(true, None))
 }
