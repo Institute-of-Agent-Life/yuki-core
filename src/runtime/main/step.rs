@@ -291,9 +291,12 @@ pub async fn prepare(
                 .bind(&origin)
                 .fetch_one(&mut *conn)
                 .await?;
-            material
-                .context
-                .insert(0, json!({"source_kind":kind,"source_ref":origin}));
+            // A plugin's notice says itself what it is.
+            if !origin.starts_with("notification:") {
+                material
+                    .context
+                    .insert(0, json!({"source_kind":kind,"source_ref":origin}));
+            }
             origin_kind = Some(kind);
         }
         let mut work = crate::work::context(conn, exec).await?;

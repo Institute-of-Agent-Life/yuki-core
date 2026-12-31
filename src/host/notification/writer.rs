@@ -246,15 +246,33 @@ pub(super) async fn publish(db: &mut SqliteConnection, call: &Call) -> Result<Va
     let resumed = manifest["resume_waiting_work"] == true
         && crate::work::wait::route_event(db, event).await?;
     if manifest["ask_agent"] == true && !resumed {
+        let config = call.config.as_ref().ok_or("Main unavailable")?;
+        let zone = config.timezone.as_deref().unwrap_or("Asia/Shanghai");
+        let platform: String = sqlx::query_scalar(
+            "SELECT a.platform FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE s.id=?",
+        )
+        .bind(&target.receiver)
+        .fetch_one(&mut *db)
+        .await?;
+        // What the turn is told of the notice, and of its conversation (upstream
+        // `ContextAssembler._external_wakeup_message` and `_assemble_external`).
+        let wakeup = json!({"kind":"external_event_wakeup","source":manifest["external_source"],
+            "event_type":manifest["event_type"],"summary":manifest["summary"],"agent_intent":manifest["agent_intent"],
+            "occurred_at":DateTime::from_timestamp_millis(occurred).map(|at|
+                at.with_timezone(&zone.parse::<chrono_tz::Tz>().unwrap_or(chrono_tz::UTC)).to_rfc3339())});
+        let scene = if target.space.is_some() {
+            "群聊"
+        } else {
+            "私聊"
+        };
         let result = main::apply(
             db,
-            call.config.as_ref().ok_or("Main unavailable")?,
+            config,
             &main::Change::Operator(main::Action::Trigger {
                 id: origin,
                 key: id.clone(),
-                body: json!({"text":manifest["summary"],"context":[{
-                    "publisher":call.plugin,"event":event,"intent":manifest["agent_intent"],
-                    "text":manifest["text"]}]})
+                body: json!({"text":format!("External event wakeup\n{wakeup}"),
+                    "context":[{"scene":scene,"platform":platform}]})
                 .to_string(),
             }),
         )
