@@ -23,7 +23,7 @@ class Room:
 
     def __init__(self, ctx, owner, model, peer, jobs):
         self.ctx, self.o, self.model, self.peer, self.jobs = ctx, owner, model, peer, jobs
-        self.group, self.held, self.handles, self.count = None, [], {}, 0
+        self.group, self.held, self.handles, self.count, self.rounds = None, [], {}, 0, []
 
     def ask(self, work):
         """The next request of this Work, or of a turn without one; another's is kept for later."""
@@ -113,6 +113,8 @@ class Room:
         self.end(f"gate-{work}")
         body, answer = self.ask(work)
         self.waits(answer, work, {"message": True})
+        self.rounds.append([("for" in json.loads(item["arguments"]), bool(item["effect_key"]), bool(item["result"]))
+                            for item in facts(body).get("unobserved_tool_round", {}).get("calls", [])])
         return self.signal(body)
 
     def state(self, work):
@@ -311,6 +313,8 @@ def scenes(ctx, manager):
             r.bob = owner.op("account", "open", "qq", "compact", "201", 1, "--person", BOB, "--start", 1)
             for scene in (running, ended, unregistered, together, withdrawn, aside):
                 scene(ctx, r)
+            ctx.equal("each wake carries the round its last run ended on, the wait, with its key and its result",
+                      (len(r.rounds) > 3, [seen for seen in r.rounds if seen != [(True, True, True)]]), (True, []))
             after = restarted(ctx, r, foreign(ctx, r))
         with owner.svc.running(environment=env):
             after()

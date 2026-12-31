@@ -9,6 +9,7 @@ from tests.harness.compact import Owner, call, reply, sha, approx
 from tests.harness.crash import kill_writer
 from tests.peers.chat.recorder import Recorder
 from tests.harness import outcome
+from tests.harness.continuity_nodes import facts
 
 
 def round_case(ctx, state):
@@ -625,7 +626,7 @@ def work_scope(ctx):
                 "new Work activation carries the private checkpoint, without a previously observed pair",
                 "own private Work checkpoint" in str(resumed)
                 and "EXPLICIT PRIVATE WORK GOAL" in str(resumed)
-                and "work_unobserved_tool_round" not in str(resumed),
+                and [item["call_id"] for item in facts(resumed)["unobserved_tool_round"]["calls"]] == ["wait"],
             )
             reply(q, calls=[call("close", "manage_task", {"action": "finish", "result": "done"})])
             o.until(
