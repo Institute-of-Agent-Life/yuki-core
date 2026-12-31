@@ -510,9 +510,9 @@ const ARGUMENTS_STDIN: &str = "--arguments-stdin";
 /// A last argument of --arguments-stdin takes the rest from standard input, as one JSON array of
 /// strings. Another program passes private text this way: arguments show in the process list, and
 /// one is limited to 128 KiB on Linux.
-fn arguments(mut given: Vec<OsString>, input: impl Read) -> Result<Vec<OsString>> {
+fn arguments(mut given: Vec<OsString>, input: impl Read) -> Result<Args> {
     if given.len() < 2 || given.last().is_none_or(|last| last != ARGUMENTS_STDIN) {
-        return Ok(given);
+        return Ok(Args::parse_from(given));
     }
     given.pop();
     let mut raw = String::new();
@@ -524,14 +524,16 @@ fn arguments(mut given: Vec<OsString>, input: impl Read) -> Result<Vec<OsString>
     let rest: Vec<String> = serde_json::from_str(&raw)
         .map_err(|_| "standard input must be one JSON array of strings")?;
     given.extend(rest.into_iter().map(OsString::from));
-    Ok(given)
+    // Nor is this one: only its kind is a fixed word.
+    Args::try_parse_from(given)
+        .map_err(|error| format!("invalid arguments on standard input: {:?}", error.kind()).into())
 }
 const MAX_ARGUMENTS: u64 = 16 * 1024 * 1024;
 
 #[tokio::main]
 async fn main() {
     let result = match arguments(std::env::args_os().collect(), std::io::stdin()) {
-        Ok(given) => execute(Args::parse_from(given)).await,
+        Ok(args) => execute(args).await,
         Err(error) => Err(error),
     };
     if let Err(error) = result {
@@ -544,7 +546,7 @@ async fn main() {
 mod tests {
     use super::*;
 
-    fn given(items: &[&str], input: &str) -> Result<Vec<OsString>> {
+    fn given(items: &[&str], input: &str) -> Result<Args> {
         arguments(items.iter().map(OsString::from).collect(), input.as_bytes())
     }
 
@@ -578,22 +580,23 @@ mod tests {
     #[test]
     fn private_arguments_come_from_standard_input_only_when_asked() {
         let read = given(
-            &["yuki-core", "operator", ARGUMENTS_STDIN],
-            r#"["memory","--","悄悄话"]"#,
+            &["yuki-core", ARGUMENTS_STDIN],
+            r#"["--data","悄悄话","migrate"]"#,
         );
-        assert_eq!(
-            read.unwrap(),
-            ["yuki-core", "operator", "memory", "--", "悄悄话"]
-        );
-        // Without the flag in last place standard input is left alone.
-        for plain in [
-            &["yuki-core", "doctor"][..],
-            &["yuki-core", ARGUMENTS_STDIN, "doctor"],
+        assert_eq!(read.unwrap().data, Some(PathBuf::from("悄悄话")));
+        // Without the flag standard input is left alone.
+        given(&["yuki-core", "--data", "here", "migrate"], "not json").unwrap();
+        for bad in [
+            "",
+            "{}",
+            "[1]",
+            r#"["悄悄话""#,
+            r#"["悄悄话"]"#,
+            r#"["--data","here","init","--memory-mode","悄悄话"]"#,
         ] {
-            assert_eq!(given(plain, "not json").unwrap(), plain);
-        }
-        for bad in ["", "{}", "[1]", "[\"悄悄话\""] {
-            let error = given(&["yuki-core", ARGUMENTS_STDIN], bad).unwrap_err();
+            let Err(error) = given(&["yuki-core", ARGUMENTS_STDIN], bad) else {
+                panic!("accepted {bad}")
+            };
             assert!(!error.to_string().contains("悄悄话"));
         }
     }

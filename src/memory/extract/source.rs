@@ -12,12 +12,18 @@ pub struct Event {
     pub label: String,
     pub content: String,
     pub version: String,
+    /// The message and its transcripts; the version adds the aliases to them.
+    said: Value,
     pub subjects: Value,
     pub aliases: BTreeMap<String, String>,
     pub reply_source: Option<i64>,
     pub occurred: Option<String>,
 }
 impl Event {
+    /// The version this message had with other aliases.
+    pub(crate) fn version_with(&self, aliases: &Value) -> String {
+        scope::hash(&json!([self.said[0], self.said[1], aliases]))
+    }
     pub fn payload(&self) -> Value {
         json!({"source_event_id":self.id,"scope_type":if self.space.is_some(){"group"}else{"private"},"sender_label":self.label,"content":self.content,
             "occurred_at":self.occurred,"available_subjects":self.subjects})
@@ -152,6 +158,7 @@ async fn load_inner(
         .try_get::<Option<i64>, _>("occurred_at")?
         .and_then(DateTime::<Utc>::from_timestamp_millis)
         .map(|t| t.with_timezone(&zone).to_rfc3339());
+    let said = json!([raw, speech]);
     Ok(Some(Event {
         id,
         entry,
@@ -159,7 +166,8 @@ async fn load_inner(
         actor,
         label,
         content,
-        version: scope::hash(&json!([raw, speech, aliases])),
+        version: scope::hash(&json!([said[0], said[1], aliases])),
+        said,
         subjects: json!(subjects),
         aliases,
         reply_source,

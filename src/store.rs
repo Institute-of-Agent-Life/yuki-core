@@ -477,6 +477,7 @@ impl Store {
             crate::social::send::recover(driver.connection()).await?;
             crate::work::management::recover(driver.connection()).await?;
             crate::work::delegation::recover(driver.connection()).await?;
+            crate::privacy::forget::finish_earlier(driver.connection()).await?;
             read_pool(data).await
         }
         .await;

@@ -66,12 +66,37 @@ pub async fn apply(db: &mut SqliteConnection, key: &str, person: &str) -> Result
         .bind(mark)
         .execute(&mut *db)
         .await?;
+    reach(db, &family, mark).await?;
+    status(db, key).await
+}
+/// Everything a forget changes in what other people wrote and in what was made from it. Which messages name
+/// the person is settled first; what plugins must drop follows from it.
+async fn reach(db: &mut SqliteConnection, family: &str, mark: i64) -> Result<()> {
+    super::mentions::scrub(db, family, mark).await?;
     super::source::scrub_participation_mentions(db, mark).await?;
-    super::mentions::scrub(db, &family, mark).await?;
+    owner_erasure::owe_mentions(db, mark).await?;
     // The person's facts are erased without an event: every execution that showed one.
     super::source::redact_memory_reads(db).await?;
-    crate::host::plugin_sessions::scrub_inactive(db).await?;
-    status(db, key).await
+    crate::host::plugin_sessions::scrub_inactive(db).await
+}
+/// Finish the forgets an earlier reader applied without cleaning other people's messages. The store runs this
+/// before any worker or reader starts, one forget to a transaction, so a stop in between resumes at the next.
+pub(crate) async fn finish_earlier(db: &mut SqliteConnection) -> Result<()> {
+    let due: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT watermark,f.members FROM mention_cleanups_due JOIN person_forgets f USING(watermark) ORDER BY watermark",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    for (mark, family) in due {
+        let mut tx = sqlx::Connection::begin(&mut *db).await?;
+        reach(&mut tx, &family, mark).await?;
+        sqlx::query("DELETE FROM mention_cleanups_due WHERE watermark=?")
+            .bind(mark)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+    Ok(())
 }
 pub(super) async fn capture(
     db: &mut SqliteConnection,

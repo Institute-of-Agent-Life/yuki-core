@@ -4,7 +4,7 @@ import json
 import sqlite3
 import uuid
 from contextlib import closing
-from tests.harness import forget_mentions
+from tests.harness import forget_derived, forget_mentions, forget_traces
 from tests.harness.compact import Owner
 
 
@@ -84,4 +84,6 @@ def run(ctx):
     ctx.write("offline-owner-obligations.json", {"pending": report["owners_pending"]})
     ctx.write("late-callback-denials.json", {"revoked_event": original, "watermark": report["watermark"]})
     ctx.write("forgotten-mentions.json", forget_mentions.exercise(ctx))
+    ctx.write("forgotten-traces.json", forget_traces.exercise(ctx))
+    ctx.write("forgotten-derived.json", forget_derived.exercise(ctx))
     return report

@@ -1495,6 +1495,17 @@ def explicit_places(ctx, lab):
               [[explicit[:30], [11], 11], [explicit[2:30], [11], 11], [explicit[3:30], [11], 11]])
     ctx.equal("F28: the next Dream fills the places again and shows the settled fact",
               refilled, [[explicit[1], *explicit[3:32]], [9], 9])
+    # A message that only states something corrects a rule in place, so the rule rests on no request any more.
+    t = lab.turn("f28-A", "规则 03 其实早就改了")
+    t.tools(call("read-rule", "search_memory", {"fact_id": explicit[3]}))
+    changed, = t.tools(call("correct-rule", "edit_memory", {"action": "correct", "fact_id": explicit[3], "content": "规则 03 改过"}))
+    t.done()
+    corrected = view(lab.said("f28-A", "更正后"))
+    lab.dream()
+    moved_up = view(lab.said("f28-A", "更正再整理后"))
+    ctx.equal("F28: a correction without a request leaves its explicit place empty until the next Dream fills it",
+              [changed.get("fact_id"), corrected, moved_up],
+              [explicit[3], [[explicit[1], *explicit[4:32]], [9], 9], [[explicit[1], *explicit[4:33]], [8], 8]])
     ctx.witness(RESIDENT + "test_f28_caps_and_overflow_line",
                 "F28: eleven core facts are refused", "F28: the refused core set writes no row",
                 "F28: the first thirty explicit facts and the first ten core facts render, the rest counted",

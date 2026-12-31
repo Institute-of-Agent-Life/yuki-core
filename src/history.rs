@@ -131,13 +131,14 @@ pub(crate) async fn project_transcript(
     {
         return Err("transcript must refer to an original audio segment".into());
     }
+    let text = crate::privacy::mentions::transcript(conn, source, text).await?;
     let inserted = sqlx::query(
         "INSERT INTO history_transcripts(source,segment,text) VALUES(?,?,?)
          ON CONFLICT(source,segment) DO NOTHING",
     )
     .bind(source)
     .bind(segment)
-    .bind(text)
+    .bind(&text)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -189,10 +190,11 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .execute(&mut *conn)
                 .await?;
             for f in fields.into_iter().filter(|f| f.source == "current") {
+                let text = crate::privacy::mentions::transcript(conn, *source, &f.text).await?;
                 sqlx::query("INSERT INTO history_transcripts VALUES(?,?,?)")
                     .bind(source)
                     .bind(f.segment_index)
-                    .bind(f.text)
+                    .bind(text)
                     .execute(&mut *conn)
                     .await?;
             }

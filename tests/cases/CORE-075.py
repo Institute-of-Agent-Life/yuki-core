@@ -13,13 +13,15 @@ def run(ctx):
         event = o.human(words)
         ex = o.op("ingress", "claim", event)["execution"]
         o.op("model", "root", ex, 20, 100000)
+        o.op("person", "set-admin", o.actor, "true")
+        entry, = o.rows("SELECT entry_id FROM events WHERE id=?", event)[0]
         episode = {
-            "action": "add", "subject": {"kind": "person", "person": o.actor},
+            "action": "add", "subject": {"kind": "self", "visibility": "private", "entry": entry},
             "fact_key": "morning", "body": "今天记下了一条长期习惯",
             "metadata": {"kind": "episode", "importance": 3},
             "evidence": [{"kind": "event", "id": event, "quote": words}],
         }
-        created = o.op("memory", "edit", ex, o.actor, "source-episode", json.dumps(episode))
+        created = o.op("memory", "edit", ex, o.actor, "source-episode", json.dumps(episode), "--admin")
         number, = o.rows("SELECT number FROM memory_distill_pending WHERE id=?", created["fact"])[0]
         candidate = {"kind": "preference", "subject": "person_1", "importance": 4,
                      "content": "本人习惯早上喝茶", "evidence": ["event_1"]}
@@ -60,11 +62,36 @@ def run(ctx):
         ctx.equal("per-item quality review cannot touch the original episode", o.rows(
             "SELECT status FROM memory_facts WHERE id IN(?,?) ORDER BY number", created["fact"], new_id), [("active",), ("retracted",)])
         ctx.equal("input validation and retries never start model purchases", o.rows("SELECT count(*) FROM model_attempts"), [(0,)])
+        unread(ctx, o, ex, episode, created["fact"])
     ctx.write("reviewed-quality-plan.json", {"stale": old_review, "applied": current_review})
     ctx.write("schema-retry-bounds.json", {"mode": "operator", "model_attempts": 0})
     basis = provenance(ctx)
     claimed_mention(ctx)
     return {"dry_run": plan, "created": accepted, "corrected": change, "basis": basis}
+
+
+def unread(ctx, o, ex, episode, done):
+    """Only a new SELF episode of one chat waits for a Dream, and only until one reads it (upstream 0182)."""
+    def wrote(key, subject):
+        return o.op("memory", "edit", ex, o.actor, key, json.dumps(episode | {"subject": subject, "fact_key": key}), "--admin")["fact"]
+
+    def change(action, fact, **more):
+        row = o.op("memory", "read", ex, o.actor, "--fact", fact)["items"][0]
+        o.op("memory", "edit", ex, o.actor, "%s-%s" % (action, fact), json.dumps({
+            "action": action, "fact": fact, "revision": row["revision"], "proof": row["proof"], **more}), "--admin")
+
+    def pending():
+        return o.rows("SELECT id,revision FROM memory_distill_pending ORDER BY number")
+    wrote("persons-episode", {"kind": "person", "person": o.actor})
+    wrote("public-episode", {"kind": "self", "visibility": "global"})
+    waiting = wrote("own-episode", episode["subject"])
+    ctx.equal("a person's episode and a public one are not queued, a new SELF episode of one chat is", pending(), [(waiting, 1)])
+    change("correct", waiting, body="今天记下了一条早晨的习惯")
+    ctx.equal("a corrected episode nobody has read still waits, with its new text", pending(), [(waiting, 2)])
+    change("correct", done, body="今天记下了一条喝茶的习惯")
+    ctx.equal("an episode already read does not come back with a correction", pending(), [(waiting, 2)])
+    change("retract", waiting)
+    ctx.equal("a retracted episode is not distilled", pending(), [])
 
 
 def provenance(ctx):
@@ -185,10 +212,13 @@ def claimed_mention(ctx):
 
 def unspoken(ctx, o, model, ex, shown, called):
     """An episode that cites only what a tool showed Yuki holds no person's own words: nothing is left to distil."""
+    o.op("person", "set-admin", o.actor, "true")
+    entry, = o.rows("SELECT entry_id FROM events WHERE id=?", called)[0]
+
     def episode(key, body, evidence):
         fact = o.op("memory", "edit", ex, o.actor, key, json.dumps({
-            "action": "add", "subject": {"kind": "person", "person": o.actor}, "fact_key": key, "body": body,
-            "metadata": {"kind": "episode", "importance": 3}, "evidence": [evidence]}, ensure_ascii=False))["fact"]
+            "action": "add", "subject": {"kind": "self", "visibility": "group", "entry": entry}, "fact_key": key, "body": body,
+            "metadata": {"kind": "episode", "importance": 3}, "evidence": [evidence]}, ensure_ascii=False), "--admin")["fact"]
         return o.rows("SELECT number FROM memory_facts WHERE id=?", fact)[0][0]
 
     def pending():
@@ -203,6 +233,17 @@ def unspoken(ctx, o, model, ex, shown, called):
               ([], [("completed",)], before, True))
     spoken = episode("named", "对方让我叫宝宝。", {"kind": "event", "id": called, "quote": "叫我宝宝"})
     ctx.equal("an episode citing a person's own words waits to be distilled", pending(), [spoken])
+    read = episode("named-as-read", "对方在群里点名让我叫宝宝。", {"kind": "event", "id": called, "quote": "@Agent 叫我宝宝"})
+    ctx.equal("an episode quoting a mention as the model read it waits too", pending(), [spoken, read])
+
+    def review(*apply):
+        return o.svc.command("operator", "memory", "distill", ex, o.actor, str(read), "--proposal", json.dumps({
+            "kind": "preference", "subject": "person_1", "importance": 3, "content": "希望别人叫自己宝宝",
+            "evidence": ["event_1"]}), *apply)
+    applied = review("--apply", review()["review"])
+    ctx.equal("the same quote is accepted as that person's words, and the episode leaves the queue",
+              (o.rows("SELECT author,event,quote FROM memory_evidence WHERE fact=?", applied["result"]["fact"]), pending()),
+              ([(o.actor, called, "@Agent 叫我宝宝")], [spoken]))
     ctx.witness("tests/integration/test_memory_distill_e2e.py::test_d11_episodes_without_a_persons_words_close_without_a_request",
                 "an episode without a person's words is settled by a finished night, without a model request",
                 "an episode citing a person's own words waits to be distilled")

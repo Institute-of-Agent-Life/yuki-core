@@ -1,5 +1,6 @@
 """Run the two pinned API 10 SDK consumers apart from the released Base 1.4 peers."""
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -7,9 +8,13 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 FIXTURE = "tests/fixtures/CORE-074/plugin-api-10"
 SOURCES = "0c2feabb52593d710fa4fd022cd600ee4bf4328dd8bb5f54b19ca517ae9fae39"
+WHEEL_BYTES = 16 << 20
+CARRIED = "wheels"  # beside the release archives the snapshot carries
 REQUIREMENTS = "334a3cebbd4bb51905912f0765798d8fb7af7e56a4ded340b7a555b0edfcdb36"
 
 
@@ -32,6 +37,32 @@ def verify_sources(root):
     return lock
 
 
+def wheel(line):
+    requirement, sha256 = line.split(" --hash=sha256:")
+    index = Request(f"https://pypi.org/simple/{requirement.split('==')[0]}/",
+                    headers={"Accept": "application/vnd.pypi.simple.v1+json"})
+    with urlopen(index, timeout=30) as response:
+        found = [item for item in json.load(response)["files"] if item["hashes"].get("sha256") == sha256]
+    if len(found) != 1 or Path(found[0]["filename"]).name != found[0]["filename"]:
+        raise ValueError("locked wheel is not on the index: " + requirement)
+    address = urlsplit(found[0]["url"])
+    if (address.scheme, address.netloc) != ("https", "files.pythonhosted.org"):
+        raise ValueError("locked wheel is served elsewhere: " + requirement)
+    with urlopen(found[0]["url"], timeout=30) as response:
+        data = response.read(WHEEL_BYTES + 1)
+    if len(data) > WHEEL_BYTES or hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError("locked wheel changed: " + requirement)
+    return found[0]["filename"], data
+
+
+def wheels(root):
+    """The locked wheels, read on the SSH client: the build container has no network. Each is the one file
+    whose digest requirements-linux-amd64.txt pins, whatever the index says its name is."""
+    pins = checked(root / FIXTURE / "requirements-linux-amd64.txt", REQUIREMENTS).decode().split("\n")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(wheel, filter(None, pins)))
+
+
 def run(root, out, environment, deadline):
     import budget
 
@@ -42,8 +73,12 @@ def run(root, out, environment, deadline):
         command = [sys.executable, "-B", "-m", "pip", "--isolated", "--disable-pip-version-check",
                    "--no-cache-dir", "install", "--target", target, "--no-deps", "--no-compile",
                    "--only-binary=:all:", "--require-hashes", "-r", str(requirements)]
-        for index in ("https://pypi.tuna.tsinghua.edu.cn/simple", "https://pypi.org/simple"):
-            process = budget.execute([*command, "--index-url", index], cwd=root, env=environment,
+        carried = budget.host(budget.load_roots())["env_root"] / budget.COMPAT_CACHE / CARRIED
+        sources = ([["--no-index", "--find-links", str(carried)]] if carried.is_dir() else
+                   [["--index-url", index] for index in
+                    ("https://pypi.tuna.tsinghua.edu.cn/simple", "https://pypi.org/simple")])
+        for source in sources:
+            process = budget.execute([*command, *source], cwd=root, env=environment,
                                      capture_output=True, timeout=deadline - time.monotonic())
             if not process.returncode:
                 break

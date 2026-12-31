@@ -341,15 +341,18 @@ pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()>
     )
     .execute(&mut *db)
     .await?;
-    if shown.is_empty() {
-        return Ok(());
-    }
-    let list = serde_json::to_string(&shown)?;
-    sqlx::query("INSERT INTO memory_read_redactions(execution) SELECT value FROM json_each(?1)")
+    if !shown.is_empty() {
+        let list = serde_json::to_string(&shown)?;
+        sqlx::query(
+            "INSERT INTO memory_read_redactions(execution) SELECT value FROM json_each(?1)",
+        )
         .bind(&list)
         .execute(&mut *db)
         .await?;
-    redact_executions(db, &list).await
+        redact_executions(db, &list).await?;
+    }
+    // Both kinds of erasure end here, when each execution they fenced is recorded.
+    crate::memory::embedding::withdraw(db).await
 }
 
 /// Clear what these executions, a JSON list, asked, received and did. Their usage and the messages they

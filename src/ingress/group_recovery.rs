@@ -184,6 +184,27 @@ pub async fn spellings(conn: &mut SqliteConnection, group: &Group) -> Result<Vec
         .collect())
 }
 
+/// Whether a stored spelling is this group for certain: it says its account space itself, or every message
+/// received under it came through that space.
+pub(super) async fn received_only_by(
+    conn: &mut SqliteConnection,
+    space: &str,
+    group: &Group,
+) -> Result<bool> {
+    // Read for a Bot of no account space, only an address still names the group's own.
+    if Group::parse(space, "qq", "").ok().flatten().as_ref() == Some(group) {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT count(*)>0 AND coalesce(min(a.platform='qq' AND a.namespace=?),0) FROM entries d
+         JOIN events e ON e.entry_id=d.id JOIN accounts a ON a.id=e.account_id WHERE d.scope='group' AND d.space=?",
+    )
+    .bind(&group.namespace)
+    .bind(space)
+    .fetch_one(conn)
+    .await?)
+}
+
 fn native_key(space: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("gateway-group:{:x}", Sha256::digest(space.as_bytes()))

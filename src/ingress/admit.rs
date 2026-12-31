@@ -2,6 +2,7 @@ use crate::{
     Result,
     identity::{assignment, entry, new_id},
     ingress::{group_recovery, space_name},
+    privacy::mentions,
     store::{Mutation, Store},
 };
 use clap::Subcommand;
@@ -493,7 +494,8 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         }
         existing = stored(conn, &scope_of(&Some(space.clone()))?, &f.source).await?;
     }
-    let mut redelivered = None;
+    // The frame without somebody forgotten, when this one names them.
+    let mut cleaned = None;
     let (id, eligible, created) = if let Some(row) = existing {
         if row.try_get::<bool, _>("erased")? {
             return Ok((
@@ -507,12 +509,10 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
             group_recovery::canonical(conn, original.space.as_deref(), &original.bot_stage).await?;
         // A person it mentions may have been forgotten since; the stored copy no longer names them.
         let mut again = f.clone();
-        if original != again
-            && crate::privacy::mentions::replay(conn, row.try_get("id")?, &mut again).await?
-        {
-            redelivered = Some(again);
+        if original != again && mentions::replay(conn, row.try_get("id")?, &mut again).await? {
+            cleaned = Some(again);
         }
-        let f = redelivered.as_ref().unwrap_or(f);
+        let f = cleaned.as_ref().unwrap_or(f);
         let hidden=original!=*f && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM event_reply_links WHERE event=? AND state!='external')")
             .bind(row.try_get::<i64,_>("id")?).fetch_one(&mut *conn).await?;
         let shared_peer = request.shared_image.is_some() && original.bot_stage != f.bot_stage;
@@ -543,6 +543,11 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         } else {
             &verified
         };
+        // It may name somebody forgotten since it was sent: what is stored, indexed and shown never does.
+        let arrival = mentions::arrive(conn, f, &facts.mentions).await?;
+        let (f, mentions) = arrival
+            .as_ref()
+            .map_or((f, &facts.mentions), |a| (&a.frame, &a.mentions));
         let entry = entry_for(conn, f, facts, &older).await?;
         let envelope = f.admitted_envelope(conn, entry.as_deref()).await?;
         let id:i64=sqlx::query_scalar("INSERT INTO events(source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,
@@ -552,16 +557,21 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
             RETURNING id")
             .bind(&scope).bind(&f.source).bind(&entry).bind(&f.account).bind(&facts.actor).bind(&facts.stage)
             .bind(&f.bot_stage).bind(f.occurred).bind(f.observed).bind(envelope)
-            .bind(facts.mentions.to_string()).fetch_one(&mut *conn).await?;
+            .bind(mentions.to_string()).fetch_one(&mut *conn).await?;
         if let (Some(entry), Some(name)) = (&entry, &request.group_name) {
             space_name::observe(conn, entry, name).await?;
         }
         if let Some(entry) = entry.as_ref().filter(|_| f.kind == Kind::Message) {
             crate::runtime::main::quiet::interrupt(conn, entry).await?;
         }
-        (id, entry.is_some(), true)
+        let eligible = entry.is_some();
+        if let Some(arrival) = arrival {
+            arrival.note(conn, id).await?;
+            cleaned = Some(arrival.frame);
+        }
+        (id, eligible, true)
     };
-    let f = redelivered.as_ref().unwrap_or(f);
+    let f = cleaned.as_ref().unwrap_or(f);
     if let Some(native) = &f.native_id {
         sqlx::query(
             "INSERT INTO event_locators(event_id,receiver,native_id) VALUES(?,?,?)

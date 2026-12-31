@@ -2,7 +2,7 @@ use super::source;
 use crate::Result;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub async fn erase(
     conn: &mut SqliteConnection,
@@ -104,41 +104,64 @@ pub(super) async fn erase_sources(
     }
     // The facts those events erased: every execution that showed one, whatever it depended on.
     source::redact_memory_reads(conn).await?;
-    // A participation reader can have a copy of an event authored by somebody else.
-    if let Some(members) = family {
-        let copies: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT DISTINCT h.owner,h.source FROM participation_held_sources h
-             JOIN event_person_mentions m ON m.event=h.source
-             WHERE m.person IN(SELECT value FROM json_each(?1))
-             UNION
-             SELECT DISTINCT h.owner,h.source FROM participation_held_sources h
-             JOIN personal_deliveries d ON d.event=h.source JOIN social_outbound o ON o.id=d.outbound
-             JOIN main_dependencies dep ON dep.execution=o.namespace JOIN event_person_mentions m ON m.event=dep.event
-             WHERE m.person IN(SELECT value FROM json_each(?1))
-             UNION
-             SELECT DISTINCT h.owner,h.source FROM participation_held_sources h
-             JOIN personal_deliveries d ON d.event=h.source JOIN social_outbound o ON o.id=d.outbound
-             JOIN executions x ON x.id=o.namespace JOIN event_person_mentions m ON m.event=x.source
-             WHERE m.person IN(SELECT value FROM json_each(?1))",
-        )
-        .bind(members)
-        .fetch_all(&mut *conn)
-        .await?;
-        for (owner, event) in copies {
-            obligations.entry(owner).or_default().push(event);
-        }
-    }
-    for (owner, mut refs) in obligations {
-        refs.sort_unstable();
-        refs.dedup();
-        sqlx::query("INSERT INTO owner_erasures(watermark,owner,sources) VALUES(?,?,?)")
-            .bind(watermark)
-            .bind(owner)
-            .bind(serde_json::to_string(&refs)?)
-            .execute(&mut *conn)
-            .await?;
-    }
+    owe(conn, watermark, obligations).await?;
     Ok(json!({"key":key,"watermark":watermark,"sources":sources}))
+}
+
+/// Ask each owner to drop its copies of these sources. One that already did is asked again only for new ones.
+async fn owe(
+    conn: &mut SqliteConnection,
+    watermark: i64,
+    obligations: BTreeMap<String, Vec<i64>>,
+) -> Result<()> {
+    for (owner, refs) in obligations {
+        let asked: Option<String> =
+            sqlx::query_scalar("SELECT sources FROM owner_erasures WHERE owner=? AND watermark=?")
+                .bind(&owner)
+                .bind(watermark)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let asked: BTreeSet<i64> = serde_json::from_str(asked.as_deref().unwrap_or("[]"))?;
+        let all: BTreeSet<i64> = asked.iter().copied().chain(refs).collect();
+        if all == asked {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO owner_erasures(watermark,owner,sources) VALUES(?,?,?)
+             ON CONFLICT(owner,watermark) DO UPDATE SET sources=excluded.sources,proof=NULL",
+        )
+        .bind(watermark)
+        .bind(owner)
+        .bind(serde_json::to_string(&all)?)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// A participation reader can have a copy of a message somebody else wrote about the person, or of what Yuki
+/// answered to one.
+pub(super) async fn owe_mentions(conn: &mut SqliteConnection, watermark: i64) -> Result<()> {
+    let copies: Vec<(String, i64)> = sqlx::query_as(
+        "WITH named(event) AS (SELECT event FROM participation_erased_mentions WHERE watermark=?1)
+         SELECT h.owner,h.source FROM participation_held_sources h JOIN named m ON m.event=h.source
+         UNION
+         SELECT h.owner,h.source FROM participation_held_sources h
+         JOIN personal_deliveries d ON d.event=h.source JOIN social_outbound o ON o.id=d.outbound
+         JOIN main_dependencies dep ON dep.execution=o.namespace JOIN named m ON m.event=dep.event
+         UNION
+         SELECT h.owner,h.source FROM participation_held_sources h
+         JOIN personal_deliveries d ON d.event=h.source JOIN social_outbound o ON o.id=d.outbound
+         JOIN executions x ON x.id=o.namespace JOIN named m ON m.event=x.source",
+    )
+    .bind(watermark)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut obligations: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for (owner, event) in copies {
+        obligations.entry(owner).or_default().push(event);
+    }
+    owe(conn, watermark, obligations).await
 }
 
 pub async fn pending(conn: &mut SqliteConnection, owner: &str) -> Result<Value> {
