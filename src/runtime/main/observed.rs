@@ -252,13 +252,14 @@ fn runs<'a>(
     parts
 }
 
-/// A Work wakes in a group: what is said there after its first request is new to it. A worker reads no chat.
+/// A Work wakes in a group, or a schedule is due there: what is said there after the first request is new to it, as
+/// it is to a turn someone's message began. A worker reads no chat.
 pub(super) async fn woken(conn: &mut SqliteConnection, exec: &str) -> Result<()> {
     sqlx::query(
         "INSERT OR IGNORE INTO work_talk SELECT x.id,coalesce((SELECT max(id) FROM events),0) FROM executions x
-         JOIN work_runs r ON r.execution=x.id AND r.kind='resume' JOIN work_nodes w ON w.id=r.work AND w.parent IS NULL
          JOIN main_turns t ON t.execution=x.id JOIN entries d ON d.id=t.conversation AND d.scope='group'
-         WHERE x.id=? AND x.source IS NULL",
+         WHERE x.id=? AND x.source IS NULL AND (x.source_occurrence IS NOT NULL OR EXISTS(SELECT 1 FROM work_runs r
+          JOIN work_nodes w ON w.id=r.work WHERE r.execution=x.id AND r.kind='resume' AND w.parent IS NULL))",
     )
     .bind(exec)
     .execute(conn)

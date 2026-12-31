@@ -677,6 +677,8 @@ pub async fn run(
     hub: &crate::gateway::qq::Hub,
 ) -> Result<()> {
     let mut audio_deadline = None;
+    // Files a request of this turn can no longer show. They stay out of it, so they are not asked for again.
+    let mut gone = std::collections::HashMap::new();
     let soul_file = crate::settings::get().directories.soul_file(data);
     loop {
         if *cancel.borrow() {
@@ -698,8 +700,8 @@ pub async fn run(
             None
         };
         let soul = std::fs::read_to_string(&soul_file)?;
-        let changed = crate::media::changed_files(store, exec).await?;
-        let next = Change::Prepare(exec.to_owned(), soul, audio, changed);
+        crate::media::changed_files(store, exec, &mut gone).await?;
+        let next = Change::Prepare(exec.to_owned(), soul, audio, gone.clone());
         let step = write(store, cfg, next).await?;
         if step["audio_input_changed"] == true {
             continue;

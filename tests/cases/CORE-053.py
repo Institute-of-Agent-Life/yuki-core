@@ -223,6 +223,10 @@ def run(ctx):
             ValueError,
             lambda: project(surface, changed, a_request["selection"]),
         )
+    from surface import additive
+
+    additive({"maximum": 1}, {"maximum": 2})
+    ctx.rejects("a maximum may grow and not shrink", ValueError, lambda: additive({"maximum": 2}, {"maximum": 1}))
     changed = copy.deepcopy(idl)
     changed["methods"][name]["params"]["properties"]["synthetic_a"][
         "default"

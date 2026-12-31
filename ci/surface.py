@@ -137,7 +137,8 @@ def canonical(root):
 
 
 def additive(previous, current):
-    """Only optional object properties can extend an existing accepted schema."""
+    """Optional object properties extend an existing accepted schema, and so does a greater `maximum`: every value
+    the accepted one takes is still taken."""
     if previous == current:
         return
     require(
@@ -155,6 +156,8 @@ def additive(previous, current):
             )
             for name, field in value.items():
                 additive(field, current[key][name])
+        elif key == "maximum":
+            require(current[key] >= value, "lowered accepted maximum")
         else:
             additive(value, current[key])
 

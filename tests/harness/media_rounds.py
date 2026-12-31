@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from tests.harness.compact import Owner
-from tests.harness.compact_rounds import strings
+from tests.harness.compact_rounds import EXECUTION, estimate, strings
 from tests.harness.drawing import picture
 from tests.harness.media_inputs import FRAMES, ROUNDS, STALE, WITHHELD
 from tests.harness.model_wire import START
@@ -37,7 +37,7 @@ class Room:
     """Yuki's files, as the Manager of her environment reads them."""
 
     def __init__(self, folder):
-        self.folder, self.down, self.asked = Path(folder), False, []
+        self.folder, self.down, self.asked, self.failed = Path(folder), False, [], []
 
     def read(self, path):
         file = self.folder / path.removeprefix("/workspace/")
@@ -54,6 +54,7 @@ class Room:
         try:
             data = self.read(args["path"])
         except OSError as error:
+            self.failed.append((method, Path(args["path"]).name, type(error).__name__))
             return {"error": type(error).__name__ if method == "workspace_media_validate" else "invalid_request"}, b""
         digest = hashlib.sha256(data).hexdigest()
         if method == "files_read":
@@ -124,9 +125,9 @@ class Loop:
         self.index, self.reasoning = 0, False
 
     @contextmanager
-    def running(self, socket, limits):
+    def running(self, socket, limits, **environment):
         (self.o.svc.data / "yuki.toml").write_text(self.config + limits + "\n[media]\ndownload_origins=[]\n")
-        with self.o.svc.running(environment={**os.environ, "YUKI_ENV_MANAGER_SOCKET": socket}):
+        with self.o.svc.running(environment={**os.environ, "YUKI_ENV_MANAGER_SOCKET": socket, **environment}):
             yield
 
     def open(self, text):
@@ -214,6 +215,44 @@ def stale(ctx, loop, cases):
         ctx.witness(f"{STALE}[{case}-{named}]", *proofs, ends)
         loop.room.down = False
     file.unlink(missing_ok=True)
+
+
+def compacted(ctx, loop, socket, limits):
+    """A file Yuki looked at is gone when the turn is compacted for the first time. The same turn without a trigger says
+    how long each request is."""
+    named, kind = WIRES[loop.protocol][2][0], loop.protocol.removeprefix("openai_").removesuffix("_messages")
+    data, file = picture((10, 200, 10)), loop.room.folder / "compacted.png"
+
+    def play(case):
+        file.write_bytes(data)
+        loop.open("看一下 compacted.png 再收拾")
+        loop.step(look(f"view-{case}", "compacted.png"),
+                  (f"long-{case}", "get_tasks", {"note": "observed detail; " * 1500}))
+        file.unlink()
+        failed = len(loop.room.failed)
+        loop.step((f"read-{case}", "read_chat", {"limit": 1}))
+        while any(text.startswith(EXECUTION) for text in strings(loop.body)):
+            loop.say()
+            loop.body, loop.q = loop.o.wire(loop.model)
+            loop.bodies.append(loop.body)
+        whole = loop.close()
+        compactions = [any(text.startswith(EXECUTION) for text in strings(body)) for body in loop.bodies]
+        return whole, compactions, [loop.pictures(body) for body in loop.bodies], loop.room.failed[failed:]
+    with loop.running(socket, limits, CONTEXT_COMPACT_TRIGGER_TOKENS="1000000000"):
+        probe = play("probe")
+        trigger = estimate(kind, loop.bodies[2]) - 1
+    gone = [("workspace_media_validate", "compacted.png", "FileNotFoundError")]
+    ctx.equal(f"{named}: without a trigger the turn is three requests, and only the second shows the file", probe,
+              (True, [False] * 3, [[], [address(data)], []], gone))
+    with loop.running(socket, limits, CONTEXT_COMPACT_TRIGGER_TOKENS=str(trigger)):
+        found = play("compacted")
+    notes = [text for body in loop.bodies for text in strings(body[loop.key]) if WITHHELD in text]
+    once = f"{named}: a file that is gone when the turn is compacted is not in the compaction nor after it"
+    ctx.equal(once, found[:3], (True, [False, False, True, False], [[], [address(data)], [], []]))
+    reason = f"{named}: that it is gone is found once, and said with its reason"
+    ctx.equal(reason, (found[3], all("（FileNotFoundError）" in text for text in notes)), (gone, True))
+    ctx.witness("tests/integration/test_compact_stale_media_e2e.py::"
+                f"test_old_view_first_failing_at_compact_dispatch_is_withheld[{named}]", once, reason)
 
 
 def resumed(ctx, loop):
@@ -341,7 +380,10 @@ def play(ctx, protocol):
     room, (path, _, names) = Room(folder), WIRES[protocol]
     with room.open() as socket, Recorder(path) as model:
         loop = Loop(ctx, protocol, model, room)
-        with loop.running(socket, f"vision_max_frames_per_turn={FRAMES}\n"):
+        limits = f"vision_max_frames_per_turn={FRAMES}\n"
+        if protocol != "anthropic_messages":
+            compacted(ctx, loop, socket, limits)
+        with loop.running(socket, limits):
             if protocol != "anthropic_messages":
                 # `files` in media_inputs shows the other cases of the chat protocol, without a Manager.
                 stale(ctx, loop, [case for case in CASES

@@ -274,7 +274,7 @@ pub(crate) async fn fetch(
     if size > MAX_BYTES as u64 {
         refusal = Some(said(
             "workspace_media_too_large",
-            "文件超过 16 MiB，本次没有读取",
+            "文件超过 20 MiB，本次没有读取",
         ));
     }
     while refusal.is_none() && (bytes.len() as u64) < size {
