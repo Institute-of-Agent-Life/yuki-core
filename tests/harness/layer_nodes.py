@@ -14,6 +14,7 @@ import os
 import re
 import sqlite3
 import sys
+import time
 from contextlib import closing
 from datetime import date, timedelta
 
@@ -337,7 +338,7 @@ def run(ctx, model):
     lab.start()
     try:
         for part in (backlog, claims, selections, audiences, lifecycles, comparisons, long_index, index_fault,
-                     owner_scene):
+                     publications, owner_edits, explicit_places, owner_scene):
             part(ctx, lab)
         lab.stop()
     except BaseException:
@@ -1041,8 +1042,8 @@ def comparisons(ctx, lab):
     after34 = lab.rendered(home34.entry)
     ctx.equal("K34: while a run holds its work the index is the last published one, and finishing publishes the new row",
               [[during[k] for k in index], after34["window"]], [[published[k] for k in index], ids34 + new34])
-    # Not a witness of upstream K34, whose whole episode segment stays as published: here the unpublished episode is
-    # already in the current inputs (episodes_recent).
+    ctx.witness(MEMORABLE + "test_k34_new_selection_stays_out_of_the_prompt_until_finalization",
+                "K34: while a run holds its work the index is the last published one, and finishing publishes the new row")
 
     row = lab.row(k11)
     ctx.equal("K11: an impression that gains private evidence is hidden at the next turn and dropped by the next run",
@@ -1067,7 +1068,10 @@ def comparisons(ctx, lab):
               [cake in unpublished["memorable"] + unpublished["window"],
                "- %s （未命名经历）（fact:%d）" % (lab.today(cake), cake) in private30["index_text"].split("\n")],
               [False, True])
-    # Not a witness of upstream K30 either: before the run the saved episode is absent there, and in episodes_recent here.
+    ctx.witness(MEMORABLE + "test_k30_last_year_dates_and_untitled_lines",
+                "K30: save_memory writes one episode",
+                "K30: an impression of last year shows its whole date",
+                "K30: an untitled episode enters the index at the run, under the placeholder")
 
     held = [lab.row(k25)["recent"], lab.row("private:" + b25)["recent"]]
     quiet = lab.rendered(p25.entry)
@@ -1158,6 +1162,345 @@ def index_fault(ctx, lab):
               [True, {EXPLICIT: [rule]}, False, [], True, True, 1, True])
     ctx.witness(MEMORABLE + "test_k29_row_read_failure_keeps_the_turn",
                 "K29: an unreadable index row costs the turn its index only: it is answered and keeps its resident segment")
+
+
+def prompt(t):
+    return json.dumps(t.wire["messages"], ensure_ascii=False)
+
+
+def contest(number):
+    return ("INSERT INTO memory_conflict_flags(fact,role) SELECT id,'original' FROM memory_facts WHERE number=?",
+            (number,))
+
+
+def settle(number):
+    return "DELETE FROM memory_conflict_flags WHERE fact=(SELECT id FROM memory_facts WHERE number=?)", (number,)
+
+
+def publications(ctx, lab):
+    """F22, G7, G13, G14, G15 and G22: what is written between two Dream runs is in no part of a prompt."""
+    a22, a7, a14, a15, a22g = (lab.person(n) for n in ("f22", "g07", "g14", "g15", "g22"))
+    a13, b13 = lab.person("g13-A"), lab.person("g13-B")
+    # F22: two explicit facts that contradict, and a contested third.
+    t = lab.turn("f22", "记住：我早上喝咖啡")
+    coffee = lab.fact(t, person(a22), "早上喝咖啡")
+    t.done()
+    t = lab.turn("f22", "记住：我现在早上改喝茶了")
+    tea, fasting = lab.fact(t, person(a22), "早上改喝茶了"), lab.fact(t, person(a22), "不吃早饭")
+    t.done()
+    # G7
+    t = lab.turn("g07", "上周我们讨论了新家的装修")
+    e0 = lab.episode(t, person(a7), "和 A 讨论新家装修", "讨论装修")
+    t.done()
+    # G13
+    code = lab.group()
+    t = lab.turn("g13-A", "我上周去了一趟苏州")
+    trip = lab.episode(t, person(a13), "上周去苏州", "去苏州")
+    t.done()
+    t = lab.turn("g13-B", "群里周五一起打了羽毛球", code)
+    played = [lab.episode(t, of_group(t.space), "周五打羽毛球", "打羽毛球"),
+              lab.episode(t, member(b13, t.space), "周五约大家打球", "B 约球")]
+    t.done()
+    old14 = lab.fill("g14", person(a14), 3, "2026-01-01", "旧事")
+    # G15
+    t = lab.turn("g15", "记住：周报周五交，我上周去了杭州")
+    rule, hangzhou = lab.fact(t, person(a15), "周报周五交"), lab.episode(t, person(a15), "上周去杭州", "去杭州")
+    t.done()
+    # G22
+    t = lab.turn("g22", "最近去了两次博物馆")
+    e1, home22 = lab.episode(t, person(a22g), "第一次去博物馆", "博物馆一"), t.entry
+    t.done()
+    lab.fixture(*[authority(n, "explicit") for n in (coffee, tea, fasting, rule)], contest(fasting))
+    unpublished = lab.said("f22", "第一次整理前")
+    renders = [lab.rendered(home22)]
+    lab.dream()
+
+    turn = lab.said("f22", "早上喝什么")
+    header = turn.resident.split("\n")[0]
+    ctx.equal("F22: contradicting explicit facts both render in number order after the first Dream, the contested one never",
+              [unpublished.resident, sections(turn.resident), lab.resident_matches(turn)],
+              ["", {EXPLICIT: [coffee, tea]}, True])
+    ctx.check("F22: the header says the larger number wins and names no owner",
+              "以编号大的为准" in header and "所有者" not in header)
+    ctx.witness(RESIDENT + "test_f22_contradicting_explicit_facts_both_render_by_id",
+                "F22: contradicting explicit facts both render in number order after the first Dream, the contested one never",
+                "F22: the header says the larger number wins and names no owner")
+
+    before7 = lab.said("g07", "早上好")
+    t = lab.turn("g07", "今天下午去爬了香山，晚上在家做了红烧肉")
+    new7 = [lab.episode(t, person(a7), "A 说下午爬了香山。", "A 去爬香山"),
+            lab.episode(t, person(a7), "A 说晚上做了红烧肉。", "A 做红烧肉")]
+    t.done()
+    turns7 = [lab.said("g07", "第一轮"), lab.said("g07", "第二轮")]
+    t = lab.turn("g13-A", "苏州的面很好吃")
+    noodles = lab.episode(t, person(a13), "苏州吃了面", "苏州吃面")
+    t.done()
+    t = lab.turn("g13-B", "羽毛球聊得很开心", code)
+    chatted = lab.episode(t, myself("group", t.entry), "我陪群友聊了羽毛球", "聊羽毛球")
+    t.done()
+    new14 = lab.fill("g14", person(a14), 30, "2026-11-01", "新事")
+    t = lab.turn("g22", "又去了一次")
+    e2 = lab.episode(t, person(a22g), "第二次去博物馆", "博物馆二")
+    t.done()
+    t = lab.turn("g15", "杭州的龙井很好喝")
+    tea15 = lab.episode(t, person(a15), "杭州喝了龙井", "喝龙井")
+    t.done()
+
+    # Not a witness of G7, G24 or K1: upstream's writer there is self-reflection, which this core does not run.
+    ctx.equal("G7: episodes written since the last Dream leave the system message as it was, whatever is asked",
+              [[marks(t.index) for t in (before7, *turns7)], len({t.system for t in (before7, *turns7)}),
+               [n for n in new7 for t in turns7 if n in marks(prompt(t))],
+               [title for title in ("A 去爬香山", "A 做红烧肉") for t in turns7 if title in prompt(t)]],
+              [[[e0]] * 3, 1, [], []])
+
+    for who, group, listed, fresh in (("g13-A", None, [trip], noodles), ("g13-B", code, played, chatted)):
+        t = lab.turn(who, "读一下经历", group)
+        shown = lab.rendered(t.entry)
+        read = [t.tools(call("read-%s-%d" % (who, n), "search_memory", {"fact_id": n}))[0] for n in (*listed, fresh)]
+        ctx.equal("G13: listed and unpublished episodes all read back by number in the %s chat, which lists only the former"
+                  % ("group" if group else "private"),
+                  [marks(t.index), t.index == shown["index_text"], fresh in marks(prompt(t)),
+                   [r.get("fact_id") for r in read]], [listed, True, False, [*listed, fresh]])
+        t.done()
+    ctx.witness(INDEX + "test_g13_every_listed_id_is_readable_in_the_same_chat",
+                "G13: listed and unpublished episodes all read back by number in the private chat, which lists only the former",
+                "G13: listed and unpublished episodes all read back by number in the group chat, which lists only the former")
+
+    turn = lab.said("g14", "列一下经历")
+    ctx.equal("G14: thirty episodes written in the day are neither listed nor counted in the prompt",
+              [marks(turn.index), [n for n in new14 if n in marks(prompt(turn))], "新事0" in prompt(turn),
+               "另有 10 条" in prompt(turn), turn.stray, lab.index_matches(turn)], [old14, [], False, False, [], True])
+    ctx.witness(INDEX + "test_g14_daytime_writes_do_not_publish_titles_or_overflow_counts",
+                "G14: thirty episodes written in the day are neither listed nor counted in the prompt")
+
+    healthy = lab.said("g15", "渲染正常")
+    lab.fixture(("UPDATE memory_episode_indexes SET months='{\"2026-09\":\"unreadable\"}' WHERE owner_kind='private'"
+                 " AND owner_id=?", (a15,)))
+    mark = len(lab.log.read_bytes())
+    failed = lab.turn("g15", "渲染出错也要回复").done("收到")
+    lines = lab.logged(mark).count("memory_episode_index_render_failed")
+    lab.fixture(("UPDATE memory_episode_indexes SET months='{}' WHERE owner_kind='private' AND owner_id=?", (a15,)))
+    ctx.equal("G15: a failing index costs the turn the index alone, and an unpublished episode takes no other place",
+              [marks(healthy.index), sections(healthy.resident), CATALOG in failed.system, failed.stray, failed.asked,
+               tea15 in marks(prompt(failed)), failed.resident == healthy.resident, lines, "收到" in str(failed.answered())],
+              [[hangzhou], {EXPLICIT: [rule]}, False, [], True, False, True, 1, True])
+    ctx.witness(INDEX + "test_g15_render_failure_keeps_the_turn_and_the_resident_segment",
+                "G15: a failing index costs the turn the index alone, and an unpublished episode takes no other place")
+
+    renders.append(lab.rendered(home22))
+    turn = lab.said("g22", "博物馆好玩吗")
+    lab.dream({"private:" + a14: none})
+    renders.append(lab.rendered(home22))
+    ctx.equal("G22: an episode is listed once, from the Dream after it was written, and is nowhere before",
+              [[r["memorable"] + r["window"] for r in renders], marks(turn.index), "博物馆二" in prompt(turn)],
+              [[[], [e1], [e1, e2]], [e1], False])
+    ctx.witness(INDEX + "test_g22_one_place_per_episode_at_any_time",
+                "G22: an episode is listed once, from the Dream after it was written, and is nowhere before")
+    after7 = lab.said("g07", "次日")
+    ctx.equal("G7: the next Dream lists them", [marks(after7.index), "A 去爬香山（fact:%d）" % new7[0] in after7.index],
+              [[e0, *new7], True])
+
+
+def owner_edits(ctx, lab):
+    """K6, K17, K18, K19, K20 and K25: void choices, the owner's edits and contests wait for a publication."""
+    lab.person("k06"), lab.person("k17"), lab.person("k18"), lab.person("k25c")
+    a19 = lab.person("k19")
+    codes = {n: lab.group() for n in ("k06", "k17", "k18", "k19", "k25c")}
+    homes = {n: lab.said(n, "群里的一段日常聊天", codes[n]) for n in codes}
+    label = {n: "space:" + homes[n].space for n in homes}
+    ids = {n: lab.fill(n, of_group(homes[n].space), 16, "2026-09-01", n, codes[n]) for n in ("k06", "k17", "k18", "k25c")}
+    group19 = lab.fill("k19", of_group(homes["k19"].space), 18, "2026-09-01", "k19g", codes["k19"])
+    home19, own19 = lab.said("k19", "你好"), "private:" + a19
+    private19 = lab.fill("k19", person(a19), 17, "2026-09-01", "k19a")
+
+    def plans(*entries):
+        return {"plans": [p for e in entries for p in lab.mem("episodes", "generate", "--entry", e)["plans"]]}
+    unbuilt = [lab.rendered(h.entry) for h in (homes["k19"], home19)]
+    stale = plans(homes["k19"].entry, home19.entry)
+    rowless = [lab.row(label["k19"]), lab.row(own19)]
+    ctx.equal("K20: an audience without a row reads as an empty index, whatever runs finished before",
+              [[r["index_text"], r["memorable"] + r["window"]] for r in unbuilt], [["", []]] * 2)
+    # Not a witness of K20: its `episodes check` report has no command here.
+    lab.dream({label["k19"]: only(group19[1]), own19: only(private19[1]),
+               **{label[n]: only(ids[n][0]) for n in ids}})
+
+    # K19
+    refused = lab.mem("episodes", "apply", json.dumps(stale))
+    kept = lab.row(label["k19"])
+    ctx.equal("K19: generate writes no row, and a plan older than the rows a Dream built is refused",
+              [rowless, refused["applied"], [r["code"] for r in refused["rejected"]], kept["revision"]],
+              [[None, None], [], ["revision_changed"] * 2, 1])
+    fresh = plans(homes["k19"].entry, home19.entry)
+    for p in fresh["plans"]:
+        if p["owner"] == own19:
+            p["memorable"] = [private19[0]]
+    original19 = lab.rendered(home19.entry)
+    lab.mem("episodes", "apply", json.dumps(fresh))
+    pending19, row, mine = lab.rendered(home19.entry), lab.row(label["k19"]), lab.row(own19)
+    ctx.equal("K19: an untouched plan leaves its row unlocked, one the owner edited locks it",
+              [row["memorable"], bool(row["locked"]), row["recent"], mine["memorable"], bool(mine["locked"]),
+               [m["source"] for m in lab.mem("episodes", "show", "--entry", home19.entry)["memorable"]]],
+              [[group19[1]], False, group19[-15:], [private19[0]], True, ["owner"]])
+
+    # K6
+    new6 = lab.fill("k06", of_group(homes["k06"].space), 1, "2026-10-01", "k06n", codes["k06"])
+    stable, me, seen = lab.row(label["k06"]), label["k06"], []
+    for wrong in ([ids["k06"][0], new6[0] + 100000], [ids["k06"][0]] * 2):
+        pools, done = lab.dream({me: lambda _pool, wrong=wrong: wrong})
+        turn = lab.said("k06", "看看目录", codes["k06"])
+        seen.append([pools[me], [r["code"] for r in done["rejected"] if r["owner"] == me], lab.row(me) == stable,
+                     marks(turn.index)])
+    pair = ids["k06"][:2]
+    ctx.equal("K6: an unknown and a repeated pick each void the whole result, named once, and nothing moves",
+              seen, [[pair, [code], True, ids["k06"]] for code in ("unknown_alias", "duplicate_alias")])
+    published19 = lab.rendered(home19.entry)
+    ctx.equal("K19: the owner's impression waits for the next Dream", [pending19 == original19, original19["memorable"],
+                                                                 published19["memorable"]],
+              [True, [private19[1]], [private19[0]]])
+    ctx.witness(MEMORABLE + "test_k19_first_version_generate_and_apply",
+                "K19: generate writes no row, and a plan older than the rows a Dream built is refused",
+                "K19: an untouched plan leaves its row unlocked, one the owner edited locks it",
+                "K19: the owner's impression waits for the next Dream")
+    pools, _ = lab.dream({me: only(*pair)})
+    accepted, shown = lab.row(me), lab.rendered(homes["k06"].entry)
+    ctx.equal("K6: a valid retry compares the same pool and is published",
+              [pools[me], accepted["memorable"], accepted["recent"], sorted(shown["memorable"] + shown["window"])],
+              [pair, pair, [*ids["k06"][2:], *new6], sorted([*ids["k06"], *new6])])
+    ctx.witness(MEMORABLE + "test_k06_invalid_outputs_void_the_whole_result",
+                "K6: an unknown and a repeated pick each void the whole result, named once, and nothing moves",
+                "K6: a valid retry compares the same pool and is published")
+
+    # K17
+    entry, me, mine = homes["k17"].entry, label["k17"], ids["k17"]
+    original = lab.rendered(entry)
+    lab.mem("episodes", "set", "--entry", entry, "--facts", "")
+    first_edit = lab.rendered(entry)
+    lab.mem("episodes", "set-title", mine[3], "群里定下出行日期")
+    lab.mem("episodes", "set", "--entry", entry, "--facts", str(mine[3]))
+    pending, locked = lab.rendered(entry), lab.row(me)
+    new17 = lab.fill("k17", of_group(homes["k17"].space), 2, "2026-10-01", "k17n", codes["k17"])
+    # K18: the owner writes while the comparison runs.
+    lab.fill("k18", of_group(homes["k18"].space), 1, "2026-10-01", "k18n", codes["k18"])
+    before18 = lab.rendered(homes["k18"].entry)
+    run = lab.begin()
+    offered = {a["owner"]: [a["needs_selection"], a["pool"]] for a in run["episodes"]}
+    lab.mem("episodes", "set", "--entry", homes["k18"].entry, "--facts", str(ids["k18"][5]))
+    written, pending18 = lab.row(label["k18"]), lab.rendered(homes["k18"].entry)
+    done = lab.finish(run, {label["k18"]: {"selected": offered[label["k18"]][1], "reason": "值得长期记得"}})
+    kept18, after18 = lab.row(label["k18"]), lab.rendered(homes["k18"].entry)
+    moved, published = lab.row(me), lab.rendered(entry)
+    lab.mem("episodes", "unlock", "--entry", entry)
+    lab.fill("k17", of_group(homes["k17"].space), 1, "2026-10-10", "k17u", codes["k17"])
+    pools, _ = lab.dream({me: only(mine[3]), label["k18"]: every})
+    ctx.equal("K17: the owner's impressions and title wait for the next Dream, the first edit's view kept through the later ones",
+              [first_edit == original, pending == original, locked["memorable"], published["memorable"],
+               "群里定下出行日期" in original["index_text"], "群里定下出行日期" in published["index_text"]],
+              [True, True, [mine[3]], [mine[3]], False, True])
+    rest = [n for n in mine if n != mine[3]]
+    ctx.equal("K17: a locked row archives its leavers without a comparison, and an unlocked one is compared again",
+              [offered[me][0], locked["recent"], moved["recent"], moved["memorable"], pools.get(me)],
+              [False, rest[1:], [*rest[2:], *new17], [mine[3]], [mine[2], mine[3]]])
+    # Not a witness of K17: upstream also reads the lock, the swaps of the week and the titles from commands
+    # (`episodes status`, `show --content`) this core does not have.
+    ctx.equal("K18: an owner's edit during the comparison wins and is shown from that run's publication",
+              [pending18 == before18, [c["code"] for c in done["conflicts"] if c["owner"] == label["k18"]],
+               kept18 == written, kept18["memorable"], after18["memorable"], label["k18"] in pools],
+              [True, ["revision_changed"], True, [ids["k18"][5]], [ids["k18"][5]], False])
+    ctx.equal("K18: the kept impression is the owner's",
+              [m["source"] for m in lab.mem("episodes", "show", "--entry", homes["k18"].entry)["memorable"]], ["owner"])
+    ctx.witness(MEMORABLE + "test_k18_owner_change_during_the_call_wins",
+                "K18: an owner's edit during the comparison wins and is shown from that run's publication",
+                "K18: the kept impression is the owner's")
+
+    # K25, contested
+    entry, me, mine = homes["k25c"].entry, label["k25c"], ids["k25c"]
+
+    def impressions():
+        return json.loads(lab.o.rows("SELECT memorable FROM memory_episode_indexes WHERE owner_kind='space' AND owner_id=?",
+                                     homes["k25c"].space)[0][0])
+    lab.fixture(contest(mine[0]))
+    hidden = lab.rendered(entry)
+    quiet, _ = lab.dream({me: every})
+    kept = impressions()
+    (new25,) = lab.fill("k25c", of_group(homes["k25c"].space), 1, "2026-10-01", "k25n", codes["k25c"])
+    pools, _ = lab.dream({me: every})
+    contested, before = impressions(), lab.rendered(entry)
+    lab.fixture(settle(mine[0]))
+    pending = lab.rendered(entry)
+    lab.dream()
+    resolved = lab.rendered(entry)
+    ctx.equal("K25: a contested impression is hidden at once and keeps its place without a comparison",
+              [mine[0] in hidden["memorable"] + hidden["window"], me in quiet, [m["fact_id"] for m in kept], pools[me],
+               [m["fact_id"] for m in contested], contested[0] == kept[0]],
+              [False, False, [mine[0]], [mine[1]], mine[:2], True])
+    ctx.equal("K25: a settled contest shows the impression again only at the next Dream",
+              [mine[0] in pending["memorable"] + pending["window"], pending == before, resolved["memorable"],
+               resolved["window"]], [False, True, mine[:2], [*mine[2:], new25]])
+    ctx.witness(MEMORABLE + "test_k25_contested_impression_returns_after_resolution",
+                "K25: a contested impression is hidden at once and keeps its place without a comparison",
+                "K25: a settled contest shows the impression again only at the next Dream")
+
+
+def explicit_places(ctx, lab):
+    """F28: thirty explicit places and ten core ones; what leaves in the day is not refilled before a Dream."""
+    a, _ = lab.person("f28-A"), lab.person("f28-B")
+    explicit, code = [], lab.group()
+    for start in (0, 20):
+        t = lab.turn("f28-A", "记住这些规则（%d）" % start)
+        explicit += [lab.fact(t, person(a), "规则 %02d" % i) for i in range(start, start + 20)]
+        t.done()
+    t = lab.turn("f28-B", "关于本群的一些事", code)
+    core, space = [lab.fact(t, of_group(t.space), "G 的事实 %02d" % i) for i in range(15)], t.space
+    t.done()
+    lab.o.svc.command("operator", "memory", "resident", "set", "--space", space, "--facts",
+                      ",".join(str(n) for n in core[:11]), accepted=False, name="F28: eleven core facts are refused")
+    ctx.equal("F28: the refused core set writes no row", lab.core(space), None)
+
+    def expires(number, offset):
+        return ("INSERT INTO extract_fact_details(fact,valid_until) SELECT id,strftime('%Y-%m-%dT%H:%M:%SZ','now',?)"
+                " FROM memory_facts WHERE number=? ON CONFLICT(fact) DO UPDATE SET valid_until=excluded.valid_until",
+                (offset, number))
+    lab.fixture(*[authority(n, "explicit") for n in explicit], expires(explicit[2], "+1 hour"))
+    lab.dream()
+    lab.fixture(raw_set(space, core))
+
+    def view(t):
+        shown = lab.mem("resident", "render", "--entry", t.entry)
+        note = re.findall(r"（另有 (\d+) 条明确记忆未常驻，可用 search_memory 查）", t.resident)
+        return [sections(t.resident)[EXPLICIT], [int(n) for n in note], shown["omitted_explicit"]]
+    owner, group = lab.said("f28-A", "列一下规则"), lab.said("f28-B", "关于本群", code)
+    ctx.equal("F28: the first thirty explicit facts and the first ten core facts render, the rest counted",
+              [view(owner), sections(group.resident)[GROUP]], [[explicit[:30], [10], 10], core[:10]])
+    t = lab.turn("f28-A", "记住一条新规则")
+    explicit.append(lab.fact(t, person(a), "规则 40"))
+    t.done()
+    lab.fixture(authority(explicit[40], "explicit"))
+    pending = lab.said("f28-A", "再列一下规则")
+    ctx.equal("F28: a new explicit fact changes neither the segment nor its count before a Dream",
+              [pending.resident == owner.resident, view(pending)[2]], [True, 10])
+    lab.dream()
+    published = view(lab.said("f28-A", "整理后列一下规则"))
+    lab.retract("f28-A", explicit[0])
+    lab.fixture(contest(explicit[1]))
+    lab.fixture(settle(explicit[1]))
+    withdrawn = view(lab.said("f28-A", "更新后"))
+    # Upstream moves its clock past the expiry. Here the expiry moves to now, a later second than the publication's.
+    time.sleep(1.1)
+    lab.fixture(expires(explicit[2], "+0 seconds"))
+    expired = view(lab.said("f28-A", "到期后"))
+    lab.dream()
+    refilled = view(lab.said("f28-A", "再次整理后"))
+    ctx.equal("F28: a Dream counts the new fact in; a retraction, a contest and an expiry then only empty their places",
+              [published, withdrawn, expired],
+              [[explicit[:30], [11], 11], [explicit[2:30], [11], 11], [explicit[3:30], [11], 11]])
+    ctx.equal("F28: the next Dream fills the places again and shows the settled fact",
+              refilled, [[explicit[1], *explicit[3:32]], [9], 9])
+    ctx.witness(RESIDENT + "test_f28_caps_and_overflow_line",
+                "F28: eleven core facts are refused", "F28: the refused core set writes no row",
+                "F28: the first thirty explicit facts and the first ten core facts render, the rest counted",
+                "F28: a new explicit fact changes neither the segment nor its count before a Dream",
+                "F28: a Dream counts the new fact in; a retraction, a contest and an expiry then only empty their places",
+                "F28: the next Dream fills the places again and shows the settled fact")
 
 
 def owner_scene(ctx, lab):
