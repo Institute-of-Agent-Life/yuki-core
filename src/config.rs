@@ -52,6 +52,17 @@ impl Config {
             crate::refused(format!("yuki.toml cannot be read: see line {line}"))
         })
     }
+    /// The `[[plugins]]` tables as they are written.
+    pub(crate) fn declared_plugins(data: &Path) -> Result<Vec<serde_json::Value>> {
+        let unreadable = || crate::refused("the plugins of yuki.toml cannot be read");
+        let text = fs::read_to_string(data.join("yuki.toml"))?;
+        let file: toml::Table = toml::from_str(&text).map_err(|_| unreadable())?;
+        let declared = file.get("plugins").and_then(toml::Value::as_array);
+        let tables = declared.into_iter().flatten().map(serde_json::to_value);
+        tables
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|_| unreadable())
+    }
     pub fn read(data: &Path) -> Result<Self> {
         if data.join("plugin-base-1.0").try_exists()? != crate::host::grants::stable_base() {
             return Err("plugin base changed while opening the data directory".into());
