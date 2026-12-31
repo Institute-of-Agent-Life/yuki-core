@@ -87,6 +87,10 @@ pub enum Change {
 
 /// uuid5(NAMESPACE_URL, "yuki:draw:<execution>:<operation>"): one call names one run.
 fn run_id(exec: &str, op: &str) -> String {
+    url_uuid(&format!("yuki:draw:{exec}:{op}"))
+}
+/// uuid5(NAMESPACE_URL, name), as upstream names what one name must always find again.
+pub(crate) fn url_uuid(name: &str) -> String {
     use sha1::{Digest, Sha1};
     const URL: [u8; 16] = [
         0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30,
@@ -94,7 +98,7 @@ fn run_id(exec: &str, op: &str) -> String {
     ];
     let mut hash = Sha1::new();
     hash.update(URL);
-    hash.update(format!("yuki:draw:{exec}:{op}"));
+    hash.update(name);
     let mut id: [u8; 16] = hash.finalize()[..16].try_into().expect("sha1 is 20 bytes");
     id[6] = id[6] & 0x0f | 0x50;
     id[8] = id[8] & 0x3f | 0x80;
@@ -658,6 +662,13 @@ async fn begin(
         let prepared = tokio::task::spawn_blocking(move || picture::prepare(&data)).await?;
         references.push(prepared.map_err(|(code, reason)| unusable(code, reason))?);
         sources.push(source.clone());
+    }
+    if !crate::host::personal::devices_api::environment_reachable().await {
+        return Err(Refusal::new(
+            "sandbox_unavailable",
+            "你的环境现在连不上，画好的图没处放，没有画图，也没有付费",
+        )
+        .into());
     }
     if !drawings::writable(store).await.unwrap_or(false) {
         return Err(Refusal::new(

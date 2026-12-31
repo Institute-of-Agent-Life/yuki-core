@@ -44,6 +44,9 @@ pub struct Message {
     pub as_file: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sticker: Option<Emoji>,
+    /// The Host's own send of the picture it chose for an earlier send's `sticker`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_sticker: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<i64>,
     /// A v63 call named the kind its attachment binding was authorized as; another kind is
@@ -81,6 +84,7 @@ impl V63Message {
             file,
             as_file: self.attachment_kind.as_deref() == Some("file"),
             sticker: self.emoji,
+            is_sticker: false,
             reply_to: self.reply_to_event_id,
             authorized_kind: self.attachment_kind,
         })
@@ -483,10 +487,14 @@ pub async fn plan(
         if kind == "image" {
             // Every image is its own message after the text, with its own receipt: its order,
             // quote and media version never depend on sharing a message with a caption.
+            let mut data = json!({"file":reference});
+            if msg.is_sticker {
+                data["sub_type"] = json!(1);
+            }
             image = Some(Part {
                 version: Some(asset.clone()),
                 action: send.into(),
-                params: json!({dest:target,"message":[{"type":"image","data":{"file":reference}}]}),
+                params: json!({dest:target,"message":[{"type":"image","data":data}]}),
                 quotable: true,
             });
         } else if group {

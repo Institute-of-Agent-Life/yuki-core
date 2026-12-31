@@ -81,10 +81,12 @@ RUN python -P -c 'from yuki.config import Settings; from yuki.services.client_li
 import yuki.http_environment, yuki.sandbox.manager, yuki.sandbox.persistent; \
 import yuki.plugin_host.loader, yuki_plugin_sdk.testing.contract; \
 assert Settings().client_public_url == ""; pairing_link("https://yuki.example", "code")' \
-    && python -P -c 'import os, tomllib, yuki.sandbox.host_bridge, yuki_plugin_sdk.connection, yuki_plugin_sdk.host; \
-env, upkeep = tomllib.load(open(os.environ["YUKI_BUNDLED_PLUGINS"], "rb"))["plugins"]; \
-assert os.access(env["program"], os.X_OK) and env["args"][-1] == "yuki.sandbox.host_bridge"; \
-assert os.access(upkeep["program"], os.X_OK) and os.access(upkeep["args"][-1], os.R_OK)' \
+    && python -P -c 'import importlib.util, os, tomllib, yuki.sandbox.host_bridge, yuki.emoji.host_bridge, yuki_plugin_sdk.connection, yuki_plugin_sdk.host; \
+bundled = {p["id"]: p for p in tomllib.load(open(os.environ["YUKI_BUNDLED_PLUGINS"], "rb"))["plugins"]}; \
+assert set(bundled) == {"env", "memory-upkeep", "stickers"}; \
+assert all(os.access(p["program"], os.X_OK) for p in bundled.values()); \
+assert all(importlib.util.find_spec(bundled[name]["args"][-1]) for name in ("env", "stickers")); \
+assert os.access(bundled["memory-upkeep"]["args"][-1], os.R_OK)' \
     && yuki --help > /dev/null && yuki setup provider-presets > /dev/null && yuki-core --version
 ARG YUKI_VERSION=dev
 ARG VCS_REF=unknown

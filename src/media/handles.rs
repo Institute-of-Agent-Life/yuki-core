@@ -11,9 +11,44 @@ pub fn now() -> Result<i64> {
     )?)
 }
 pub async fn display(conn: &mut SqliteConnection, event: i64) -> Result<Vec<Value>> {
-    let rows=sqlx::query("SELECT h.slot,h.source,s.segment,s.kind,s.state,s.expires FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot WHERE h.event=? AND s.state!='erased' ORDER BY h.slot").bind(event).fetch_all(conn).await?;
+    let rows = sqlx::query(
+        "SELECT h.slot,h.source,h.event,s.segment,s.kind,s.state,s.expires,s.digest,t.platform,t.summary
+         FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
+         LEFT JOIN sticker_sources t ON t.event=s.event AND t.slot=s.slot
+         WHERE h.event=? AND s.state!='erased' ORDER BY h.slot",
+    )
+    .bind(event)
+    .fetch_all(conn)
+    .await?;
     let at = now()?;
-    Ok(rows.iter().map(|r|json!({"attachment_index":r.get::<i64,_>("slot"),"source_event":r.get::<i64,_>("source"),"segment_index":r.get::<i64,_>("segment"),"type":r.get::<String,_>("kind"),"state":if r.get::<Option<i64>,_>("expires").is_some_and(|v|v<=at){"expired"}else{r.get("state")}})).collect())
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let source: i64 = r.get("source");
+            let past = r.get::<Option<i64>, _>("expires").is_some_and(|v| v <= at);
+            let mut item = json!({"attachment_index":r.get::<i64,_>("slot"),"source_event":source,
+                "segment_index":r.get::<i64,_>("segment"),"type":r.get::<String,_>("kind"),
+                "state":if past {"expired"} else {r.get("state")}});
+            if let Some(platform) = r.get::<Option<String>, _>("platform") {
+                item["is_sticker"] = json!(true);
+                let summary: String = r.get("summary");
+                if !summary.is_empty() {
+                    item["summary"] = json!(summary);
+                }
+                // Where the collection keeps its tags once it has it. Nothing says that it does yet.
+                if source == r.get::<i64, _>("event")
+                    && let Some(digest) = r.get::<Option<String>, _>("digest")
+                {
+                    let id = crate::model::drawing::url_uuid(&format!(
+                        "yuki:sticker:{platform}:{digest}"
+                    ));
+                    item["sticker_index_candidate"] =
+                        json!(format!("/workspace/stickers/{platform}/index/{id}.json"));
+                }
+            }
+            item
+        })
+        .collect())
 }
 pub async fn original(
     conn: &mut SqliteConnection,
@@ -75,7 +110,7 @@ pub async fn cache(
     }
     original(conn, exec, actor, event, slot).await
 }
-async fn store_blob(conn: &mut SqliteConnection, data: &Snapshot) -> Result<()> {
+pub(super) async fn store_blob(conn: &mut SqliteConnection, data: &Snapshot) -> Result<()> {
     sqlx::query(
         "INSERT INTO media_objects(digest,size,bytes) VALUES(?,?,?) ON CONFLICT(digest) DO NOTHING",
     )

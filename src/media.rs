@@ -1,6 +1,7 @@
 pub mod blob;
 pub(crate) mod drawings;
 pub(crate) mod handles;
+pub(crate) mod stickers;
 pub(crate) mod tools;
 use crate::{
     Result,
@@ -301,6 +302,12 @@ pub enum Action {
     Gc,
 }
 pub enum Change {
+    Original {
+        event: i64,
+        slot: i64,
+        proof: Value,
+        data: Snapshot,
+    },
     Cache {
         exec: String,
         actor: String,
@@ -353,6 +360,12 @@ fn runtime(store: &Store) -> Result<&Arc<Runtime>> {
 }
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
+        Change::Original {
+            event,
+            slot,
+            proof,
+            data,
+        } => stickers::keep(conn, *event, *slot, proof, data).await,
         Change::Cache {
             exec,
             actor,

@@ -122,12 +122,15 @@ impl Method {
 
 /// A plugin method that a built-in runs as is a binding, never a declaration of its own.
 pub fn is_method(name: &str) -> bool {
-    Method::from_rpc(name).is_some() || matches!(name, AGENT_CONTROL | PAGE_READER)
+    Method::from_rpc(name).is_some()
+        || matches!(name, AGENT_CONTROL | PAGE_READER | STICKER_CATALOG)
 }
 /// The connector tool a delegation record's controls are written out through.
 pub const AGENT_CONTROL: &str = "agent_control";
 /// Private RPC behind the public read_webpage declaration.
 pub const PAGE_READER: &str = "webpage_read";
+/// The sticker plugin's private tool: the Host asks it to collect, pick and index. Never offered.
+pub const STICKER_CATALOG: &str = "sticker_catalog";
 
 /// Names an earlier surface declared. They stay reserved: no plugin may register one and the
 /// model is never offered one, though durable records keep them. The Manager methods above are
