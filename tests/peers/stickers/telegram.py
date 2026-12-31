@@ -104,6 +104,7 @@ def inbound():
         time.sleep(0.02)
 
 
+(folder / "pid").write_text(str(os.getpid()))
 while (folder / "hold-start").exists():
     time.sleep(0.02)
 binding = Binding.from_json(json.loads(os.environ["YUKI_PLUGIN_BINDING"]))

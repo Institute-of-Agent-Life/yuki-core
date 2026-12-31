@@ -43,11 +43,12 @@ pub(crate) async fn record(
     Ok(())
 }
 
-/// An edited message whose sticker is gone or another one: what waited to be collected no longer is. The account
-/// that received the edit received the message, from the same sender in the same chat.
+/// An edited message whose sticker is gone or another one: the message no longer has it, whether it waited to be
+/// collected or was. What the plugin has of it is released. The account that received the edit received the message,
+/// from the same sender in the same chat.
 pub(crate) async fn edited(conn: &mut SqliteConnection, event: i64) -> Result<()> {
     sqlx::query(
-        "UPDATE sticker_sources SET state='erased',summary='' WHERE state='queued' AND event IN(
+        "UPDATE sticker_sources SET state='erased',summary='',release=digest IS NOT NULL WHERE state!='erased' AND event IN(
            SELECT o.id FROM events e JOIN event_locators l ON l.event_id=e.id AND l.receiver=e.bot_stage
            JOIN event_locators p ON p.receiver=l.receiver AND p.native_id=l.native_id AND p.event_id<e.id
            JOIN events o ON o.id=p.event_id AND o.entry_id=e.entry_id AND o.account_id=e.account_id
@@ -104,7 +105,11 @@ pub(crate) async fn of(
                     .bind(&digest)
                     .fetch_one(store.readers())
                     .await?;
-            Snapshot::new(bytes)?
+            let kept = Snapshot::new(bytes)?;
+            if kept.digest != digest {
+                return Err("sticker preview changed".into());
+            }
+            kept
         }
         Some(None) => {
             let (data, gate) =

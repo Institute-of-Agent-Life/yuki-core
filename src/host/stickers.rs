@@ -1,6 +1,9 @@
 //! Stickers on the Host's side. The plugin keeps the collection and picks from it. The Host keeps
 //! what a plugin may not: the original somebody sent, the version of a chosen picture, and its one
-//! delivery. No model is asked here but for `describe`, once for each new sticker.
+//! delivery. No model is asked here but for `describe`, once for each new picture.
+//!
+//! The plugin has a sticker from each message it came in. An edit takes its message away here; a forgotten one is
+//! taken away by the plugin's own answer to `forget.request`, which it gives once the picture is gone too.
 //!
 //! A picture a send asked for goes pending, chosen, sending, then to its outcome. The choice is
 //! frozen before a send exists for it, that send is one operation of its own, and `social::deliver`
@@ -37,6 +40,8 @@ type Waiting = (i64, i64, String, String);
 
 /// Raw bytes of an original in one call: base64 and its envelope stay within a frame.
 const PART: usize = 32 * 1024;
+/// The largest question to the plugin, with room left in a frame for its envelope.
+const MESSAGE: usize = 60 * 1024;
 /// How long a picture waits for a plugin or a receiver that is not connected.
 const PATIENCE: Duration = Duration::from_secs(120);
 const TRIES: u8 = 3;
@@ -56,6 +61,10 @@ pub enum Change {
     /// A sticker reached the collection, or an error says why it never will: event, slot, error, and
     /// the picture when the collection did not have it.
     Collected(i64, i64, Option<String>, Option<describe::New>),
+    /// The plugin is about to have this message's picture: event, slot, digest, plugin.
+    Handing(i64, i64, String, String),
+    /// The plugin let go of an edited message: event, slot.
+    Released(i64, i64),
     Description(describe::Change),
 }
 
@@ -236,9 +245,52 @@ pub(super) async fn apply(conn: &mut SqliteConnection, change: &Change) -> Resul
                 .bind(slot)
                 .execute(&mut *conn)
                 .await?;
-            if let (1, Some(new)) = (taken.rows_affected(), new) {
-                describe::admit(conn, *event, new).await?;
+            if taken.rows_affected() == 1 && error.is_none() {
+                // What the collection had is described or never will be, unless another message still waits for it.
+                sqlx::query(
+                    "UPDATE sticker_sources SET described=NOT ?3 AND NOT EXISTS(SELECT 1 FROM sticker_sources o
+                       WHERE o.digest=sticker_sources.digest AND o.platform=sticker_sources.platform AND o.state='collected'
+                         AND NOT o.described AND (o.event!=?1 OR o.slot!=?2)) WHERE event=?1 AND slot=?2",
+                )
+                .bind(event)
+                .bind(slot)
+                .bind(new.is_some())
+                .execute(&mut *conn)
+                .await?;
+                if let Some(new) = new {
+                    describe::admit(conn, (*event, *slot), new).await?;
+                }
             }
+            Ok(Value::Null)
+        }
+        Change::Handing(event, slot, digest, plugin) => {
+            let wanted = sqlx::query(
+                "UPDATE sticker_sources SET digest=? WHERE event=? AND slot=? AND state='queued'",
+            )
+            .bind(digest)
+            .bind(event)
+            .bind(slot)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected()
+                == 1;
+            if wanted {
+                crate::privacy::source::notify(
+                    conn,
+                    plugin,
+                    &format!("sticker:{event}:{slot}"),
+                    *event,
+                )
+                .await?;
+            }
+            Ok(json!(wanted))
+        }
+        Change::Released(event, slot) => {
+            sqlx::query("UPDATE sticker_sources SET release=0,digest=NULL WHERE event=? AND slot=? AND release")
+                .bind(event)
+                .bind(slot)
+                .execute(conn)
+                .await?;
             Ok(Value::Null)
         }
     }
@@ -321,7 +373,7 @@ async fn open(conn: &mut SqliteConnection, exec: &str, child: &str) -> Result<Va
     Ok(Value::Null)
 }
 
-/// A send as Yuki's history keeps it: a sticker by its tags, since the platform is told none.
+/// A send as Yuki's history keeps it: a sticker by its kind alone (`history::index`), never by its tags.
 pub(crate) async fn labelled(
     conn: &mut SqliteConnection,
     exec: &str,
@@ -338,14 +390,20 @@ pub(crate) async fn labelled(
     let Some(chosen) = chosen.flatten() else {
         return Ok(body);
     };
-    let tags = serde_json::from_str::<Value>(&chosen)?["tags"].take();
+    let chosen: Value = serde_json::from_str(&chosen)?;
+    let kind = match chosen["mime"].as_str() {
+        Some("image/gif") => "gif",
+        Some("application/x-tgsticker") => "animated",
+        Some("video/webm") => "video",
+        _ => "still",
+    };
     if !body["message"].is_array() {
-        body["sticker"] = json!({"tags":tags});
+        body["sticker"] = json!({"kind":kind});
         return Ok(body);
     }
     for segment in body["message"].as_array_mut().into_iter().flatten() {
         if segment["type"] == "image" {
-            segment["data"]["tags"] = tags.clone();
+            segment["data"]["kind"] = json!(kind);
         }
     }
     Ok(body)
@@ -563,7 +621,7 @@ impl Hub {
         {
             return Ok(refused("sticker_index_failed"));
         }
-        let chosen = json!({"id":found["id"],"path":found["path"],"sha256":found["sha256"],"mime":found["mime"],"tags":found["tags"]});
+        let chosen = json!({"id":found["id"],"path":found["path"],"sha256":found["sha256"],"mime":found["mime"]});
         write(
             store,
             super::Change::Sticker(Change::Chosen(p.exec.clone(), p.child.clone(), chosen)),
@@ -668,6 +726,9 @@ impl Hub {
         key: &str,
         args: Value,
     ) -> Result<Value> {
+        if args.to_string().len() > MESSAGE {
+            return Err("sticker_message_too_large".into());
+        }
         let slot = self.slot(plugin).map_err(|_| Away)?;
         let revision = slot.spec.revision()?;
         let session = slot
@@ -754,7 +815,7 @@ impl Hub {
         }))
     }
 
-    /// Hands one original to the plugin, unless the collection already has it. Says what was new.
+    /// Hands one original to the plugin, which adds the message to those the picture came in. Says what was new.
     async fn hand_in(
         &self,
         store: &Store,
@@ -764,39 +825,55 @@ impl Hub {
     ) -> Result<Option<describe::New>> {
         let data = crate::media::stickers::original(store, qq, *event, *slot)
             .await
-            .map_err(|error| Unread(code(&error, "sticker_original_unavailable")))?;
+            .map_err(|error| -> Failure {
+                if absent(&error) {
+                    Later.into()
+                } else {
+                    Unread(code(&error, "sticker_original_unavailable")).into()
+                }
+            })?;
         let key = format!("{event}:{slot}");
+        // From here on the plugin has the message, so it is told when the message is forgotten.
+        let handing = Change::Handing(*event, *slot, data.digest.clone(), plugin.into());
+        let wanted = write(store, super::Change::Sticker(handing)).await;
+        if !wanted
+            .map_err(|error| if storage(&error) { error } else { Later.into() })?
+            .as_bool()
+            .unwrap_or(false)
+        {
+            return Ok(None);
+        }
         let known = self
             .ask_stickers(
                 plugin,
                 store,
                 &key,
-                json!({"action":"lookup","platform":platform,"sha256":data.digest}),
+                json!({"action":"lookup","platform":platform,"sha256":data.digest,"source":key}),
             )
             .await?;
         if known["known"] == true {
             return Ok(None);
         }
-        // The message may have been forgotten or edited while its picture was on the way.
-        let wanted: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM sticker_sources WHERE event=? AND slot=? AND state='queued')",
-        )
-        .bind(event)
-        .bind(slot)
-        .fetch_one(store.readers())
-        .await?;
-        if !wanted {
-            return Ok(None);
-        }
         let mut offset = 0;
         for part in data.data.chunks(PART) {
+            // The message may be forgotten or edited while its picture is on the way.
+            let wanted: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM sticker_sources WHERE event=? AND slot=? AND state='queued')",
+            )
+            .bind(event)
+            .bind(slot)
+            .fetch_one(store.readers())
+            .await?;
+            if !wanted {
+                return Ok(None);
+            }
             let answer = self
                 .ask_stickers(
                     plugin,
                     store,
                     &key,
                     json!({"action":"collect","platform":platform,"sha256":data.digest,"size":data.data.len(),
-                        "offset":offset,"bytes":STANDARD.encode(part),"summary":summary}),
+                        "offset":offset,"bytes":STANDARD.encode(part),"summary":summary,"source":key}),
                 )
                 .await?;
             offset += part.len();
@@ -805,11 +882,10 @@ impl Hub {
             }
         }
         Ok(Some(describe::New {
-            platform: platform.clone(),
             digest: data.digest.clone(),
             mime: crate::media::mime(&data),
             size: data.data.len(),
-            slot: *slot,
+            seen: describe::seen(store).await,
         }))
     }
 }
@@ -823,6 +899,21 @@ impl std::fmt::Display for Unread {
     }
 }
 impl std::error::Error for Unread {}
+
+/// What holds the original is not connected yet, or the plugin is busy forgetting: neither is a try.
+#[derive(Debug)]
+struct Later;
+impl std::fmt::Display for Later {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("sticker original not reachable yet")
+    }
+}
+impl std::error::Error for Later {}
+
+/// Whether reading an original failed because its receiver is away, which says nothing about the original.
+fn absent(error: &Failure) -> bool {
+    error.is::<qq::NotEnqueued>() || error.is::<super::gateway_media::Away>()
+}
 
 fn finished(state: &str) -> Option<&'static str> {
     match state {
@@ -838,28 +929,53 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
     let mut tried: HashMap<(i64, i64), (u8, Instant)> = HashMap::new();
     loop {
         tokio::select! {_=end.changed()=>break,_=interval.tick()=>{}}
+        tried.retain(|_, (_, at)| at.elapsed() < Duration::from_secs(600));
+        // One that was just tried makes room: what waits for its receiver holds up no other.
+        let resting: Vec<String> = tried
+            .iter()
+            .filter(|(_, (_, at))| at.elapsed() < Duration::from_secs(5))
+            .map(|((event, slot), _)| format!("{event}:{slot}"))
+            .collect();
         let Ok(rows) = sqlx::query_as::<_, Waiting>(
-            "SELECT event,slot,platform,summary FROM sticker_sources WHERE state='queued' ORDER BY event,slot LIMIT 32",
+            "SELECT event,slot,platform,summary FROM sticker_sources WHERE state='queued'
+             AND event||':'||slot NOT IN(SELECT value FROM json_each(?)) ORDER BY event,slot LIMIT 32",
+        )
+        .bind(json!(resting).to_string())
+        .fetch_all(store.readers())
+        .await
+        else {
+            continue;
+        };
+        let Ok(edited) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT event,slot FROM sticker_sources WHERE release ORDER BY event,slot LIMIT 32",
         )
         .fetch_all(store.readers())
         .await
         else {
             continue;
         };
-        if rows.is_empty() {
-            tried.clear();
+        if rows.is_empty() && edited.is_empty() {
             continue;
         }
         let plugin = async { owner(&mut *store.readers().acquire().await?).await }.await;
         let Ok(Some((plugin, _))) = plugin else {
             continue;
         };
+        for (event, slot) in edited {
+            let source = format!("{event}:{slot}");
+            let args = json!({"action":"release","sources":[&source]});
+            if hub
+                .ask_stickers(&plugin, &store, &source, args)
+                .await
+                .is_ok()
+            {
+                let change = Change::Released(event, slot);
+                let _ = write(&store, super::Change::Sticker(change)).await;
+            }
+        }
         for row in rows {
             let (event, slot, ..) = row;
             let before = tried.get(&(event, slot)).copied();
-            if before.is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(5)) {
-                continue;
-            }
             let mut new = None;
             let error = match hub.hand_in(&store, &qq, &plugin, &row).await {
                 Ok(found) => {
@@ -869,6 +985,11 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
                 // The plugin or the environment behind it is not up: all of them wait.
                 Err(error) if error.is::<Away>() || error.to_string() == ENVIRONMENT => {
                     break;
+                }
+                Err(error) if error.is::<Later>() => {
+                    let tries = before.map_or(0, |(tries, _)| tries);
+                    tried.insert((event, slot), (tries, Instant::now()));
+                    continue;
                 }
                 Err(error) if error.is::<Unread>() || storage(&error) => {
                     let tries = before.map_or(0, |(tries, _)| tries) + 1;

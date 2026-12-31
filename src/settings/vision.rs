@@ -1,6 +1,6 @@
-//! Images on their way to the model. Main reads them itself. A separate vision connection, the model
-//! file's `[vision]`, only describes new stickers, under upstream's limits for it; its other variables
-//! change nothing here.
+//! Images on their way to the model. Main reads them itself and describes new stickers, under upstream's
+//! limits for that. A separate vision connection, the model file's `[vision]`, only describes stickers when
+//! Main cannot see; its other variables change nothing here.
 use super::{Env, Family, Unsupported};
 use crate::{Result, config::Config, media::blob::MAX_BYTES};
 use std::{path::Path, time::Duration};
@@ -8,6 +8,8 @@ use std::{path::Path, time::Duration};
 const DOWNLOAD_BYTES: &str = "VISION_MAX_DOWNLOAD_BYTES";
 /// What one model request carries of images when neither yuki.toml nor the environment says.
 const PREPARED_BYTES: usize = 16_777_216;
+/// What a described sticker takes when neither says (upstream's default).
+const DESCRIBED_BYTES: usize = 6_291_456;
 
 pub(crate) struct Settings {
     pub(crate) download_timeout: Duration,
@@ -15,8 +17,20 @@ pub(crate) struct Settings {
     /// Stickers described in a minute, by who sent them and by the group they came in.
     pub(crate) per_person: i64,
     pub(crate) per_group: i64,
+    /// Stickers waiting to be described, and how long one waits at most.
+    pub(crate) queue_max_pending: i64,
+    pub(crate) queue_timeout: Duration,
     clamped: bool,
     max_prepared_bytes: Option<usize>,
+}
+
+impl Settings {
+    /// The largest picture a request to describe a sticker carries.
+    pub(crate) fn prepared_bytes(&self) -> usize {
+        self.max_prepared_bytes
+            .unwrap_or(DESCRIBED_BYTES)
+            .min(PREPARED_BYTES)
+    }
 }
 
 impl Family for Settings {
@@ -28,8 +42,6 @@ impl Family for Settings {
         Unsupported("VISION_MODEL", &["qwen3.7-plus"]),
         Unsupported("VISION_TIMEOUT_SECONDS", &["120"]),
         Unsupported("VISION_GLOBAL_CONCURRENCY", &["4"]),
-        Unsupported("VISION_QUEUE_MAX_PENDING", &["32"]),
-        Unsupported("VISION_QUEUE_TIMEOUT_SECONDS", &["120"]),
         Unsupported("VISION_ALLOW_PRIVATE_URLS", &["false"]),
         Unsupported("VISION_MAX_OUTPUT_TOKENS", &["8192"]),
         Unsupported("VISION_THINKING_ENABLED", &["true"]),
@@ -67,6 +79,16 @@ impl Family for Settings {
             per_group: env
                 .integer("VISION_PER_GROUP_REQUESTS_PER_MINUTE", 1..=i64::MAX)?
                 .unwrap_or(60),
+            queue_max_pending: env
+                .integer("VISION_QUEUE_MAX_PENDING", 1..=i64::MAX)?
+                .unwrap_or(32),
+            queue_timeout: env
+                .number(
+                    "VISION_QUEUE_TIMEOUT_SECONDS",
+                    "above 0 and at most 86400",
+                    |seconds| seconds > 0.0 && seconds <= 86400.0,
+                )?
+                .map_or(Duration::from_secs(120), Duration::from_secs_f64),
             // Upstream's default is above it too, and is not worth a notice.
             clamped: download > MAX_BYTES && env.differs(DOWNLOAD_BYTES, &["20971520"]),
             max_prepared_bytes: bytes("VISION_MAX_PREPARED_BYTES")?,

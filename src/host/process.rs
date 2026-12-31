@@ -206,7 +206,7 @@ impl Session {
         } else if method == "plugin.observe" {
             5.0
         } else {
-            12.0
+            patience
         };
         match tokio::time::timeout(Duration::from_secs_f64(timeout), rx).await {
             Ok(Ok(reply)) => reply,
@@ -225,6 +225,12 @@ fn patience(method: &str, params: &Value) -> f64 {
     if method == "tool.call" && params["name"] == STICKER_CATALOG {
         // An index of a large collection is built inside one call.
         return 300.0;
+    }
+    // A gateway gives one file to or from its platform up to fifty seconds, and says so itself when that is over.
+    if method == "gateway.media"
+        || method == "gateway.dispatch_part" && !params["arguments"]["media"].is_null()
+    {
+        return 60.0;
     }
     let tool = params["name"]
         .as_str()

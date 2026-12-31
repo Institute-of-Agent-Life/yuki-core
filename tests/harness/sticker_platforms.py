@@ -6,6 +6,8 @@ What the real Telegram plugin does with a sticker is proven by the extension rep
 import gzip
 import hashlib
 import json
+import os
+import signal
 import sys
 import time
 import uuid
@@ -16,7 +18,7 @@ from tests.harness import sticker_previews
 from tests.harness.compact import call, reply
 from tests.harness.drawing import BLUE, GREEN, RED, answer_of, picture
 from tests.harness.sticker_recovery import quiet
-from tests.harness.stickers import PLATFORMS, QUIET, RECOVERY, SOCIAL, Stage, sticker, wire
+from tests.harness.stickers import PLATFORMS, QUIET, RECOVERY, SOCIAL, Chat, Stage, sticker, wire
 from tests.peers.chat.recorder import Recorder
 
 APP = "tests/unit/test_app_stickers.py::"
@@ -149,8 +151,8 @@ def telling(ctx, stage, telegram):
     reply(stage.studio.answer, calls=[call("read-telegram", "read_chat", {})])
     stage.studio.body, stage.studio.answer = o.wire(stage.http)
     history = json.dumps(answer_of(stage.studio.body, "read-telegram"), ensure_ascii=False)
-    named = "Yuki's history names the Telegram sticker by its tags, after its text"
-    ctx.check(named, 0 <= history.find(text) < history.find("[表情: 得意]"))
+    named = "Yuki's history says that she sent a video sticker after its text, and none of its tags"
+    ctx.equal(named, (0 <= history.find(text) < history.find("[表情: 视频]"), "[表情: 得意]" in history), (True, False))
     stage.close()
     ctx.witness(RECOVERY + "test_native_telegram_parts_and_work_projection_use_original_delivery_vector[False]",
                 at_once, follows, named)
@@ -265,7 +267,7 @@ def desktop(ctx, stage, device):
     ctx.equal(chosen, (done["state"], asked["platform"], asked["shared"], '"sticker": {"status": "accepted"}' in said),
               ("confirmed", "app", True, True))
     reads = "the App reads it as a sticker of its own message after the text"
-    ctx.equal(reads, device.said(), [("给你一个", []), ("[表情: [开心]]", [(True, "image/png")])])
+    ctx.equal(reads, device.said(), [("给你一个", []), ("[表情: 静态]", [(True, "image/png")])])
     ctx.witness(APP + "test_desktop_sticker_comes_from_any_catalog_and_reads_as_a_sticker", chosen, reads)
 
     stage.studio.file("/workspace/plain.png").write_bytes(picture(BLUE))
@@ -325,8 +327,32 @@ def resumed(ctx, stage, telegram, execution, tools, before):
         stage.close()
         same = "an owner started again offers the model the same tools, sending and reading a chat among them"
         ctx.equal(same, (again, {"send", "read_chat"} <= set(again)), (tools, True))
+        absent(ctx, stage, telegram)
     ctx.witness("tests/integration/test_sticker_container_assembly.py::"
                 "test_offline_container_starts_freezes_tools_and_closes_sticker_resources", stopped, goes, same)
+
+
+def absent(ctx, stage, telegram):
+    """The gateway a sticker came through is gone for longer than a broken original is tried."""
+    o, hold, data = stage.o, telegram.folder / "hold-absent", picture((7, 70, 170))
+    hold.touch()
+    (telegram.folder / "originals" / "absent").write_bytes(data)
+    event = telegram.say([{"type": "media", "kind": "image", "reference": "absent", "sticker": {}}])
+    o.until(lambda: telegram.read("absent"))
+    os.kill(int((telegram.folder / "pid").read_text()), signal.SIGKILL)
+    o.until(lambda: not o.rows("SELECT 1 FROM host_installations WHERE plugin='telegram-stand-in' AND online"))
+    hold.unlink()
+    time.sleep(16)
+
+    def state():
+        return o.rows("SELECT state,error FROM sticker_sources WHERE event=?", event)[0]
+
+    away = state()
+    o.op("host", "restart", "telegram-stand-in")
+    telegram.online()
+    o.until(lambda: state()[0] != "queued")
+    ctx.equal("a sticker waits for the gateway it came through, and is collected when that is back",
+              (away, state()), (("queued", None), ("collected", None)))
 
 
 def scenes(ctx):
@@ -337,6 +363,8 @@ def scenes(ctx):
             telegram.online()
             received(ctx, stage, telegram)
             execution, sent = telling(ctx, stage, telegram)
+        stage.sees()
+        http.wires = Chat()
         with stage.running():
             telegram.online()
             time.sleep(1.5)

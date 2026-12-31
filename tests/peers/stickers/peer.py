@@ -1,5 +1,6 @@
 """A stand-in for the sticker plugin: the bundled one's private tool, on plain files instead of the Manager.
 
+Like it, a sticker keeps the messages it came in and goes with the last one; one without any is Yuki's own file.
 It logs every question to observed.jsonl. While `hold-select` exists in its folder a choice is not answered:
 any choice, or once the file has words only one whose goal has such a word."""
 
@@ -57,11 +58,44 @@ def collect(args):
         relative = f"stickers/{args['platform']}/files/{args['sha256']}.{extension}"
         (inputs / relative).parent.mkdir(parents=True, exist_ok=True)
         (inputs / relative).write_bytes(held)
-        known = stored()
-        known[key] = {"id": "sticker-" + args["sha256"][:12], "path": "/workspace/" + relative,
-                      "sha256": args["sha256"], "mime": mime, "tags": [args["summary"]] if args["summary"] else []}
-        catalog.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+        with mutex:
+            known = stored()
+            known[key] = {"id": "sticker-" + args["sha256"][:12], "path": "/workspace/" + relative,
+                          "sha256": args["sha256"], "mime": mime, "sources": [args["source"]],
+                          "tags": [args["summary"]] if args["summary"] else []}
+            keep(known)
     return {"received": len(held)}
+
+
+def keep(known):
+    whole = folder / "catalog.part"  # a scene that reads the catalog sees it whole
+    whole.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+    whole.replace(catalog)
+
+
+def lookup(args):
+    with mutex:
+        known = stored()
+        item = known.get(args["platform"] + ":" + args["sha256"])
+        if item and "sources" in item and args["source"] not in item["sources"]:
+            item["sources"].append(args["source"])
+            keep(known)
+    return {"known": item is not None}
+
+
+def release(gone):
+    """Takes messages away from every sticker, and with its last one the sticker and its file."""
+    with mutex:
+        known = stored()
+        for key, item in list(known.items()):
+            if not any(gone(source) for source in item.get("sources", ())):
+                continue
+            item["sources"] = [source for source in item["sources"] if not gone(source)]
+            if not item["sources"]:
+                (inputs / item["path"].removeprefix("/workspace/")).unlink(missing_ok=True)
+                del known[key]
+        keep(known)
+    return {}
 
 
 def held(goal):
@@ -86,7 +120,9 @@ def select(args):
 def answer(args):
     action = args["action"]
     if action == "lookup":
-        return {"known": args["platform"] + ":" + args["sha256"] in stored()}
+        return lookup(args)
+    if action == "release":
+        return release(lambda source: source in args["sources"])
     if action == "collect":
         return collect(args)
     if action == "select":
@@ -97,7 +133,7 @@ def answer(args):
             item = known.get(args["platform"] + ":" + args["sha256"])
             if item:
                 item["tags"] = args["tags"]
-                catalog.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+                keep(known)
         return {"annotated": item is not None}
     platforms = sorted({key.partition(":")[0] for key in stored()})
     counts = [sum(key.startswith(p + ":") for key in stored()) for p in platforms]
@@ -108,7 +144,7 @@ def answer(args):
 
 def serve(identity, args):
     said = {key: args[key] for key in ("action", "platform", "shared", "sha256", "goal", "summary", "offset",
-                                       "description", "tags", "ocr_text") if key in args}
+                                       "description", "tags", "ocr_text", "sources") if key in args}
     log(kind="asked", **said)
     try:
         body = {"ok": True, "data": answer(args)}
@@ -135,6 +171,8 @@ while (raw := read_frame(sys.stdin.buffer)) is not None:
         # As the bundled plugin does, a slow question holds up no other.
         threading.Thread(target=serve, args=(frame["id"], params["arguments"]), daemon=True).start()
     elif frame["method"] == "forget.request":
-        proof = f"stickers-stateless:{params['key']}:{params['watermark']}"
+        events = {str(event) for event in params.get("sources", ())}
+        release(lambda source: source.partition(":")[0] in events)
+        proof = f"stickers-released:{params['key']}:{params['watermark']}"
         send({"jsonrpc": "2.0", "id": frame["id"],
               "result": {"key": params["key"], "watermark": params["watermark"], "proof": proof}})
