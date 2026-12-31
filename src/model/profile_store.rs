@@ -894,8 +894,8 @@ pub(crate) async fn operator(store: &Store, action: Action) -> Result<Value> {
     }
 }
 
-/// The per-task fallback fact (oracle #713: `model_fallback:{task}`). Rust has no watchdog,
-/// so this read is where the fact leaves the process. The latest answer counts for the task its
+/// The per-task fallback fact (oracle #713: `model_fallback:{task}`), as the
+/// watchdog and health read it. The latest answer counts for the task its
 /// request served while the task still has the head that request was routed to, whatever became
 /// of the profiles behind it (oracle latest_success_profile).
 pub(crate) async fn fallbacks(store: &Store) -> Result<Value> {
