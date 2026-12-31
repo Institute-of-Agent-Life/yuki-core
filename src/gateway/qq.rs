@@ -2,6 +2,7 @@ mod actions;
 pub use actions::NotEnqueued;
 mod activity;
 mod adopt;
+mod card;
 mod credentials;
 mod early;
 mod frame;

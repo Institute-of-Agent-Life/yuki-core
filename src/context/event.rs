@@ -124,7 +124,7 @@ async fn line_with_audio(
         .iter()
         .any(|s| matches!(s, Segment::Mention { .. }))
     {
-        let character = character(conn).await?;
+        let character = current_name(conn).await?;
         let owned = own_mentions(conn, id).await?;
         for (position, part) in frame.segments.iter().enumerate() {
             let Segment::Mention {
@@ -152,7 +152,11 @@ async fn line_with_audio(
                 None => label,
             });
         }
-        text = render(&text, &places(conn, id, &envelope).await?, &character);
+        text = render(
+            &text,
+            &mention_places(conn, id, &envelope).await?,
+            &character,
+        );
     }
     if !mentions.is_empty() {
         fields.push(format!("提及:{}", mentions.join(",")));
@@ -249,7 +253,7 @@ pub(crate) fn command(event: &str) -> String {
 }
 
 /// What Yuki is called now, which is how she reads every mention of herself.
-async fn character(conn: &mut SqliteConnection) -> Result<String> {
+async fn current_name(conn: &mut SqliteConnection) -> Result<String> {
     Ok(crate::operator::domain::character_name(conn)
         .await?
         .map(|character| name(&character))
@@ -264,11 +268,11 @@ pub(crate) async fn shown_text(
     envelope: &str,
 ) -> Result<String> {
     let text = crate::runtime::main::event_text(envelope)?;
-    let places = places(conn, id, envelope).await?;
+    let places = mention_places(conn, id, envelope).await?;
     if places.is_empty() {
         return Ok(text);
     }
-    Ok(render(&text, &places, &character(conn).await?))
+    Ok(render(&text, &places, &current_name(conn).await?))
 }
 /// Whether a quote is of the message as the model reads it, or as it read it before Yuki's own mention had
 /// her name: "@Agent", with everybody else's as the gateway wrote it.
@@ -281,7 +285,7 @@ pub(crate) async fn reads(
     if shown_text(conn, id, envelope).await?.contains(quote) {
         return Ok(true);
     }
-    let mut places = places(conn, id, envelope).await?;
+    let mut places = mention_places(conn, id, envelope).await?;
     places.retain(|place| place.own);
     let text = crate::runtime::main::event_text(envelope)?;
     Ok(render(&text, &places, "Agent").contains(quote))
@@ -292,7 +296,7 @@ pub(crate) async fn own_spans(
     id: i64,
     envelope: &str,
 ) -> Result<Vec<(usize, usize)>> {
-    Ok(places(conn, id, envelope)
+    Ok(mention_places(conn, id, envelope)
         .await?
         .into_iter()
         .filter_map(|place| place.own.then_some((place.start, place.end)))
@@ -307,7 +311,11 @@ struct Place {
     /// What the message called its target, if anything.
     label: String,
 }
-async fn places(conn: &mut SqliteConnection, id: i64, envelope: &str) -> Result<Vec<Place>> {
+async fn mention_places(
+    conn: &mut SqliteConnection,
+    id: i64,
+    envelope: &str,
+) -> Result<Vec<Place>> {
     let frame: Frame = serde_json::from_str(envelope)?;
     let owned = own_mentions(conn, id).await?;
     Ok(frame

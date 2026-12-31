@@ -82,6 +82,9 @@ pub enum Segment {
     },
     Opaque {
         kind: String,
+        /// What a share card says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card: Option<Box<Card>>,
     },
     Face {
         id: String,
@@ -92,6 +95,16 @@ pub enum Segment {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snapshot: Option<ReplySnapshot>,
     },
+}
+
+/// A share card's words, bounded, and where it leads.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Card {
+    pub text: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// The platform said this image is a sticker, and what it calls it.
@@ -240,7 +253,7 @@ impl Frame {
                 Segment::Mention {
                     account, native, ..
                 } => account.is_some() || native.is_some(),
-                Segment::Opaque { .. } => false,
+                Segment::Opaque { card, .. } => card.is_some(),
                 Segment::Media { reference, .. } => !reference.is_empty(),
                 Segment::Face { id, .. } => !id.is_empty(),
                 Segment::Reply { native_id, .. } => !native_id.is_empty(),

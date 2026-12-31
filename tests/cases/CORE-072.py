@@ -20,7 +20,7 @@ from contextlib import ExitStack, closing
 from itertools import count
 
 from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, group_recovery,
-                           outcome, separate_pictures, sticker_descriptions, sticker_platforms, sticker_recovery,
+                           message_views, outcome, separate_pictures, sticker_descriptions, sticker_platforms, sticker_recovery,
                            tool_settings)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
@@ -1716,6 +1716,7 @@ def run(ctx):
                                     ("r3-rows", older_rows, "older-group-rows.json"),
                                     ("snowluma", snowluma, "snowluma-lifecycle.json"),
                                     ("recovery", lambda _: group_recovery.scenes(ctx), "group-recovery.json"),
+                                    ("views", lambda _: message_views.scenes(ctx), "message-view-counts.json"),
                                     ("names", lambda _: group_names.messages(ctx), "group-names.json"),
                                     ("adoption", lambda _: adopted_bot.scenes(ctx), "adopted-bot.json"),
                                     ("called", lambda _: adopted_bot.called(ctx), "called-by-name.json"),

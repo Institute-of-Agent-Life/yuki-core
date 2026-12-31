@@ -257,6 +257,7 @@ pub(crate) async fn admit_native(
         frame.sender = None;
         frame.segments = vec![Segment::Opaque {
             kind: format!("group-suppressed:{fingerprint:x}"),
+            card: None,
         }];
     }
     let receipt =
