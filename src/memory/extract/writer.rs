@@ -280,7 +280,7 @@ async fn commit(conn: &mut SqliteConnection, id: &str, zone: &str, result: &Valu
             .and_then(|raw| serde_json::from_str(raw).ok());
         let Some(e) = e
             .zip(names)
-            .and_then(|(e, names)| e.as_sent(names, r.get("version")))
+            .and_then(|(e, names)| e.shown_then(names, r.get("version")))
         else {
             hold(conn, id, "source_version_changed").await?;
             return Ok(());

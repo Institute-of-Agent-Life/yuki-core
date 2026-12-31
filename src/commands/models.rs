@@ -221,7 +221,11 @@ impl Plan {
             body["api_keys"] = Value::Object(self.keys);
         }
         let result = profile_store::edit(call.store, call.authority(), body).await?;
-        saved(answer, &result)
+        // The save adds to what goes on record what only it can see.
+        match resumed(call).await? {
+            Some(answer) => Ok(answer),
+            None => saved(answer, &result),
+        }
     }
 }
 
@@ -298,6 +302,16 @@ async fn answers(call: &Call<'_>, file: &File, name: &str, changes: Value) -> Re
     )))
 }
 
+/// The whole answer of a save this request already made.
+pub(super) async fn resumed(call: &Call<'_>) -> Result<Option<Answer>> {
+    let mut earlier =
+        profile_store::resume(call.store, call.authority(), call.who.request()).await?;
+    if earlier.is_null() {
+        return Ok(None);
+    }
+    saved(earlier["answer"].take(), &earlier["receipt"]).map(Some)
+}
+
 pub(super) async fn run(call: &Call<'_>, name: &str, rest: &str) -> Result<Answer> {
     let words: Vec<&str> = rest.split_whitespace().collect();
     match (name, words.as_slice()) {
@@ -315,10 +329,8 @@ pub(super) async fn run(call: &Call<'_>, name: &str, rest: &str) -> Result<Answe
         "show" | "list" | "keys" | "inspect" | "options" | "test" | "discover" | "inventory"
     ) {
         // Asked again after its save, the file already is as this message wanted it.
-        let mut earlier =
-            profile_store::resume(call.store, call.authority(), call.who.request()).await?;
-        if !earlier.is_null() {
-            return saved(earlier["answer"].take(), &earlier["receipt"]);
+        if let Some(answer) = resumed(call).await? {
+            return Ok(answer);
         }
     }
     let file = File::read(call).await?;
@@ -730,7 +742,14 @@ async fn rollback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
     let edits: Vec<Value> = made
         .iter()
         .rev()
-        .map(|edit| json!({"path":edit["path"],"before":edit["after"],"after":edit["before"]}))
+        .map(|edit| {
+            let mut back =
+                json!({"path":edit["path"],"before":edit["after"],"after":edit["before"]});
+            if edit["whole"].is_string() {
+                back["whole"] = edit["whole"].clone();
+            }
+            back
+        })
         .collect();
     // Taking an addition back deletes the configuration, unless something came to use it since.
     if let [edit] = edits.as_slice()
@@ -843,6 +862,6 @@ fn usage(line: &str) -> Failure {
 }
 
 /// What follows this many words, for a value that keeps its spaces.
-fn after<'a>(text: &'a str, words: usize) -> &'a str {
+fn after(text: &str, words: usize) -> &str {
     (0..words).fold(text, |rest, _| word(rest).1)
 }

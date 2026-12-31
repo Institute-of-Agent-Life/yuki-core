@@ -5,12 +5,15 @@
 WITH RECURSIVE below(top,id) AS(SELECT work,work FROM work_deferred_completions
  UNION SELECT b.top,n.id FROM work_nodes n JOIN below b ON n.parent=b.id),
 holding(top) AS(SELECT DISTINCT b.top FROM below b JOIN work_delegations d ON d.work=b.id
- WHERE b.id!=b.top AND d.relationship!='observe' AND d.state NOT IN('completed','failed','cancelled','released')),
+ WHERE b.id!=b.top AND d.relationship!='observe' AND d.state NOT IN('completed','failed','cancelled','released')
+ -- A Work below that reads a result its accepted finish had not seen.
+ UNION SELECT b.top FROM below b JOIN work_runs r ON r.work=b.id JOIN executions x ON x.id=r.execution
+ WHERE b.id!=b.top AND substr(r.occurrence,1,9)='resettle:' AND x.state IN('pending','running')),
 -- The records whose current turn holds an open question its parent (or the user) may answer.
 asks(work) AS(SELECT r.work FROM work_delegation_requests r JOIN work_delegations d ON d.work=r.work AND d.turn=r.turn
  WHERE r.answer_state='open' AND r.answer_at IN('yuki_or_user','deny_only') AND d.relationship!='observe')
--- 1. A Work whose run ended with an accepted finish, and under which nothing holds a native session any more, is not
--- left active.
+-- 1. A Work whose run ended with an accepted finish, and under which nothing holds a native session or reads a
+-- result any more, is not left active.
 SELECT 'finished_work_left_active' AS invariant,c.work FROM work_deferred_completions c JOIN work_nodes w ON w.id=c.work
  JOIN executions x ON x.id=c.execution
  WHERE w.status='active' AND x.state NOT IN('pending','running') AND c.work NOT IN(SELECT top FROM holding)

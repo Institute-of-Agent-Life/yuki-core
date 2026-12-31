@@ -543,7 +543,7 @@ enum Command {
     Inspect(oneshot::Sender<Result<Value>>),
     /// With the turn it is written for, whose settings the writer then reads.
     Write(
-        Mutation,
+        Box<Mutation>,
         crate::settings::stored::Scope,
         oneshot::Sender<Result<Value>>,
     ),
@@ -730,7 +730,7 @@ impl Store {
         let (reply, result) = oneshot::channel();
         self.commands
             .send(Command::Write(
-                action,
+                Box::new(action),
                 crate::settings::stored::here(),
                 reply,
             ))

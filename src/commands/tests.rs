@@ -200,8 +200,8 @@ async fn a_new_session_starts_once_for_a_turn_that_completed() {
         let new = wished(db, "new", "session new").await?;
         assert_eq!(number(db, GENERATION).await?, 1);
         let stop = wished(db, "stop", "session stop").await?;
-        wishes::apply(db, new, false).await?;
-        wishes::apply(db, new, false).await?;
+        wishes::apply(db, new, None).await?;
+        wishes::apply(db, new, None).await?;
         assert_eq!(number(db, GENERATION).await?, 2);
         assert_eq!(
             number(db, "SELECT event FROM session_starts WHERE generation=2").await?,
@@ -219,7 +219,7 @@ async fn a_new_session_starts_once_for_a_turn_that_completed() {
         assert_eq!(status(db, "work-1").await?, "cancelled");
         assert_eq!(status(db, "work-3").await?, "active");
         // It was asked in the session that is over by now.
-        wishes::apply(db, stop, false).await?;
+        wishes::apply(db, stop, None).await?;
         assert_eq!(
             number(
                 db,
@@ -241,7 +241,7 @@ async fn a_turn_that_did_not_complete_leaves_its_session_alone() {
         sqlx::query("UPDATE executions SET state='held' WHERE id='turn-3'")
             .execute(&mut *db)
             .await?;
-        wishes::apply(db, new, false).await?;
+        wishes::apply(db, new, None).await?;
         assert_eq!(number(db, GENERATION).await?, 1);
         Ok(())
     })
@@ -260,13 +260,191 @@ async fn a_group_session_is_reset_by_one_who_still_is_an_administrator() {
         sqlx::query("UPDATE persons SET admin=0")
             .execute(&mut *db)
             .await?;
-        wishes::apply(db, first, false).await?;
+        wishes::apply(db, first, None).await?;
         assert_eq!(number(db, GENERATION).await?, 1);
         sqlx::query("UPDATE persons SET admin=1")
             .execute(&mut *db)
             .await?;
-        wishes::apply(db, second, false).await?;
+        wishes::apply(db, second, None).await?;
         assert_eq!(number(db, GENERATION).await?, 2);
+        Ok(())
+    })
+    .await;
+}
+
+/// Message 4, said while the turn of message 3 ran, waits in a turn of its own that has also read message 3.
+const LATER: &str = "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,envelope,mentions)
+  SELECT 4,source_scope,4,entry_id,account_id,raw_actor,actor_stage,bot_stage,4000,4000,envelope,mentions FROM events WHERE id=3;
+ INSERT INTO accepted_sources(event_id) VALUES(4);
+ INSERT INTO executions(id,source,original_actor,state) VALUES('mixed',1,'00000000-0000-4000-8000-000000000001','pending'),
+  ('early',2,'00000000-0000-4000-8000-000000000001','pending');
+ INSERT INTO main_turns(execution,conversation,window,ready_after) VALUES('mixed','private',1,0),('early','private',1,0);
+ INSERT INTO main_inputs(event,execution) VALUES(1,'mixed'),(4,'mixed'),(2,'early');";
+
+#[tokio::test]
+async fn a_turn_not_started_moves_whole_by_its_newest_message_and_the_others_end() {
+    opened("session-wish-turns", async |db| {
+        sqlx::raw_sql("DELETE FROM work_nodes; DELETE FROM executions WHERE id IN('turn-1','turn-2')")
+            .execute(&mut *db)
+            .await?;
+        sqlx::raw_sql(TURN).execute(&mut *db).await?;
+        sqlx::raw_sql(LATER).execute(&mut *db).await?;
+        let new = wished(db, "new", "session new").await?;
+        wishes::apply(db, new, None).await?;
+        let turns: Vec<(String, i64, bool)> = sqlx::query_as(
+            "SELECT x.id,t.window,x.cancelled FROM executions x JOIN main_turns t ON t.execution=x.id
+             WHERE x.id IN('early','mixed') ORDER BY x.id",
+        )
+        .fetch_all(&mut *db)
+        .await?;
+        let expected: Vec<(String, i64, bool)> =
+            vec![("early".into(), 1, true), ("mixed".into(), 2, false)];
+        assert_eq!(turns, expected);
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_wish_ends_with_the_rights_of_its_turn_and_outlives_a_few_failures() {
+    opened("session-wish-ends", async |db| {
+        sqlx::raw_sql(TURN).execute(&mut *db).await?;
+        let waits = "SELECT count(*) FROM session_wishes WHERE state='waiting'";
+        let failing = wished(db, "failing", "session new").await?;
+        for _ in 0..4 {
+            wishes::apply(db, failing, Some("busy")).await?;
+        }
+        assert_eq!(number(db, waits).await?, 1);
+        wishes::apply(db, failing, Some("busy")).await?;
+        assert_eq!(number(db, waits).await?, 0);
+        // The Bot's account has been taken from this conversation since the turn ended.
+        let refused = wished(db, "refused", "session new").await?;
+        sqlx::query("UPDATE assignments SET status='disabled' WHERE id='bot-stage'")
+            .execute(&mut *db)
+            .await?;
+        wishes::apply(db, refused, None).await?;
+        assert_eq!(
+            number(
+                db,
+                "SELECT count(*) FROM session_wishes WHERE state='dropped' AND reason<>''"
+            )
+            .await?,
+            2
+        );
+        assert_eq!(number(db, GENERATION).await?, 1);
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_work_the_host_makes_of_a_private_message_keeps_its_person() {
+    opened("host-work-person", async |db| {
+        sqlx::raw_sql(
+            "INSERT INTO work_accept_sources(event,work,admission) VALUES(3,'work-3','host');
+             INSERT INTO work_runs(execution,work,occurrence,kind) VALUES('turn-3','work-3','3','start');
+             UPDATE executions SET work_id='work-3' WHERE id='turn-3';",
+        )
+        .execute(&mut *db)
+        .await?;
+        let person = model::person(db, "turn-3").await?.unwrap();
+        assert_eq!((person.id.as_str(), person.admin), (ALICE, true));
+        assert_eq!(model::caller(db, "turn-3", "call").await?.event, 3);
+        for other in [
+            // The model accepted it, another turn owns it, or it is under another Work.
+            "UPDATE work_accept_sources SET admission='model'",
+            "UPDATE work_nodes SET owner_execution='turn-1' WHERE id='work-3'",
+            "UPDATE work_nodes SET parent='work-1' WHERE id='work-3'",
+        ] {
+            sqlx::raw_sql("SAVEPOINT was").execute(&mut *db).await?;
+            sqlx::query(other).execute(&mut *db).await?;
+            assert!(model::person(db, "turn-3").await?.is_none(), "{other}");
+            sqlx::raw_sql("ROLLBACK TO was; RELEASE was")
+                .execute(&mut *db)
+                .await?;
+        }
+        // A later run of the same Work.
+        sqlx::raw_sql("INSERT INTO work_runs(execution,work,occurrence,kind) VALUES('worker','work-3','4','resume')")
+            .execute(&mut *db)
+            .await?;
+        assert!(model::person(db, "worker").await?.is_none());
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_stop_bounds_messages_by_their_order_until_it_is_done() {
+    opened("stop-order", async |db| {
+        sqlx::query(
+            "INSERT INTO chat_commands(event,execution,state) VALUES(2,'turn-2','pending')",
+        )
+        .execute(&mut *db)
+        .await?;
+        assert!(super::stopped(db, "private", 1, true).await?);
+        assert!(!super::stopped(db, "private", 3, true).await?);
+        assert!(super::stopped(db, "private", 3, false).await?);
+        assert!(!super::stopped(db, "group", 1, true).await?);
+        sqlx::query("UPDATE chat_commands SET state='done'")
+            .execute(&mut *db)
+            .await?;
+        assert!(super::stopped(db, "private", 1, true).await?);
+        assert!(!super::stopped(db, "private", 3, false).await?);
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_boundary_tells_each_of_several_observations_on_its_own() {
+    opened("stop-observed", async |db| {
+        sqlx::raw_sql(
+            "INSERT INTO work_nodes(id,root,owner_execution,principal,entry,budget,profile,goal,status,updated)
+              SELECT 'also','also',owner_execution,principal,entry,'also',profile,goal,status,updated FROM work_nodes WHERE id='work-1';
+             INSERT OR IGNORE INTO work_admin_metadata(work) VALUES('also');
+             INSERT INTO work_delegations(work,plugin,device,agent,relationship,notify_turn_end,turn,state,created)
+              SELECT id,'agents','pc','coder','observe',0,'watch-'||id,'running',1 FROM work_nodes WHERE id IN('work-1','also');
+             INSERT INTO work_native_controls(key,work,execution,turn,revision,intent,body,state,created)
+              SELECT turn,work,'turn-1',turn,'1','watch','{}','settled',1 FROM work_delegations;",
+        )
+        .execute(&mut *db)
+        .await?;
+        assert_eq!(stop_open(db, "private", 2, "stop").await?, 2);
+        assert_eq!(
+            number(db, "SELECT count(DISTINCT work) FROM work_native_controls WHERE intent='detach'").await?,
+            2
+        );
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_typed_session_stop_takes_no_arguments() {
+    opened("session-stop-usage", async |db| {
+        let who = model::caller(db, "turn-3", "call").await?;
+        let plan = |line: &str| super::plan(line, &who);
+        assert!(matches!(plan("admin session stop"), super::Plan::Own("stop", _)));
+        assert!(matches!(plan("admin session stop now"), super::Plan::Say(text) if text.starts_with("用法：")));
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn one_message_asks_for_one_rebuild_of_the_vectors() {
+    use crate::memory::embedding::Task;
+    opened("one-rebuild", async |db| {
+        let mut asked = Vec::new();
+        for (turn, call) in [("turn-3", "one"), ("turn-3", "two"), ("turn-1", "one")] {
+            let who = model::caller(db, turn, call).await?;
+            asked.push(
+                [Task::Rebuild, Task::Purge].map(|task| super::run::vectors_request(&who, &task)),
+            );
+        }
+        assert_eq!(asked[0][0], asked[1][0]);
+        assert_ne!(asked[0][0], asked[2][0]);
+        assert_ne!(asked[0][1], asked[1][1]);
         Ok(())
     })
     .await;

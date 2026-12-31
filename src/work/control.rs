@@ -247,14 +247,13 @@ async fn to_child(
         reply,
     )
     .await?;
-    if reply.is_some() {
-        let status: String = sqlx::query_scalar("SELECT status FROM work_nodes WHERE id=?")
-            .bind(id)
-            .fetch_one(&mut *conn)
-            .await?;
-        if status == "need_input" {
-            tree::wake(conn, id, exec, op).await?;
-        }
+    // A worker that waits on its parent goes on with whatever its parent says, an answer by number or not.
+    let status: String = sqlx::query_scalar("SELECT status FROM work_nodes WHERE id=?")
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if status == "need_input" {
+        tree::wake(conn, id, exec, op).await?;
     }
     Ok(json!({"work_id":id,"message_id":key.to_string()}))
 }

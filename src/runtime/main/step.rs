@@ -168,6 +168,10 @@ pub async fn prepare(
                             .flatten()
                             .is_none()
                     }) {
+                        // What a session asked for is not done once another has begun.
+                        if left(conn, exec).await? {
+                            return hold(conn, exec, "window_reset").await;
+                        }
                         let admitted = admit(conn, cfg, exec, &actor, &logical).await?;
                         return Ok(json!({"pair":logical,"actor":actor,"admitted":admitted}));
                     }
@@ -511,6 +515,17 @@ fn retool(
     Ok(())
 }
 
+/// Whether an ordinary turn belongs to a session that is over. Work ends by its own state.
+async fn left(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM main_turns t JOIN executions x ON x.id=t.execution JOIN main_windows w ON w.conversation=t.conversation
+         WHERE t.execution=? AND x.work_id IS NULL AND x.origin IS NULL AND w.generation<>t.window)",
+    )
+    .bind(exec)
+    .fetch_one(conn)
+    .await?)
+}
+
 /// Whether the Host admits this private request into a Work before the batch is paired: its first
 /// batch holding a call that is neither send nor a Work control, unless the model starts or resumes
 /// a Work in it. Group chat, children, Work runs and automation are never admitted.
@@ -564,4 +579,47 @@ pub async fn hold(conn: &mut SqliteConnection, exec: &str, diagnostic: &str) -> 
     sqlx::query("UPDATE main_turns SET diagnostic=? WHERE execution=? AND EXISTS(SELECT 1 FROM executions x WHERE x.id=? AND x.state='held')")
         .bind(diagnostic).bind(exec).bind(exec).execute(conn).await?;
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The turn of message 3 was answered with a call that has not been carried out.
+    const ANSWERED: &str = r#"UPDATE executions SET state='running' WHERE id='turn-3';
+     INSERT INTO main_windows(conversation,generation) VALUES('private',1);
+     INSERT INTO main_turns(execution,conversation,window,ready_after) VALUES('turn-3','private',1,0);
+     INSERT INTO root_budgets(root,max_requests,max_units) VALUES('turn-3',4,100000);
+     INSERT INTO budget_members(execution,root) VALUES('turn-3','turn-3');
+     INSERT INTO model_requests(id,activation,ordinal,root,estimated_input,max_output,retry_unbilled,native_tools,request_json)
+      VALUES('request','main:turn-3',0,'turn-3',1,128,0,0,
+       '{"messages":[],"tools":[{"type":"function","function":{"name":"send","parameters":{"type":"object"}}}]}');
+     INSERT INTO model_attempts(id,logical,ordinal,state,response) VALUES('attempt','request',0,'response',
+      '{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[
+        {"id":"call","type":"function","function":{"name":"send","arguments":"{\"text\":\"late\"}"}}]}}]}');
+     INSERT INTO operations(namespace,operation_id,action,target,payload,state) VALUES('turn-3','send-1','external','send','{"text":"late"}','intent');
+     INSERT INTO model_tool_intents(logical,ordinal,call_id,execution,operation_id) VALUES('request',0,'call','turn-3','send-1');"#;
+
+    #[tokio::test]
+    async fn no_call_is_carried_out_for_a_turn_whose_session_is_over() {
+        crate::commands::tests::opened("window-gone", async |db| {
+            sqlx::raw_sql(ANSWERED).execute(&mut *db).await?;
+            let cfg: Config = serde_json::from_value(json!({"endpoint":"http://127.0.0.1:9/v1/chat/completions",
+                "model":"fixture","name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":100000,"max_output":128}))?;
+            let step = prepare(db, &cfg, "turn-3", "", None).await?;
+            assert_eq!(step["pair"], "request");
+            sqlx::query("UPDATE main_windows SET generation=2")
+                .execute(&mut *db)
+                .await?;
+            assert_eq!(prepare(db, &cfg, "turn-3", "", None).await?, Value::Null);
+            let turn: (String, String) = sqlx::query_as(
+                "SELECT x.state,t.diagnostic FROM executions x JOIN main_turns t ON t.execution=x.id WHERE x.id='turn-3'",
+            )
+            .fetch_one(&mut *db)
+            .await?;
+            assert_eq!(turn, ("held".to_owned(), "window_reset".to_owned()));
+            Ok(())
+        })
+        .await;
+    }
 }
