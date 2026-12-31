@@ -482,12 +482,13 @@ grants=["observe.metadata","tool.call"]
                 ),
             )
             ctx.equal(
-                "consumed command body omitted from history",
+                # Upstream stores a command as it stores every message (services/processor.py, `append_inbound`).
+                "a consumed command stays in the history as every message does",
                 rows(
                     "SELECT visible FROM history_items WHERE source_event=?",
                     offline_event["event"],
                 ),
-                [(0,)],
+                [(1,)],
             )
             delivery_start = len(
                 (areas["tg"] / "deliveries.jsonl")

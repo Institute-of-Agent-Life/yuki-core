@@ -13,6 +13,23 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "scope_type": {
+            "enum": [
+              "global",
+              "user",
+              "group"
+            ]
+          },
+          "scope_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           }
         },
         "required": [

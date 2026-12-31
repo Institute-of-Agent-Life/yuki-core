@@ -465,13 +465,18 @@ pub(crate) fn keep(head: &Config, ask: &Ask) -> Result<Option<String>> {
     Ok(Some(serde_json::to_string(ask)?))
 }
 
-/// Between hops only a definite budget exhaustion ends the chain on the refusal already
-/// recorded; any other failure keeps its type and reaches the caller.
+/// Between sends a definite budget exhaustion ends the chain on the refusal already recorded, and so
+/// does a compaction that was withdrawn meanwhile; any other failure keeps its type and reaches the caller.
 fn advance(granted: Result<Value>) -> Result<Option<Value>> {
     match granted {
         Ok(granted) if granted["dispatch_now"] == true => Ok(Some(granted)),
         Ok(_) => Ok(None),
-        Err(error) if error.is::<BudgetExhausted>() => Ok(None),
+        Err(error)
+            if error.is::<BudgetExhausted>()
+                || error.is::<crate::context::compact_public::job::Withdrawn>() =>
+        {
+            Ok(None)
+        }
         Err(error) => Err(error),
     }
 }
@@ -941,7 +946,13 @@ mod tests {
     }
 
     #[test]
-    fn only_budget_exhaustion_between_hops_settles_on_the_earlier_refusal() {
+    fn only_an_exhausted_budget_or_a_withdrawal_between_sends_settles_on_the_earlier_refusal() {
+        assert!(matches!(
+            advance(Err(Box::new(
+                crate::context::compact_public::job::Withdrawn
+            ))),
+            Ok(None)
+        ));
         assert!(matches!(
             advance(Err(Box::new(BudgetExhausted("root budget exhausted")))),
             Ok(None)

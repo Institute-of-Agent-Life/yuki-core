@@ -42,6 +42,7 @@ impl Reader {
                 archived_evidence: false,
                 write_subject: None,
                 base: query::Scope {
+                    whole: false,
                     entries: vec![home.clone()],
                     home,
                     subject: actor.into(),

@@ -40,7 +40,7 @@ pub async fn input(
     if matches!(state.as_str(), "cancelled" | "completed" | "failed") {
         return Err("precondition_failed".into());
     }
-    crate::runtime::execution::eligible(conn, manager).await?;
+    crate::runtime::effects::authorize_resume(conn, manager).await?;
     let mail = mailbox::put(conn, id, manager, key, "human_answer", text, None).await?;
     super::questions::bind_answer(conn, id, mail, event).await?;
     sqlx::query("INSERT OR IGNORE INTO work_sources VALUES(?,?)")
@@ -95,8 +95,9 @@ pub async fn cancel(
         return Err("precondition_failed".into());
     }
     let actor = row.get::<&str, _>("actor");
-    effects::authorize(conn, manager, actor, true).await?;
-    let scope = tree::scope(conn, manager, actor, true).await?;
+    // A paused Work is cancelled as it is.
+    effects::authorize_resume(conn, manager).await?;
+    let scope = tree::scope(conn, manager, actor, false).await?;
     // The state the Work took: an observation only stops watching.
     let state = control::stop(
         conn,

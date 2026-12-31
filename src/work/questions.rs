@@ -103,7 +103,7 @@ pub async fn route(
     let Some(q) = q else { return Ok(false) };
     let work: String = q.try_get("id")?;
     let manager: String = q.try_get("execution")?;
-    crate::runtime::execution::eligible(conn, &manager).await?;
+    crate::runtime::effects::authorize_resume(conn, &manager).await?;
     let key = format!("human-answer:{event}");
     let text = crate::runtime::main::event_text(e.try_get("envelope")?)?;
     let mail = mailbox::put(conn, &work, &manager, &key, "human_answer", &text, None).await?;
@@ -186,7 +186,10 @@ pub(crate) async fn resume_history(
             SELECT 1 FROM personal_work_moves dest WHERE dest.work=w.root AND dest.destination=d.entry
             AND dest.event<d.event AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=dest.event)))
         JOIN work_runs sender ON sender.execution=d.namespace AND sender.work=r.work
-        WHERE r.execution=? ORDER BY d.id",
+        WHERE r.execution=? AND NOT EXISTS(SELECT 1 FROM history_items h JOIN compact_views v ON v.execution=r.execution AND v.entry=h.entry
+            WHERE h.outbound=d.id AND (h.id<=(SELECT j.last_item FROM compact_jobs j WHERE j.id=v.checkpoint)
+             OR EXISTS(SELECT 1 FROM compact_view_items i WHERE i.execution=v.execution AND i.item=h.id AND i.message IS NOT NULL)))
+        ORDER BY d.id",
     )
     .bind(exec)
     .fetch_all(&mut *conn)

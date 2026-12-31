@@ -431,6 +431,66 @@ def scenes(Bench, results, texts, armed):
         t.ctx.witness("tests/unit/test_subagent_result_checkpoint.py::test_neutral_resume_cannot_borrow_another_persons_child",
                       f"{t.s.name} behaviour: {kept}", f"{t.s.name} behaviour: {goes}")
 
+    def recording(t):
+        """work_replies.py:801-824: a message handed over whole keeps its attachment and what was said in it."""
+        tag = "a recording"
+        target, _ = t.park(tag, "A", "timer")
+        t.says("先说一句")
+        _, q = t.wire(tag, "the model is asked before the recording")
+        reply(q, "好的")
+        t.s.until(f"{tag}: that turn is over", t.o, lambda: not t.o.rows(
+            "SELECT 1 FROM executions WHERE state IN('pending','running') AND NOT cancelled"))
+        t.o.seq += 1
+        event = t.o.op("ingress", "record", json.dumps({
+            "source": "voice-1", "account": t.o.user["account"], "bot_stage": t.o.bot["assignment"], "reply_bot": "100",
+            "occurred": 100 * t.o.seq, "observed": 100 * t.o.seq, "kind": "message",
+            "segments": [{"type": "media", "kind": "record", "reference": "r0"}]}), "--accept")["event"]
+        _, q = t.wire(tag, "the model is asked for the recording")
+        execution, = t.o.rows("SELECT execution FROM main_inputs WHERE event=?", event)[0]
+        t.o.op("history", "transcribe", execution, t.o.actor, event,
+               json.dumps([{"source": "current", "segment_index": 0, "text": AMENDMENT}]))
+        reply(q, calls=[hands("transfer", target, event)])
+        _, q, said, ((body, tq),) = t.split(tag, {"transfer"}, 1)
+        t.equal(tag, "the task reads what was said in the recording, once, with the attachment",
+                (said["transfer"].get("event_id"), texts(body).count(AMENDMENT), "附件:" in texts(body)), (event, 1, True))
+        reply(q, "好的")
+        reply(tq, "done")
+        t.ends(tag, target)
+
+    def cold(moment):
+        """The process dies between two calls of one batch; a plugin's open call holds it there."""
+        def scenario(ctx, s):
+            with Bench(ctx, s, "cold-" + moment, tools=("probe",), binding=True) as b:
+                desk, tag = Desk(ctx, s, b), "killed " + moment
+
+                def reads():
+                    return b.o.rows("SELECT operation_id,namespace,state FROM operations WHERE target='read_chat' AND parent IS NULL")
+
+                with b.killed():
+                    target, _ = desk.park(tag, "A", "timer")
+                    event = desk.says(AMENDMENT)
+                    _, q = desk.wire(tag, "the model is asked for the amendment")
+                    order = [call("hold", "probe", {}), hands("transfer", target, event)]
+                    reply(q, calls=[call("read", "read_chat", {"limit": 1}), *(order if moment == "before" else order[::-1])])
+                    b.connector.take("the plugin's call holds the batch", name="probe")
+                    held, stored = reads(), desk.mail(target)
+                s.behaviour()
+                lost = desk.equal(tag, "the message was handed over only if that call had run",
+                                  (len(held), held[0][2], len(stored)), (1, "confirmed", int(moment == "after")))
+                with b.running():
+                    _, q, said, ((body, tq),) = desk.split(tag, {"read", "transfer"}, 1)
+                    once = desk.equal(tag, "after the restart it is handed over once, and the finished read is not made again",
+                                      (reads(), [m[1:] for m in desk.mail(target)], said["transfer"].get("event_id"), AMENDMENT in texts(body)),
+                                      (held, [(AMENDMENT, event)], event, True))
+                    reply(q, "好的")
+                    reply(tq, "done")
+                    desk.ends(tag, target)
+                    owners = desk.equal(tag, "the turn's one task of its own is not the one it handed over to",
+                                        b.o.rows("SELECT count(*),sum(work=?) FROM work_accept_sources WHERE event=?", target, event), [(1, 0)])
+                    desk.witness(f"cold_replay[{moment}]", lost, once, owners)
+            return {"target": target}
+        return scenario
+
     # A wait on a delivered question needs a chat connection of its own, which this bench has none of.
     STATES = ("fail", "timer")
     direct = [whole(path, state, where) for where in WHERE for state in STATES
@@ -446,4 +506,6 @@ def scenes(Bench, results, texts, armed):
                 "member", "member_wake", "private", "group", "fragment", "old", "finish", "cancel")),
                 *(woken(source, where) for source in ("timer", "assigned", "timer_fragment", "assigned_fragment") for where in WHERE))),
             ("handoff-current", staged("hand-e", borrowed, clarified("same-member"), clarified("other-member"), *(
-                current_only(selection, action) for selection in ("other", "current", "implicit") for action in ("update", "finish"))))]
+                current_only(selection, action) for selection in ("other", "current", "implicit") for action in ("update", "finish")))),
+            ("handoff-recording", staged("hand-f", recording)),
+            ("handoff-killed-before", cold("before")), ("handoff-killed-after", cold("after"))]

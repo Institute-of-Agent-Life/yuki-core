@@ -107,16 +107,45 @@ impl Config {
         if let Some(pinned) = &self.pinned_contract {
             return pinned.clone();
         }
+        let mut hashed = self.clone();
+        hashed.untime();
         format!(
             "chat-v1:{:x}",
-            Sha256::digest(serde_json::to_vec(self).expect("profile serializes"))
+            Sha256::digest(serde_json::to_vec(&hashed).expect("profile serializes"))
         )
     }
+    /// Leaves out how long connecting may take: that changes nothing a model is sent, so what was begun under
+    /// one time goes on under another (oracle: `connect_timeout_seconds` is never part of a revision).
+    fn untime(&mut self) {
+        let Some(binding) = &mut self.profile_binding else {
+            return;
+        };
+        if let Some(profile) = binding.profile.as_object_mut() {
+            profile.remove("connect_timeout_seconds");
+        }
+        if let Some(search) = &mut binding.search_profile {
+            search.untime();
+        }
+        binding.fallbacks.iter_mut().for_each(Self::untime);
+    }
     /// A pinned profile as stored. Its bytes must hash to `contract`, whichever surface wrote
-    /// them. v63 also wrote Code's two settings; Code is retired, so they are read and dropped,
-    /// and the profile keeps the contract it was paid under.
+    /// them, but for the connect timeouts they hold. v63 also wrote Code's two settings; Code is
+    /// retired, so they are read and dropped, and the profile keeps the contract it was paid under.
     pub fn stored(value: &str, contract: &str) -> Result<Self> {
-        if format!("chat-v1:{:x}", Sha256::digest(value.as_bytes())) != contract {
+        let whole = format!("chat-v1:{:x}", Sha256::digest(value.as_bytes())) == contract;
+        if let Ok(mut cfg) = serde_json::from_str::<Self>(value)
+            && serde_json::to_string(&cfg)? == value
+        {
+            if cfg.contract() == contract {
+                return Ok(cfg);
+            }
+            if whole {
+                // Pinned while a connect timeout was still part of the contract.
+                cfg.pinned_contract = Some(contract.to_owned());
+                return Ok(cfg);
+            }
+        }
+        if !whole {
             return Err("original_profile_unavailable".into());
         }
         if let Ok(cfg) = serde_json::from_str::<Self>(value)
@@ -389,7 +418,7 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
         Change::Prepare(exec, soul, audio, changed) => {
             step::prepare(conn, cfg, exec, soul, audio.as_ref(), changed).await
         }
-        Change::Hold(exec, reason) => step::hold(conn, exec, reason).await,
+        Change::Hold(exec, reason) => step::stop(conn, exec, reason).await,
         Change::Reconnect(exec, until) => {
             sqlx::query("UPDATE main_turns SET ready_after=max(ready_after,?) WHERE execution=?")
                 .bind(until)
@@ -555,7 +584,7 @@ impl Runner {
     }
 
     async fn resume_waits(&self, timestamp: i64) -> Result<()> {
-        let waits:Vec<String>=sqlx::query_scalar("SELECT w.id FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.state='armed' AND n.goal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work) ORDER BY w.rowid").fetch_all(self.store.readers()).await?;
+        let waits:Vec<String>=sqlx::query_scalar("SELECT w.id FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.state='armed' AND n.goal IS NOT NULL ORDER BY w.rowid").fetch_all(self.store.readers()).await?;
         for wait in waits {
             let mut read = self.store.readers().begin().await?;
             let ready = crate::work::wait::ready(&mut read, &wait, timestamp).await?;
@@ -640,8 +669,8 @@ impl Runner {
             .unwrap_or(usize::MAX);
         let mut children = self.active.values().filter(|job| job.child).count();
         let rows=sqlx::query(&format!("SELECT x.id,l.lane,x.source IS NOT NULL AS foreground,EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work WHERE r.execution=x.id AND w.parent IS NOT NULL) AS child FROM executions x JOIN main_turns t ON t.execution=x.id JOIN main_work_lanes l ON l.execution=x.id WHERE x.state IN ('pending','running')
-          AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions suspended WHERE suspended.work=x.work_id) AND t.ready_after<=?1 AND NOT (?2 AND child) AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
-          WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions paused WHERE paused.work=p.work_id)
+          AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id) AND t.ready_after<=?1 AND NOT (?2 AND child) AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
+          WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=p.work_id)
             AND NOT EXISTS(SELECT 1 FROM work_runs q JOIN work_nodes n ON n.id=q.work WHERE q.execution=p.id AND n.status='queued' AND prior.ready_after>?1)) AND t.conversation NOT IN({}) ORDER BY t.rowid LIMIT 32",crate::commands::wishes::OWED))
           .bind(timestamp).bind(children>=most).fetch_all(self.store.readers()).await?;
         for row in rows {

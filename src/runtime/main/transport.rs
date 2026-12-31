@@ -259,9 +259,7 @@ impl Dispatch {
                 let delivery: Result<()> = async {
                     crate::media::freeze_send_path(store, exec, actor, id, &t.payload).await?;
                     use crate::host::personal;
-                    let moved =
-                        personal::delivery::route(&mut *store.readers().acquire().await?, exec, id)
-                            .await?;
+                    let moved = personal::delivery::settled(store, exec, actor, id).await?;
                     if moved.is_some_and(|d| matches!(d.platform.as_str(), "app" | "acp")) {
                         personal::write(
                             store,
@@ -294,11 +292,10 @@ impl Dispatch {
                     let refusal =
                         if let Some(r) = err.downcast_ref::<crate::tools::contract::Refusal>() {
                             r.clone()
-                        } else if err.is::<crate::social::destination::Refused>() {
-                            crate::tools::contract::Refusal::new(
-                                &err.to_string(),
-                                "无法送达这个目标，未发送。",
-                            )
+                        } else if let Some(refused) =
+                            err.downcast_ref::<crate::social::destination::Refused>()
+                        {
+                            crate::tools::contract::Refusal::new(refused.0, refused.told())
                         } else {
                             return Err(err);
                         };

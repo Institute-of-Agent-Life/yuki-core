@@ -4,6 +4,7 @@ import json
 import os
 import select
 import sqlite3
+import uuid
 from contextlib import closing
 from tests.harness.compact import Owner, call, reply
 from tests.harness import outcome
@@ -98,11 +99,22 @@ def run(ctx):
                 ctx.equal('receipt rows freeze physical destinations and original Main actor',owner.rows("SELECT entry,original_actor FROM social_outbound WHERE locator IN ('8600','8601','8602','8603') ORDER BY locator"),[(public,owner.actor),(private,owner.actor),(private,owner.actor),(alt_entry,owner.actor)])
                 ctx.equal('destination authority is retained for erasure',owner.rows("SELECT count(*) FROM main_dependencies d JOIN executions x ON x.id=d.execution WHERE x.source=? AND d.event=?", event, private_event),[(1,)])
                 parent=owner.rows("SELECT id FROM executions WHERE source=?",event)[0][0]
+                # A Work writes where its own turn could (upstream social/service.py `check_target`), and no further:
+                # not to a person who was disabled, and not into a group that is not open to Yuki.
+                stranger=str(uuid.uuid4());owner.op('person','create',stranger)
+                theirs=owner.op('account','open','qq','compact','2999',1,'--person',stranger,'--start',1)
+                def heard(account,**fields):
+                    seen=owner.op('ingress','record',json.dumps({'source':'unreachable-'+account['account']+str(len(fields)),'account':account['account'],
+                        'bot_stage':owner.bot['assignment'],'kind':'message','occurred':10,'observed':10,'segments':[{'type':'text','text':'heard'}],**fields}))['event']
+                    return owner.rows('SELECT entry_id FROM events WHERE id=?',seen)[0][0]
+                closed_private=heard(theirs)
+                closed_group=heard(owner.user,space=json.dumps(['qq','compact','702'],separators=(',',':')))
+                owner.op('person','set-enabled',stranger,'false')
                 owner.op('main','register','work','delegated-send',public,'--parent',parent)
                 delegated=owner.op('main','trigger','delegated-send','bound',json.dumps({'text':'Exercise the original Work scope.'}))['execution']
                 _,answer=owner.wire(model)
-                invoke('work-cannot-expand-private',{'conversation_id':private})
-                invoke('work-cannot-expand-group',{'conversation_id':alt_entry})
+                invoke('work-cannot-expand-private',{'conversation_id':closed_private})
+                invoke('work-cannot-expand-group',{'conversation_id':closed_group})
                 reply(answer);owner.until(lambda: owner.rows("SELECT id FROM executions WHERE id=? AND state='completed'",delegated))
                 ctx.equal('delegated Work acquired no physical parts',owner.rows('SELECT count(*) FROM social_parts WHERE namespace=?',delegated),[(0,)])
                 # After the provider has read a delivered line, a later paid request would
@@ -123,6 +135,37 @@ def run(ctx):
                 ctx.equal('old confirmed text cannot leave in a copied Chat body',owner.rows('SELECT count(*) FROM model_attempts'),[(attempts,)])
                 ctx.equal('later ACK is still attached only to its own content',owner.rows("SELECT json_extract(body,'$.message[0].data.text') FROM personal_live_deliveries WHERE event=?",later['original_event_id']),[('later-distinct-send',)])
                 ctx.equal('a held invocation did not redispatch the QQ send',select.select([qq.socket],[],[],0)[0],[])
+                # A Work whose source changed goes on by itself (upstream work_supervisor.py recover_failure): the old
+                # run stays as it was, and a new one asks with what stands now.
+                def working(said):
+                    source=owner.human(said,group=group);_,first=owner.wire(model)
+                    reply(first,calls=[call('start-'+str(source),'manage_task',{'action':'start','goal':'Look after the group'})])
+                    wire,held=owner.wire(model)
+                    run,work=owner.rows('SELECT x.id,r.work FROM executions x JOIN work_runs r ON r.execution=x.id WHERE x.source=?',source)[0]
+                    return wire,held,run,work
+                def goes_on(label,run,work,diagnostic,gone):
+                    again,status,reason,due=owner.until(lambda:owner.rows('SELECT r.execution,n.status,t.diagnostic,t.ready_after FROM work_runs r JOIN work_nodes n ON n.id=r.work JOIN main_turns t ON t.execution=r.execution WHERE r.work=? AND r.execution<>?',work,run))[0]
+                    ctx.equal(label+': the run that read it stops, and its Work is queued by itself',(owner.rows('SELECT x.state,t.diagnostic FROM executions x JOIN main_turns t ON t.execution=x.id WHERE x.id=?',run),status,reason,due>0),([('held',diagnostic)],'queued','work_journal_source_changed',True))
+                    wire,answer=owner.wire(model)
+                    ctx.check(label+': the new run asks without what was withdrawn',gone not in json.dumps(wire,ensure_ascii=False))
+                    reply(answer)
+                    owner.until(lambda:owner.rows("SELECT id FROM work_nodes WHERE id=? AND status='completed'",work))
+                    ctx.equal(label+': the Work took one more run',owner.rows('SELECT execution FROM work_runs WHERE work=? ORDER BY rowid',work),[(run,),(again,)])
+                _,answer,run,work=working('Send one line and go on')
+                invoke('work-line',{'space_id':space},'send_group_msg',('space',space))
+                with closing(sqlite3.connect(owner.svc.data/'core.sqlite')) as again:
+                    again.execute('UPDATE send_receipt_fault SET execution=?,original_event=?,reserved_logical=NULL',(run,proof['work-line']['original_event_id']));again.commit()
+                reply(answer,calls=[call('after-the-change','get_schedules',{})])
+                goes_on('a withdrawn line of the Work',run,work,'send_receipt_source_changed','work-line')
+                wire,answer,run,work=working('Go on with the group')
+                ctx.check('her earlier line stands in what the Work was told','later-distinct-send' in json.dumps(wire,ensure_ascii=False))
+                private_recall=owner.human('Recall your later line in the group');_,recalling=owner.wire(model)
+                reply(recalling,calls=[call('recall-later','recall_message',{'event_id':later['original_event_id']})])
+                packet=qq.receive();ctx.equal('the later line is recalled on QQ',packet['action'],'delete_msg')
+                qq.send({'status':'ok','retcode':0,'data':{},'echo':packet['echo']})
+                _,recalling=owner.wire(model);reply(recalling);owner.finished(private_recall)
+                reply(answer,calls=[call('after-history-change','get_schedules',{})])
+                goes_on('a recalled line of the history',run,work,'public_source_changed','later-distinct-send')
             finally:
                 qq.close()
     return {'source_commit':fixture['source_commit'],'oracle_sha256':hashlib.sha256((ctx.root/'fixtures/social/v4-send-target.json').read_bytes()).hexdigest(),'physical_calls':6,'model_send_receipt':{'schema':'v4-confirmed-single-text','original_anchor':captured['original_event_id'],'later_anchor':later['original_event_id'],'withdrawn_source_held':True,'reserved_dispatch_refused':True,'oracle_sha256':hashlib.sha256((ctx.root/'fixtures/social/v4-model-send-receipt.json').read_bytes()).hexdigest()},'zero_dispatch_refusals':5,'cases':results}

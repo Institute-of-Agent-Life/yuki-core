@@ -75,16 +75,51 @@ pub(crate) async fn root(conn: &mut SqliteConnection, work: &str) -> Result<bool
     )
 }
 
+/// Whether nothing but the run `exec` itself stops its Work: nobody has cancelled, paused or ended it.
+pub(crate) async fn stands(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM executions x JOIN work_runs r ON r.execution=x.id JOIN work_nodes w ON w.id=r.work
+          WHERE x.id=? AND x.state IN('pending','running') AND NOT x.cancelled AND w.status IN('active','queued','need_input')
+           AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=w.id))",
+    )
+    .bind(exec)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// The Work of `exec` goes on in a new run that reads its sources as they are now (oracle
+/// `work_journal_source_changed`, which is retryable): after 2, 10 and then 30 seconds while they keep changing.
+pub(crate) async fn changed(conn: &mut SqliteConnection, exec: &str) -> Result<()> {
+    let Some(work) = bound(conn, exec).await? else {
+        return Ok(());
+    };
+    let runs: Vec<String> = sqlx::query_scalar(
+        "SELECT occurrence FROM work_runs WHERE work=? ORDER BY rowid DESC LIMIT 3",
+    )
+    .bind(&work)
+    .fetch_all(&mut *conn)
+    .await?;
+    let before = runs
+        .iter()
+        .take_while(|run| run.starts_with("source:"))
+        .count();
+    let due = crate::model::retry::Due {
+        at: tree::tick()? + crate::model::retry::wait_ms(before),
+        reason: "work_journal_source_changed",
+    };
+    renew(conn, exec, &work, &format!("source:{exec}"), &due).await
+}
+
 /// Lets `work` go on in a new run from `due` on, whose first request is made anew and may take any profile
-/// of the route. What was said to `exec` meanwhile is said to that run.
+/// of the route. `occurrence` says once what it follows. What was said to `exec` meanwhile is said to that run.
 pub(crate) async fn renew(
     conn: &mut SqliteConnection,
     exec: &str,
     work: &str,
-    logical: &str,
+    occurrence: &str,
     due: &crate::model::retry::Due,
 ) -> Result<()> {
-    let run = tree::wake(conn, work, exec, &format!("chain:{logical}")).await?;
+    let run = tree::wake(conn, work, exec, occurrence).await?;
     sqlx::query("UPDATE main_inputs SET execution=? WHERE execution=? AND NOT consumed")
         .bind(&run)
         .bind(exec)

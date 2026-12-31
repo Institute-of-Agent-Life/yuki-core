@@ -37,15 +37,28 @@ pub(crate) async fn original(
     if request.event_id < 1 {
         return Err("invalid_event_id".into());
     }
-    let scope = crate::history::query::members::scope(db, exec, actor).await?;
     let row=sqlx::query("SELECT o.*,a.platform,s.status,s.kind,d.scope,coalesce(p.original_person,c.id) AS target FROM personal_deliveries e JOIN social_outbound o ON o.id=e.outbound JOIN assignments s ON s.id=o.stage JOIN accounts a ON a.id=s.account_id JOIN entries d ON d.id=o.entry LEFT JOIN assignments p ON p.id=d.actor_stage LEFT JOIN contact_spaces c ON (c.space_key=d.space OR c.id=lower(d.space)) WHERE e.event=? AND o.body!='{}' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.event OR i.source=o.echo_event)")
         .bind(request.event_id).fetch_optional(&mut *db).await?.ok_or("not_own_message")?;
-    if !scope
-        .entries
-        .iter()
-        .any(|id| id == row.get::<&str, _>("entry"))
+    // Any message of Yuki's may be taken back wherever she may still write (upstream `social/service.py`, `_recall`);
+    // a notice's turn stays with the conversation it was published to.
+    let entry: &str = row.get("entry");
+    if crate::host::notification::binding(db, exec)
+        .await?
+        .is_some()
     {
-        return Err("recall_outside_original_scope".into());
+        let scope = crate::history::query::members::scope(db, exec, actor).await?;
+        if !scope.entries.iter().any(|id| id == entry) {
+            return Err("recall_outside_original_scope".into());
+        }
+    } else if row.get::<&str, _>("scope") == "private" {
+        let person: Option<&str> = row.get("target");
+        let person = person.ok_or("target_not_found")?;
+        if crate::host::personal::delivery::known(db, person, Some(entry))
+            .await?
+            .is_none()
+        {
+            return Err("contact_not_allowed".into());
+        }
     }
     let execution: String = row.get("namespace");
     if crate::privacy::source::execution_erased(db, &execution, None).await? {

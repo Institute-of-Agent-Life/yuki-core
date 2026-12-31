@@ -44,6 +44,16 @@ pub struct Call {
     pub config: Option<Config>,
 }
 
+/// A notification that can no longer be told: nobody may have it, or its conversation is over.
+#[derive(Debug)]
+pub(super) struct Ended(pub &'static str);
+impl std::fmt::Display for Ended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Ended {}
+
 pub enum Change {
     Refused {
         publication: String,

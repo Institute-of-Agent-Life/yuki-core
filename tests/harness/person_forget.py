@@ -1,10 +1,15 @@
 """One person's private conversations on four accounts, and what a forget takes when an account had two owners, as the
 original's own tests have it."""
 import json
+import os
+import time
+from contextlib import closing
 
+from tests.harness.adopted_bot import KEY, PATH, prove
 from tests.harness.compact import Owner, reply
 from tests.harness.person_claims import key
 from tests.peers.chat.recorder import Recorder
+from tests.peers.onebot.peer import Peer
 
 PRIVATE = "tests/unit/test_private_binding_conversations.py::"
 OWNERSHIP = "tests/unit/test_binding_ownership_privacy.py::"
@@ -89,18 +94,22 @@ def erased(ctx, app):
     ctx.witness(PRIVATE + "test_person_erasure_removes_all_private_binding_conversations", work, gone)
 
 
-def exchanged(ctx, app):
-    """An account changed hands and its first owner is forgotten: only that owner's own time with it is erased."""
+def exchanged(ctx, app, peer=None):
+    """An account changed hands and one of its owners is forgotten: only that owner's own time with it is erased. It is
+    the first owner, or with a gateway the second one, and whoever speaks from the account next is a third."""
     o, before, since = app.o, app.person("First owner"), app.person("Second owner")
-    account, witness = app.account("1001", before), app.account("1003", app.person("Bystander"))
-    app.account("1002", since)
+    later = peer is not None
+    number, case, begin = ("1011", ": the second owner goes", 100 * o.seq) if later else ("1001", "", 0)
+    account, witness = app.account(number, before), app.account(number + "3", app.person("Bystander"))
+    app.account(number + "2", since)
 
     def said(who, at, words, group=False):
         """A message naming the number, as a mention and in plain text."""
-        shown = "[提及1001]"
+        shown = "[提及%s]" % number
         text = shown + " " + words
-        frame = dict(source="F-" + key(), account=who["account"], bot_stage=o.bot["assignment"], occurred=at, observed=at, kind="message",
-                     text=text, segments=[dict(type="mention", account=account["account"], native="1001", label="1001",
+        frame = dict(source="F-" + key(), account=who["account"], bot_stage=o.bot["assignment"], occurred=begin + at,
+                     observed=begin + at, kind="message",
+                     text=text, segments=[dict(type="mention", account=account["account"], native=number, label=number,
                                                span=dict(segment=0, start=0, end=len(shown))), dict(type="text", text=" " + words)])
         if group:
             frame["space"] = GROUP
@@ -109,29 +118,66 @@ def exchanged(ctx, app):
     def text(event):
         return json.loads(o.rows("SELECT envelope FROM events WHERE id=?", event)[0][0]).get("text")
 
+    def stored():
+        return [o.rows("SELECT * FROM events WHERE id=?", survivor), o.rows("SELECT * FROM work_nodes WHERE id=?", work)]
+
     sources = [said(account, at, "old owner") for at in (100, 200)]
-    old_mention = said(witness, 300, "old period mentions 1001", True)
+    old_mention = said(witness, 300, "old period mentions " + number, True)
     old_device, _ = app.pair(before)
-    given = o.op("account", "transfer", account["assignment"], 400, 400, "--person", since, name="the account changes hands")
-    current = said(account, 500, "current owner 1001")
-    current_mention = said(witness, 600, "current period mentions 1001", True)
+    if later:
+        o.seq = begin // 100 + 3
+        work = begun(app, account, "keep original owner")
+    given = o.op("account", "transfer", account["assignment"], begin + 450, begin + 450, "--person", since,
+                 name="the account changes hands")
+    current = said(account, 500, "current owner " + number)
+    current_mention = said(witness, 600, "current period mentions " + number, True)
     device, _ = app.pair(since)
-    o.seq = max(o.seq, 7)
-    work = begun(app, dict(account, assignment=given["assignment"]), "keep original owner")
-    kept = [o.rows("SELECT * FROM events WHERE id=?", current), o.rows("SELECT * FROM work_nodes WHERE id=?", work)]
-    o.op("privacy", "forget", "first-owner", before, name="the first owner is forgotten")
-    survives = "the second owner's message and Work are as they were"
-    ctx.equal(survives, [o.rows("SELECT * FROM events WHERE id=?", current), o.rows("SELECT * FROM work_nodes WHERE id=?", work)], kept)
-    own = "of the messages from the account only the first owner's are erased"
-    ctx.equal(own, [text(event) for event in (*sources, current)], [None, None, "[提及1001] current owner 1001"])
-    named = "what named the number while it was the first owner's names nobody, and what named the second owner stays"
+    o.seq = max(o.seq, begin // 100 + 7)
+    if not later:
+        work = begun(app, dict(account, assignment=given["assignment"]), "keep original owner")
+    survivor = sources[0] if later else current
+    kept = stored()
+    kind, other = ("second", "first") if later else ("first", "second")
+    o.op("privacy", "forget", kind + "-owner", since if later else before, name="the %s owner is forgotten" % kind)
+    survives = "the %s owner's message and Work are as they were" % other + case
+    ctx.equal(survives, stored(), kept)
+    own = "of the messages from the account only the %s owner's are erased" % kind + case
+    ctx.equal(own, [text(event) for event in (*sources, current)],
+              ["[提及1011] old owner"] * 2 + [None] if later else [None, None, "[提及1001] current owner 1001"])
+    named = ("what named the number while it was the %s owner's names nobody, and what named the %s owner stays" % (kind, other)
+             + case)
     ctx.equal(named, (text(old_mention), text(current_mention)),
+              ("[提及1011] old period mentions 1011", "[提及%s] current period mentions %s" % (MARKER, MARKER)) if later else
               ("[提及%s] old period mentions %s" % (MARKER, MARKER), "[提及1001] current period mentions 1001"))
-    bound = "the account is still the second owner's"
-    ctx.equal(bound, app.bound("1001"), [(account["assignment"], before, "ended"), (given["assignment"], since, "active")])
-    devices = "the second owner's device goes on and the first one's is refused"
-    ctx.equal(devices, (app.ok("/client/v1/me", device)["person_id"], app.http("/client/v1/me", old_device)[0]), (since, 401))
-    ctx.witness(OWNERSHIP + "test_transfer_erases_only_selected_person_and_source_period[False]", survives, own, named, bound, devices)
+    bound = "the account is nobody's" + case if later else "the account is still the second owner's"
+    ctx.equal(bound, app.bound(number), [(account["assignment"], before, "ended"),
+                                         (given["assignment"], since, "ended" if later else "active")])
+    devices = "the %s owner's device goes on and the %s one's is refused" % (other, kind) + case
+    alive, refused, who = (old_device, device, before) if later else (device, old_device, since)
+    ctx.equal(devices, (app.ok("/client/v1/me", alive)["person_id"], app.http("/client/v1/me", refused)[0]), (who, 401))
+    shown = [survives, own, named, bound, devices]
+    if later:
+        # QQ tells whole seconds: the next one is after the forget.
+        time.sleep(1.1)
+        peer.send({"post_type": "message", "self_id": 100, "message_type": "private", "user_id": int(number),
+                   "message_id": 61001, "time": int(time.time()), "sender": {"nickname": "Third"},
+                   "message": [{"type": "text", "data": {"text": "third owner"}}]})
+        body, answer = o.wire(app.model)
+        event, third, stage, entry = o.rows("SELECT id,raw_actor,actor_stage,entry_id FROM events WHERE source_key='61001'")[0]
+        fresh = "whoever speaks from the account next is somebody new, whose binding begins with that message" + case
+        ctx.equal(fresh, (third in (before, since, None), app.bound(number)[2:],
+                          o.rows("SELECT s.started_at>=(SELECT max(ended_at) FROM assignments WHERE account_id=s.account_id AND id<>s.id)"
+                                 " FROM assignments s WHERE s.id=?", stage)), (False, [(stage, third, "active")], [(1,)]))
+        alone = "they are answered from their own conversation, which holds their message alone" + case
+        ctx.equal(alone, (json.dumps(body, ensure_ascii=False).count("old owner"), "third owner" in json.dumps(body),
+                          o.rows("SELECT id FROM events WHERE entry_id=?", entry)), (0, True, [(event,)]))
+        reply(answer, text="ok")
+        o.finished(event)
+        o.op("privacy", "forget", "exchanged-third", third, name="the third owner is forgotten")
+        still = "forgetting the third owner too leaves the first one's message and Work" + case
+        ctx.equal(still, stored(), kept)
+        shown += [fresh, alone, still]
+    ctx.witness(OWNERSHIP + "test_transfer_erases_only_selected_person_and_source_period[%s]" % later, *shown)
 
 
 def run(ctx, make):
@@ -143,3 +189,8 @@ def run(ctx, make):
         with o.svc.running():
             for scene in (exchanged, conversations, erased):
                 scene(ctx, app)
+        # Its one QQ Bot is the gateway's from here on, which meets whoever speaks.
+        with o.svc.running(environment={**os.environ, "ONEBOT_ACCESS_TOKEN": KEY, "ONEBOT_RECONNECT_CATCHUP_MAX_AGE_SECONDS": "0"}), \
+                closing(Peer(o.svc.address, "100", KEY, path=PATH)) as peer:
+            prove(peer, "100")
+            exchanged(ctx, app, peer)

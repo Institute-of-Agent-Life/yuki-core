@@ -286,13 +286,21 @@ def run(ctx):
             answer(
                 child_q,
                 task("again", "accept", goal="denied"),
-                task("foreign_parent", "get", work_id=parent),
+                task("foreign_parent", "cancel", work_id=parent),
+                task("read_parent", "get", work_id=parent),
             )
             got, child_q = wire()
             ctx.equal(
                 "worker cannot accept again or manage outside its tree",
                 [paired(got, k)["state"] for k in ["again", "foreign_parent"]],
                 ["failed", "failed"],
+            )
+            # Upstream work_queries.py `_query`: a worker's directory is Main's, without what was done in it.
+            seen = paired(got, "read_parent")["result"]
+            ctx.equal(
+                "worker reads what a Work outside its tree is, and nothing of its progress",
+                (seen["goal"], seen["status"], seen["progress_available"], "recent_activity" in seen),
+                ("parent goal", "active", False, False),
             )
             answer(child_q, *[call("report-" + str(n), "message_task", text="report-" + str(n))
                               for n in range(1, 4)])

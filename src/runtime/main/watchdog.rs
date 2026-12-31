@@ -11,10 +11,7 @@ use super::{Action, Change, Config, domain};
 use crate::{
     Result,
     identity::new_id,
-    social::{
-        content::{Canonical, Stored, stored_target},
-        send::Route,
-    },
+    social::{content::stored_target, send::Route},
     store::Store,
 };
 pub(crate) use checks::{stopped, stopped_work};
@@ -81,6 +78,7 @@ pub(super) async fn configure(
 
 /// Two people become one, and so do the places they are written to of Yuki's own accord. The person who stays keeps
 /// a place they paused or can still be reached at; otherwise they get the other one's, if that is open and works.
+/// A Bot of the QQ gateway that is not connected reaches nobody.
 pub(crate) async fn merge(db: &mut SqliteConnection, source: &str, target: &str) -> Result<()> {
     // Whose a route is, where it leads, whether it is on, and whether either of them is reached there now.
     type Kept = (String, String, bool, bool);
@@ -88,9 +86,10 @@ pub(crate) async fn merge(db: &mut SqliteConnection, source: &str, target: &str)
         "SELECT r.person,r.entry,r.enabled,EXISTS(SELECT 1 FROM entries e
            JOIN assignments a ON a.id=e.actor_stage AND a.kind='person' AND a.status='active'
            JOIN assignments b ON b.id=e.bot_stage AND b.kind='self' AND b.status='active'
-           JOIN persons p ON p.id=a.original_person AND p.enabled
+           JOIN persons p ON p.id=a.original_person
            JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled AND root.id IN(?1,?2)
-           WHERE e.id=r.entry AND e.scope='private' AND e.closed_at IS NULL)
+           WHERE e.id=r.entry AND e.scope='private' AND e.closed_at IS NULL
+             AND (b.id IN(SELECT stage FROM qq_connections) OR b.id NOT IN(SELECT stage FROM participation_qq_receivers)))
          FROM proactive_routes r WHERE r.person IN(?1,?2)",
     )
     .bind(source)
@@ -436,7 +435,7 @@ impl Attempt {
         let busy: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM main_turns t JOIN executions x ON x.id=t.execution JOIN main_work_lanes l ON l.execution=x.id
               WHERE t.conversation=?1 AND l.lane='entry:'||?1 AND x.state IN('pending','running') AND NOT x.cancelled
-               AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=x.work_id))",
+               AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id))",
         )
         .bind(&entry)
         .fetch_one(&mut *db)
@@ -1095,6 +1094,7 @@ pub(crate) async fn home(
         bot: row.try_get("bot")?,
         generation: row.try_get("window")?,
         revision: None,
+        known: None,
     })
 }
 /// The same where QQ carries it.
@@ -1144,15 +1144,10 @@ pub(super) async fn refusal(
 ) -> Result<Option<&'static str>> {
     let denied = match name {
         "send" => {
+            // It speaks only in its own private conversation, however the target spells it
+            // (upstream `social/agent_adapter.py`).
             let material: Value = serde_json::from_str(payload)?;
-            let home = home(db, exec).await?;
-            let target = match stored_target(material.get("target"))? {
-                None => return Ok(None),
-                Some(Stored::Target(target)) => Canonical::resolve(db, target).await?,
-                Some(Stored::Canonical(target)) => target,
-                Some(Stored::Legacy { .. }) => return Ok(Some("permission_denied")),
-            };
-            if target.matches(db, &home.entry).await? {
+            if stored_target(material.get("target"))?.is_none() {
                 return Ok(None);
             }
             "permission_denied"
