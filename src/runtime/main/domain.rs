@@ -223,6 +223,13 @@ pub async fn admit_human(
                 .bind(generation)
                 .execute(&mut *conn)
                 .await?;
+                crate::work::management::stop_open(
+                    conn,
+                    &entry,
+                    event,
+                    &format!("chat-new:{event}"),
+                )
+                .await?;
             }
             let text = if permitted {
                 "已为当前会话开始新的历史窗口；永久聊天账本和长期记忆仍然保留。"

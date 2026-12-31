@@ -542,23 +542,21 @@ pub(super) async fn own(
             Ok(format!("绑定码：{code}（10 分钟内有效，使用一次后失效）。"))
         }
         "stop" => {
-            // The sender's own turn in this conversation, then the Work they have open in it. What came after
-            // the message that stops is not meant by it, however late this runs.
+            // What runs in this conversation and the Work open in it, whoever asked for them. What came after the
+            // message that stops is not meant by it, however late this runs.
             let stopped = sqlx::query(
                 "UPDATE executions SET cancelled=1,state='held' WHERE NOT cancelled AND work_id IS NULL
-                 AND state IN('pending','running') AND source<? AND id IN(SELECT t.execution FROM main_turns t
-                  JOIN executions x ON x.id=t.execution JOIN persons p ON p.id=x.original_actor
-                  WHERE t.conversation=? AND coalesce(p.current_root,p.id)=?)",
+                 AND state IN('pending','running') AND source<?
+                 AND id IN(SELECT execution FROM main_turns WHERE conversation=?)",
             )
             .bind(who.event)
             .bind(&who.entry)
-            .bind(&who.root)
             .execute(&mut *conn)
             .await?
             .rows_affected();
             let key = format!("chat-stop:{}", who.source());
-            let place = (who.entry.as_str(), who.root.as_str());
-            let works = crate::work::management::stop_open(conn, place, who.event, &key).await?;
+            let works =
+                crate::work::management::stop_open(conn, &who.entry, who.event, &key).await?;
             Ok(if stopped > 0 || works > 0 {
                 "已取消当前 AI 请求。"
             } else {

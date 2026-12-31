@@ -103,6 +103,9 @@ pub(super) async fn apply(conn: &mut SqliteConnection, id: i64, give_up: bool) -
     }
     let entry: &str = row.try_get("conversation")?;
     let generation: i64 = row.try_get("generation")?;
+    // The turn that asked has ended, and Work it accepted itself came after the message, so neither is stopped.
+    let key = format!("session-{action}:{}", who.source());
+    crate::work::management::stop_open(conn, entry, who.event, &key).await?;
     let after = if action == "new" {
         let since: i64 = row.try_get("since")?;
         let next: i64 = sqlx::query_scalar(
@@ -125,8 +128,6 @@ pub(super) async fn apply(conn: &mut SqliteConnection, id: i64, give_up: bool) -
         .await?;
         json!(next)
     } else {
-        let key = format!("session-stop:{}", who.source());
-        crate::work::management::stop_open(conn, (entry, &who.root), who.event, &key).await?;
         json!("停止任务")
     };
     let made = changes::Record {

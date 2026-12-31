@@ -3,6 +3,7 @@ use super::{catalog, changes, model, wishes};
 use crate::{
     Result,
     operator::config::{Authority, authorize},
+    work::management::stop_open,
 };
 use sqlx::{Connection, SqliteConnection};
 
@@ -69,13 +70,46 @@ async fn status(db: &mut SqliteConnection, work: &str) -> Result<String> {
     )
 }
 
+/// Beside work-1, of the turn before the message that stops: Bob's, one under it, a finished one and one under
+/// that is open again, and Alice's in the group. Under work-1 one finished before.
+const OTHERS: &str = "WITH n(id,parent,whose,place,state) AS(VALUES
+  ('bob',NULL,2,'private','need_input'),('bob-child','bob',2,'private','active'),
+  ('over',NULL,1,'private','completed'),('over-child','over',1,'private','active'),
+  ('done-child','work-1',1,'private','completed'),('elsewhere',NULL,1,'group','active'))
+ INSERT INTO work_nodes(id,root,parent,owner_execution,principal,entry,budget,profile,goal,status,updated)
+  SELECT id,coalesce(parent,id),parent,'turn-1','00000000-0000-4000-8000-00000000000'||whose,place,
+   coalesce(parent,id),'{}','fixture',state,1 FROM n;
+ INSERT OR IGNORE INTO work_admin_metadata(work) SELECT id FROM work_nodes;";
+
+/// A Work's id, status, reason and revision.
+type Seen = (String, String, String, i64);
+
 #[tokio::test]
-async fn a_stop_ends_only_the_work_that_was_open_when_it_came() {
+async fn a_boundary_ends_everything_that_was_open_in_the_conversation_when_it_came() {
     opened("stop-limit", async |db| {
-        let ended = crate::work::management::stop_open(db, ("private", ALICE), 2, "stop").await?;
-        assert_eq!(ended, 1);
-        assert_eq!(status(db, "work-1").await?, "cancelled");
-        assert_eq!(status(db, "work-3").await?, "active");
+        sqlx::raw_sql(OTHERS).execute(&mut *db).await?;
+        let state = "SELECT w.id,w.status,coalesce(m.reason,''),r.revision FROM work_nodes w
+          JOIN personal_work_revisions r ON r.work=w.id JOIN work_admin_metadata m ON m.work=w.id ORDER BY w.id";
+        let before: Vec<Seen> =
+            sqlx::query_as(state).fetch_all(&mut *db).await?;
+        assert_eq!(stop_open(db, "private", 2, "stop").await?, 4);
+        let after: Vec<Seen> =
+            sqlx::query_as(state).fetch_all(&mut *db).await?;
+        for (was, is) in before.into_iter().zip(&after) {
+            let ended = ["work-1", "bob", "bob-child", "over-child"].contains(&was.0.as_str());
+            let expected: Seen = if ended {
+                (was.0, "cancelled".into(), "hard_boundary".into(), was.3 + 1)
+            } else {
+                was
+            };
+            assert_eq!(*is, expected);
+        }
+        let run: (String, bool) =
+            sqlx::query_as("SELECT state,cancelled FROM executions WHERE id='due'")
+                .fetch_one(&mut *db)
+                .await?;
+        assert_eq!(run, ("running".into(), false));
+        assert_eq!(stop_open(db, "private", 2, "stop").await?, 0);
         Ok(())
     })
     .await;
@@ -181,9 +215,11 @@ async fn a_new_session_starts_once_for_a_turn_that_completed() {
             .await?,
             1
         );
+        // The Work of the session that ended went with it, and what the asking turn accepted did not.
+        assert_eq!(status(db, "work-1").await?, "cancelled");
+        assert_eq!(status(db, "work-3").await?, "active");
         // It was asked in the session that is over by now.
         wishes::apply(db, stop, false).await?;
-        assert_eq!(status(db, "work-1").await?, "active");
         assert_eq!(
             number(
                 db,

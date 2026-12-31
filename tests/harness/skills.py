@@ -834,6 +834,74 @@ def sessions(ctx, c):
                                          " WHERE d.scope='group'")], [["superuser_required"] * 2, [(0,)]])
 
 
+def boundaries(ctx, c):
+    """A new session and a stop end what is open in their conversation, whoever asked for it, and nothing else."""
+    group = c.group()
+
+    def accepted(who, place):
+        """A Work of this person that waits for a far moment, so that no message wakes it."""
+        t = c.turn(who, "这件事慢慢做", place)
+        c.calls += 1
+        name = "boundary-%d" % c.calls
+        shown, = t.tools(call(name, "manage_task", {"action": "start", "goal": name}))
+        reply(t.q, calls=[call(name + "-wait", "wait", {"for": [{"seconds": 86400}]})])
+        c.o.until(lambda: c.o.rows("SELECT 1 FROM work_waits WHERE work=? AND state='armed'", shown["work_id"]))
+        c.o.until(lambda: c.o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", t.execution))
+        return shown["work_id"], t.entry
+
+    def work(identity):
+        return c.o.rows("SELECT w.status,m.reason,r.revision FROM work_nodes w JOIN personal_work_revisions r ON r.work=w.id"
+                        " LEFT JOIN work_admin_metadata m ON m.work=w.id WHERE w.id=?", identity)[0]
+
+    def armed(*works):
+        return sum(c.o.rows("SELECT count(*) FROM work_waits WHERE work=? AND state='armed'", one)[0][0] for one in works)
+
+    def generation(entry):
+        return c.o.rows("SELECT generation FROM main_windows WHERE conversation=?", entry)[0][0]
+
+    far, _ = accepted("member", None)
+    untouched = work(far)
+    ways = {"a typed new session": ("/ai new", 1), "a typed stop": ("/ai stop", 0),
+            "a new session from the tool": ("session new", 1), "a stop from the tool": ("session stop", 0)}
+    over = []
+    for way, (line, step) in ways.items():
+        (own, entry), (other, _) = accepted("owner", group), accepted("member", group)
+        start, before = generation(entry), [work(one) for one in (own, other)]
+        if line.startswith("/ai"):
+            c.typed("owner", line, group)
+            asking = [("completed", 0)]
+        else:
+            t = c.turn("owner", "到此为止", group)
+            c.calls += 1
+            t.tools(call("boundary-%d" % c.calls, "yuki", {"command": line}))
+            ctx.equal(f"boundary: {way} waits for the answer that promises it", [work(own), work(other)], before)
+            t.done()
+            c.o.until(lambda: c.o.rows("SELECT 1 FROM session_wishes WHERE execution=? AND state='done'", t.execution))
+            asking = c.o.rows("SELECT state,cancelled FROM executions WHERE id=?", t.execution)
+        ctx.equal(f"boundary: {way} ends the open Work of everyone in the group and none elsewhere",
+                  [[work(one) for one in (own, other)], armed(own, other), generation(entry) - start, asking,
+                   work(far), armed(far), [work(one) for one, _ in over] == [kept for _, kept in over]],
+                  [[("cancelled", "hard_boundary", was[2] + 1) for was in before], 0, step, [("completed", 0)],
+                   untouched, 1, True])
+        over += [(one, work(one)) for one in (own, other)]
+
+    event = c.frame("owner", "/ai new", group, source="boundary-again")
+    c.answer(event)
+    later, entry = accepted("member", group)
+    start, before = generation(entry), work(later)
+    again = c.frame("owner", "/ai new", group, source="boundary-again")
+    c.said("owner", "在吗", group)
+    ctx.equal("boundary: a new session delivered again ends nothing of the session it began",
+              [again, generation(entry), work(later), armed(later),
+               c.o.rows("SELECT count(*) FROM operations WHERE operation_id=?", "memory-reply:%d" % event)],
+              [event, start, before, 1, [(1,)]])
+    # Nothing of this scene is left open for the ones that follow.
+    c.typed("owner", "/ai stop", group)
+    c.typed("member", "/ai stop")
+    ctx.equal("boundary: a member's own stop ends what they have open in their own chat",
+              [work(later)[0], work(far)[0]], ["cancelled", "cancelled"])
+
+
 def resumed(ctx, c):
     """The process stopped after the file changed and before the answer was stored, so the command runs again."""
     kept = "SELECT result FROM chat_trials WHERE source=?"
@@ -978,7 +1046,7 @@ def run(ctx, model):
             c.member("other")
             first = tool(c), directory(c.system("owner"))
             for part in (teach, versions, names, approval, ownership, groups, stable, shared, uses, deletion, renamed, withdrawn, preferences,
-                         secrets, managed, sessions, resumed, everywhere, forms, authority):
+                         secrets, managed, sessions, boundaries, resumed, everywhere, forms, authority):
                 part(ctx, c)
             install(ctx, c, site)
             reviewed(ctx, c, site)
