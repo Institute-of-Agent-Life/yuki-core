@@ -27,14 +27,15 @@ async fn list(
 ) -> Result<Value> {
     let parent = a.parent;
     if let Some(parent) = parent {
-        tree::authorize(conn, s, parent).await?;
+        tree::within(conn, s, parent).await?;
     }
     let status = a
         .status
         .unwrap_or(if children_only { "all" } else { "active" });
     let limit = a.limit.unwrap_or(8).clamp(1, 50);
-    let rows:Vec<String>=sqlx::query_scalar("WITH RECURSIVE mine(id) AS(SELECT ?1 UNION SELECT w.id FROM work_nodes w JOIN mine m ON w.parent=m.id) SELECT w.id FROM work_nodes w JOIN executions owner ON owner.id=w.owner_execution WHERE w.principal=?2 AND w.entry=?3 AND w.goal IS NOT NULL AND (?5 IS NOT NULL OR ?6 OR w.goal<>'' OR w.status NOT IN('completed','cancelled')) AND (NOT ?4 OR w.id IN mine) AND (?5 IS NULL OR w.parent=?5) AND (NOT ?6 OR w.parent IS NOT NULL) AND w.id>?7 AND (?8='all' OR (?8='terminal')=(w.status IN('completed','failed','cancelled'))) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=owner.source OR i.source IN (SELECT event FROM main_dependencies WHERE execution=owner.id)) ORDER BY w.id LIMIT ?9")
-        .bind(&s.work).bind(&s.principal).bind(&s.entry).bind(s.child).bind(parent).bind(children_only).bind(a.cursor.unwrap_or("")).bind(status).bind(limit+1).fetch_all(&mut *conn).await?;
+    let stopped = crate::runtime::main::watchdog::stopped_work("w.id");
+    let rows:Vec<String>=sqlx::query_scalar(&format!("SELECT w.id FROM work_nodes w JOIN executions owner ON owner.id=w.owner_execution WHERE w.principal=?1 AND w.entry=?2 AND w.goal IS NOT NULL AND (?3 IS NOT NULL OR ?4 OR w.goal<>'' OR w.status NOT IN('completed','cancelled')) AND (?3 IS NULL OR w.parent=?3) AND (NOT ?4 OR w.parent IS NOT NULL) AND w.id>?5 AND (?6='all' OR (?6='terminal')=(w.status IN('completed','failed','cancelled') OR {stopped})) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=owner.source OR i.source IN (SELECT event FROM main_dependencies WHERE execution=owner.id)) ORDER BY w.id LIMIT ?7"))
+        .bind(&s.principal).bind(&s.entry).bind(parent).bind(children_only).bind(a.cursor.unwrap_or("")).bind(status).bind(limit+1).fetch_all(&mut *conn).await?;
     let mut items = Vec::new();
     for id in rows.iter().take(limit as usize) {
         items.push(progress::read(conn, s, exec, id, View::Overview).await?);
@@ -53,7 +54,39 @@ pub(super) async fn stop(
     status: &str,
     reason: &str,
 ) -> Result<Value> {
-    tree::authorize(conn, s, id).await?;
+    let record = super::delegation::is_record(conn, id).await?;
+    if let Err(denied) = tree::authorize(conn, s, id).await {
+        return Err(if record {
+            super::delegation::foreign(denied)
+        } else {
+            denied
+        });
+    }
+    if !record && s.work.as_deref() != Some(id) {
+        // What an earlier session of this conversation left is no longer this turn's own.
+        let earlier: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM work_admin_metadata m JOIN main_turns t ON t.execution=?2
+              WHERE m.work=?1 AND m.generation<>t.window)",
+        )
+        .bind(id)
+        .bind(exec)
+        .fetch_one(&mut *conn)
+        .await?;
+        if earlier {
+            return Err(tree::denied());
+        }
+        // An ended Work is ended. Only a failed one can still be given up.
+        let over: bool = sqlx::query_scalar(
+            "SELECT status IN('completed','cancelled') OR (status='failed' AND ?2!='cancelled') FROM work_nodes WHERE id=?1",
+        )
+        .bind(id)
+        .bind(status)
+        .fetch_one(&mut *conn)
+        .await?;
+        if over {
+            return Err("precondition_failed".into());
+        }
+    }
     halt(conn, s.work.as_deref(), exec, op, id, status, reason, false).await
 }
 /// The one cancel of a Work and everything under it, for the model, the Client and the Operator.
@@ -71,10 +104,15 @@ pub(super) async fn halt(
     reason: &str,
     every_run: bool,
 ) -> Result<Value> {
-    let branch:Vec<(String,bool)>=sqlx::query_as("WITH RECURSIVE branch(id,depth) AS(SELECT ?,0 UNION ALL SELECT w.id,b.depth+1 FROM work_nodes w JOIN branch b ON w.parent=b.id) SELECT b.id,w.status='failed' FROM branch b JOIN work_nodes w ON w.id=b.id ORDER BY b.depth DESC,b.id").bind(id).fetch_all(&mut *conn).await?;
+    let stopped = crate::runtime::main::watchdog::stopped_work("w.id");
+    let branch:Vec<(String,bool,bool)>=sqlx::query_as(&format!("WITH RECURSIVE branch(id,depth) AS(SELECT ?,0 UNION ALL SELECT w.id,b.depth+1 FROM work_nodes w JOIN branch b ON w.parent=b.id) SELECT b.id,w.status='failed',w.status IN('active','queued') AND {stopped} FROM branch b JOIN work_nodes w ON w.id=b.id ORDER BY b.depth DESC,b.id")).bind(id).fetch_all(&mut *conn).await?;
     let mut out = json!({"work_id":id,"status":status});
-    for (node, failed) in &branch {
-        // A failed Work is given up only by name; under another one it stays failed.
+    for (node, failed, stopped) in &branch {
+        // A failed Work is given up only by name; under another one it stays failed, and what an error stopped
+        // stays where it stands.
+        if *stopped && node != id {
+            continue;
+        }
         let closing = match (node == id, *failed) {
             (true, _) => status,
             (false, true) => "failed",
@@ -103,7 +141,11 @@ pub(super) async fn halt(
         .await?;
         tree::terminal(conn, node, exec, &format!("{op}:{node}"), closing, reason).await?;
     }
-    let nodes: Vec<&String> = branch.iter().map(|(node, _)| node).collect();
+    let nodes: Vec<&String> = branch
+        .iter()
+        .filter(|(node, _, stopped)| !stopped || node == id)
+        .map(|(node, ..)| node)
+        .collect();
     // An end the Work decided itself is a result its parent reads; one decided for it is not. What the
     // stopped turns held above them may commit.
     let own = super::bound(conn, exec).await?.as_deref() == Some(id);
@@ -488,6 +530,9 @@ async fn resume_subtask(
     if status == "cancelled" {
         return Err("subagent_not_resumable".into());
     }
+    if !current_session(conn, id).await? {
+        return Err("subagent_not_owned".into());
+    }
     let mut resumed = match text.filter(|text| !text.trim().is_empty()) {
         Some(text) => steer(conn, s, id, exec, op, text).await?,
         None => {
@@ -519,18 +564,29 @@ async fn resume(
     if !resumable(conn, id).await? {
         return Err("resume_work_not_authorized".into());
     }
-    tree::authorize(conn, s, id).await?;
+    tree::authorize(conn, s, id)
+        .await
+        .map_err(|_| "resume_work_not_authorized")?;
     // Only a wake: what the person said goes over by its event_id.
     let run = take_up(conn, id, exec, op).await?;
     Ok(json!({"id":id,"work_id":id,"execution":run,"status":"queued","input_delivered":false}))
 }
 /// Whether the root `id` is open or failed, in the session its conversation is in now.
 async fn resumable(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar(
+    Ok(sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM work_nodes w WHERE w.id=? AND w.parent IS NULL
-         AND w.status NOT IN('completed','cancelled')
-         AND NOT EXISTS(SELECT 1 FROM work_admin_metadata m JOIN main_windows v ON v.conversation=w.entry
-             WHERE m.work=w.id AND m.generation<>v.generation))",
+         AND w.status NOT IN('completed','cancelled'))",
+    )
+    .bind(id)
+    .fetch_one(&mut *conn)
+    .await?
+        && current_session(conn, id).await?)
+}
+/// Whether the Work belongs to the session its conversation is in now.
+async fn current_session(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM work_nodes w JOIN work_admin_metadata m ON m.work=w.id
+         JOIN main_windows v ON v.conversation=w.entry WHERE w.id=? AND m.generation<>v.generation)",
     )
     .bind(id)
     .fetch_one(conn)
@@ -675,6 +731,15 @@ pub async fn run(
             limit,
             cursor,
         } => {
+            match tree::within(conn, s, id).await {
+                Ok(true) => {}
+                Ok(false) => return tree::outline(conn, id).await,
+                Err(denied) => {
+                    return super::abandon::overview(conn, exec, id)
+                        .await?
+                        .ok_or(denied);
+                }
+            }
             if *timeline {
                 let mut detail = tree::detail(conn, s, id).await?;
                 if !record {
@@ -705,7 +770,7 @@ pub async fn run(
                 View::Summary(*limit)
             };
             let mut detail = progress::read(conn, s, exec, id, view).await?;
-            if record && !*messages {
+            if record && !*messages && detail["progress_available"] != false {
                 detail["delegation"] = super::delegation::card(conn, exec, id, None, None).await?;
             }
             Ok(detail)

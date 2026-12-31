@@ -29,11 +29,40 @@ pub(super) async fn record(
     who: &Caller,
     made: &Record<'_>,
 ) -> Result<i64> {
+    let by = By {
+        source: who.source(),
+        author: Author::Person(who.actor.clone()),
+    };
+    written(conn, &by, made).await
+}
+
+/// Who changed something: a person in chat, or an operator, who is nobody's person.
+pub(crate) enum Author {
+    Person(String),
+    Operator(String),
+}
+
+/// One request of theirs.
+pub(crate) struct By {
+    pub source: String,
+    pub author: Author,
+}
+
+pub(super) async fn written(
+    conn: &mut SqliteConnection,
+    by: &By,
+    made: &Record<'_>,
+) -> Result<i64> {
+    let (actor, principal) = match &by.author {
+        Author::Person(person) => (Some(person), None),
+        Author::Operator(principal) => (None, Some(principal)),
+    };
     Ok(sqlx::query_scalar(
-        "INSERT INTO chat_changes(source,actor,command,target,before,after,detail,at) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
+        "INSERT INTO chat_changes(source,actor,principal,command,target,before,after,detail,at) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id",
     )
-    .bind(who.source())
-    .bind(&who.actor)
+    .bind(&by.source)
+    .bind(actor)
+    .bind(principal)
     .bind(made.command)
     .bind(made.target)
     .bind(made.before.to_string())

@@ -611,15 +611,27 @@ pub(super) async fn own(
 /// digest is in the line.
 async fn claim(conn: &mut SqliteConnection, from: &chat::Sender<'_>, code: &str) -> Result<String> {
     let Some(code) = secrets::digest(code) else {
-        return Err(said("用法：/ai link，或 /ai link <绑定码>。"));
+        return Err(said(LINK));
     };
-    match chat::claim(conn, from, code).await {
-        Ok(true) => Ok("身份已合并，原入口、会话和执行记录继续保留。".into()),
-        Ok(false) => Ok("账号已绑定到目标身份。".into()),
-        Err(e) if e.to_string() == "unauthenticated" => {
-            Err(said("绑定码或当前身份不可用；码只可使用一次，过期后失效。"))
-        }
-        Err(e) if e.to_string() == "superuser_merge_direction" => Err(said(
+    match linked(chat::claim(conn, from, code).await)? {
+        (true, text) => Ok(text.into()),
+        (false, text) => Err(said(text)),
+    }
+}
+
+pub(crate) const LINK: &str = "用法：/ai link，或 /ai link <绑定码>。";
+
+/// Whether a code was claimed, and what its sender reads of it.
+pub(crate) fn linked(claimed: Result<bool>) -> Result<(bool, &'static str)> {
+    match claimed {
+        Ok(true) => Ok((true, "身份已合并，原入口、会话和执行记录继续保留。")),
+        Ok(false) => Ok((true, "账号已绑定到目标身份。")),
+        Err(e) if e.to_string() == "unauthenticated" => Ok((
+            false,
+            "绑定码或当前身份不可用；码只可使用一次，过期后失效。",
+        )),
+        Err(e) if e.to_string() == "superuser_merge_direction" => Ok((
+            false,
             "当前账号的身份有超管资格，绑定码所属身份没有，不能把超管身份并入对方。\
              请在超管一侧签发绑定码（私聊发送 /ai link 或在 App 中获取），\
              再用另一个账号发送 /ai link <绑定码>。",

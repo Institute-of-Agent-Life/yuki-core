@@ -14,12 +14,17 @@ impl std::fmt::Display for SourceChanged {
 }
 impl std::error::Error for SourceChanged {}
 
-/// Notification turns have an origin, not a human history principal. Their
-/// receipts are limited to the one still-authorized publication destination.
+/// What a turn reads of its own sends: where a person's turn or one of hers may write is settled when it
+/// sends, so its receipts are its own. A notice's turn has an origin, not a human history principal: its
+/// receipts are limited to its publication, or another entry of the person it was published to.
 /// This does not grant the plugin access to the recipient's conversation history.
 enum ReceiptScope {
-    Publication { entry: String, receiver: String },
-    History(Vec<String>),
+    Publication {
+        entry: String,
+        receiver: String,
+        others: Vec<String>,
+    },
+    Own,
 }
 
 impl ReceiptScope {
@@ -28,22 +33,31 @@ impl ReceiptScope {
             Self::Publication {
                 entry: target,
                 receiver,
-            } => target == entry && receiver == stage,
-            Self::History(entries) => entries.iter().any(|item| item == entry),
+                others,
+            } => target == entry && receiver == stage || others.iter().any(|other| other == entry),
+            Self::Own => true,
         }
     }
 }
 
 async fn receipt_scope(db: &mut SqliteConnection, exec: &str, actor: &str) -> Result<ReceiptScope> {
-    if let Some((_, entry, receiver)) = crate::host::notification::binding(db, exec).await? {
-        crate::runtime::effects::authorize(db, exec, actor, false).await?;
-        return Ok(ReceiptScope::Publication { entry, receiver });
-    }
-    Ok(ReceiptScope::History(
-        crate::history::query::members::scope(db, exec, actor)
-            .await?
-            .entries,
-    ))
+    crate::runtime::effects::authorize(db, exec, actor, false).await?;
+    let Some((_, entry, receiver)) = crate::host::notification::binding(db, exec).await? else {
+        return Ok(ReceiptScope::Own);
+    };
+    let others = sqlx::query_scalar(
+        "SELECT d.id FROM entries home JOIN assignments a ON a.id=home.actor_stage JOIN persons p ON p.id=a.original_person
+         JOIN persons q ON coalesce(q.current_root,q.id)=coalesce(p.current_root,p.id) JOIN assignments b ON b.original_person=q.id
+         JOIN entries d ON d.actor_stage=b.id AND d.scope='private' WHERE home.id=? AND home.scope='private' AND d.id!=home.id",
+    )
+    .bind(&entry)
+    .fetch_all(db)
+    .await?;
+    Ok(ReceiptScope::Publication {
+        entry,
+        receiver,
+        others,
+    })
 }
 
 /// Adds what the send's own receipt said of its picture and of whom it mentions. The picture's later

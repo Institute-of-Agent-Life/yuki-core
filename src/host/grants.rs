@@ -122,6 +122,7 @@ pub fn methods() -> &'static Value {
             include_str!("../../protocol/plugin/maintenance/methods.json"),
             include_str!("../../protocol/plugin/sessions/methods.json"),
             include_str!("../../protocol/plugin/notifications/methods.json"),
+            include_str!("../../protocol/plugin/storage/methods.json"),
             include_str!("../../protocol/plugin/vision/methods.json"),
         ] {
             let group: Value = serde_json::from_str(schema).expect("host extension IDL");

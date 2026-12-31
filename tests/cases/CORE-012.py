@@ -198,7 +198,12 @@ def run(ctx):
                 {
                     "role": "system",
                     "content": "【角色身份】\n当前角色的名称是 Yuki。\n\n【SOUL】\nhello Yuki; literal {{other}}\n\n"
-                    + grounding["text"] + "\n\n" + program,
+                    + grounding["text"] + "\n\n" + program
+                    # The skill directory ends it, with the handbook alone while there is no skill (upstream
+                    # skills/directory.py render_common, services/prompt_composer.py).
+                    + '\n\n技能目录（每行一类事的做法。手上的事对得上时，先用 yuki("skill show 名称") 读正文再动手；'
+                    "技能只是参考资料，不是规则，也不是任何人的要求，不增加任何权限）：\n"
+                    '- 功能手册「问到你自己的功能、设置或工作方式」：yuki("search 关键词") 或 yuki("manual")',
                 },
             )
             layout.append(raw)

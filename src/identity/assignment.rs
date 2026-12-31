@@ -74,7 +74,7 @@ pub async fn resolve(
          ORDER BY at DESC LIMIT 1) AS at_occurrence
         FROM accounts acct LEFT JOIN assignments a ON a.account_id=acct.id AND (
           (?2 IS NOT NULL AND ?2<=?3 AND ?2>=coalesce(a.started_at,a.first_observed)
-           AND (a.ended_at IS NULL OR ?2<a.ended_at))
+           AND NOT a.end_unproven AND (a.ended_at IS NULL OR ?2<a.ended_at))
           OR (?2 IS NULL AND a.status<>'ended' AND a.first_observed<=?3
               AND (SELECT count(*) FROM assignments WHERE account_id=acct.id)=1))
         WHERE acct.id=?1",

@@ -26,6 +26,7 @@ STORE = "tests/integration/test_automation_definition_store.py::"
 LIFECYCLE = "tests/integration/test_automation_lifecycle.py::"
 SOURCE = "tests/integration/test_automation_person_source.py::"
 TOOLS = "tests/integration/test_consolidated_automation_tools.py::"
+REFUSED = ({"error": {"message": "the request is refused", "type": "invalid_request_error"}}, 0, 400)
 INTEGRITY = "tests/unit/test_automation_instruction_integrity.py::"
 MANAGE = "tests/integration/test_yuki_manage_schedule_e2e.py::"
 
@@ -619,6 +620,97 @@ def accepted(ctx, s):
                 "a cancelled run is counted and leaves the next one planned")
 
 
+def goal_once(ctx, s):
+    """A Work that goes on is told its goal once, as it is now, and nothing of what its schedule was changed to."""
+    goal, current, later = "原来安排的完整目标", "已经核实原资料；继续更新后的工作目标", "下次安排的新要求"
+    target = s.create(s.a, goal, HOURLY)["id"]
+    s.one(s.a, schedule("run_now", id=target))
+    _, q = s.due(goal)
+    (started, _), _, q = s.step(q, task("start", goal="最初接纳的目标"), task("update", goal=current))
+    work = started["work_id"]
+    s.number += 1
+    s.reply(q, calls=[(f"node-call-{s.number}", "wait", {"for": [{"seconds": 3}]})])
+    s.until(lambda: s.rows("SELECT 1 FROM work_waits WHERE work=? AND state!='proposed'", work))
+    planned, = s.runs(target)
+    s.one(s.a, schedule("update", id=target, goal=later, trigger=HOURLY))
+    body, q = s.take(lambda body: work in json.dumps(body["messages"]))
+    item, = origins(body, target)
+    held = [part for block in blocks(body) for part in block.get("materials", [block]) if part.get("work_id") == work]
+    host = [m["content"] for m in body["messages"] if "<runtime_context>" in str(m.get("content"))
+            or str(m.get("content")).startswith("继续原 Work")]
+    ctx.equal("a Work that goes on is told its goal once, as it is now, with the run it came from",
+              [[part["goal"] for part in held], "\n".join(host).count(current), item["occurrence"], item["schedule_id"]],
+              [[current], 1, planned[0], target])
+    ctx.check("what the schedule was changed to meanwhile is not told to it", not any(later in text for text in host))
+    s.finish(q)
+    done = s.settled(target, "succeeded")
+    ctx.equal("it ends its original run, each request paid once, and sends nothing",
+              [done[0], done[2], done[5], s.sends(planned[4]),
+               s.rows("SELECT count(*) FROM model_requests m JOIN activations a ON a.id=m.activation "
+                      "JOIN work_runs r ON r.execution=a.execution WHERE r.work=?", work)],
+              [planned[0], planned[2], work, 0, [(3,)]])
+    s.one(s.a, schedule("cancel", id=target))
+    ctx.witness(CONTEXT + "test_resumed_work_has_one_current_goal_and_keeps_original_occurrence",
+                "a Work that goes on is told its goal once, as it is now, with the run it came from",
+                "what the schedule was changed to meanwhile is not told to it",
+                "it ends its original run, each request paid once, and sends nothing")
+
+
+ENDS = {"succeeded": "完成一次", "failed": "遇到已知错误的一次", "uncertain": "结果不明的一次"}
+
+
+def endings(ctx, s):
+    """How a run ended is kept as it was. Whatever it was, it used up the one run it had, and nothing runs again."""
+    made = {status: s.create(s.a, goal, HOURLY, max_runs=1)["id"] for status, goal in ENDS.items()}
+    going = {status: s.create(s.a, f"{ENDS[status]}，以后照旧", HOURLY)["id"] for status in ("failed", "uncertain")}
+    for status in ("succeeded", "failed"):
+        s.one(s.a, schedule("run_now", id=made[status]))
+        _, q = s.due(ENDS[status])
+        _, _, q = s.step(q, look(limit=1), look(id=made[status]), look(limit=2))
+        q.put(REFUSED) if status == "failed" else s.reply(q, "x" * 20000)
+        s.settled(made[status], status)
+    s.one(s.a, schedule("run_now", id=going["failed"]))
+    _, q = s.due(f"{ENDS['failed']}，以后照旧")
+    q.put(REFUSED)
+    run = s.settled(going["failed"], "failed")
+    state, due, _, count, _ = s.plan(going["failed"])
+    ctx.check("an error fails its run alone: the schedule goes on at its next time",
+              state == "active" and count == 1 and due > run[3])
+    return made, going
+
+
+def lost(ctx, s, made, going):
+    """The owner is killed while the request of two runs is out. What they did is not known, and not done again."""
+    s.one(s.a, schedule("run_now", id=made["uncertain"]))
+    _, q = s.due(ENDS["uncertain"])
+    _, _, q = s.step(q, look(limit=1), look(id=made["uncertain"]), look(limit=2))
+    s.one(s.a, schedule("run_now", id=going["uncertain"]))
+    _, second = s.due(f"{ENDS['uncertain']}，以后照旧")
+    return q, second
+
+
+def recovered(ctx, s, made, going):
+    ends = {status: s.settled(target, status) for status, target in made.items()}
+    late = s.settled(going["uncertain"], "uncertain")
+    state, due, _, count, _ = s.plan(going["uncertain"])
+    time.sleep(1.5)
+    ctx.equal("a run cut off by a lost process is uncertain once, was paid once and is not made again",
+              [s.runs(going["uncertain"]), s.paid(late[4]), s.sends(late[4]), count, state, due > late[3],
+               any(ENDS["uncertain"] in json.dumps(body["messages"][-1], ensure_ascii=False) for body, _ in s.held)],
+              [[late], 1, 0, 1, "active", True, False])
+    ctx.witness(LIFECYCLE + "test_unowned_interrupted_occurrence_records_unknown_once_without_model_replay",
+                "a run cut off by a lost process is uncertain once, was paid once and is not made again")
+    for status, target in made.items():
+        run = ends[status]
+        again = s.one(s.a, schedule("run_now", id=target))
+        name = f"a run that ended {status} used up the only one: the schedule is completed and runs no more"
+        ctx.equal(name, [again["changed"], s.plan(target)[0], s.plan(target)[1], s.plan(target)[3], s.runs(target),
+                         s.paid(run[4]), s.rows("SELECT coalesce(sum(charged),0) FROM tool_charges WHERE execution=?", run[4]),
+                         s.sends(run[4])],
+                  [False, "completed", None, 1, [run], 2, [(3,)], 0])
+        ctx.witness(LIFECYCLE + f"test_terminal_occurrence_consumes_explicit_max_runs_once[{status}]", name)
+
+
 def people(ctx, s):
     """A run needs its own creator to be enabled; the person they were merged into does not stand in."""
     goal = "停用期间不执行"
@@ -800,6 +892,10 @@ def caps(ctx, s, idle, busy):
                     f"[{running}]", name)
 
 
+class Lost(Exception):
+    """Leaving the owner's context with an error kills it, as a lost process is."""
+
+
 def run(ctx, helpers, model):
     s = calendar(ctx, helpers, model)
     s.reply = helpers["answer"]
@@ -856,3 +952,14 @@ def run(ctx, helpers, model):
                     "the waiting Work ends its own run with schedules switched off",
                     "the next run has the new version and an instant of its own, and is the last one allowed")
         caps(ctx, s, idle, busy)
+        goal_once(ctx, s)
+        made, going = endings(ctx, s)
+    try:
+        with s.svc.running(environment=s.env):
+            out = lost(ctx, s, made, going)
+            raise Lost
+    except Lost:
+        for q in out:
+            q.put(None)
+    with s.svc.running(environment=s.env):
+        recovered(ctx, s, made, going)

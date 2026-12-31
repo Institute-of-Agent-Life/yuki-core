@@ -22,20 +22,46 @@ CREATE TABLE watchdog_issues(
 );
 CREATE INDEX watchdog_issues_turn ON watchdog_issues(turn);
 
--- What an earlier version reported stays told.
+-- Where a person can be written to of Yuki's own accord, on every platform.
+CREATE VIEW proactive_places AS
+ SELECT p.id AS person,e.id AS entry,p.admin AS admin,b.id AS stage,a.id AS actor_stage,h.platform AS platform,
+  h.native AS target,bot.native AS bot
+ FROM entries e JOIN assignments a ON a.id=e.actor_stage AND a.kind='person' AND a.status='active'
+ JOIN assignments b ON b.id=e.bot_stage AND b.kind='self' AND b.status='active'
+ JOIN accounts h ON h.id=a.account_id
+ JOIN accounts bot ON bot.id=b.account_id AND bot.platform=h.platform AND bot.namespace=h.namespace
+ JOIN persons original ON original.id=a.original_person AND original.enabled
+ JOIN persons p ON p.id=coalesce(original.current_root,original.id) AND p.enabled
+ WHERE e.scope='private' AND e.closed_at IS NULL;
+
+-- What an earlier version reported stays told. `own`: the person was told about their own task, so whoever lost the
+-- right to hear about others' is no owner of them. Nothing of a forgotten person, or of an erased source, is kept.
+CREATE TEMP TABLE kept_reports AS
+ SELECT r.rowid AS number,r.*,run.work,run.rowid AS run,
+  NOT p.admin AND coalesce((SELECT coalesce(s.current_root,s.id)=coalesce(p.current_root,p.id) FROM work_nodes w
+   JOIN executions x ON x.id=w.owner_execution AND x.source IS NOT NULL JOIN persons s ON s.id=x.original_actor
+   WHERE w.id=run.work),0) AS own
+ FROM watchdog_reports r JOIN persons p ON p.id=r.recipient LEFT JOIN work_runs run ON run.execution=r.failure
+ WHERE NOT EXISTS(SELECT 1 FROM forgotten_people f WHERE f.person=r.recipient);
 INSERT INTO proactive_turns(id,kind,person,entry,route_revision,origin,execution,state,attempts,created,started,updated)
- SELECT substr(r.origin,length('proactive:')+1),CASE WHEN p.admin THEN 'watchdog' ELSE 'own_tasks' END,r.recipient,
+ SELECT substr(r.origin,length('proactive:')+1),CASE WHEN r.own THEN 'own_tasks' ELSE 'watchdog' END,r.recipient,
   o.conversation,r.route_revision,r.origin,x.id,
   CASE WHEN x.state IN('pending','running') AND NOT x.cancelled THEN 'running' ELSE 'finished' END,1,
   coalesce(r.reported_at,0),coalesce(r.reported_at,0),coalesce(r.reported_at,0)
- FROM watchdog_reports r JOIN persons p ON p.id=r.recipient JOIN main_origins o ON o.ref=r.origin
+ FROM kept_reports r JOIN main_origins o ON o.ref=r.origin
  LEFT JOIN executions x ON x.id=(SELECT max(id) FROM executions WHERE origin=r.origin);
+-- Only of a failure its Work still stands at: one that came after it was not told.
 INSERT OR IGNORE INTO watchdog_issues(person,issue_key,opened,facts,turn)
  SELECT r.recipient,
-  CASE WHEN r.category='model_request_capacity' THEN 'work_suspended:'||run.work
-   ELSE CASE WHEN p.admin THEN '' ELSE 'own_' END||'work_failed:'||run.work||':'||v.revision END,
-  coalesce(r.reported_at,0),json_object('work_id',run.work,'revision',v.revision),substr(r.origin,length('proactive:')+1)
- FROM watchdog_reports r JOIN persons p ON p.id=r.recipient JOIN work_runs run ON run.execution=r.failure
- JOIN personal_work_revisions v ON v.work=run.work ORDER BY r.rowid DESC;
+  CASE WHEN r.category='model_request_capacity' THEN 'work_suspended:'||r.work
+   ELSE CASE WHEN r.own THEN 'own_' ELSE '' END||'work_failed:'||r.work||':'||v.revision END,
+  coalesce(r.reported_at,0),json_object('work_id',r.work,'revision',v.revision),substr(r.origin,length('proactive:')+1)
+ FROM kept_reports r JOIN executions x ON x.id=r.failure AND x.state='held' AND NOT x.cancelled
+ JOIN personal_work_revisions v ON v.work=r.work JOIN work_nodes w ON w.id=r.work AND w.goal IS NOT NULL
+ JOIN executions owner ON owner.id=w.owner_execution
+ WHERE NOT EXISTS(SELECT 1 FROM work_runs later WHERE later.work=r.work AND later.rowid>r.run)
+  AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=owner.source OR i.source=x.source
+   OR i.source IN(SELECT event FROM main_dependencies WHERE execution IN(x.id,owner.id))) ORDER BY r.number DESC;
+DROP TABLE kept_reports;
 DROP VIEW watchdog_candidates;
 DROP TABLE watchdog_reports;

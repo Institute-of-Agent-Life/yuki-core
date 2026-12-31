@@ -104,7 +104,7 @@ pub async fn route(
     let Some(q) = q else { return Ok(false) };
     let work: String = q.try_get("id")?;
     let manager: String = q.try_get("execution")?;
-    crate::runtime::execution::eligible(conn, &manager).await?;
+    crate::runtime::effects::authorize_resume(conn, &manager).await?;
     let key = format!("human-answer:{event}");
     let text = crate::runtime::main::event_text(e.try_get("envelope")?)?;
     let mail = mailbox::put(conn, &work, &manager, &key, "human_answer", &text, None).await?;

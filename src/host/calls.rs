@@ -43,6 +43,56 @@ async fn actor(conn: &mut SqliteConnection, exec: &str) -> Result<String> {
             .await?,
     )
 }
+/// Where a gateway's part goes, by which Bot and for whom, as it is accepted: a late receipt belongs there even if the
+/// Work has moved again or the conversation is closed by then.
+async fn accept(conn: &mut SqliteConnection, r: &Request, who: &str) -> Result<()> {
+    let moved: Option<String> = sqlx::query_scalar(
+        "SELECT n.principal FROM personal_send_moves p JOIN personal_work_moves m ON m.id=p.location
+         JOIN work_nodes n ON n.id=m.work WHERE p.execution=? AND p.operation=?",
+    )
+    .bind(&r.execution)
+    .bind(&r.parent)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let sender = match moved {
+        Some(principal) => principal,
+        None => super::participation::self_binding(conn, &r.execution)
+            .await?
+            .map_or_else(|| who.to_owned(), |(origin, _, _)| origin),
+    };
+    let kept = sqlx::query(
+        "INSERT INTO gateway_deliveries(namespace,child,entry,stage,sender,window)
+         SELECT ?1,?2,d.id,i.bot_stage,?3,coalesce((SELECT generation FROM main_windows WHERE conversation=d.id),1)
+         FROM entries d JOIN host_installations i ON i.plugin=?4 WHERE d.id=?5
+         ON CONFLICT(namespace,child) DO UPDATE SET entry=entry",
+    )
+    .bind(&r.execution)
+    .bind(&r.operation)
+    .bind(sender)
+    .bind(&r.plugin)
+    .bind(r.args["route"]["entry"].as_str())
+    .execute(conn)
+    .await?
+    .rows_affected();
+    if kept != 1 {
+        return Err("original delivery route unrecorded".into());
+    }
+    Ok(())
+}
+/// The conversation, Bot and sender a part was accepted with.
+async fn accepted(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    operation: &str,
+) -> Result<Option<(String, String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT entry,stage,sender FROM gateway_deliveries WHERE namespace=? AND child=?",
+    )
+    .bind(exec)
+    .bind(operation)
+    .fetch_optional(conn)
+    .await?)
+}
 async fn gate(conn: &mut SqliteConnection, r: &Request, id: &str, generation: &str) -> Result<()> {
     let grant = grants::methods()["methods"]
         .get(&r.method)
@@ -244,6 +294,9 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                     .await?;
                 h
             };
+            if r.method == "gateway.dispatch_part" {
+                accept(conn, r, &who).await?;
+            }
             if r.method == "tool.call" {
                 super::terminal_work::open(conn, r, &handle, &generation).await?;
                 super::media::retain_inputs(conn, r, &handle).await?;
@@ -467,6 +520,17 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             };
             let valid = valid && provider_state == state;
             let state = provider_state;
+            let accepted = if method == "gateway.dispatch_part" {
+                accepted(conn, &exec, row.try_get("operation")?).await?
+            } else {
+                None
+            };
+            // What went out without a record of where cannot be kept, quoted or taken back: nobody is told it was sent.
+            let unrecorded = publish
+                && state == "confirmed"
+                && method == "gateway.dispatch_part"
+                && accepted.is_none();
+            let state = if unrecorded { "unknown" } else { state };
             let data = if publish && valid {
                 body.clone()
             } else {
@@ -549,26 +613,12 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .await?;
                 crate::commands::secrets::kept(&mut body_kept);
                 let body_kept = body_kept.to_string();
-                // Late ACKs belong to the route accepted before dispatch even
-                // if the Work has moved again or its destination is now closed.
-                let frozen: Option<(String,String,String)> = sqlx::query_as(
-                    "SELECT n.principal,d.id,d.bot_stage FROM operations o
-                     JOIN personal_send_moves p ON p.execution=o.namespace AND p.operation=o.parent
-                     JOIN personal_work_moves m ON m.id=p.location JOIN entries d ON d.id=m.destination
-                     JOIN work_nodes n ON n.id=m.work WHERE o.namespace=? AND o.operation_id=?",
-                ).bind(&exec).bind(row.get::<&str, _>("operation")).fetch_optional(&mut *conn).await?;
-                if let Some((origin, scene, stage)) =
-                    frozen.or(super::participation::self_binding(conn, &exec).await?)
-                {
-                    if scene != entry {
-                        return Err("original delivery scene changed".into());
-                    }
-                    sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,observed_at) VALUES(?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))")
-                        .bind(stage).bind(entry).bind(body["locator"].as_str()).bind(&exec).bind(row.try_get::<String,_>("operation")?).bind(origin).bind(&body_kept).execute(&mut *conn).await?;
-                } else {
-                    sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,observed_at) SELECT e.bot_stage,e.entry_id,?,x.id,?,e.raw_actor,?,CAST(unixepoch('subsec')*1000 AS INTEGER) FROM executions x JOIN events e ON e.id=x.source WHERE x.id=? AND e.entry_id=?")
-                    .bind(body["locator"].as_str()).bind(row.try_get::<String,_>("operation")?).bind(&body_kept).bind(row.try_get::<String,_>("execution")?).bind(entry).execute(&mut *conn).await?;
+                let (kept, stage, sender) = accepted.ok_or("original delivery route unrecorded")?;
+                if kept != entry {
+                    return Err("original delivery scene changed".into());
                 }
+                sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,observed_at) VALUES(?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))")
+                    .bind(stage).bind(entry).bind(body["locator"].as_str()).bind(&exec).bind(row.try_get::<String,_>("operation")?).bind(sender).bind(&body_kept).execute(&mut *conn).await?;
             }
             sqlx::query("UPDATE host_calls SET state=?,result=? WHERE handle=?")
                 .bind(state)

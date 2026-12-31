@@ -85,13 +85,13 @@ impl Hub {
             WHERE d.id=?3 AND d.closed_at IS NULL
             UNION ALL
             SELECT i.platform,i.plugin,i.revision,i.enabled,i.online,i.grants,d.id,s.id,d.scope,d.space,d.topic,
-                person_account.native,b.native,o.payload,person.original_person
-            FROM entries d JOIN assignments s ON s.id=d.bot_stage JOIN accounts b ON b.id=s.account_id
+                coalesce(person_account.native,''),b.native,o.payload,person.original_person
+            FROM entries d JOIN assignments s ON s.id=?6 JOIN accounts b ON b.id=s.account_id
             JOIN host_installations i ON i.platform=b.platform AND i.namespace=b.namespace AND i.bot_stage=s.id
             JOIN operations o ON o.namespace=?2 AND o.operation_id=?1 AND o.target='send'
-            JOIN assignments person ON person.id=d.actor_stage JOIN accounts person_account ON person_account.id=person.account_id
+            LEFT JOIN assignments person ON person.id=d.actor_stage LEFT JOIN accounts person_account ON person_account.id=person.account_id
             WHERE d.id=?5 AND d.closed_at IS NULL")
-            .bind(operation).bind(exec).bind(self_entry).bind(self_stage).bind(moved.as_ref().map(|m| m.entry.as_str())).fetch_optional(&mut *tx).await?;
+            .bind(operation).bind(exec).bind(self_entry).bind(self_stage).bind(moved.as_ref().map(|m| m.entry.as_str())).bind(moved.as_ref().map(|m| m.stage.as_str())).fetch_optional(&mut *tx).await?;
         let Some(row) = route else { return Ok(None) };
         let parent = effects::receipt(&mut tx, exec, operation).await?;
         if matches!(

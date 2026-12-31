@@ -27,7 +27,7 @@ impl Hub {
             .lock()
             .unwrap()
             .iter()
-            .find(|(bot, _)| inner.bots[*bot].stage == stage)
+            .find(|(bot, _)| inner.stage(bot) == stage)
             .map(|(_, p)| p.session)
     }
     /// Echo and response belong to one authenticated socket generation. A broken socket
@@ -44,10 +44,8 @@ impl Hub {
         binding: Option<(u64, &str)>,
     ) -> Result<Value> {
         let inner = self.inner().ok_or(NotEnqueued("QQ not configured"))?;
-        let (bot, _) = inner
-            .bots
-            .iter()
-            .find(|(_, e)| e.stage == stage)
+        let bot = inner
+            .bot_of(stage)
             .ok_or(NotEnqueued("original receiver unavailable"))?;
         let reply = {
             let mut active = inner.active.lock().unwrap();

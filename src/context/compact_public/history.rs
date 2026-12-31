@@ -144,6 +144,17 @@ pub(super) async fn bind(conn: &mut SqliteConnection, exec: &str, f: &Fragment) 
     }
     Ok(())
 }
+/// The messages a turn answers, as history items. They come after its history, so a summary made on its way
+/// ends before the first of them.
+pub(super) async fn own(conn: &mut SqliteConnection, exec: &str) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM history_items WHERE source_event IN(
+          SELECT event FROM main_inputs WHERE execution=?1 UNION SELECT source FROM executions WHERE id=?1) ORDER BY id",
+    )
+    .bind(exec)
+    .fetch_all(conn)
+    .await?)
+}
 pub(super) async fn head(
     conn: &mut SqliteConnection,
     entry: &str,
@@ -312,9 +323,15 @@ pub async fn prepare(
             sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,d.event FROM compact_jobs j JOIN main_dependencies d ON d.execution=j.execution WHERE j.id=?").bind(exec).bind(prior).execute(&mut *conn).await?;
         }
         let ceiling: i64 = sqlx::query_scalar(
-            "SELECT coalesce((SELECT id FROM history_items WHERE source_event=?),0)",
+            // A group's turn is shown what was said up to now (upstream `prepare_prompt_snapshot`), but nothing
+            // after a stop still to be carried out: that belongs to nobody yet.
+            "SELECT coalesce((SELECT CASE WHEN d.scope='group' AND x.source IS NOT NULL THEN coalesce(
+               (SELECT min(p.id) FROM stops_waiting s JOIN history_items p ON p.entry=s.entry AND p.source_event>s.event WHERE s.entry=d.id AND p.source_event>?1),
+               (SELECT max(id)+1 FROM history_items)) ELSE h.id END
+              FROM history_items h JOIN entries d ON d.id=h.entry LEFT JOIN executions x ON x.id=?2 WHERE h.source_event=?1),0)",
         )
         .bind(asked)
+        .bind(exec)
         .fetch_one(&mut *conn)
         .await?;
         // Whatever was said here, to Yuki or not (upstream `prepare_prompt_snapshot`). What is only read
@@ -323,11 +340,12 @@ pub async fn prepare(
           WHERE h.entry=?1 AND h.visible AND h.id>?2 AND h.id<?3 AND (
            (e.id IS NOT NULL AND e.id>coalesce((SELECT max(c.event) FROM session_starts c JOIN events ctrl ON ctrl.id=c.event WHERE ctrl.entry_id=?1 AND c.generation=?4),0)
             AND NOT {})
-           OR (o.id IS NOT NULL AND (t.window=?4 OR EXISTS(SELECT 1 FROM notification_publications p WHERE p.delivery_execution=o.namespace AND p.window=?4)))) ORDER BY h.id",crate::context::event::command("e.id")))
+           OR (o.id IS NOT NULL AND (coalesce((SELECT p.window FROM social_parts s JOIN social_plans p ON p.namespace=s.namespace AND p.operation_id=s.operation_id WHERE s.namespace=o.namespace AND s.child=o.child),t.window)=?4 OR EXISTS(SELECT 1 FROM notification_publications p WHERE p.delivery_execution=o.namespace AND p.window=?4)))) ORDER BY h.id",crate::context::event::command("e.id")))
             .bind(&entry).bind(since).bind(ceiling).bind(generation).fetch_all(&mut *conn).await?;
+        let own = own(conn, exec).await?;
         let earlier = sent(conn, exec, &entry, generation).await?;
         let mut open: Option<Open> = None;
-        for item in ids {
+        for item in ids.into_iter().filter(|id| !own.contains(id)) {
             if let Some(mut f) = current(conn, item, zone).await? {
                 bind(conn, exec, &f).await?;
                 if let Some(old) = earlier.get(&item).filter(|old| {

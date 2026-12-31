@@ -4,6 +4,7 @@ import json
 import os
 import select
 import sqlite3
+import uuid
 from contextlib import closing
 from tests.harness.compact import Owner, call, reply
 from tests.harness import outcome
@@ -98,11 +99,22 @@ def run(ctx):
                 ctx.equal('receipt rows freeze physical destinations and original Main actor',owner.rows("SELECT entry,original_actor FROM social_outbound WHERE locator IN ('8600','8601','8602','8603') ORDER BY locator"),[(public,owner.actor),(private,owner.actor),(private,owner.actor),(alt_entry,owner.actor)])
                 ctx.equal('destination authority is retained for erasure',owner.rows("SELECT count(*) FROM main_dependencies d JOIN executions x ON x.id=d.execution WHERE x.source=? AND d.event=?", event, private_event),[(1,)])
                 parent=owner.rows("SELECT id FROM executions WHERE source=?",event)[0][0]
+                # A Work writes where its own turn could (upstream social/service.py `check_target`), and no further:
+                # not to a person who was disabled, and not into a group that is not open to Yuki.
+                stranger=str(uuid.uuid4());owner.op('person','create',stranger)
+                theirs=owner.op('account','open','qq','compact','2999',1,'--person',stranger,'--start',1)
+                def heard(account,**fields):
+                    seen=owner.op('ingress','record',json.dumps({'source':'unreachable-'+account['account']+str(len(fields)),'account':account['account'],
+                        'bot_stage':owner.bot['assignment'],'kind':'message','occurred':10,'observed':10,'segments':[{'type':'text','text':'heard'}],**fields}))['event']
+                    return owner.rows('SELECT entry_id FROM events WHERE id=?',seen)[0][0]
+                closed_private=heard(theirs)
+                closed_group=heard(owner.user,space=json.dumps(['qq','compact','702'],separators=(',',':')))
+                owner.op('person','set-enabled',stranger,'false')
                 owner.op('main','register','work','delegated-send',public,'--parent',parent)
                 delegated=owner.op('main','trigger','delegated-send','bound',json.dumps({'text':'Exercise the original Work scope.'}))['execution']
                 _,answer=owner.wire(model)
-                invoke('work-cannot-expand-private',{'conversation_id':private})
-                invoke('work-cannot-expand-group',{'conversation_id':alt_entry})
+                invoke('work-cannot-expand-private',{'conversation_id':closed_private})
+                invoke('work-cannot-expand-group',{'conversation_id':closed_group})
                 reply(answer);owner.until(lambda: owner.rows("SELECT id FROM executions WHERE id=? AND state='completed'",delegated))
                 ctx.equal('delegated Work acquired no physical parts',owner.rows('SELECT count(*) FROM social_parts WHERE namespace=?',delegated),[(0,)])
                 # After the provider has read a delivered line, a later paid request would

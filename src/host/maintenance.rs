@@ -258,7 +258,7 @@ pub(super) async fn check_reflection_foreground(
     let queued = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM main_turns t JOIN executions x ON x.id=t.execution
          WHERE x.source IS NOT NULL AND x.state IN ('pending','running') AND NOT x.cancelled
-           AND NOT EXISTS(SELECT 1 FROM work_suspensions w WHERE w.work=x.work_id))",
+           AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id))",
     )
     .fetch_one(db)
     .await?;
