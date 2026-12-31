@@ -230,7 +230,19 @@ async fn identity(conn: &mut SqliteConnection, r: &Request) -> Result<(String, S
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
         Change::Open(r) => {
-            let install=sqlx::query("SELECT revision,generation FROM host_installations WHERE plugin=? AND enabled AND online").bind(&r.plugin).fetch_optional(&mut *conn).await?.ok_or("original plugin instance unavailable")?;
+            let install=sqlx::query("SELECT revision,generation FROM host_installations WHERE plugin=? AND enabled AND online").bind(&r.plugin).fetch_optional(&mut *conn).await?;
+            let Some(install) = install else {
+                // Disabled or away since the turn began (upstream capability_adapter.py:158-159); nothing was sent.
+                return Err(if r.method == "tool.call" {
+                    crate::tools::contract::Refusal::new(
+                        "plugin_tool_denied",
+                        "当前真实事件不能调用该插件工具",
+                    )
+                    .into()
+                } else {
+                    "original plugin instance unavailable".into()
+                });
+            };
             let revision: String = install.try_get("revision")?;
             let generation: String = install.try_get("generation")?;
             if revision != r.revision {
