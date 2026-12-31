@@ -205,8 +205,8 @@ def ended(ctx, n, peer):
 
 
 def renamed(ctx, n, peer):
-    """Somebody the reader has Yuki write to turns out to be the reader, and is paused and merged, between two messages: the second one's receipt says who they are now,
-    and the first can still be taken back."""
+    """Somebody the reader has Yuki write to turns out to be the reader, and is paused and merged, between two messages:
+    the second one's receipt says who they are now, and the first can still be taken back."""
     app, o = n.app, n.o
     who, _, entry = n.person("Written to", 76011)
     there = dict(conversation_id=entry)
