@@ -13,9 +13,6 @@ use crate::{
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
-pub(super) fn interval(value: Option<&str>) -> Result<u64> {
-    Ok(value.unwrap_or("300").parse()?)
-}
 pub(super) async fn configure(
     db: &mut SqliteConnection,
     person: &str,
@@ -163,6 +160,13 @@ mod tests {
     use super::*;
     #[test]
     fn interval_is_independent_of_self() {
+        let interval = |value: Option<&str>| {
+            let set: Vec<_> = value
+                .map(|value| ("WATCHDOG_CHECK_INTERVAL_SECONDS", value))
+                .into_iter()
+                .collect();
+            crate::settings::given(&set).map(|read| read.work.watchdog_interval.as_secs())
+        };
         assert_eq!(interval(None).unwrap(), 300);
         assert_eq!(interval(Some("0")).unwrap(), 0);
         assert_eq!(interval(Some("17")).unwrap(), 17);

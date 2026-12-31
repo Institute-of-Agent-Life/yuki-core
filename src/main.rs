@@ -13,6 +13,7 @@ mod model;
 mod operator;
 mod privacy;
 mod runtime;
+mod settings;
 mod social;
 mod store;
 mod tools;
@@ -224,6 +225,16 @@ async fn execute(args: Args) -> Result<()> {
         return Err("stable plugin base requires its own initialized data directory".into());
     }
     host::grants::select_base(stable || marked)?;
+    if matches!(
+        args.command,
+        Action::Run
+            | Action::Doctor
+            | Action::Migrate { .. }
+            | Action::Cutover { .. }
+            | Action::ImportModels(_)
+    ) {
+        settings::load()?;
+    }
     match args.command {
         Action::PluginSurface
         | Action::Setup { .. }
@@ -260,17 +271,22 @@ async fn execute(args: Args) -> Result<()> {
         }
         Action::Doctor => {
             let config = config::Config::read(&data)?;
-            println!(
-                "{}",
-                json!({"configured":true,"format_version":config.format_version,
+            let mut report = json!({"configured":true,"format_version":config.format_version,
                 "database_present":data.join("core.sqlite").is_file(),
-                "external_probes":false,"mutation_attempted":false})
-            );
+                "external_probes":false,"mutation_attempted":false});
+            let notices = settings::get().notices(&config, &data);
+            if !notices.is_empty() {
+                report["notices"] = json!(notices);
+            }
+            println!("{report}");
         }
         Action::Operator { command } => operator::invoke(&data, command).await?,
         Action::Run => {
             let mut config = config::Config::read(&data)?;
             let owner = config::Owner::acquire(&data)?;
+            for notice in settings::get().notices(&config, &owner.data) {
+                eprintln!("{}", json!({"notice":notice}));
+            }
             gateway::snowluma::start()?;
             #[cfg(unix)]
             let mut terminate =

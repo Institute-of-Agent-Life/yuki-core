@@ -277,7 +277,7 @@ impl Hub {
             .fetch_one(store.readers())
             .await?;
         Ok(Self(Some(Arc::new(Inner {
-            monitor: snowluma::Monitor::new()?,
+            monitor: snowluma::Monitor::new(),
             reply: config.reply,
             store,
             namespace: config.namespace,

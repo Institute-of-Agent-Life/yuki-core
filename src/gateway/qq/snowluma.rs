@@ -24,11 +24,11 @@ struct Endpoint {
 }
 
 pub(super) fn routes(hub: Hub) -> Router {
-    let key = std::env::var("ONEBOT_ACCESS_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(|s| credentials::digest(&s));
+    let key = crate::settings::get()
+        .qq
+        .token
+        .as_deref()
+        .map(credentials::digest);
     let mut router = Router::new().route("/onebot/v11/snowluma/lifecycle-state", get(lifecycle));
     if key.is_some() {
         router = router
@@ -150,20 +150,12 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
-    pub(super) fn new() -> Result<Self> {
-        let max_age = std::env::var("ONEBOT_RECONNECT_CATCHUP_MAX_AGE_SECONDS")
-            .ok()
-            .map(|s| s.parse::<i64>())
-            .transpose()?
-            .unwrap_or(3600);
-        if max_age < 0 {
-            return Err("invalid OneBot catch-up age".into());
-        }
-        Ok(Self {
+    pub(super) fn new() -> Self {
+        Self {
             activity: Arc::default(),
-            max_age,
+            max_age: crate::settings::get().qq.catchup_seconds,
             started: now_millis(),
-        })
+        }
     }
 
     pub(super) fn disconnected(&self, bot: &str) {

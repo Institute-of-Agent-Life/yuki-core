@@ -423,11 +423,7 @@ pub fn start(
         data,
         active: HashMap::new(),
         tasks: tokio::task::JoinSet::new(),
-        watchdog_interval: watchdog::interval(
-            std::env::var("WATCHDOG_CHECK_INTERVAL_SECONDS")
-                .ok()
-                .as_deref(),
-        )?,
+        watchdog_interval: crate::settings::get().work.watchdog_interval,
         watchdog_last: None,
     };
     Ok(Some(tokio::spawn(runner.serve())))
@@ -446,7 +442,7 @@ struct Runner {
     data: PathBuf,
     active: HashMap<String, Job>,
     tasks: tokio::task::JoinSet<String>,
-    watchdog_interval: u64,
+    watchdog_interval: Duration,
     watchdog_last: Option<std::time::Instant>,
 }
 impl Runner {
@@ -509,10 +505,10 @@ impl Runner {
             .await?
             .ok_or("Main not configured")?;
         let timestamp = now()?;
-        if self.watchdog_interval != 0
+        if !self.watchdog_interval.is_zero()
             && self
                 .watchdog_last
-                .is_none_or(|last| last.elapsed().as_secs() >= self.watchdog_interval)
+                .is_none_or(|last| last.elapsed() >= self.watchdog_interval)
         {
             self.watchdog_last = Some(std::time::Instant::now());
             // Scheduling a report never changes the Work or blocks normal admission.
