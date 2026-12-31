@@ -505,11 +505,57 @@ def entries(ctx, d, peer):
     ctx.witness(STORAGE + "test_admin_chat_command_abandons_a_failed_work", command)
 
 
+def stopped(ctx, d):
+    """A Work whose run was cut off stays open in the store, and has failed all the same."""
+    s = d.s
+
+    def cut_off(goal):
+        work = d.fails(s.b, goal)
+        d.edit(("UPDATE work_nodes SET status='active' WHERE id=?", work),
+               ("UPDATE main_turns SET diagnostic='runner_failed' WHERE execution=(SELECT execution FROM work_runs "
+                "WHERE work=? ORDER BY rowid DESC LIMIT 1)", work))
+        return work
+
+    token, child = d.device(s.b), cut_off("抄写目录")
+    event, q = d.said(s.b, "从 App 看看", app=(token, None))
+    d.answer(q)
+    s.finished(event)
+    place = s.rows("SELECT entry_id FROM events WHERE id=?", event)[0][0]
+    was = d.revision(child)
+    moved = d.http(f"/client/v1/works/{child}/move", {"request_id": key(), "conversation_id": place, "previous_id": None}, token)
+    ctx.equal("a Work an error stopped is not moved, so its failure stays the one that was told",
+              [moved, d.revision(child)], [(404, "not_found"), was])
+
+    parent = d.copy(child, "running")
+    d.edit(("UPDATE work_nodes SET parent=?1,root=?1 WHERE id=?2", parent, child))
+    kept = [d.hold(child)]
+    given = d.asks(s.b, cancel(parent, text="不要了"))
+    ctx.equal("giving up a Work leaves a subtask that had stopped before as it is",
+              [ended(given), d.row(parent)[0], d.row(child)[0], d.refs(child)],
+              [[(parent, "cancelled", None)], "cancelled", "active", kept])
+    shown, done = d.asks(s.b, read(child), cancel(child, text="这个也不要了"))
+    ctx.equal("that subtask reads as failed, and is given up by its own name",
+              [shown["status"], ended([done]), d.row(child)[0], d.refs(child)],
+              ["failed", [(child, "cancelled", None)], "cancelled", []])
+
+    work = cut_off("核对名单")
+    was = d.revision(work)
+    event, q = d.said(s.b, "接着做")
+    _, _, q = s.step(q, task("resume", id=work))
+    ctx.check("resuming a Work an error stopped is a change of it, so what was read before does not hold",
+              d.revision(work) > was)
+    d.answer(q)
+    s.finished(event)
+    s.finish(s.woken(work))
+    s.until(lambda: d.row(work)[0] == "completed")
+
+
 def run(ctx, helpers, model):
     d = Desk(ctx, helpers, model)
     with d.s.svc.running(environment=d.env), closing(Peer(d.s.svc.address, "100", d.env["YUKI_SCHEDULE_PEER"])) as peer:
         d.s.group(peer)
         own_turns(ctx, d)
+        stopped(ctx, d)
         guarded(ctx, d)
         strangers(ctx, d)
         app(ctx, d)
