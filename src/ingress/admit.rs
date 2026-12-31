@@ -559,7 +559,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
             .bind(&f.bot_stage).bind(f.occurred).bind(f.observed).bind(envelope)
             .bind(mentions.to_string()).fetch_one(&mut *conn).await?;
         if let (Some(entry), Some(name)) = (&entry, &request.group_name) {
-            space_name::observe(conn, entry, name).await?;
+            space_name::observe(conn, entry, &f.bot_stage, name).await?;
         }
         if let Some(entry) = entry.as_ref().filter(|_| f.kind == Kind::Message) {
             crate::runtime::main::quiet::interrupt(conn, entry).await?;
