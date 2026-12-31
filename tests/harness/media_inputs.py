@@ -14,6 +14,7 @@ from tests.harness.sticker_previews import change, digest, give, held, kept, lot
 STALE = "tests/integration/test_stale_observed_media_e2e.py::test_changed_view_source_is_withheld_not_fatal"
 STICKERS = "tests/integration/test_telegram_sticker_inputs.py::"
 SHARED = "tests/unit/test_shared_inbound_media.py::"
+FROZEN = "tests/integration/test_shared_frozen_media_dispatch.py::"
 ROUNDS = "tests/integration/test_tool_media_long_loop_e2e.py::test_a_round_of_new_images_is_seen_before_it_is_replaced"
 WITHHELD, NOT_CARRIED = "原图像不再随请求发送", "这条观察的图像未随本次请求发送"
 FRAMES = 8
@@ -245,8 +246,55 @@ def together(ctx, stage, telegram):
     ctx.witness(SHARED + "test_stale_collection_does_not_download_an_edited_source", never)
 
 
+def outlasting(ctx, stage, telegram):
+    """An original's time ends while a turn that looked at it goes on."""
+    data = picture((120, 41, 14))
+    (telegram.folder / "originals" / "outlasted").write_bytes(data)
+    event = telegram.say([{"type": "media", "kind": "image", "reference": "outlasted"}])
+    look = {"event_id": event, "attachment": 0, "question": "画面"}
+    telegram.ask("看看这张图，之后还要接着用")
+    stage.studio.call("view_file", look, "look-outlasted")
+    named = "a picture is shown with the number of its message, to look at it again by"
+    ctx.equal(named, (shown(stage.studio.body, "look-outlasted"),
+                      len(notes(stage.studio.body, f"；event_id={event}，attachment=0；"))), ([data], 1))
+    change(stage, "UPDATE media_sources SET expires=1 WHERE event=?", event)
+    stage.o.op("media", "gc")
+    stage.studio.call("read_chat", {}, "after-its-time")
+    stays = "a turn keeps the picture it looked at when the original's time ends"
+    ctx.equal(stays, (shown(stage.studio.body, "look-outlasted"), notes(stage.studio.body), held(stage, data),
+                      stage.o.rows("SELECT state FROM media_sources WHERE event=?", event)),
+              ([data], [], [True], [("expired",)]))
+    again = stage.studio.call("view_file", look, "look-too-late")
+    over = "looking at it again then says it has expired, and it was fetched once"
+    ctx.equal(over, ('"expired"' in json.dumps(again), shown(stage.studio.body, "look-too-late"),
+                     shown(stage.studio.body, "look-outlasted"), telegram.read("outlasted")), (True, [], [data], 1))
+    ended(stage)
+    stage.o.op("media", "gc")
+    ctx.equal("when the turn is over nothing holds the picture", held(stage, data), [False])
+    ctx.witness(FROZEN + "test_archived_work_pixels_survive_raw_cache_expiry", stays, over)
+
+
+def forgotten(ctx, stage, event, data):
+    """Who a picture is from is forgotten while the model looks at it. Nothing can be asked by them afterwards."""
+    o = stage.o
+    reply(stage.studio.answer, calls=[call("look-before-forgetting", "view_file",
+                                           {"event_id": event, "attachment": 0, "question": "看一下"})])
+    body, answer = o.wire(stage.http)
+    (execution, author), = o.rows("SELECT x.id,x.original_actor FROM executions x WHERE x.source=?", stage.studio.event)
+    asked = "SELECT count(*) FROM model_requests WHERE activation='main:'||?"
+    before = o.rows(asked, execution)
+    o.op("privacy", "forget", "author-of-a-picture", author)
+    reply(answer, calls=[call("after-forgetting", "read_chat", {})])
+    time.sleep(1)
+    gone = "once who a picture is from is forgotten, no request carries it, and the model is not asked again"
+    ctx.equal(gone, (shown(body, "look-before-forgetting"), stage.http.wires.empty(), o.rows(asked, execution) == before,
+                     o.rows("SELECT count(*) FROM media_reads WHERE execution=? AND digest IS NOT NULL", execution)),
+              ([data], True, True, [(0,)]))
+    ctx.witness(FROZEN + "test_real_person_forget_still_revokes_selected_pixels", gone)
+
+
 def receivers(ctx, stage, telegram, other, told):
-    """A sticker belongs to the bot that received it. Ends with that bot's gateway gone."""
+    """A sticker belongs to the bot that received it. Ends with that bot's gateway gone, and with nobody to answer."""
     o, still = stage.o, picture((5, 105, 55))
     event, data = fresh(stage, telegram, "of-one-bot", still)
     taken(stage, event)
@@ -292,3 +340,6 @@ def receivers(ctx, stage, telegram, other, told):
     ctx.equal(gone, ("resource_unavailable" in said, pictures, telegram.read("still-of-gone-bot"),
                      (other.folder / "read.log").exists()), (True, [], 0, False))
     ctx.witness(STICKERS + "test_cached_tgs_preview_cannot_switch_to_another_live_bot[attachment_tools0]", gone)
+    stage.studio.event = other.say([{"type": "text", "text": "再看看那张图"}], accept=True)
+    stage.studio.body, stage.studio.answer = o.wire(stage.http)
+    forgotten(ctx, stage, shared, photo)
