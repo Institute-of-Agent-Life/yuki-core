@@ -56,6 +56,21 @@ pub async fn bootstrap(data: &Path) -> Result<i64> {
     result
 }
 
+/// Name the character of a stopped, migrated store, unless it already has one.
+pub async fn name_character(data: &Path, name: &str) -> Result<serde_json::Value> {
+    let mut connection =
+        SqliteConnection::connect_with(&options(data).synchronous(SqliteSynchronous::Full)).await?;
+    let result = async {
+        let mut tx = connection.begin().await?;
+        let character = crate::operator::domain::name_character(&mut tx, name).await?;
+        tx.commit().await?;
+        Ok(character)
+    }
+    .await;
+    connection.close().await?;
+    result
+}
+
 async fn read_pool(data: &Path) -> Result<SqlitePool> {
     Ok(SqlitePoolOptions::new()
         .max_connections(2)

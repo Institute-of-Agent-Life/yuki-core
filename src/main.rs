@@ -75,7 +75,11 @@ enum Action {
         #[arg(long, value_enum, default_value = "hybrid")]
         memory_mode: memory::embedding::Mode,
     },
-    Migrate,
+    Migrate {
+        /// Name the character of a deployment that has none yet. An existing one keeps its name.
+        #[arg(long)]
+        character_name: Option<String>,
+    },
     ImportModels(model::profile_store::legacy::Options),
     /// Read a stopped snapshot into the owner’s non-executable history database.
     ImportHistory(handoff::Options),
@@ -244,11 +248,15 @@ async fn execute(args: Args) -> Result<()> {
                 std::process::exit(1);
             }
         }
-        Action::Migrate => {
+        Action::Migrate { character_name } => {
             config::Config::read(&data)?;
             let owner = config::Owner::acquire(&data)?;
             let version = store::bootstrap(&owner.data).await?;
-            println!("{}", json!({"status":"migrated","schema_version":version}));
+            let mut report = json!({"status":"migrated","schema_version":version});
+            if let Some(name) = character_name {
+                report["character"] = store::name_character(&owner.data, &name).await?;
+            }
+            println!("{report}");
         }
         Action::Doctor => {
             let config = config::Config::read(&data)?;
