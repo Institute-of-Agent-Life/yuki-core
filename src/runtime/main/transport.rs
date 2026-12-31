@@ -633,7 +633,7 @@ pub async fn run(
                 async move {
                     tokio::select! {
                         _ = cancel.changed() => None,
-                        exchange = chain::send(client, chain::Proxy::Direct, &hop, &raw) => Some(exchange),
+                        exchange = chain::send(client, &hop, &raw) => Some(exchange),
                     }
                 }
             },

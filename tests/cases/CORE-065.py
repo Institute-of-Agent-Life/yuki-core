@@ -985,11 +985,13 @@ def empties(ctx, wire):
 
 
 def probe_proxy(ctx):
-    """An Admin probe keeps its proxy policy whatever connect bound its profile gives it."""
+    """Every model call takes the configured proxy: a chat turn on the shared client, and an Admin probe whose
+    connect bound gives it a client of its own."""
     with Recorder() as peer, Recorder() as proxy, ThreadPoolExecutor(max_workers=1) as pool:
         # timeout_seconds 5 bounds the connect phase below the default 10 seconds.
-        owner = profile_owner(ctx, "probe-proxy", peer, {"head": (base(peer), "head-model", {"timeout_seconds": 5.0})},
-                              None)
+        owner = profile_owner(ctx, "probe-proxy", peer, {"head": (base(peer), "head-model", {"timeout_seconds": 5.0}),
+                                                         "chat": (base(peer), "chat-model")},
+                              None, routes={"chat_agent": "chat"})
         environment = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
         environment["HTTP_PROXY"] = f"http://127.0.0.1:{proxy.server.server_port}"
         with owner.svc.running(environment=environment):
@@ -1005,6 +1007,13 @@ def probe_proxy(ctx):
                       (path, peer.wires.empty()), (peer.url, True))
             reply(q, "OK")
             ctx.check("the proxied probe reads its answer", probe.result(timeout=12)["ok"])
+            owner.human("a turn through the proxy")
+            try:
+                path, _, q = proxy.wires.get(timeout=8)
+            except queue.Empty:
+                path, q = None, None
+            ctx.equal("a chat turn goes through the configured proxy", (path, peer.wires.empty()), (peer.url, True))
+            reply(q, "OK")
 
 
 def card_module(ctx, card):

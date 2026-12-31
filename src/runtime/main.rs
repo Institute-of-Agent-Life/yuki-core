@@ -410,7 +410,6 @@ pub fn start(
     };
     cfg.validate()?;
     let client = reqwest::Client::builder()
-        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)

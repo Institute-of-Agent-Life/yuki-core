@@ -54,7 +54,6 @@ pub(super) async fn run(
     let task: Option<Task> = serde_json::from_value(permit["task"].clone())?;
     let timeout = route.jev.as_ref().map(|jev| jev.timeout()).transpose()?;
     let client = reqwest::Client::builder()
-        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(chain::CONNECT_TIMEOUT)
@@ -77,7 +76,7 @@ pub(super) async fn run(
                 .clone()
                 .zip(permit["foreground_generation"].as_u64());
             async move {
-                let physical = chain::send(client, chain::Proxy::Direct, &hop, &raw);
+                let physical = chain::send(client, &hop, &raw);
                 match preempted {
                     Some(((active, _), generation)) => tokio::select! {
                         biased;

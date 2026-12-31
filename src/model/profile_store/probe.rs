@@ -140,8 +140,7 @@ async fn discover(
         .ok_or("configuration")?
         .trim_end_matches('/');
     let seconds = profile["timeout_seconds"].as_f64().ok_or("configuration")?;
-    let client =
-        chain::client_for(client, chain::Proxy::System, cfg).map_err(|_| "configuration")?;
+    let client = chain::client_for(client, cfg).map_err(|_| "configuration")?;
     let mut request = client
         .get(format!("{base}/models"))
         .timeout(Duration::try_from_secs_f64(seconds).map_err(|_| "configuration")?);
@@ -199,18 +198,17 @@ async fn test(client: &reqwest::Client, cfg: &Config) -> std::result::Result<Val
             None,
         )
         .map_err(|_| "unsupported")?;
-    let (status, bytes, complete) =
-        match chain::send(client, chain::Proxy::System, cfg, &body.to_string()).await {
-            crate::model::chain::Exchange::Answer {
-                status,
-                bytes,
-                complete,
-            } => (status, bytes, complete),
-            crate::model::chain::Exchange::NotSent(_, error)
-            | crate::model::chain::Exchange::Unknown(error) => {
-                return Err(transport_error(error.as_ref()));
-            }
-        };
+    let (status, bytes, complete) = match chain::send(client, cfg, &body.to_string()).await {
+        crate::model::chain::Exchange::Answer {
+            status,
+            bytes,
+            complete,
+        } => (status, bytes, complete),
+        crate::model::chain::Exchange::NotSent(_, error)
+        | crate::model::chain::Exchange::Unknown(error) => {
+            return Err(transport_error(error.as_ref()));
+        }
+    };
     if let Some(error) = status_error(status, &bytes, false) {
         return Err(error);
     }

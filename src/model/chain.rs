@@ -24,16 +24,6 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 /// Bounds the connect phase only, before any request byte reaches the provider (oracle #697).
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Whether a caller's shared client goes through the system proxy. A client built for
-/// another connect bound keeps the caller's policy.
-#[derive(Clone, Copy)]
-pub(crate) enum Proxy {
-    /// Main, auxiliary calls and extraction never use a proxy.
-    Direct,
-    /// Independent search and the Admin probe honour the system proxy.
-    System,
-}
-
 pub(crate) enum Exchange {
     /// No request byte reached the provider: preparing the request or connecting failed.
     NotSent(&'static str, Error),
@@ -49,13 +39,8 @@ pub(crate) enum Exchange {
 
 /// Sends one physical attempt. Only a failure before the connection exists proves the
 /// provider never saw the request; a failure after it may follow a paid acceptance.
-pub(crate) async fn send(
-    client: &reqwest::Client,
-    proxy: Proxy,
-    cfg: &Config,
-    raw: &str,
-) -> Exchange {
-    let client = match client_for(client, proxy, cfg) {
+pub(crate) async fn send(client: &reqwest::Client, cfg: &Config, raw: &str) -> Exchange {
+    let client = match client_for(client, cfg) {
         Ok(client) => client,
         Err(error) => return Exchange::NotSent("not_sent", error),
     };
@@ -120,22 +105,17 @@ pub(crate) fn connect_bound(cfg: &Config) -> Result<Duration> {
 }
 
 /// The caller's shared client, which connects within CONNECT_TIMEOUT, or for another bound
-/// a client of its own with the caller's proxy policy.
+/// a client of its own. Every model call honours the system proxy, as upstream's do.
 pub(crate) fn client_for<'a>(
     client: &'a reqwest::Client,
-    proxy: Proxy,
     cfg: &Config,
 ) -> Result<Cow<'a, reqwest::Client>> {
     let connect = connect_bound(cfg)?;
     if connect == CONNECT_TIMEOUT {
         return Ok(Cow::Borrowed(client));
     }
-    let builder = match proxy {
-        Proxy::Direct => reqwest::Client::builder().no_proxy(),
-        Proxy::System => reqwest::Client::builder(),
-    };
     Ok(Cow::Owned(
-        builder
+        reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(connect)

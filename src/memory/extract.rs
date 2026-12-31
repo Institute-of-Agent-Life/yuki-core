@@ -101,7 +101,6 @@ pub async fn start(
         .await?;
     let Some(cfg) = cfg else { return Ok(None) };
     let client = reqwest::Client::builder()
-        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(chain::CONNECT_TIMEOUT)
         .timeout(std::time::Duration::from_secs(45))
@@ -164,32 +163,29 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
     if permit["dispatch_now"] != true {
         return Ok(());
     }
-    let walked =
-        chain::walk(
-            store,
-            &profile,
-            permit,
-            chain::Caller {
-                fixed: false,
-                finish: writer::temperature,
-                incomplete: "extraction_incomplete",
-            },
-            |hop| {
-                attempt::invoke(
-                    store,
-                    attempt::Action::Dispatch {
-                        logical: logical.into(),
-                        attempt: format!("{logical}:http:{}", hop.index),
-                        next: Some(hop),
-                    },
-                )
-            },
-            |hop, raw, _| async move {
-                Some(chain::send(client, chain::Proxy::Direct, &hop, &raw).await)
-            },
-            |hop, body| hop.protocol.usage(body),
-        )
-        .await?;
+    let walked = chain::walk(
+        store,
+        &profile,
+        permit,
+        chain::Caller {
+            fixed: false,
+            finish: writer::temperature,
+            incomplete: "extraction_incomplete",
+        },
+        |hop| {
+            attempt::invoke(
+                store,
+                attempt::Action::Dispatch {
+                    logical: logical.into(),
+                    attempt: format!("{logical}:http:{}", hop.index),
+                    next: Some(hop),
+                },
+            )
+        },
+        |hop, raw, _| async move { Some(chain::send(client, &hop, &raw).await) },
+        |hop, body| hop.protocol.usage(body),
+    )
+    .await?;
     let chain::Walk::Answer(answer) = walked else {
         return Ok(());
     };
