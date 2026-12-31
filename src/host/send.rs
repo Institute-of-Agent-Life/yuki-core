@@ -160,9 +160,37 @@ impl Hub {
             return Err(Refused("target_entry_mismatch").into());
         }
         // File/media references belong to their owning handle subsystem, not the plugin filesystem.
-        if call.sticker.is_some() {
-            return Err(Refused("gateway_media_unsupported").into());
+        let telegram = row.try_get::<&str, _>("platform")? == "telegram";
+        if telegram && let Some(mime) = super::stickers::format(&mut tx, exec, operation).await? {
+            message["sticker"] = json!(mime);
         }
+        // The sticker a send asks for is chosen and sent after its text, as on QQ.
+        let spoken = !call.text.is_empty() || call.artifact().is_some();
+        let window = match &moved {
+            Some(moved) => moved.generation,
+            None => {
+                sqlx::query_scalar(
+                    "SELECT coalesce((SELECT window FROM main_turns WHERE execution=?1),
+                    (SELECT window FROM notification_publications WHERE delivery_execution=?1),
+                    (SELECT generation FROM main_windows WHERE conversation=?2),1)",
+                )
+                .bind(exec)
+                .bind(row.try_get::<&str, _>("entry_id")?)
+                .fetch_one(&mut *tx)
+                .await?
+            }
+        };
+        let place = crate::social::send::Place {
+            stage: row.try_get("bot_stage")?,
+            entry: row.try_get("entry_id")?,
+            recipient: moved.as_ref().map(|m| m.binding.clone()),
+            native: match &native_group {
+                Some(group) => group.clone(),
+                None => row.try_get("sender")?,
+            },
+            group: row.try_get::<&str, _>("scope")? == "group",
+            window,
+        };
         let selected = if let Some(id) = call.artifact().map(String::as_str) {
             if !grants.iter().any(|g| g == "media.open") {
                 return Err(Refused("gateway_media_read_not_granted").into());
@@ -216,6 +244,17 @@ impl Hub {
         }
         let revision: String = row.try_get("revision")?;
         drop(tx);
+        if let Some(img) = call.sticker {
+            let change = super::stickers::Change::Asked(
+                exec.into(),
+                operation.into(),
+                actor.into(),
+                place,
+                img,
+                spoken,
+            );
+            super::write(store, super::Change::Sticker(change)).await?;
+        }
         let request = |ordinal: i64, method: &str, name: &str, args: Value| calls::Request {
             vision: false,
             plugin: plugin.clone(),
@@ -273,7 +312,7 @@ impl Hub {
             }
             pieces.push((text, None, reply, mentions));
             pieces.push((image, selected, None, Vec::new()));
-        } else {
+        } else if spoken {
             pieces.push((message, selected, reply, mentions));
         }
         let mut ordinal = 0;
@@ -437,11 +476,17 @@ impl Hub {
                 break;
             }
         }
-        let result = match unplanned {
+        let mut result = match unplanned {
             Some(planned) if receipts.is_empty() => json!({"plan":planned}),
             Some(planned) => json!({"parts":receipts,"planned":planned_parts,"plan":planned}),
             None => json!({"parts":receipts,"planned":planned_parts}),
         };
+        let sticker =
+            crate::social::send::sticker(&mut *store.readers().acquire().await?, exec, operation)
+                .await?;
+        if let Some(sticker) = sticker {
+            result["sticker"] = sticker;
+        }
         let outcome = match state {
             "confirmed" => effects::Outcome::Confirmed,
             "failed" => effects::Outcome::Failed,

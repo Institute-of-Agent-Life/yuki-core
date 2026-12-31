@@ -131,7 +131,13 @@ pub async fn events(
                 .map(|v| v.to_rfc3339())
         };
         let observed = ts(r.get("observed_at"))?;
-        let mut attachments:Vec<_>=crate::media::display(conn,event).await?.into_iter().map(|a|json!({"attachment_index":a["attachment_index"],"segment_index":a["segment_index"],"kind":a["type"]})).collect();
+        let mut attachments:Vec<_>=crate::media::display(conn,event).await?.into_iter().map(|a|{
+            let mut item = json!({"attachment_index":a["attachment_index"],"segment_index":a["segment_index"],"kind":a["type"]});
+            if a["is_sticker"] == true {
+                item["sticker"] = json!(true);
+            }
+            item
+        }).collect();
         super::uploads::metadata(conn, event, &mut attachments).await?;
         if outbound.is_some() {
             attachments.extend(super::artifacts::parts(conn, event).await?);

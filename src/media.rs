@@ -575,8 +575,13 @@ pub(crate) async fn acquire(
         if local.is_some() {
             return Err("installed gateway requires its original receiver".into());
         }
-        let (data, gate) =
-            crate::host::gateway_media::fetch(store, exec, actor, event, slot).await?;
+        let (data, gate) = crate::host::gateway_media::fetch(
+            store,
+            Some((exec.into(), actor.into())),
+            event,
+            slot,
+        )
+        .await?;
         proof["gateway_fetch"] = serde_json::to_value(gate)?;
         data
     } else if let Some((_, _, path)) = local {
