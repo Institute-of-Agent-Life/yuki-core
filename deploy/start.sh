@@ -79,7 +79,8 @@ settings() {
 }
 
 mkdir -p "$data" "$app/workspace" "$app/social-transfer" "$app/character" "$app/webui-config"
-if [ ! -e "$data/yuki.toml" ] && [ ! -e "$data/core.sqlite" ]; then
+# An upgrade has already made the store, and still needs its settings.
+if [ ! -e "$data/yuki.toml" ] && { [ ! -e "$data/core.sqlite" ] || [ -e "$data/.python-upgrade.json" ]; }; then
     settings > "$data/.yuki.toml.new"
     chmod 600 "$data/.yuki.toml.new"
     mv "$data/.yuki.toml.new" "$data/yuki.toml"

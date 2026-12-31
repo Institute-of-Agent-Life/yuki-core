@@ -4,10 +4,15 @@
 //!
 //! The Python database, the model file, the persona and .env are read and never written, so the
 //! previous image still runs. New files: `data/handoff.sqlite` (the history importer's), a converted
-//! model file in `webui-config/yuki-core/`, and the receipt. The importer gives its rows no
-//! authority: the Host does not know those people, conversations or memories. An upgrade that has
-//! any is therefore refused by name until the operator accepts that in .env.
-use crate::{Result, config::Owner, handoff, media::blob::Root, model::profile_store::deployment};
+//! model file in `webui-config/yuki-core/`, the Host's own `data/core.sqlite` with the people,
+//! accounts, groups, chats, memories and schedules (`live`), and the receipt. Only what that cannot
+//! carry is refused by name, until the operator accepts in .env that it stays history.
+mod live;
+pub(crate) use live::import;
+
+use crate::{
+    Result, config::Owner, handoff, media::blob::Root, model::profile_store::deployment, store,
+};
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
@@ -22,6 +27,9 @@ use std::{
 const SOURCE: &str = "yuki.db";
 const RECEIPT: &str = ".python-upgrade.json";
 const WORK: &str = ".python-upgrade";
+/// Beside a `core.sqlite` that an upgrade made and did not finish. Without it that file would look
+/// like a Host's own, and the next run would leave the Python database behind.
+const BEGUN: &str = ".python-upgrade.begun";
 /// Where the converted model file goes, below the deployment root. start.sh names the same place.
 const MODELS: &str = "webui-config/yuki-core";
 const MODEL_FILE: &str = "model_profiles.toml";
@@ -173,7 +181,7 @@ async fn settle(copy: &Path) -> Result<()> {
 }
 
 /// What the Python database holds.
-struct Contents {
+pub(crate) struct Contents {
     revision: String,
     last_event: i64,
     character: Option<String>,
@@ -255,8 +263,9 @@ fn list(rows: &BTreeMap<String, i64>, only: impl Fn(&str) -> bool) -> String {
         .join(", ")
 }
 
-/// Everything that stands in the way, so that one run names it all.
-fn refusals(found: &Contents, accepted: bool) -> Vec<String> {
+/// Everything that stands in the way, so that one run names it all. `missing` is what the live import
+/// would need and this database does not have.
+fn refusals(found: &Contents, missing: &[String], accepted: bool) -> Vec<String> {
     let mut refused = Vec::new();
     if !handoff::supported(&found.revision) {
         refused.push(format!(
@@ -264,7 +273,10 @@ fn refusals(found: &Contents, accepted: bool) -> Vec<String> {
             found.revision
         ));
     }
-    if !accepted && MISSED.iter().any(|table| found.rows.contains_key(*table)) {
+    if !missing.is_empty()
+        && !accepted
+        && MISSED.iter().any(|table| found.rows.contains_key(*table))
+    {
         refused.push(format!(
             "this version does not take over what Yuki knows. It would start without people, administrators, paired devices, conversations and memories. \
              Kept in data/handoff.sqlite as history the Host does not use: {}. Left in data/yuki.db only: {}. \
@@ -354,19 +366,24 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
     }
     let earlier = receipt(data)?;
     match &earlier {
-        Some(receipt) if receipt["source"] == before && models.target().try_exists()? => {
+        // One without this mark was written before there was a live import.
+        Some(receipt)
+            if receipt["source"] == before
+                && receipt["imported"].is_boolean()
+                && models.target().try_exists()? =>
+        {
             return Ok(json!({"status":"complete","replayed":true}));
         }
         // A Host already owns this directory, and did not get there by an upgrade.
-        None if data.join("core.sqlite").try_exists()? => {
+        None if data.join("core.sqlite").try_exists()? && !data.join(BEGUN).try_exists()? => {
             return Ok(json!({"status":"host_present"}));
         }
         _ => {}
     }
-    let accepted = earlier.is_some()
-        || env::var(ACCEPT).is_ok_and(|value| {
-            ["yes", "true", "1"].contains(&value.trim().to_ascii_lowercase().as_str())
-        });
+    let accepted_now = env::var(ACCEPT).is_ok_and(|value| {
+        ["yes", "true", "1"].contains(&value.trim().to_ascii_lowercase().as_str())
+    });
+    let accepted = accepted_now || earlier.is_some();
     let mut refused = Vec::new();
     let converted = models.converted().unwrap_or_else(|error| {
         refused.push(error.to_string());
@@ -380,30 +397,54 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
     if !soul.is_file() {
         refused.push(format!("the persona {} is missing", soul.display()));
     }
-    let mut examined = |contents: Result<Contents>| -> Result<Contents> {
-        let found = match contents {
+    let mut examined = |contents: Result<(Contents, Vec<String>)>| -> Result<(Contents, bool)> {
+        let (found, missing) = match contents {
             Ok(found) => found,
             Err(error) => {
                 refused.push(error.to_string());
                 return Err(refusal(&refused));
             }
         };
-        refused.extend(refusals(&found, accepted));
+        refused.extend(refusals(&found, &missing, accepted));
         if refused.is_empty() {
-            Ok(found)
+            Ok((found, missing.is_empty()))
         } else {
             Err(refusal(&refused))
         }
     };
     let Some(_python) = stopped(&source)? else {
         // Nothing is written beside a running Bot. Its replacement comes back here.
-        examined(contents(&source).await)?;
+        let read: Result<(Contents, Vec<String>)> = async {
+            let found = contents(&source).await?;
+            Ok((found, live::missing(&source).await?))
+        }
+        .await;
+        examined(read)?;
         return Ok(json!({"status":"waiting_for_the_python_bot_to_stop","left_out":left_out}));
     };
     let copy = Snapshot::take(data, &source)?;
-    let found = examined(copy.contents().await)?;
+    let read: Result<(Contents, Vec<String>)> = async {
+        let found = copy.contents().await?;
+        Ok((found, live::missing(&copy.database()).await?))
+    }
+    .await;
+    let (found, whole) = examined(read)?;
     let owner = Owner::acquire(data)?;
-    let history = handoff::import_upgrade(&owner, copy.database(), found.last_event).await?;
+    // A database with nothing in it needs no store made for it here.
+    let carried = whole && MISSED.iter().any(|table| found.rows.contains_key(*table));
+    let (memory, withheld) = if carried {
+        if earlier.is_none() {
+            publish(&owner.data, &[(BEGUN, b"")])?;
+        }
+        store::bootstrap(&owner.data).await?;
+        store::take_over(&owner.data, &copy.database(), &found, accepted_now)
+            .await
+            .map_err(|error| refusal(&[error.to_string()]))?
+    } else {
+        (Value::Null, Vec::new())
+    };
+    let history =
+        handoff::import_upgrade(&owner, copy.database(), found.last_event, withheld).await?;
     if state(&source)? != before {
         return Err("data/yuki.db changed while it was read; stop whatever writes it".into());
     }
@@ -415,12 +456,13 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
         .iter()
         .filter(|(name, _)| !handoff::reads(name))
         .collect();
-    let report = json!({"version":1,"source":before,"revision":found.revision,
+    let report = json!({"version":2,"imported":carried,"live":memory,"source":before,"revision":found.revision,
         "character":found.character,"history":history,"only_in_python_database":only_there,
         "model_profiles":format!("{MODELS}/{MODEL_FILE}"),"left_out":left_out});
     // Written last: without it the next run does all of this again.
     let bytes = serde_json::to_vec(&report)?;
     publish(&owner.data, &[(RECEIPT, bytes.as_slice())])?;
+    Root::open(&owner.data)?.unlink(BEGUN)?;
     let mut report = report;
     report["status"] = json!("complete");
     Ok(report)

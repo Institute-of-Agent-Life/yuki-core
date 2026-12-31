@@ -141,12 +141,13 @@ pub(crate) async fn import_upgrade(
     owner: &Owner,
     snapshot: PathBuf,
     watermark: i64,
+    forgotten: Vec<String>,
 ) -> Result<Value> {
     let options = Options {
         sha256: digest(&snapshot)?,
         snapshot,
         watermark,
-        forgotten: Vec::new(),
+        forgotten,
     };
     import_locked(owner, options, Origin::Upgrade).await
 }
