@@ -85,7 +85,7 @@ pub async fn route(
     if platform == "qq" && (reply.is_none() || explicit.is_some()) {
         return Ok(false);
     }
-    let q=sqlx::query("SELECT n.id,n.entry,q.execution,q.outbound FROM work_user_questions q JOIN work_nodes n ON n.id=q.work JOIN persons owner ON owner.id=n.principal AND owner.enabled JOIN persons sender ON sender.id=?1 AND sender.enabled WHERE n.goal IS NOT NULL AND n.status='need_input' AND q.source_event<?2 AND q.generation=coalesce((SELECT generation FROM main_windows WHERE conversation=n.entry),1) AND coalesce(owner.current_root,owner.id)=coalesce(sender.current_root,sender.id)
+    let q=sqlx::query("SELECT n.id,n.entry,q.execution,q.outbound FROM work_user_questions q JOIN work_nodes n ON n.id=q.work JOIN persons owner ON owner.enabled AND owner.id=coalesce((SELECT notice.target_person FROM notification_publications notice WHERE notice.origin=n.principal AND notice.target_space IS NULL),n.principal) JOIN persons sender ON sender.id=?1 AND sender.enabled WHERE n.goal IS NOT NULL AND n.status='need_input' AND q.source_event<?2 AND q.generation=coalesce((SELECT generation FROM main_windows WHERE conversation=n.entry),1) AND coalesce(owner.current_root,owner.id)=coalesce(sender.current_root,sender.id)
      AND ((NOT EXISTS(SELECT 1 FROM personal_work_moves m WHERE m.work=n.root)
          AND ((?3 IS NULL AND n.entry=?4) OR (n.id=?3 AND ?5 IN('app','acp'))))
         OR EXISTS(SELECT 1 FROM personal_work_moves m
@@ -257,7 +257,7 @@ pub(super) async fn answer(
         JOIN accounts sender ON sender.id=a.account_id AND sender.platform=receiver.platform
              AND sender.namespace=receiver.namespace
         JOIN persons author ON author.id=e.raw_actor AND author.enabled
-        JOIN persons owner ON owner.id=n.principal AND owner.enabled
+        JOIN persons owner ON owner.enabled AND owner.id=coalesce((SELECT notice.target_person FROM notification_publications notice WHERE notice.origin=n.principal AND notice.target_space IS NULL),n.principal)
         WHERE w.id=?1 AND json_extract(e.envelope,'$.kind')='message'
           AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id)
           AND NOT EXISTS(SELECT 1 FROM memory_command_events WHERE event=e.id)

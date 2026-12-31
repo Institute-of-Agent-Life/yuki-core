@@ -347,8 +347,8 @@ async fn to_child(
     }
     Ok(json!({"work_id":id,"message_id":key.to_string()}))
 }
-/// Claim only inputs already delivered to this model turn. A transferred
-/// answer is context for another Work and cannot commission a new goal.
+/// Claim only inputs already delivered to this model turn. An answer to what this Work asked is an
+/// input of it as well when the call names it: what else was said there becomes a Work of its own.
 async fn start(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -368,25 +368,32 @@ async fn start(
     .bind(op)
     .fetch_optional(&mut *conn)
     .await?;
+    // What the recipient of a private notice asks for in its turn is theirs.
+    let recipient = crate::runtime::acting::recipient(conn, exec).await?;
+    let person = recipient.map_or_else(|| s.principal.clone(), |(person, _)| person);
     let inputs: Vec<(i64, bool)> = sqlx::query_as(
         "SELECT i.event, NOT EXISTS (
              SELECT 1 FROM work_accept_sources a WHERE a.event=i.event
                  AND (a.response IS NULL OR a.response IS NOT ?1))
-         FROM main_inputs i JOIN events e ON e.id=i.event
+         FROM (SELECT event FROM main_inputs WHERE execution=?3 AND consumed
+             AND NOT EXISTS(SELECT 1 FROM work_wait_routed r WHERE r.event=main_inputs.event)
+             UNION SELECT event FROM work_wait_routed WHERE work=?5 AND event=?6) i
+         JOIN events e ON e.id=i.event
          JOIN accepted_sources ok ON ok.event_id=i.event
          JOIN assignments actor ON actor.id=e.actor_stage AND actor.status='active'
          JOIN persons sender ON sender.id=e.raw_actor AND sender.enabled
          JOIN persons owner ON owner.id=?2 AND owner.enabled
-         WHERE i.execution=?3 AND i.consumed AND e.entry_id=?4
+         WHERE e.entry_id=?4
              AND coalesce(sender.current_root,sender.id)=coalesce(owner.current_root,owner.id)
              AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=i.event)
-             AND NOT EXISTS(SELECT 1 FROM work_wait_routed WHERE event=i.event)
          ORDER BY i.event",
     )
     .bind(&response)
-    .bind(&s.principal)
+    .bind(&person)
     .bind(exec)
     .bind(&s.entry)
+    .bind(&s.work)
+    .bind(requested)
     .fetch_all(&mut *conn)
     .await?;
     if requested.is_some_and(|id| !inputs.iter().any(|(event, _)| id == *event)) {
@@ -422,7 +429,26 @@ async fn start(
         )
         .into());
     }
-    let id = tree::create(conn, cfg, exec, s, nonblank(goal, "goal")?, None, queued).await?;
+    let theirs = Scope {
+        principal: if event.is_some() {
+            person
+        } else {
+            s.principal.clone()
+        },
+        entry: s.entry.clone(),
+        work: s.work.clone(),
+        child: s.child,
+    };
+    let id = tree::create(
+        conn,
+        cfg,
+        exec,
+        &theirs,
+        nonblank(goal, "goal")?,
+        None,
+        queued,
+    )
+    .await?;
     if let Some(event) = event {
         sqlx::query("INSERT INTO work_accept_sources(event,work,response) VALUES(?,?,?)")
             .bind(event)
