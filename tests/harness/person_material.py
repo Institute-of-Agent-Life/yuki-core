@@ -5,8 +5,8 @@ import sys
 from contextlib import contextmanager
 
 from tests.harness.compact import Owner, call, reply
-from tests.harness.json_file import read_json
 from tests.harness.person_claims import key, typed
+from tests.harness.person_plugin import Plugin
 from tests.peers.chat.recorder import Recorder
 
 MATERIAL = "tests/unit/test_person_material_consistency.py::"
@@ -318,13 +318,11 @@ def updates(ctx, app):
     ctx.witness(UPDATES + "test_deployment_and_current_device_authority", apart, revoked, ended, clear)
 
 
-class Store:
+class Store(Plugin):
     """A running plugin that acts while somebody's command to it is under way, as that person."""
 
     def __init__(self, ctx, app):
-        self.ctx, self.app, self.o, self.sent = ctx, app, app.o, 0
-        self.folder = ctx.working / "person-material-plugin"
-        self.folder.mkdir()
+        super().__init__(ctx, app.o, STORE)
         self.people = {}
         for number, name in enumerate(("Paused source", "Its target", "Source", "Target", "Foreign")):
             who = app.person(name)
@@ -334,13 +332,6 @@ class Store:
         self.entries = [self.o.rows("SELECT entry_id FROM events WHERE id=?", event)[0][0] for event in heard]
 
     def install(self, url):
-        def toml(value):
-            if isinstance(value, dict):
-                return "{%s}" % ",".join("%s=%s" % (json.dumps(name), toml(part)) for name, part in value.items())
-            if isinstance(value, list):
-                return "[%s]" % ",".join(map(toml, value))
-            return json.dumps(value)
-
         def low(field, bound):
             return dict(properties={field: dict(maximum=bound)})
 
@@ -349,51 +340,33 @@ class Store:
         schema = dict(type="object", additionalProperties=False, properties=dict(
             favorite=dict(type="string"), minimum=dict(number, default=0, maximum=9), maximum=dict(number, default=10, maximum=10)),
             **{"if": low("maximum", 4), "then": low("minimum", 4)})
-        declared = dict(
-            id=STORE, namespace=STORE, program=sys.executable, commands=["/people"],
-            args=[str(self.ctx.root / "tests/peers/aux-model/peer.py"), str(self.folder), str(self.ctx.root / "sdk/python")],
+        self.declare(
+            commands=["/people"], configuration=dict(schema=schema),
             grants=["command.invoke", "forget.owner", "llm.complete", "llm.result", "session.create", "session.append", "session.page",
                     "plugin.config.read", "plugin.config.write", "storage.private"],
-            configuration=dict(schema=schema), sessions=dict(routes=["game"], background=False, context_profiles=["none"]),
+            sessions=dict(routes=["game"], background=False, context_profiles=["none"]),
             aux_routes=dict(game=dict(purposes=["game"], origins=["session", "call"], entries=self.entries, profile=dict(
                 endpoint=url, protocol="chat", model="fixture", name="Game", merge_ms=0, root_slots=1, max_input_units=1000000,
                 max_output=128))))
-        with (self.o.svc.data / "yuki.toml").open("a", encoding="utf-8") as config:
-            config.write("\n[[plugins]]\n" + "".join("%s=%s\n" % (name, toml(value)) for name, value in declared.items()))
-
-    def ready(self):
-        self.o.until((self.folder / "ready.json").exists)
-        self.o.until(lambda: not self.o.rows("SELECT 1 FROM owner_erasures WHERE owner=? AND proof IS NULL", STORE))
 
     @contextmanager
     def during(self, name, group=None):
         """Somebody's command to the plugin, for as long as it runs: a function that asks the Host something meanwhile."""
-        before, mine = set(self.folder.glob("call-*.json")), self.o.user
-        self.o.user = self.people[name][1]
+        mine, self.o.user = self.o.user, self.people[name][1]
+        self.calls()
         self.o.human("/people go", group)
         self.o.user = mine
-        found, = self.o.until(lambda: set(self.folder.glob("call-*.json")) - before)
-        handle = read_json(found)["params"]["handle"]
+        handle = self.called()
 
         def ask(method, **params):
-            self.sent += 1
-            job = self.folder / ("job-%d.tmp" % self.sent)
             if method.startswith("session."):
                 params["authority"] = dict(handle=handle)
             elif params.pop("own", False):
                 params["handle"] = handle
-            job.write_text(json.dumps(dict(method=method, params=params)), encoding="utf-8")
-            job.replace(job.with_suffix(".json"))
-            answer = self.folder / ("reply-job-%d.json" % self.sent)
-            self.o.until(answer.exists)
-            answer = read_json(answer)
-            return answer.get("result", "denied")
+            return self.ask(method, **params)
 
         yield ask
-        done = self.folder / ("finish-%s.tmp" % handle)
-        done.write_text(json.dumps(dict(ok=True)), encoding="utf-8")
-        done.replace(done.with_suffix(".json"))
-        self.o.until(lambda: self.o.rows("SELECT 1 FROM host_calls WHERE handle=? AND state<>'dispatched'", handle))
+        self.finish(handle)
 
 
 def stored(ctx, app, s):

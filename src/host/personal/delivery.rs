@@ -37,8 +37,15 @@ pub(crate) async fn route(
     .fetch_optional(&mut *db)
     .await?;
     let Some(location) = location else {
-        let Some(home) = conversation(db, exec).await? else {
-            return Ok(None);
+        let home = match conversation(db, exec).await? {
+            Some(home) => home,
+            None => match crate::host::notification::binding(db, exec).await? {
+                Some((_, entry, receiver)) => match notice(db, &entry, &receiver).await? {
+                    Some(home) => home,
+                    None => return Ok(None),
+                },
+                None => return Ok(None),
+            },
         };
         return Ok(Some(chosen(db, exec, op, home).await?));
     };
@@ -85,6 +92,33 @@ async fn conversation(db: &mut SqliteConnection, exec: &str) -> Result<Option<Ro
          WHERE x.id=? AND coalesce(t.window,w.generation,1)=coalesce(w.generation,1)",
     )
     .bind(exec)
+    .fetch_optional(db)
+    .await?;
+    Ok(r.map(|r| Route {
+        entry: r.get("id"),
+        platform: r.get("platform"),
+        stage: r.get("bot_stage"),
+        binding: r.get("actor_stage"),
+        native: r.get("native"),
+        bot: r.get("bot"),
+        generation: r.get("generation"),
+        revision: None,
+    }))
+}
+
+/// Where a plugin's notification to an App or ACP conversation is told, and what Yuki makes of it: there.
+async fn notice(db: &mut SqliteConnection, entry: &str, receiver: &str) -> Result<Option<Route>> {
+    let r = sqlx::query(
+        "SELECT d.id,d.actor_stage,d.bot_stage,c.native,c.platform,b.native AS bot,coalesce(w.generation,1) AS generation
+         FROM entries d JOIN assignments a ON a.id=d.actor_stage AND a.status='active' AND a.kind='person'
+         JOIN accounts c ON c.id=a.account_id AND c.platform IN('app','acp')
+         JOIN assignments s ON s.id=d.bot_stage AND s.status='active' AND s.kind='self'
+         JOIN accounts b ON b.id=s.account_id AND b.platform=c.platform AND b.namespace=c.namespace
+         LEFT JOIN main_windows w ON w.conversation=d.id
+         WHERE d.id=? AND d.bot_stage=? AND d.scope='private' AND d.closed_at IS NULL",
+    )
+    .bind(entry)
+    .bind(receiver)
     .fetch_optional(db)
     .await?;
     Ok(r.map(|r| Route {

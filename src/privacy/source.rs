@@ -93,7 +93,7 @@ async fn check(conn: &mut SqliteConnection, owner: &str, source: i64) -> Result<
             LEFT JOIN persons owner ON owner.id=n.target_person LEFT JOIN persons root ON root.id=coalesce(owner.current_root,owner.id)
             WHERE n.event=e.id AND n.state='published'
             AND n.window=coalesce((SELECT generation FROM main_windows WHERE conversation=n.entry),1)
-            AND (n.target_person IS NULL OR (owner.enabled AND root.enabled)))))
+            AND (n.target_person IS NULL OR root.enabled))))
            AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
            AND NOT EXISTS(SELECT 1 FROM owner_erasures WHERE owner=o.id AND proof IS NULL))",
     )
