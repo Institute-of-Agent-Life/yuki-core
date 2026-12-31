@@ -90,6 +90,24 @@ pub struct Hop {
     pub(crate) request: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) output: Option<i64>,
+    /// Which resend of the same bytes to the same profile this is; zero for the first send.
+    #[serde(default, skip_serializing_if = "first_send")]
+    pub(crate) resend: u64,
+}
+
+fn first_send(resend: &u64) -> bool {
+    *resend == 0
+}
+
+impl Hop {
+    /// What tells this attempt from the others of its logical request.
+    pub(crate) fn key(&self) -> String {
+        if self.resend == 0 {
+            self.index.to_string()
+        } else {
+            format!("{}-r{}", self.index, self.resend)
+        }
+    }
 }
 
 #[derive(Subcommand, Serialize, Deserialize)]
@@ -330,7 +348,7 @@ async fn dispatch(
     }
     let contract: String = meta.try_get("profile_contract")?;
     let continuation: Option<i64> = meta.try_get("continuation")?;
-    let previous=sqlx::query("SELECT ordinal,state,retry_proof,hop,profile_id,provider,model,revision,status_code,response,usage_json
+    let previous=sqlx::query("SELECT ordinal,state,retry_proof,hop,profile_id,provider,model,revision,status_code,response,usage_json,refusal,hop_request
         FROM model_attempts WHERE logical=? ORDER BY ordinal DESC LIMIT 1")
         .bind(logical).fetch_optional(&mut *conn).await?;
     let mut raw: String = meta.try_get("request_json")?;
@@ -404,10 +422,26 @@ async fn dispatch(
             let (Some(request), Some(output)) = (&hop.request, hop.output) else {
                 return Err("a fallback hop carries its own body".into());
             };
-            if accepted || continuation.is_some() || hop.index <= row.try_get::<i64, _>("hop")? {
+            let last: i64 = row.try_get("hop")?;
+            let paid: Option<String> = row.try_get("hop_request")?;
+            let body = valid_json(request)?;
+            // A transport refusal may be sent again as it was, to the profile that never took it;
+            // a request with provider-native tools never is (oracle JSONHTTPProvider.complete).
+            let again = hop.resend > 0;
+            let authorized = if again {
+                hop.index == last
+                    && row
+                        .try_get::<Option<&str>, _>("refusal")?
+                        .is_some_and(resendable)
+                    && *request == *paid.as_ref().unwrap_or(&raw)
+                    && !super::chain::native_tools(&body)
+            } else {
+                continuation.is_none() && hop.index > last
+            };
+            if accepted || !authorized {
                 return Err("query original attempt; fallback not authorized".into());
             }
-            if !valid_json(request)?.is_object() {
+            if !body.is_object() {
                 return Err("a logical model request must be an object".into());
             }
             // The hop's own body, built before this reservation, prices it.
@@ -424,7 +458,8 @@ async fn dispatch(
                 return Err(Box::new(BudgetExhausted("root budget exhausted")));
             }
             raw = request.clone();
-            sent = Some(request.clone());
+            // The logical request's own bytes stay in one place, however often they are sent.
+            sent = if again { paid } else { Some(request.clone()) };
             (row.try_get::<i64, _>("ordinal")? + 1, Route::from(hop))
         }
     };
@@ -527,6 +562,12 @@ fn positive(value: &Value) -> bool {
     }
 }
 
+/// Whether a refusal is of the transport's kind, which the same profile may answer a moment later
+/// (oracle: RETRY_ERRORS). The provider's explicit refusals are sent once.
+pub(crate) fn resendable(refusal: &str) -> bool {
+    matches!(refusal, "connect_failed" | "unavailable")
+}
+
 /// A refusal's class, read from the status and the structured error identifiers only, never
 /// the error text (oracle: check_provider_response), and whether it proves the provider never
 /// accepted the request (oracle: NOT_ACCEPTED_ERRORS). A gateway timeout may follow a paid
@@ -534,21 +575,32 @@ fn positive(value: &Value) -> bool {
 pub(crate) fn refusal(status: i64, raw: &str) -> (&'static str, bool) {
     let body = valid_json(raw).unwrap_or(Value::Null);
     let error = &body["error"];
-    let quota = ["type", "code"]
-        .iter()
-        .any(|key| error[*key] == "insufficient_quota");
+    let quota = ["type", "code"].iter().any(|key| {
+        matches!(
+            error[*key].as_str(),
+            Some(
+                "insufficient_quota"
+                    | "subscription_sharing_usage_limit_exceeded"
+                    | "subscription_sharing_workplace_individual_usage_limit_exceeded"
+            )
+        )
+    });
+    // Compatible services and Zhipu name a missing model by its code.
+    let missing =
+        error["code"] == "model_not_found" || error["code"] == "1211" || error["code"] == 1211;
     let class = match status {
         504 => "gateway_timeout",
         500..=599 => "unavailable",
         401 | 403 => "authentication",
         429 if quota => "quota_exhausted",
         429 => "rate_limited",
+        400 | 404 if missing => "model_unavailable",
         400 => "invalid_request",
         _ => "rejected",
     };
     let refused = matches!(
         class,
-        "unavailable" | "authentication" | "quota_exhausted" | "rate_limited"
+        "unavailable" | "authentication" | "quota_exhausted" | "rate_limited" | "model_unavailable"
     );
     (class, refused && !accepted(raw, "null"))
 }
@@ -1273,6 +1325,30 @@ mod tests {
             (400, "{}", "invalid_request", false),
             (402, "{}", "rejected", false),
             (404, "{}", "rejected", false),
+            (
+                404,
+                r#"{"error":{"code":"model_not_found"}}"#,
+                "model_unavailable",
+                true,
+            ),
+            (
+                400,
+                r#"{"error":{"code":"1211"}}"#,
+                "model_unavailable",
+                true,
+            ),
+            (
+                400,
+                r#"{"error":{"message":"model_not_found"}}"#,
+                "invalid_request",
+                false,
+            ),
+            (
+                429,
+                r#"{"error":{"type":"subscription_sharing_usage_limit_exceeded"}}"#,
+                "quota_exhausted",
+                true,
+            ),
         ] {
             assert_eq!(refusal(status, body), (class, refused), "{status} {body}");
         }

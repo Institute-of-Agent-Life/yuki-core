@@ -242,6 +242,7 @@ pub(crate) fn route(head: &Config, index: usize) -> Result<Hop> {
         revision: profile.contract(),
         request: None,
         output: None,
+        resend: 0,
     })
 }
 
@@ -397,7 +398,29 @@ pub(crate) enum Walk {
     Interrupted,
 }
 
+/// How often a profile takes the same bytes again after a refusal of the transport's kind. One
+/// physical request is all a provider-native tool gets, for it leaves no local receipt.
+fn resends(cfg: &Config, raw: &str) -> u64 {
+    let most = cfg
+        .profile_binding
+        .as_ref()
+        .and_then(|binding| binding.profile["max_retries"].as_u64())
+        .unwrap_or(0);
+    if most > 0 && serde_json::from_str::<Value>(raw).is_ok_and(|body| native_tools(&body)) {
+        return 0;
+    }
+    most
+}
+
+/// The oracle's wait before resend `n`: random, up to a quarter second doubling to two.
+async fn pause(n: u64) {
+    let most = (250_u64 << n.saturating_sub(1).min(3)).min(2000);
+    let wait = getrandom::u32().map_or(most, |random| u64::from(random) % (most + 1));
+    tokio::time::sleep(Duration::from_millis(wait)).await;
+}
+
 /// Sends one logical request from its granted first permit along the head's frozen chain.
+/// A profile first gets its own bounded resends of a request the transport refused.
 /// It records every attempt that ends without an answer to judge, and moves on only past a
 /// refusal that proves the provider never accepted the request, and only for a request whose
 /// reservation kept the logical request its hops are built from: one that carries a hop's
@@ -430,6 +453,7 @@ where
         Some(ask) => ask.hop(&hop(head, index)?),
         None => carried(head, index)?,
     };
+    let mut resent = 0;
     loop {
         let attempt = permit["attempt"]
             .as_str()
@@ -505,7 +529,25 @@ where
                 .await?
             }
         };
-        let Some(ask) = ask.as_ref().filter(|_| receipt["not_accepted"] == true) else {
+        if receipt["not_accepted"] != true {
+            return Ok(Walk::Settled);
+        }
+        if resent < resends(&cfg, &raw)
+            && receipt["refusal"].as_str().is_some_and(attempt::resendable)
+        {
+            resent += 1;
+            pause(resent).await;
+            let mut again = route(head, index)?;
+            again.request = Some(raw);
+            again.output = Some(cfg.max_output);
+            again.resend = resent;
+            let Some(granted) = advance(dispatch(again).await)? else {
+                return Ok(Walk::Settled);
+            };
+            permit = granted;
+            continue;
+        }
+        let Some(ask) = ask.as_ref() else {
             return Ok(Walk::Settled);
         };
         let Some((hop, next_cfg)) = next(head, index, ask, caller.finish)? else {
@@ -518,6 +560,7 @@ where
         permit = granted;
         index = next_index;
         cfg = next_cfg;
+        resent = 0;
     }
 }
 

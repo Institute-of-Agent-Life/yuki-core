@@ -431,6 +431,7 @@ impl Job {
             revision: connection.revision()?,
             request: later.then(|| connection.record(&self.ask).to_string()),
             output: later.then_some(0),
+            resend: 0,
         })
     }
 }

@@ -238,7 +238,15 @@ pub(crate) async fn prepare(
 }
 
 fn undone(error: super::Failure) -> super::Failure {
-    refused("not_done", super::refusal(error.as_ref()))
+    let code = match error.downcast_ref::<super::Said>() {
+        Some(said) => said.1,
+        None => match error.to_string().as_str() {
+            "version_conflict" => "version_conflict",
+            "forbidden" => "capability_denied",
+            _ => "not_done",
+        },
+    };
+    refused(code, super::refusal(error.as_ref()))
 }
 
 /// Any other family, by the way the same command goes when it is typed. What ran outside the writer

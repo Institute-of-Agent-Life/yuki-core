@@ -639,7 +639,7 @@ async fn dispatch(
         Some(hop) => hop,
         None => crate::model::chain::route(&route.profile, 0)?,
     };
-    let attempt = format!("{logical}:http-{}", hop.index);
+    let attempt = format!("{logical}:http-{}", hop.key());
     // A budget denial rolls back the dispatch and its debit, and between hops ends the walk.
     sqlx::query("SAVEPOINT aux_hop").execute(&mut *db).await?;
     let granted = async {

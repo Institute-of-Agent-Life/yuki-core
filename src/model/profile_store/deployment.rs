@@ -371,6 +371,7 @@ fn refused(status: u16, bytes: &[u8]) -> Option<&'static str> {
     Some(match (status, class) {
         (408 | 504, _) => "LLMTimeoutError",
         (404, _) => "LLMModelUnavailableError",
+        (_, "model_unavailable") => "LLMModelUnavailableError",
         (_, "authentication") => "LLMAuthenticationError",
         (_, "quota_exhausted") => "LLMQuotaExhaustedError",
         (_, "rate_limited") => "LLMRateLimitError",

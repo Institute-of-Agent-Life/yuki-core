@@ -268,7 +268,7 @@ pub(super) fn compile(
         for fallback in catalog.fallbacks.get(task).into_iter().flatten() {
             // A fallback only answers the head's request; search stays the head's.
             let fallback = original.get(fallback).ok_or("validation_error")?.clone();
-            fits(&route, &fallback)?;
+            fits(task, &route, &fallback)?;
             route
                 .profile_binding
                 .as_mut()
@@ -287,11 +287,18 @@ pub(super) fn compile(
 /// A fallback must offer what every request of its route is built to need, or it could never
 /// be sent and the route is refused when it is installed: the tools or the structured output
 /// the head's structured mode asks for (oracle profiles.py), and a format for a plain JSON
-/// mode. Each hop builds its own body for its own protocol from the logical request, so a
-/// fallback of another protocol carries the same request; what a single request needs beyond
-/// this (a schema mode its purpose sets, native search, media) skips the hop before it is
-/// reserved.
-fn fits(head: &Config, fallback: &Config) -> Result<()> {
+/// mode. Each hop builds its own body for its own protocol from the logical request; what a
+/// single request needs beyond this (a schema mode its purpose sets, native search, media)
+/// skips the hop before it is reserved. Plain Chat tool calls carry no provider state, so a
+/// tool-calling chain that a Chat profile answered returns to its head, and a head of another
+/// protocol is not asked to replay that history (oracle fallback_problem).
+fn fits(task: &str, head: &Config, fallback: &Config) -> Result<()> {
+    if matches!(task, "chat_agent" | "plugin_agent_session")
+        && fallback.protocol.is_chat()
+        && !head.protocol.is_chat()
+    {
+        return Err("validation_error".into());
+    }
     let profile = |cfg: &Config| -> Result<Value> {
         Ok(cfg
             .profile_binding
@@ -738,7 +745,7 @@ mod tests {
         assert!(value["profile_binding"].get("fallbacks").is_none());
         let mut chained = head.clone();
         let fallback = profile("backup", "backup-model", 2, 0.4);
-        fits(&chained, &fallback).unwrap();
+        fits("chat_agent", &chained, &fallback).unwrap();
         chained
             .profile_binding
             .as_mut()
@@ -754,31 +761,34 @@ mod tests {
         let mut responses = profile("responses", "responses-model", 2, 0.9);
         responses.protocol = Protocol::OpenaiResponses;
         responses.max_output = 256;
-        fits(&head, &responses).unwrap();
+        fits("chat_agent", &head, &responses).unwrap();
         // Each hop builds its own body from the logical request, so a Chat fallback serves a
-        // Gemini head's stateless requests, and the head rebuilds what a plain answer leaves.
+        // Gemini head's one-shot requests. A chain of tool calls would return to that head with
+        // a history it did not write, so the oracle refuses it there.
         let mut gemini = head.clone();
         gemini.protocol = Protocol::Gemini;
-        fits(&gemini, &head).unwrap();
+        fits("memory_dream", &gemini, &head).unwrap();
+        assert!(fits("chat_agent", &gemini, &head).is_err());
+        assert!(fits("plugin_agent_session", &gemini, &head).is_err());
         // Messages has no plain JSON format: a text_json head cannot fall back to it.
         let mut plain = head.clone();
         plain.profile_binding.as_mut().unwrap().profile["structured_output_mode"] =
             json!("text_json");
         let mut messages = profile("messages", "messages-model", 4, 0.4);
         messages.protocol = Protocol::AnthropicMessages;
-        assert!(fits(&plain, &messages).is_err());
-        fits(&plain, &responses).unwrap();
+        assert!(fits("chat_agent", &plain, &messages).is_err());
+        fits("chat_agent", &plain, &responses).unwrap();
         // A head that builds its structured requests with tools needs a fallback with tools.
         let mut bare = profile("bare", "bare-model", 3, 0.4);
         bare.profile_binding.as_mut().unwrap().profile["capabilities"] = json!([]);
-        assert!(fits(&head, &bare).is_err());
+        assert!(fits("chat_agent", &head, &bare).is_err());
         let mut schema = head.clone();
         schema.profile_binding.as_mut().unwrap().profile["structured_output_mode"] =
             json!("json_schema");
-        assert!(fits(&schema, &responses).is_err());
+        assert!(fits("chat_agent", &schema, &responses).is_err());
         responses.profile_binding.as_mut().unwrap().profile["capabilities"] =
             json!(["structured_output"]);
-        fits(&schema, &responses).unwrap();
+        fits("chat_agent", &schema, &responses).unwrap();
     }
 
     #[test]

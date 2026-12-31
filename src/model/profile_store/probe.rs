@@ -213,6 +213,8 @@ async fn test(
 ) -> std::result::Result<Value, &'static str> {
     let mut layout = json!({"model":cfg.model,"max_tokens":cfg.max_output,
         "messages":[{"role":"user","content":"Reply OK."}],"stream":false});
+    // A chat's own trial tells its sender apart what the Admin probe's fixed categories do not.
+    let trial = tools.is_some();
     if let Some(tools) = tools {
         crate::model::chat::configure(&mut layout, None, tools);
     }
@@ -232,7 +234,13 @@ async fn test(
         }
     };
     if let Some(error) = status_error(status, &bytes, false) {
-        return Err(error);
+        let class =
+            crate::model::attempt::refusal(status.into(), &String::from_utf8_lossy(&bytes)).0;
+        return Err(match class {
+            "model_unavailable" if trial => "model_unavailable",
+            "invalid_request" if trial => "refused",
+            _ => error,
+        });
     }
     if !complete {
         return Err("unavailable");

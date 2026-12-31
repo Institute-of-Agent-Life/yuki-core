@@ -519,7 +519,7 @@ impl Hub {
                 attempt::invoke(
                     store,
                     attempt::Action::Dispatch {
-                        attempt: format!("{logical}:{}", hop.index),
+                        attempt: format!("{logical}:{}", hop.key()),
                         logical: logical.clone(),
                         next: Some(hop),
                     },
