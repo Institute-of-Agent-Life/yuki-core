@@ -2403,11 +2403,11 @@ token_env="CLI_CHAT_QQ"
     with host.running(), closing(Peer(f"127.0.0.1:{host.port}", "100", host.env["CLI_CHAT_QQ"])) as peer:
         wait(lambda: host.op("qq", "status", "100")["online"], "OneBot offline")
         host.op("person", "set-admin", scene.actor, "true")
-        commands = [("/ai admin group current disable", 201, "group control: denied"),
-                    ("/ai off", 200, "group control: disabled"),
-                    ("/ai on", 200, "group recovery: enabled"),
-                    ("/ai admin group current disable", 200, "group control: disabled"),
-                    ("/ai admin group current enable", 200, "group recovery: enabled")]
+        commands = [("/ai admin group current disable", 201, "权限不足：停用当前群仅限超级管理员。"),
+                    ("/ai off", 200, "群已停用，之后不再回应。"),
+                    ("/ai on", 200, "已启用当前群并恢复可用路由；会话和记忆保持不变。"),
+                    ("/ai admin group current disable", 200, "群已停用，之后不再回应。"),
+                    ("/ai admin group current enable", 200, "已启用当前群并恢复可用路由；会话和记忆保持不变。")]
         for mid, (command, user, expected) in enumerate(commands, 7001):
             peer.send(dict(self_id=100, post_type="message", message_type="group", group_id=700, user_id=user,
                            message_id=mid, time=1700000000 + mid, sender={"nickname": "Alice", "card": "Alice"},
@@ -2431,7 +2431,7 @@ token_env="CLI_CHAT_QQ"
             else:
                 raise AssertionError("missing group response")
             state = scene.rows("SELECT stage,enabled FROM recovered_groups WHERE namespace='compact' AND native_group='700'")
-            enabled = expected.endswith("enabled")
+            enabled = expected.startswith("已启用")
             check(state == ([] if user == 201 else [(None, int(enabled))]), "wrong group state")
             check(not enabled or probed, "missing membership check")
             trial.observe(paths.get(command, command), "Rust OneBot loopback", input=command, reply=expected,

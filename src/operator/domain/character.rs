@@ -53,6 +53,12 @@ pub(crate) async fn names(db: &mut SqliteConnection) -> Result<Vec<String>> {
     }
     Ok(names)
 }
+/// The character's current name, or None before the first start gave it one.
+pub(crate) async fn character_name(db: &mut SqliteConnection) -> Result<Option<String>> {
+    Ok(get(db, "character-profile")
+        .await?
+        .and_then(|profile| profile["display_name"].as_str().map(str::to_owned)))
+}
 pub(super) async fn read(db: &mut SqliteConnection) -> Result<Value> {
     get(db, "character-profile")
         .await?

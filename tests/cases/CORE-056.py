@@ -45,6 +45,14 @@ def run(ctx):
             )
     env = {**os.environ, **{"SECRET_" + i: "fixture-" + i for i in (a, b)}}
     transcript = []
+    # What the person in the group reads for each outcome, in upstream's words.
+    said = {
+        "enabled": "恢复可用路由",
+        "handled": "该启用请求已处理",
+        "ambiguous": "有多个可用账号",
+        "unavailable": "群成员验证失败",
+        "denied": "权限不足",
+    }
 
     def event(bot, group, mid, text=cmd, private=False):
         event = {
@@ -100,7 +108,9 @@ def run(ctx):
             action["action"],
             "send_group_msg",
         )
-        ctx.check("control outcome " + code, code in action["params"]["message"])
+        ctx.check(
+            "control outcome " + code, said[code] in action["params"]["message"]
+        )
 
     with service.running(environment=env), ExitStack() as stack:
 
@@ -127,7 +137,7 @@ def run(ctx):
             [(stages[a],)],
         )
         send(pa, event(a, 700, 4))
-        expect(pa, "enabled")
+        expect(pa, "handled")
         ctx.equal(
             "reply loss or redelivery cannot add a second control",
             row("SELECT count(*) FROM group_recovery_receipts"),
@@ -234,7 +244,7 @@ def run(ctx):
         pa = module.Peer(service.address, a, env["SECRET_" + a])
         stack.callback(pa.close)
         send(pa, event(a, 905, 7))
-        expect(pa, "enabled")
+        expect(pa, "handled")
         ctx.equal(
             "restart replay original successful receipts",
             row("SELECT count(*) FROM group_recovery_receipts"),

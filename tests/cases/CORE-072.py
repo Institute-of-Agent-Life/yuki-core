@@ -50,6 +50,12 @@ KEYS = {
 RELAY_MEDIA = {"application": "core072-relay", "tenant": "core072-tenant"}
 # Both long forms and exact short aliases use native group authorization.
 OFF, ON = "/ai admin group current disable", "/ai admin group current enable"
+# What the gateway says to the person who switched a group; the enable's answers are upstream's.
+SWITCHED_ON = "已启用当前群并恢复可用路由；会话和记忆保持不变。"
+SWITCH_REPEATED = "该启用请求已处理；如需再次恢复，请发送一条新的 /ai admin group current enable。"
+SWITCHED_OFF = "群已停用，之后不再回应。"
+SWITCH_DENIED = "权限不足：停用当前群仅限超级管理员。"
+SWITCH_CONFLICT = "停用未执行：路由刚发生变化，请重新发送 /ai admin group current disable。"
 MEMBER = "00000000-0000-4000-8000-000000000721"
 OFFICIAL_PERSON = "00000000-0000-4000-8000-000000000722"
 
@@ -477,10 +483,10 @@ def disabled(s):
         _, _, execution = s.trigger(peer, "an ordinary line before the switch")
         peer.send(s.packet(OFF, user="201"))
         ctx.equal("a member who is not a superuser cannot switch the group off", replied(peer),
-                  "group control: denied")
+                  SWITCH_DENIED)
         ctx.equal("the refused switch leaves the group open", route(), [])
         peer.send(s.packet("/ai off", user="200"))
-        ctx.equal("the superuser's disable closes the group", replied(peer), "group control: disabled")
+        ctx.equal("the superuser's disable closes the group", replied(peer), SWITCHED_OFF)
         ctx.equal("the group's one switch is off and pins no Bot", route(), [(None, 0)])
         late = s.packet("/game again", user="201")
         peer.send(late)
@@ -500,14 +506,14 @@ def disabled(s):
         peer.send(s.packet("/ai on", user="200"))
         probe = expect(peer, "get_group_member_info")
         ack(peer, probe, {"user_id": int(BOT), "group_id": 700})
-        ctx.equal("enable opens the group through recovery", replied(peer), "group recovery: enabled")
+        ctx.equal("enable opens the group through recovery", replied(peer), SWITCHED_ON)
         ctx.equal("the group's one switch is on again and still pins no Bot", route(), [(None, 1)])
         peer.send(s.packet("/game resume", user="201"))
         s.until(lambda: invoked() == ["/game start", "/game resume"])
-    return {"denied_member_switch": "group control: denied", "closed_by_superuser": True,
+    return {"denied_member_switch": SWITCH_DENIED, "closed_by_superuser": True,
             "closed_group": {"plugin_command_admitted": False, "plugin_invocations": 1, "new_send": "refused",
                              "wire_frames": 0},
-            "reopened": {"reply": "group recovery: enabled", "plugin_invocations": 2},
+            "reopened": {"reply": SWITCHED_ON, "plugin_invocations": 2},
             "short_aliases": {"off": "disabled", "on": "enabled"},
             "plugin_platform_spaces": {"status": "pending",
                                        "reason": "a gateway plugin's own Space has no enabled switch in the core"}}
@@ -801,7 +807,7 @@ def closed(s):
                 s.until(lambda: s.rows("SELECT state FROM host_command_events WHERE event=?", event) == [("queued",)])
                 peer.send(s.packet(OFF, group="703", user="200"))
                 ctx.equal("the superuser closes the group while a command waits", s.replied(peer),
-                          "group control: disabled")
+                          SWITCHED_OFF)
             finally:
                 hold.unlink(missing_ok=True)
             settled = s.until(lambda: (r := s.rows("SELECT state FROM host_command_events WHERE event=?", event))
@@ -824,11 +830,11 @@ def closed(s):
                 s.until(lambda: s.rows("SELECT state FROM host_command_events WHERE event=?", event) == [("queued",)])
                 peer.send(s.packet(OFF, group="711", user="200"))
                 ctx.equal("the superuser closes the group while a command waits behind another", s.replied(peer),
-                          "group control: disabled")
+                          SWITCHED_OFF)
                 peer.send(s.packet(ON, group="711", user="200"))
                 probe = expect(peer, "get_group_member_info")
                 ack(peer, probe, {"user_id": int(BOT), "group_id": 711})
-                ctx.equal("the superuser opens the group again at once", s.replied(peer), "group recovery: enabled")
+                ctx.equal("the superuser opens the group again at once", s.replied(peer), SWITCHED_ON)
             finally:
                 hold.unlink(missing_ok=True)
             settled = s.until(lambda: (r := s.rows("SELECT state FROM host_command_events WHERE event=?", event))
@@ -952,7 +958,7 @@ def spellings(s):
             ctx.equal("a send to the older spelling goes to group 708", wire["params"]["group_id"], 708)
             ctx.equal("that send is confirmed", [p["state"] for p in receipt["parts"]], ["confirmed"])
             peer.send(s.packet(OFF, group="708", user="200"))
-            ctx.equal("the superuser closes group 708", s.replied(peer), "group control: disabled")
+            ctx.equal("the superuser closes group 708", s.replied(peer), SWITCHED_OFF)
             s.intent(execution, "after-708-off", {"text": "关群后"})
             s.refuse("a send to the closed group under its older spelling is refused", "social", "deliver", execution,
                      "after-708-off", o.actor)
@@ -1075,11 +1081,11 @@ def two_bots(s):
 
         ctx.equal("@B is answered by B before the switch", attempt("before the switch"), (True, ["confirmed"]))
         peer.send(s.packet(OFF, group="704", user="200"))
-        ctx.equal("the superuser closes the two-Bot group", s.replied(peer), "group control: disabled")
+        ctx.equal("the superuser closes the two-Bot group", s.replied(peer), SWITCHED_OFF)
         peer.send(s.packet(ON, group="704", user="200"))
         probe = expect(peer, "get_group_member_info")
         ack(peer, probe, {"user_id": int(BOT), "group_id": 704})
-        ctx.equal("the superuser opens it again", s.replied(peer), "group recovery: enabled")
+        ctx.equal("the superuser opens it again", s.replied(peer), SWITCHED_ON)
         ctx.equal("@B is answered by B after the switch", attempt("after the switch"), (True, ["confirmed"]))
         ctx.equal("the switch pins no Bot to the configured group", s.route("704"), [(None, 1)])
     return {"answered_by_b": [a[0] for a in answers], "route_after": "unpinned"}
@@ -1107,7 +1113,7 @@ def notices(s):
         held = []
         while True:
             frame = peer.receive()
-            if frame["action"] == "send_group_msg" and frame["params"]["message"] == "group control: disabled":
+            if frame["action"] == "send_group_msg" and frame["params"]["message"] == SWITCHED_OFF:
                 ack(peer, frame, {"message_id": 9500})
                 break
             held.append(frame)
@@ -1144,20 +1150,20 @@ def control_replay(s):
         peer = s.connect(s.key)
         stack.callback(peer.close)
         peer.send(s.packet(OFF, group="706", user="200"))
-        ctx.equal("the superuser closes the group", s.replied(peer), "group control: disabled")
+        ctx.equal("the superuser closes the group", s.replied(peer), SWITCHED_OFF)
         on = s.packet(ON, group="706", user="200")
         peer.send(on)
         probe = expect(peer, "get_group_member_info")
         ack(peer, probe, {"user_id": int(BOT), "group_id": 706})
-        ctx.equal("the superuser opens it again", s.replied(peer), "group recovery: enabled")
+        ctx.equal("the superuser opens it again", s.replied(peer), SWITCHED_ON)
         peer.send(s.packet(ON, group="706", user="200", mid=on["message_id"]))
         ctx.equal("the same enable under its native message answers as before", s.replied(peer),
-                  "group recovery: enabled")
+                  SWITCH_REPEATED)
         peer.send(s.packet(OFF, group="706", user="200", mid=on["message_id"]))
         ctx.equal("a disable under the enable's native message is a conflict", s.replied(peer),
-                  "group control: conflict")
+                  SWITCH_CONFLICT)
         ctx.equal("the conflicting replay leaves the group open", s.route("706"), [(None, 1)])
-    return {"same_action": "group recovery: enabled", "other_action": "group control: conflict"}
+    return {"same_action": SWITCH_REPEATED, "other_action": SWITCH_CONFLICT}
 
 
 def restarted_notice(s):
@@ -1180,7 +1186,7 @@ def restarted_notice(s):
         peer.send(s.packet(ON, group="705", user="200"))
         probe = expect(peer, "get_group_member_info")
         ack(peer, probe, {"user_id": int(BOT), "group_id": 705})
-        ctx.equal("the superuser opens the notice group again", s.replied(peer), "group recovery: enabled")
+        ctx.equal("the superuser opens the notice group again", s.replied(peer), SWITCHED_ON)
         rpc = s.publish("acked-before-restart", group, "重启前已确认")
         notification = s.until(lambda: s.replies([rpc]))[rpc]["result"]["notification_id"]
         sent = expect(peer, "send_group_msg")
@@ -1188,7 +1194,7 @@ def restarted_notice(s):
         s.until(lambda: delivery(notification) == [("confirmed",)])
         peer.send(s.packet(OFF, group="705", user="200"))
         ctx.equal("the superuser closes the notice group before the restart", s.replied(peer),
-                  "group control: disabled")
+                  SWITCHED_OFF)
     # The platform's receipt is committed and the delivery's own row is not, as if the process had
     # stopped between the two writes.
     with closing(sqlite3.connect(s.data / "core.sqlite")) as db:

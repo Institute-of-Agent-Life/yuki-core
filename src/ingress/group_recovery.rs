@@ -26,8 +26,6 @@ pub struct Recovery {
     pub source: Source,
     pub actor_stage: String,
     pub person: String,
-    pub online_stages: Vec<String>,
-    pub eligible_stages: Vec<String>,
     pub before: Option<Route>,
 }
 
@@ -364,7 +362,7 @@ pub async fn principal(
     Ok(sqlx::query_as("SELECT actor.id,p.id FROM assignments actor JOIN accounts h ON actor.account_id=h.id
       JOIN persons p ON p.id=actor.original_person JOIN persons root ON root.id=coalesce(p.current_root,p.id)
       JOIN assignments bot ON bot.id=? JOIN accounts self ON self.id=bot.account_id WHERE h.native=? AND h.namespace=? AND h.platform='qq'
-      AND self.native=? AND self.platform=h.platform AND self.namespace=h.namespace AND bot.kind='self' AND bot.status='active'
+      AND self.native=? AND self.platform=h.platform AND self.namespace=h.namespace AND bot.kind='self' AND bot.status='active' AND bot.ingest_eligible
       AND actor.kind='person' AND actor.status='active' AND p.enabled AND root.enabled AND root.admin
       AND coalesce(actor.started_at,actor.first_observed)<=? AND coalesce(bot.started_at,bot.first_observed)<=?
       AND (SELECT status FROM assignment_states WHERE stage=actor.id AND at<=? ORDER BY at DESC LIMIT 1)='active'
@@ -414,16 +412,9 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Recovery) -> Result<Value> {
         return Ok(json!("denied"));
     }
     match replay(conn, s, &r.actor_stage, &r.person, true).await? {
-        Replay::Same => return Ok(json!("enabled")),
+        Replay::Same => return Ok(json!("handled")),
         Replay::Conflict => return Ok(json!("conflict")),
         Replay::Fresh => {}
-    }
-    for stage in &r.online_stages {
-        let enabled:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assignments WHERE id=? AND kind='self' AND status='active')")
-            .bind(stage).fetch_one(&mut *conn).await?;
-        if enabled != r.eligible_stages.contains(stage) {
-            return Ok(json!("conflict"));
-        }
     }
     if route(conn, &s.namespace, &s.group).await? != r.before {
         return Ok(json!("conflict"));

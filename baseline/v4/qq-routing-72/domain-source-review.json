@@ -125,7 +125,7 @@
           "claim": "group recovery without a superuser principal now answers nothing",
           "producer": "src/yuki/services/group_recovery.py enable",
           "consumer": "recovery replies",
-          "core": "the core keeps its existing 'group recovery: denied' reply",
+          "core": "the core tells that person that only a superuser recovers a group",
           "status": "pending",
           "reason": "that reply is existing recovery behaviour other cases assert; it is outside this card's fail conditions"
         }
