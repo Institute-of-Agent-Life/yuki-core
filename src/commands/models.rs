@@ -256,7 +256,6 @@ pub(super) fn failure(category: &str) -> &'static str {
         "model_unavailable" => "服务商说这个模型不存在，或这个密钥不能用它",
         "refused" => "服务商拒绝了带工具的请求",
         "authentication" => "认证失败，密钥无效或没有权限",
-        "model_unavailable" => "服务商说这个模型不存在，或这个密钥不能用它",
         "rate_limit" => "请求太频繁，服务商限流",
         "quota" => "额度用完",
         "timeout" => "请求超时",
