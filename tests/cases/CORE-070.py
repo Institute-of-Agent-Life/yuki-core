@@ -328,7 +328,8 @@ def listing(ctx, w, model, source, home, events):
         o.op("main", "register", "self", "recall-self", w.entry(events["group"]))
         execution = o.op("main", "trigger", "recall-self", "list-1", json.dumps({"text": "回顾"}))["execution"]
         r = w.answers(model, {"space": {"target": {"space_id": space}}, "person_in_space": person,
-                              "self": {"target": {"self": True}}, "all": {"limit": 100}, "page": {"limit": 1}}, last="done")
+                              "self": {"target": {"self": True}}, "all": {"limit": 100}, "page": {"limit": 1},
+                              "group_number": {"fact_id": facts["movie_night"]}, "member_number": {"fact_id": facts["photographer"]}}, last="done")
         o.until(lambda: o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", execution))
         ctx.write("listing-self.json", r)
         ctx.equal("a SELF turn lists its group, a member inside that group, and its own memories",
@@ -337,6 +338,8 @@ def listing(ctx, w, model, source, home, events):
         ctx.equal("a SELF turn without a target lists its group's and its own memories", listed("all"),
                   (["self_group", "movie_night", "self_global"], True, None))
         ctx.equal("a SELF turn's page says there is more", listed("page"), (["self_group"], False, True))
+        ctx.equal("a SELF turn reads its group's memory by number, and a member's only by naming the member",
+                  [r[k].get("error") for k in ("group_number", "member_number")], [None, "memory_not_found"])
     ctx.witness("tests/integration/test_search_memory_listing_e2e.py::test_self_execution_listing_keeps_current_group_scope",
                 "a SELF turn lists its group, a member inside that group, and its own memories",
                 "a SELF turn without a target lists its group's and its own memories",

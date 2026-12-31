@@ -103,7 +103,8 @@ impl Target {
     }
 }
 /// The readable facts a search covers: its target's, or without one everything the reader may read.
-/// A SELF turn reads a member's memory of its group only when it names that person.
+/// Naming a member is the only way a SELF turn reads that member's memory of its group, so those
+/// facts are added here and not in the scope every other read shares.
 pub(super) async fn within(
     db: &mut SqliteConnection,
     target: Option<&Target>,
@@ -111,17 +112,23 @@ pub(super) async fn within(
     exec: &str,
     ids: String,
 ) -> Result<String> {
-    if let Some(target) = target {
+    let Some(target) = target else {
+        return Ok(ids);
+    };
+    if !r.myself || target.scope != "person" {
         return target.select(db, r, exec, &ids).await;
     }
-    if !r.myself {
-        return Ok(ids);
-    }
-    let own: Vec<String> = sqlx::query_scalar("SELECT f.id FROM json_each(?) a JOIN memory_facts f ON f.id=a.value WHERE f.kind!='person_group'")
-        .bind(&ids)
-        .fetch_all(db)
-        .await?;
-    Ok(serde_json::to_string(&own)?)
+    let members: Vec<String> = sqlx::query_scalar(
+        "SELECT f.id FROM memory_facts f JOIN persons p ON p.id=f.person JOIN persons owner ON owner.id=coalesce(p.current_root,p.id)
+         WHERE f.kind='person_group' AND f.status='active' AND p.enabled AND owner.enabled
+         AND f.space=(SELECT space FROM entries WHERE id=?)
+         AND EXISTS(SELECT 1 FROM memory_group_relations m WHERE m.person=owner.id AND m.space=f.space)",
+    )
+    .bind(&r.base.home)
+    .fetch_all(&mut *db)
+    .await?;
+    let members = serde_json::to_string(&members)?;
+    target.select(db, r, exec, &members).await
 }
 /// One search_memory call; without a query it lists the memories the reader may see.
 pub(crate) struct Request {
