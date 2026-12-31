@@ -1318,7 +1318,7 @@ def legacy_results(ctx, s):
 
 # B13 -----------------------------------------------------------------------------------------------------------
 def independent_input(ctx, s):
-    """After the Host admits a request, the model's start is refused for that request and queued for a new one."""
+    """After the Host admits a request, the model's start names that Work once, and one for a new request is queued."""
     with Bench(ctx, s, "b13") as b, b.running():
         o = b.o
         o.human("帮我查一下我有哪些定时任务")
@@ -1327,6 +1327,12 @@ def independent_input(ctx, s):
         admitted = o.rows("SELECT work FROM work_accept_sources WHERE admission='host'")
         s.check("the Host admitted a Work for the request", len(admitted) == 1)
         s.behaviour()
+        _, q, seen = b.ask(q, call("name", "manage_task", {"action": "start", "goal": "查定时任务"}))
+        # Upstream's work_control._queue_work: the Host's Work has no goal yet, so the start gives it one.
+        s.equal("a start for the request the Host already admitted names that Work and accepts no other",
+                (seen["name"].get("work_id"), seen["name"].get("status"), seen["name"].get("queued"),
+                 o.rows("SELECT id,goal FROM work_nodes")),
+                (admitted[0][0], "running", False, [(admitted[0][0], "查定时任务")]))
         _, q, seen = b.ask(q, call("again", "manage_task", {"action": "start", "goal": "再查一次"}))
         s.equal("a start for the request the Host already admitted is refused",
                 (seen["again"].get("ok"), seen["again"].get("error")), (False, "work_already_active_use_update"))
