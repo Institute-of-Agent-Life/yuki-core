@@ -575,6 +575,15 @@ def run(ctx):
                 return root, owner, pair(second, label)["result"], q2, q1
 
             parent, manager, child, pq, cq = branches("terminal-parent")
+            # A worker at a turn would hold its parent's finish (upstream _owned_execution_clause); one that waits
+            # does not, and it goes on by itself after its parent is over.
+            answer(cq, call("late-child-waits", "wait", {"for": [{"seconds": 4}]}))
+            until(
+                lambda: rows(
+                    "SELECT id FROM work_waits WHERE work=? AND state='armed'",
+                    child["child_id"],
+                )
+            )
             answer(
                 pq,
                 task("early-terminal", "complete", result="retained private partial"),
@@ -585,6 +594,7 @@ def run(ctx):
                     parent,
                 )
             )
+            _, cq = wire()
             answer(
                 cq,
                 call(

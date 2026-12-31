@@ -98,7 +98,7 @@ pub async fn cancel(
     let actor = row.get::<&str, _>("actor");
     effects::authorize(conn, manager, actor, true).await?;
     let scope = tree::scope(conn, manager, actor, true).await?;
-    // The state the Work took: an observation stops watching and completes.
+    // The state the Work took: an observation only stops watching.
     let state = control::stop(
         conn,
         &scope,
