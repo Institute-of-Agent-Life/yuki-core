@@ -2,6 +2,7 @@ pub mod blob;
 pub(crate) mod drawings;
 pub(crate) mod handles;
 pub(crate) mod previews;
+mod public;
 pub(crate) mod stickers;
 pub(crate) mod streamed;
 pub(crate) mod tools;
@@ -21,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use streamed::{Arrived, Arriving};
+use streamed::Arrived;
 pub(crate) use tools::{
     View, append_image, changed_files, native_image as append_native_image, perform, withhold,
 };
@@ -35,6 +36,7 @@ pub struct Config {
     /// directory. The receiver runs under another account, so the files in it are readable.
     #[serde(default)]
     pub transfer_directory: Option<PathBuf>,
+    /// Origins that may be read although they are not public: any public address is read without them.
     #[serde(default)]
     pub download_origins: Vec<String>,
 }
@@ -48,7 +50,6 @@ pub struct Runtime {
     shared: bool,
     gateway: Option<String>,
     origins: Vec<reqwest::Url>,
-    client: reqwest::Client,
 }
 impl Runtime {
     pub fn open(data: &Path, cfg: Config) -> Result<Arc<Self>> {
@@ -104,10 +105,6 @@ impl Runtime {
             shared,
             gateway: cfg.gateway_transfer_directory,
             origins,
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
         }))
     }
     async fn receive(
@@ -151,10 +148,7 @@ impl Runtime {
                 .as_str()
                 .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
                 .ok_or_else(|| crate::refused(format!("{action}_invalid_response")))?;
-            return self
-                .direct(url, bound)
-                .await?
-                .ok_or_else(|| "unauthorized media origin".into());
+            return self.download(url, bound, |_| true).await;
         }
         let keys = if action == "get_record" {
             ["base64", "file", "url"]
@@ -185,38 +179,18 @@ impl Runtime {
             }
             return Arrived::of(&decode(encoded, bound.bytes)?).await.map(Some);
         }
-        if !value.starts_with("http://") && !value.starts_with("https://") {
+        if !public::is_address(value) {
             return Ok(None);
         }
-        let url = reqwest::Url::parse(value)?;
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-            || !self
-                .origins
-                .iter()
-                .any(|good| good.origin() == url.origin())
-        {
-            return Ok(None);
-        }
-        let mut response = self
-            .client
-            .get(url)
-            .timeout(bound.time)
-            .send()
-            .await?
-            .error_for_status()?;
-        if response
-            .content_length()
-            .is_some_and(|n| n > bound.bytes as u64)
-        {
-            return Err("media too large".into());
-        }
-        let mut arriving = Arriving::new()?;
-        while let Some(part) = response.chunk().await? {
-            arriving.push(&part, bound.bytes).await?;
-        }
-        arriving.done().await.map(Some)
+        self.download(value, bound, |_| true).await.map(Some)
+    }
+    async fn download(
+        &self,
+        address: &str,
+        bound: Bound,
+        allowed: impl Fn(&str) -> bool,
+    ) -> Result<Arrived> {
+        public::download(public::GUARD, &self.origins, address, bound, allowed).await
     }
 }
 fn decode(encoded: &str, most: usize) -> Result<Vec<u8>> {
@@ -235,6 +209,8 @@ struct Bound {
     bytes: usize,
     time: std::time::Duration,
 }
+/// The longest a recording's download may take.
+const LISTENING: std::time::Duration = std::time::Duration::from_secs(20);
 impl Bound {
     fn of(kind: &str) -> Self {
         let settings = crate::settings::get();
@@ -243,8 +219,15 @@ impl Bound {
                 settings.vision.max_download_bytes,
                 settings.vision.download_timeout,
             ),
-            "audio" | "record" => (settings.audio.max_bytes, std::time::Duration::from_secs(20)),
-            _ => (MAX_BYTES, std::time::Duration::from_secs(20)),
+            // Upstream's `application/modules/asr.py`: no longer than the transcription itself, 60 seconds unless set.
+            "audio" | "record" => (
+                settings.audio.max_bytes,
+                settings
+                    .audio
+                    .timeout
+                    .map_or(LISTENING, |timeout| timeout.min(LISTENING)),
+            ),
+            _ => (MAX_BYTES, settings.vision.download_timeout),
         };
         Self { bytes, time }
     }

@@ -4,6 +4,7 @@ import base64
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 
+from tests.harness.skills import Site
 from tests.harness.social_delivery import GROUPS, text
 
 FILES = "tests/unit/test_onebot_file_download.py::"
@@ -112,3 +113,20 @@ def scenes(ctx, talk, site):
     name = "a path on the gateway's machine is not a file here"
     ctx.equal(name, ([action for action, _ in asked], paths, "resource_unavailable" in why), (["get_record"], [], True))
     ctx.witness(GATEWAY + "test_gateway_local_path_never_becomes_a_bot_filesystem_source", name)
+
+    # An address is read wherever it is public, and nowhere else; what this deployment lists is the one exception.
+    with Site() as inside:
+        port = inside.origin.rpartition(":")[2]
+        for address, code in (
+                (inside.origin + "/a", "private_url"), ("http://localhost:%s/a" % port, "private_url"),
+                ("http://2130706433:%s/a" % port, "private_url"), ("http://[::ffff:127.0.0.1]:%s/a" % port, "private_url"),
+                ("http://169.254.169.254/latest/meta-data/", "private_url"), ("http://100.64.0.1/a", "private_url"),
+                ("http://[64:ff9b::7f00:1]/a", "private_url"), ("http://metadata.internal/a", "private_url"),
+                ("http://yuki.docker/a", "private_url"), ("http://owner:word@8.8.8.8/a", "invalid_url")):
+            name = "a file is not read from an address that is not public: " + address.replace(port, "PORT")
+            asked, _, why = shelf.read("file", {**HASHED, "url": address}, accepted=False)
+            ctx.equal(name, (asked, inside.asked, code in why), ([], [], True))
+        name = "nor when it is the platform that answers with it"
+        asked, _, why = shelf.read("file", HASHED, {"data": {"url": inside.origin + "/a"}}, accepted=False)
+        ctx.equal(name, ([action for action, _ in asked], inside.asked, "private_url" in why),
+                  (["get_private_file_url"], [], True))
