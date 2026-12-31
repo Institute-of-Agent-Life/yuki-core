@@ -2,8 +2,8 @@
 the person whose chat it is, one in a group for nobody.
 
 Upstream's probe is a plugin tool only an administrator may use. A plugin's tool has no such level here, so the
-administrator's action is the whole computer's snapshot, carried by the same plugin. Where upstream opens a Work with the
-round, the round starts one here by its first call.
+administrator's action is the whole computer's snapshot, carried by the same plugin. A notice's turn and a wake have
+their Work from the start; a schedule's run, and a turn an operator triggers, start one by their first call.
 """
 import json
 import runpy
@@ -112,6 +112,7 @@ class Room:
         self.ctx, self.answer = ctx, helpers["answer"]
         s = self.s = calendar(ctx, helpers, model, "authority-nodes")
         self.owner, self.member, self.first, self.notices, self.opened = s.b, s.a, {}, 0, False
+        self.run = None
         self.p = Tickets(ctx, s)
         with s.svc.running():
             stage = s.bot["assignment"]
@@ -197,7 +198,7 @@ class Room:
                       ask_agent=True, agent_intent="看看这条工单评论")
         made = self.p.ask("notification.publish", **notice)
         self.ctx.check("the notice is taken and wakes a turn", made != "denied" and bool(made.get("agent_execution")))
-        self.last = notice, made
+        self.last, self.run = (notice, made), made["agent_execution"]
         body, q = self.said(summary)
         self.first.setdefault(to + " notice", body)
         return q
@@ -205,24 +206,34 @@ class Room:
     def wakes(self):
         body, q = self.said("定时自主唤醒")
         self.first.setdefault("own", body)
+        self.run = self.s.rows("SELECT x.id FROM self_wakeups w JOIN executions x ON x.origin=w.origin ORDER BY w.rowid DESC LIMIT 1")[0][0]
         return q
+
+    def due(self, goal):
+        self.run = None
+        return self.s.due(goal)
 
     def group_self(self):
         s = self.s
         s.number += 1
         text = f"自己看看 {s.number}."
         s.op("main", "trigger", SELF, text, json.dumps({"text": text}, ensure_ascii=False))
+        self.run = None
         return self.said(text)[1]
 
     # What a turn does.
     def works(self, q, goal="看工单"):
+        """The Work the turn has: opened with a notice's turn or a wake, else started by its first call."""
+        run, self.run = self.run, None
+        if run:
+            return self.s.rows("SELECT work_id FROM executions WHERE id=?", run)[0][0], q
         (made,), _, q = self.s.step(q, task("start", goal=goal))
         return made["work_id"], q
 
     def rests(self, q, work, *before, on=None):
         """The Work waits, by default for a moment; its other calls of the same batch come first."""
         s, calls = self.s, []
-        for name, args in (*before, ("wait", {"for": [on or {"seconds": 2}]})):
+        for name, args in (*before, ("wait", {"for": on if isinstance(on, list) else [on or {"seconds": 2}]})):
             s.number += 1
             calls.append((f"node-call-{s.number}", name, args))
         self.answer(q, calls=calls)
@@ -238,6 +249,9 @@ class Room:
 
     def state(self, work):
         return self.s.rows("SELECT status FROM work_nodes WHERE id=?", work)[0][0]
+
+    def goal(self, work):
+        return self.s.rows("SELECT goal FROM work_nodes WHERE id=?", work)[0][0]
 
     def owner_of(self, target):
         person = self.s.rows("SELECT owner FROM schedules WHERE id=?", target)[0][0]
@@ -272,7 +286,8 @@ def probe(r, q, says=True):
     return {"actions": {name: code(value) for name, value in seen.items()}, "shots": r.p.shots - shots,
             "memories": [fact["content"] for fact in seen["memory"].get("memories") or () if fact["content"] == CAT],
             "schedule_of": r.owner_of(seen["schedule"]["id"]) if code(seen["schedule"]) == "ok" else None,
-            "deliveries": sum(line in text for text in r.bot.sent[sent:]), "state": state, "run": seen["command"].get("id")}
+            "deliveries": sum(line in text for text in r.bot.sent[sent:]), "state": state, "run": seen["command"].get("id"),
+            "goal": r.goal(work)}
 
 
 def reads(r, person, run):
@@ -288,12 +303,14 @@ def private_notices(ctx, r):
     theirs = "the schedule, the memories and the command of a private notice's turn are its recipient's"
     ctx.equal(theirs, (facts["schedule_of"], facts["memories"], reads(r, r.owner, facts["run"]),
                        reads(r, r.member, facts["run"])), ("owner", [CAT], True, False))
+    opened = "a notice's turn has its Work from the start, named by what the plugin asked for, and waits without starting one"
+    ctx.equal(opened, facts["goal"], "看看这条工单评论")
     notice, made = r.last
     again = r.p.ask("notification.publish", **notice)
     once = "a private notice is told once, its Work ends, and the same notice again is no other turn"
     ctx.equal(once, (facts["deliveries"], facts["state"], again["deduplicated"], again["agent_execution"]),
               (1, "completed", True, made["agent_execution"]))
-    ctx.witness(FILE + "test_private_notification_acts_for_an_administrator_recipient", whole, theirs, once)
+    ctx.witness(FILE + "test_private_notification_acts_for_an_administrator_recipient", whole, theirs, once, opened)
 
     facts = probe(r, r.notify("member"))
     lent = "a notice to a member lends nothing of the administrator who allowed it"
@@ -440,7 +457,7 @@ def resumed(ctx, r, change, happens):
 def occurrence(ctx, r, scene, target, goal):
     """A schedule of Yuki's own comes due: the turn acts as the scene it was made in."""
     s, shots, owner = r.s, r.p.shots, scene == "owner"
-    body, q = s.due(goal)
+    body, q = r.due(goal)
     creators = [item["creator"] for item in origins(body, target)]
     work, q = r.works(q, "看看之后的情况")
     r.rests(q, work, SNAPSHOT)
@@ -471,7 +488,7 @@ def notices(ctx, r):
     answered(ctx, r, "notification", r.notify("owner"))
     goal = "过一会儿看工单"
     s.create(r.owner, goal, SOON)
-    answered(ctx, r, "schedule", s.due(goal)[1])
+    answered(ctx, r, "schedule", r.due(goal)[1])
     subtask(ctx, r, "private notification", r.notify("owner"), True)
     subtask(ctx, r, "group notification", r.notify("group"), False)
     woken(ctx, r, "private notification", r.notify("owner"))
@@ -491,6 +508,8 @@ def own_probe(ctx, r):
     hers = "what Yuki's own turn in a private chat makes stays hers, and it is told once"
     ctx.equal(hers, (facts["schedule_of"], facts["deliveries"], facts["state"]), ("self", 1, "completed"))
     ctx.witness(FILE + "test_private_self_uses_the_counterpart_and_owns_what_it_makes", whole, hers)
+    ctx.check("a wake has its Work from the start, named by what woke her, and waits without starting one",
+              facts["goal"].startswith("定时自主唤醒"))
     person, others = r.first["person"], [r.first[name] for name in ("owner notice", "group notice", "own")]
     prefix = "every kind of turn declares the same tools under the same system message, and shows no field of its authority"
     ctx.equal(prefix, ([body["tools"] == person["tools"] for body in others],
@@ -523,11 +542,39 @@ def own_tasks(ctx, r):
     goal = "自己再派人查"
     _, _, q = r.s.step(r.wakes(), schedule("create", goal=goal, trigger=SOON))
     subtask(ctx, r, "private SELF", q, True)
-    subtask(ctx, r, "private SELF schedule", r.s.due(goal)[1], True)
+    subtask(ctx, r, "private SELF schedule", r.due(goal)[1], True)
 
 
 def own_rests(ctx, r):
     woken(ctx, r, "private SELF", r.wakes())
+
+
+def outlives(ctx, r):
+    """The plugin may no longer tell the owner anything: what waits for it, and what its notice's turn had planned."""
+    s, shots, goal = r.s, r.p.shots, "通知走后再看"
+    s.number += 1
+    text = f"等工单插件的消息 {s.number}."
+    event = r.says(r.owner, text)
+    work, q = r.works(r.said(text)[1])
+    r.rests(q, work, on=[{"plugin_event": {"plugin_id": "tickets.fixture", "event_type": "closed"}}, {"seconds": 600}])
+    s.finished(event)
+    (made,), _, q = s.step(r.notify("owner"), schedule("create", goal=goal, trigger={"type": "after", "seconds": 8}))
+    r.answer(q)
+    r.subscribe("notification.revoke_target", "owner")
+    waits = s.rows("SELECT state,wake_execution FROM work_waits WHERE work=?", work)
+    open_still = r.state(work)
+    given = r.asks(r.owner, [task("cancel", id=work)])[0][0]
+    ctx.equal("a revoke ends every wait for that plugin's events, and the Work stays open for its person",
+              (waits, open_still, code(given), r.state(work)), ([("cancelled", None)], "active", "ok", "cancelled"))
+    line = f"按计划来看一眼 {s.number}"
+    sent = len(r.bot.sent)
+    _, q = r.due(goal)
+    (shot, told), _, q = s.step(q, SNAPSHOT, ("send", {"text": line}))
+    r.answer(q)
+    s.settled(made["id"], "succeeded")
+    ctx.equal("a schedule a notice's turn made comes due without the notice's grant, and still acts for its recipient",
+              (code(shot), r.p.shots - shots, code(told), sum(line in text for text in r.bot.sent[sent:]),
+               r.owner_of(made["id"])), ("ok", 1, "ok", 1, "owner"))
 
 
 def own_company(ctx, r):
@@ -539,6 +586,8 @@ def own_company(ctx, r):
     resumed(ctx, r, "disabled", lambda: s.op("person", "set-enabled", r.owner, "false"))
     s.op("person", "set-enabled", r.owner, "true")
     resumed(ctx, r, "revoked", lambda: r.subscribe("notification.revoke_target", "owner"))
+    r.subscribe("notification.grant_target", "owner")
+    outlives(ctx, r)
     r.subscribe("notification.grant_target", "owner")
     resumed(ctx, r, "moved", lambda: s.op(
         "account", "transfer", s.handles[r.owner]["assignment"], 1000000, 1000000, "--person", r.member))
