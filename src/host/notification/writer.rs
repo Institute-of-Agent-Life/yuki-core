@@ -373,7 +373,7 @@ pub(super) async fn delivered(
     ordinal: i64,
     state: &str,
 ) -> Result<Value> {
-    if !matches!(state, "confirmed" | "failed" | "unknown") {
+    if !matches!(state, "confirmed" | "failed" | "unknown" | "cancelled") {
         return Err("notification delivery requires an original terminal receipt".into());
     }
     let changed = sqlx::query("UPDATE notification_deliveries SET state=? WHERE publication=? AND ordinal=? AND state='pending'")
@@ -385,8 +385,7 @@ pub(super) async fn delivered(
     sqlx::query(
         "UPDATE executions SET state=CASE WHEN EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=?1 AND state IN('failed','unknown')) THEN 'held' ELSE 'completed' END
          WHERE id=(SELECT delivery_execution FROM notification_publications WHERE id=?1) AND state='running'
-         AND (NOT EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=?1 AND state='pending')
-           OR EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=?1 AND state IN('failed','unknown')))",
+         AND NOT EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=?1 AND state='pending')",
     ).bind(id).execute(db).await?;
     Ok(json!({"notification_id":id,"ordinal":ordinal,"state":state}))
 }

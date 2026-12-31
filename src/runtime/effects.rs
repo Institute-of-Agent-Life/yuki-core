@@ -144,6 +144,27 @@ impl std::fmt::Display for Suspended {
 }
 impl std::error::Error for Suspended {}
 
+/// The account the subtask of this run was asked from, when somebody else holds that account now. The subtask goes
+/// on all the same, for the person who asked: the oracle's `execution_sources.recover_source` looks at the person,
+/// the event and the session, never at who has the account. Nothing of it is sent to that account
+/// (`personal::delivery::withheld`).
+pub(crate) async fn handed_on(
+    conn: &mut SqliteConnection,
+    execution: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar("WITH RECURSIVE family(id) AS(
+          SELECT ?1 UNION SELECT o.parent FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
+          SELECT a.id FROM executions own JOIN main_origins task ON task.ref=own.origin AND task.kind='child'
+            JOIN main_turns t ON t.execution=own.id LEFT JOIN main_windows w ON w.conversation=t.conversation
+            JOIN family f JOIN executions x ON x.id=f.id JOIN events e ON e.id=x.source
+            JOIN assignments a ON a.id=e.actor_stage AND a.kind='person' AND a.status='ended'
+            JOIN assignments later ON later.previous=a.id
+            WHERE own.id=?1 AND t.window=coalesce(w.generation,1) LIMIT 1")
+        .bind(execution)
+        .fetch_optional(conn)
+        .await?)
+}
+
 async fn authorize_run(
     conn: &mut SqliteConnection,
     execution: &str,
@@ -181,6 +202,7 @@ async fn authorize_run(
             return Err("original extraction scope unavailable".into());
         }
         let maintenance = crate::host::maintenance::is_background(conn, execution).await?;
+        let handed = handed_on(conn, execution).await?;
         // Resolve every registered parent afresh. A delegated run never substitutes the
         // current owner of a transferred human account for its original actor.
         let allowed:bool=sqlx::query_scalar("WITH RECURSIVE family(id) AS(
@@ -190,10 +212,13 @@ async fn authorize_run(
             LEFT JOIN events e ON e.id=x.source LEFT JOIN entries route ON route.id=coalesce(e.entry_id,o.conversation)
             LEFT JOIN persons p ON p.id=x.original_actor LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id)
             LEFT JOIN assignments a ON a.id=e.actor_stage LEFT JOIN assignments b ON b.id=e.bot_stage
-            WHERE (x.origin IS NOT NULL AND (NOT o.enabled OR (route.closed_at IS NOT NULL AND NOT ?5))) OR (x.source IS NOT NULL AND (NOT p.enabled OR NOT r.enabled))
+            LEFT JOIN entries moved ON moved.id=route.id AND moved.actor_stage=?6
+              AND moved.closed_at=(SELECT ended_at FROM assignments WHERE id=?6)
+            WHERE (x.origin IS NOT NULL AND (NOT o.enabled OR (route.closed_at IS NOT NULL AND NOT ?5 AND moved.id IS NULL))) OR (x.source IS NOT NULL AND (NOT p.enabled OR NOT r.enabled))
             OR EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=x.source OR i.source IN(SELECT event FROM main_dependencies WHERE execution=x.id))
-            OR (?4 AND (x.cancelled OR (route.closed_at IS NOT NULL AND NOT ?5) OR (x.source IS NOT NULL AND (a.status!='active' OR b.status!='active')))))")
-          .bind(execution).bind(&origin).bind(actor).bind(dispatch).bind(maintenance).fetch_one(conn).await?;
+            OR (?4 AND (x.cancelled OR (route.closed_at IS NOT NULL AND NOT ?5 AND moved.id IS NULL)
+              OR (x.source IS NOT NULL AND ((a.status!='active' AND a.id IS NOT ?6) OR b.status!='active')))))")
+          .bind(execution).bind(&origin).bind(actor).bind(dispatch).bind(maintenance).bind(handed).fetch_one(conn).await?;
         return if allowed {
             Ok(origin)
         } else {

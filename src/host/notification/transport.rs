@@ -126,8 +126,6 @@ pub(crate) async fn serve(
              JOIN operations o ON o.namespace=d.execution AND o.operation_id=d.operation
              WHERE d.state='pending' AND p.state='published' AND (p.event,d.ordinal)>(?,?)
              AND c.next_attempt<=CAST(unixepoch('subsec')*1000 AS INTEGER)
-             AND NOT EXISTS(SELECT 1 FROM notification_deliveries prior
-                 WHERE prior.publication=d.publication AND prior.ordinal<d.ordinal AND prior.state!='confirmed')
              ORDER BY p.event,d.ordinal LIMIT 32",
         ).bind(after.0).bind(after.1).fetch_all(store.readers()).await;
             let Ok(rows) = rows else { break };
@@ -142,6 +140,10 @@ pub(crate) async fn serve(
                     return;
                 }
                 if waiting.contains_key(&key) {
+                    continue;
+                }
+                // One before it may have settled it since the page was read: a closed group or a revoked target ends all.
+                if !pending(&store, &key).await.unwrap_or(false) {
                     continue;
                 }
                 let exec: &str = row.get("execution");
@@ -227,6 +229,16 @@ pub(crate) async fn serve(
             }
         }
     }
+}
+
+async fn pending(store: &Store, (publication, ordinal): &(String, i64)) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=? AND ordinal=? AND state='pending')",
+    )
+    .bind(publication)
+    .bind(ordinal)
+    .fetch_one(store.readers())
+    .await?)
 }
 
 async fn begun(store: &Store, execution: &str, operation: &str) -> Result<bool> {
