@@ -448,9 +448,13 @@ pub async fn consider(
         }
         return Ok(None);
     };
+    // An older installation's own limit asks for no such price, except where the new chain gives up what only the
+    // provider can read back: that is not worth a P that leaves the next request to E all the same.
+    let trigger = crate::context::trigger::watermark(cfg)
+        .or_else(|| cfg.compact_soft_tokens.filter(|_| opaque));
     if !asked
         && !hard
-        && let Some(trigger) = crate::context::trigger::watermark(cfg)
+        && let Some(trigger) = trigger
     {
         // Price the next normal request, including its actual private tail.
         // A cut that cannot fit even with an empty summary goes to E.
@@ -767,6 +771,42 @@ mod tests {
                 .fetch_all(&mut *db)
                 .await?;
             assert_eq!(closed, ["compact:job"]);
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_checkpoint_a_body_really_has_is_found_after_a_second_one() {
+        crate::commands::tests::opened("compact-carried", async |db| {
+            let said = |text: &str| json!({"role":"user","content":text});
+            sqlx::raw_sql(
+                r#"INSERT INTO compact_jobs(id,execution,entry,generation,prior_checkpoint,source_hash,profile,coverage,last_item,logical,state,summary)
+                  VALUES('one','turn-3','private',1,NULL,'h1','p',1,1,'compact:one','published','first'),
+                   ('two','turn-3','private',1,'one','h2','p',2,2,'compact:two','published','second');
+                 INSERT INTO compact_view_items(execution,ordinal,item,revision,source_key,source_hash,message)
+                  SELECT 'turn-3',value,value,1,'event:'||value,'h',json_object('role','user','content','item '||value)
+                  FROM json_each('[1,2,3]');"#,
+            )
+            .execute(&mut *db)
+            .await?;
+            let items = sqlx::query("SELECT item,message FROM compact_view_items ORDER BY ordinal")
+                .fetch_all(&mut *db)
+                .await?;
+            let original = vec![said("item 1"), said("item 2"), said("item 3")];
+            let first = vec![checkpoint("first", 1), said("item 2"), said("item 3")];
+            let second = vec![checkpoint("second", 2), said("item 3")];
+            // What this turn was sent last, whatever has been published since.
+            for prefix in [&original, &first, &second] {
+                let mut messages = prefix.clone();
+                messages.push(said("now"));
+                let body = json!({"messages":messages});
+                let found = carried(db, Protocol::Chat, &body, Some("two"), None, &original, &items);
+                assert_eq!(found.await?.as_ref(), Some(prefix));
+            }
+            let changed = json!({"messages":[said("item 2")]});
+            let found = carried(db, Protocol::Chat, &changed, Some("two"), None, &original, &items);
+            assert_eq!(found.await?, None);
             Ok(())
         })
         .await;

@@ -1725,16 +1725,27 @@ merge_ms=2
             edited = scene.send(f"{admin} edit backup timeout_seconds 11.5")["event"]
             first = scene.answer(edited)
             check(saved()["profiles"]["backup"]["timeout_seconds"] == 11.5, "model file unchanged")
+            json.loads(ask("edit head timeout_seconds 12.5"))
+            undone = scene.send("/ai admin undo")["event"]
+            back = scene.answer(undone)
+            check(saved()["profiles"]["head"]["timeout_seconds"] != 12.5, "edit not undone")
+            recorded = "SELECT command,target,before,after,detail FROM chat_changes WHERE source=?"
+            changes = {event: scene.rows(recorded, str(event)) for event in (edited, undone)}
+            check(all(len(rows) == 1 for rows in changes.values()), "a change without its record")
         # As if the process had stopped after both were done and before either answer was stored.
         with closing(sqlite3.connect(host.data / "core.sqlite")) as db:
-            for event in (probed, edited):
+            for event in (probed, edited, undone):
                 db.execute("DELETE FROM operations WHERE operation_id=?", (f"memory-reply:{event}",))
                 db.execute("DELETE FROM memory_command_events WHERE event=?", (event,))
                 db.execute("UPDATE chat_commands SET state='pending' WHERE event=?", (event,))
+                # The record of a change is written with its answer.
+                db.execute("DELETE FROM chat_changes WHERE source=?", (str(event),))
             db.commit()
         kept, sent = document.read_bytes(), len(seen)
         with host.running(), trial.run("model restart"):
             check(scene.answer(edited) == first and document.read_bytes() == kept, "a finished edit was not recognised")
+            check(scene.answer(undone) == back and document.read_bytes() == kept, "a finished undo was not recognised")
+            check({event: scene.rows(recorded, str(event)) for event in changes} == changes, "a change was not recorded whole")
             check("试连之后变过" in scene.answer(probed) and seen[sent:] == [],
                   "a trial of another configuration counted, or was paid again")
         stored = "".join(r[0] for r in scene.rows("SELECT payload FROM operations WHERE operation_id LIKE 'memory-reply:%'"))

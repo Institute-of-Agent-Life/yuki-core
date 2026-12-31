@@ -947,12 +947,16 @@ async fn health_row(call: &Call<'_>, name: &str) -> Result<String> {
     pretty(row)
 }
 
+/// A repeat of the paid one in the same message is the first, and gets its answer.
+pub(super) fn vectors_request(who: &Caller, task: &crate::memory::embedding::Task) -> String {
+    match task {
+        crate::memory::embedding::Task::Rebuild => who.once("memory embedding rebuild"),
+        _ => who.request(),
+    }
+}
+
 async fn vectors(call: &Call<'_>, task: crate::memory::embedding::Task) -> Result<Value> {
-    // A repeat of the paid one in the same message is the first, and gets its answer.
-    let request = match task {
-        crate::memory::embedding::Task::Rebuild => call.who.once("memory embedding rebuild"),
-        _ => call.who.request(),
-    };
+    let request = vectors_request(call.who, &task);
     crate::memory::embedding::manage(call.store, call.authority(), request, task).await
 }
 
