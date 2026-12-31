@@ -494,6 +494,15 @@ pub async fn reconcile(conn: &mut SqliteConnection, id: &str, now: i64) -> Resul
         .await?;
     Ok(true)
 }
+/// The turn does not wait after all: something new for it came with the call.
+pub async fn forgo(conn: &mut SqliteConnection, exec: &str, logical: &str) -> Result<()> {
+    sqlx::query("UPDATE work_waits SET state='cancelled' WHERE execution=? AND logical=? AND state='proposed'")
+        .bind(exec)
+        .bind(logical)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
 pub async fn settle(conn: &mut SqliteConnection, exec: &str, logical: &str) -> Result<bool> {
     let id:Option<String>=sqlx::query_scalar("UPDATE work_waits SET state='armed' WHERE execution=? AND logical=? AND state='proposed' RETURNING id").bind(exec).bind(logical).fetch_optional(&mut *conn).await?;
     let Some(id) = id else {

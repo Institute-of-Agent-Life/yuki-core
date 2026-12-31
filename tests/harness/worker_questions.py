@@ -2,6 +2,7 @@
 those of the upstream test it witnesses in test_subagent_lifecycle.py or test_work_settlement_writer.py; the case passes
 its Bench and helpers in."""
 
+import json
 import os
 import time
 
@@ -14,6 +15,19 @@ SETTLED = "tests/unit/test_work_settlement_writer.py::test_"
 
 def finish(id, result=None):
     return call(id, "manage_task", {"action": "finish", **({"result": result} if result else {})})
+
+
+def contexts(body):
+    """The parts of each runtime context a request carries."""
+    for message in body["messages"]:
+        if "<runtime_context>" in str(message.get("content")):
+            state = json.loads(message["content"].split("<runtime_context>")[1].split("</runtime_context>")[0])
+            yield from state.get("materials", [state])
+
+
+def current(body):
+    """The Work whose turn makes this request."""
+    return {part["work_id"] for part in contexts(body) if part.get("state_scope") == "current_activation" and "work_id" in part}
 
 
 def scenes(Bench, results, texts, armed):
@@ -166,9 +180,18 @@ def scenes(Bench, results, texts, armed):
         body, q = t.wire("the parent is asked over the question it had not seen")
         kept = t.equal("the finish is withdrawn: the parent stays open with the question before it",
                        (t.status(t.P)[0], t.status(t.C)[0], "which artifact?" in texts(body)), ("active", "need_input", True))
+        sent = [item for part in contexts(body) for item in part.get("private_inbox", [])]
+        mail, = t.o.rows("SELECT id FROM work_mail WHERE work=? AND kind='question'", t.P)[0]
+        told = t.equal("the parent reads who asks what of whom, and that its worker waits for it",
+                       ([{k: item.get(k) for k in ("text", "message_id", "sender_work_id", "target_work_id")}
+                         for item in sent if item["kind"] == "question"],
+                        [{k: item.get(k) for k in ("child_id", "state", "text")} for item in sent if "state" in item]),
+                       ([{"text": "which artifact?", "message_id": str(mail), "sender_work_id": t.C, "target_work_id": t.P}],
+                        [{"child_id": t.C, "state": "waiting_user", "text": "which artifact?"}]))
         over(t, q)
         reply(nested, "晚到的回复")
         t.witness("child_question_keeps_its_remaining_calls_and_retires_parent_completion", ran, kept)
+        t.witness("worker_question_passes_actual_question_to_parent[Which source file should I use?]", ran, told, file=CHECKPOINT)
 
     def over(t, q):
         """The parent stops its worker and completes, so the next scene begins with nothing open."""
@@ -322,11 +345,72 @@ def scenes(Bench, results, texts, armed):
                            (("completed", ""), [("child_terminal", "")]))
         t.witness("empty_final_can_complete_answer_without_send_or_result_gate[False]", returned, file=SETTLED)
 
+    def original_kept(t):
+        """The goal is rewritten and the Work waits: the run that goes on is shown the message it began with."""
+        q = t.begin()
+        body, q, _ = t.b.ask(q, call(t.id("rewrite"), "manage_task", {"action": "update", "goal": "Verify the source"}))
+        own = [part for part in contexts(body) if part.get("work_id") == t.P]
+        t.equal("the turn that has the message in its chat is not shown it again",
+                [part.get("original_request") for part in own], [None] * len(own))
+        reply(q, calls=[call(t.id("wait"), "wait", {"for": [{"seconds": 1}]})])
+        body, q = t.wire("the Work goes on after its wait")
+        event = t.o.rows("SELECT o.source FROM work_nodes w JOIN executions o ON o.id=w.owner_execution WHERE w.id=?", t.P)[0][0]
+        t.equal("the next run has the new goal and the original message, with its event",
+                [(part["goal"], part.get("original_request")) for part in contexts(body) if part.get("work_id") == t.P],
+                [("Verify the source", {"event_id": event, "text": "任务 " + t.tag})])
+        reply(q, calls=[finish(t.id("done"))])
+        t.ends(t.P, "completed")
+
+    def one_place(t):
+        """One worker runs at a time: a worker that waits for its parent takes no place, and the next begins once the one
+        before it is over."""
+        q = t.begin()
+        reply(q, calls=[call(t.id(name), "start_subtask", {"goal": f"{name} part of {t.tag}"}) for name in ("parked", "first", "second")])
+        said, first = {}, None
+        for _ in range(2):
+            body, held = t.wire("the parent and the first worker are asked")
+            got = results(body, {t.id(name) for name in ("parked", "first", "second")})
+            if got:
+                q, said = held, got
+            else:
+                first = body, held
+        t.s.check(t.name("the parent and one worker are asked"), len(said) == 3 and first is not None)
+        work = {name: said[t.id(name)]["child_id"] for name in ("parked", "first", "second")}
+        t.s.check(t.name("the first of the three begins"), work["parked"] in current(first[0]))
+        reply(q, calls=[call(t.id("wait"), "wait", {"for": [{"seconds": 3600}]})])
+        t.until("the parent waits", lambda: t.o.rows(armed, t.P))
+        reply(first[1], calls=[t.question("which part?")])
+
+        def next_of(name):
+            """The next worker's request; the parent, woken by the question, goes back to its wait beside it."""
+            for _ in range(2):
+                body, held = t.wire(f"the {name} worker is asked")
+                if work[name] in current(body):
+                    return held
+                reply(held, calls=[call(t.id("wait-" + name), "wait", {"for": [{"seconds": 3600}]})])
+            t.s.check(t.name(f"the {name} worker is asked"), False)
+
+        def begun(name):
+            return t.requests(work[name])
+
+        one = next_of("first")
+        time.sleep(1.5)
+        alone = t.equal("while it runs the third has not begun; the waiting one holds no place, and its parent was told once",
+                        (t.status(work["parked"])[0], len(t.questions()), begun("first"), begun("second")),
+                        ("need_input", 1, 1, 0))
+        reply(one, "done")
+        t.ends(work["first"], "completed")
+        two = next_of("second")
+        after = t.equal("the third begins once the second is over", (begun("first"), begun("second")), (1, 1))
+        reply(two, "done")
+        t.ends(work["second"], "completed")
+        t.witness("scheduler_counts_execution_while_maintenance_only_publishes_results", alone, after, file=CHECKPOINT)
+
     return [("work-endings", staged("endings", answered_then_final, answered_then_finish, said_it_was_saved, empty_final,
                                     empty_final_to_the_caller)),
-            ("worker-resumed", staged("resumed", paused_then_resumed, asking_then_resumed, failed_then_resumed)),
+            ("worker-resumed", staged("resumed", paused_then_resumed, asking_then_resumed, failed_then_resumed, original_kept)),
             # One worker at a time: a grandchild begins only after the worker that started it is over.
-            ("worker-dispatch", staged("dispatch", dispatched_beside_the_end, worker_ends_with_everything,
+            ("worker-dispatch", staged("dispatch", dispatched_beside_the_end, worker_ends_with_everything, one_place,
                                        environment={**os.environ, "SUBAGENT_CONCURRENCY": "1"})),
             ("worker-questions", staged("workers", question_before_the_parents_end, question_to_a_closed_parent, end_then_question_live,
                                         end_then_question_closed, question_wakes_a_waiting_parent))]
