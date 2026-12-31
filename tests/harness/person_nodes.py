@@ -603,8 +603,8 @@ def settings(ctx, app):
     o.user = member
 
 
-def run(ctx):
-    operator(ctx)
+def together(ctx):
+    """The scenes that share one store."""
     o = Owner(ctx, "person-nodes", 72)
     with Recorder() as model:
         o.config(model, binding=False)
@@ -615,8 +615,13 @@ def run(ctx):
             settings(ctx, app)
             person_claims.run(ctx, app)
             works(ctx, app)
-    app_entries.run(ctx, App)
-    person_material.run(ctx, App)
-    person_forget.run(ctx, App)
-    person_ingress.run(ctx)
-    person_notices.run(ctx, App)
+
+
+def run(ctx):
+    operator(ctx)
+    # Each has a store, a Yuki and a model of its own and mostly waits for them, so they run side by side.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for done in [pool.submit(together, ctx), pool.submit(person_material.run, ctx, App), pool.submit(person_forget.run, ctx, App),
+                     pool.submit(person_notices.run, ctx, App), pool.submit(app_entries.run, ctx, App),
+                     pool.submit(person_ingress.run, ctx)]:
+            done.result()

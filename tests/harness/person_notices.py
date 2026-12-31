@@ -17,6 +17,7 @@ from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
 LOCAL = "tests/unit/test_notification_local_delivery.py::"
+RECEIPTS = "tests/integration/test_person_execution_receipts.py::"
 SOURCES = "tests/unit/test_notification_preparation_sources.py::"
 SECRET = "fixture-person-notices"
 ROOM = json.dumps(["telegram", "letters.fixture", "-10076"], separators=(",", ":"))
@@ -192,6 +193,36 @@ def ended(ctx, n, peer):
         ctx.witness(SOURCES + "test_unprepared_notification_closes_only_its_real_unusable_source[%s]" % node, closed)
 
 
+def forgotten(ctx, n, peer):
+    """Somebody is forgotten while an answer to them is on its way: that it was sent, or may have been, is all that is left."""
+    app, o, text = n.app, n.o, "private content of an answer"
+    for number, confirmed in enumerate((True, False)):
+        who = app.person("Forgotten")
+        mine, o.user = o.user, app.account("7620%d" % number, who)
+        event = o.human("answer me")
+        o.user = mine
+        entry, = o.rows("SELECT entry_id FROM events WHERE id=?", event)[0]
+        reply(o.wire(app.model)[1], calls=[call("late", "send", dict(text=text))])
+        sent = peer.receive()
+        execution, = o.rows("SELECT id FROM executions WHERE source=?", event)[0]
+        o.op("privacy", "forget", key(), who, name="a person is forgotten")
+        if confirmed:
+            peer.send(dict(echo=sent["echo"], status="ok", retcode=0, data=dict(message_id="9301")))
+        else:
+            peer.close()
+        state, case = "confirmed" if confirmed else "unknown", "it arrived" if confirmed else "nobody knows"
+        o.until(lambda: o.rows("SELECT state FROM operations WHERE namespace=? AND target='send'", execution) == [(state,)])
+        fact = "of an answer to somebody forgotten meanwhile stays what became of it: " + case
+        ctx.equal(fact, (sent["action"], sent["params"]["user_id"], o.rows(
+            "SELECT count(*) FROM social_parts WHERE namespace=?", execution)), ("send_private_msg", 76200 + number, [(1,)]))
+        gone = "nothing of it is said anywhere, and its conversation is over: " + case
+        ctx.equal(gone, (o.rows("SELECT count(*) FROM personal_live_deliveries WHERE entry=?", entry),
+                         o.rows("SELECT count(*) FROM events WHERE instr(envelope,?)", text),
+                         o.rows("SELECT count(*) FROM social_outbound WHERE instr(body,?)", text),
+                         o.rows("SELECT closed_at IS NOT NULL FROM entries WHERE id=?", entry)), ([(0,)], [(0,)], [(0,)], [(1,)]))
+        ctx.witness(RECEIPTS + "test_forget_during_dispatch_keeps_only_the_original_transport_fact[%s-False]" % confirmed, fact, gone)
+
+
 def run(ctx, make):
     """`make` gives the App of an owner and a model."""
     spec = importlib.util.spec_from_file_location("notices_png", ctx.root / "tests/cases/CORE-038.py")
@@ -210,6 +241,7 @@ def run(ctx, make):
             told(ctx, n, picture)
             letters(ctx, n)
             ended(ctx, n, peer)
+            forgotten(ctx, n, peer)
 
         def killed(phase, before=None):
             """The whole Yuki stops dead at this point of telling a notification."""
