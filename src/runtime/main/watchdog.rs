@@ -609,18 +609,8 @@ impl Attempt {
                 continue;
             }
             // A Work the Host opened for a message has no goal of its own: the message says what it was.
-            let request: Option<String> = sqlx::query_scalar(
-                "SELECT e.envelope FROM work_accept_sources a JOIN events e ON e.id=a.event
-                  JOIN work_nodes w ON w.id=a.work
-                  WHERE a.work=? AND a.admission='host' AND w.goal='完成本人私聊请求 event:'||a.event",
-            )
-            .bind(&work.id)
-            .fetch_optional(&mut *db)
-            .await?;
-            let task = match request {
-                Some(envelope) => domain::human_text(&envelope)?,
-                None => work.goal,
-            };
+            let request = crate::work::unnamed::request(db, &work.id).await?;
+            let task = request.unwrap_or(work.goal);
             let task: String = task.chars().take(TASK_CHARACTERS).collect();
             let group: bool = sqlx::query_scalar("SELECT scope='group' FROM entries WHERE id=?")
                 .bind(&work.entry)

@@ -2,6 +2,7 @@ mod abandon;
 mod control;
 pub mod delegation;
 mod evidence;
+pub(crate) mod failed;
 pub mod legacy;
 mod mailbox;
 pub(crate) mod management;
@@ -13,6 +14,7 @@ pub mod schedule;
 pub mod signal;
 mod tree;
 pub(crate) use tree::Scope;
+pub(crate) mod unnamed;
 pub(crate) mod wait;
 use crate::{
     Result,
@@ -173,7 +175,13 @@ pub async fn bound(conn: &mut SqliteConnection, exec: &str) -> Result<Option<Str
 }
 pub async fn context(conn: &mut SqliteConnection, exec: &str) -> Result<Value> {
     let Some(id) = bound(conn, exec).await? else {
-        return Ok(json!({"state":"no_active_work","state_scope":"current_activation"}));
+        let mut idle = json!({"state":"no_active_work","state_scope":"current_activation"});
+        if let Value::Object(recent) = unnamed::recent(conn, exec).await? {
+            for (name, fact) in recent {
+                idle[name] = fact;
+            }
+        }
+        return Ok(idle);
     };
     let row=sqlx::query("SELECT w.id,w.root,w.parent,w.goal,w.note,w.status,r.kind FROM work_nodes w JOIN work_runs r ON r.work=w.id WHERE r.execution=? AND w.goal IS NOT NULL")
         .bind(exec).fetch_one(&mut *conn).await?;
@@ -182,6 +190,35 @@ pub async fn context(conn: &mut SqliteConnection, exec: &str) -> Result<Value> {
     evidence::snapshot(conn, exec, &id, &mut context).await?;
     crate::context::compact_exec::restore_work(conn, exec, &id, &mut context).await?;
     Ok(context)
+}
+/// The message a Work began with, as the person wrote it, for a run that does not show it: neither its own message
+/// nor in its history (upstream `WorkSession._original_request`). A worker's is that of the Work at the root. None
+/// for a Work no message began, and for a message withdrawn since.
+pub async fn original_request(conn: &mut SqliteConnection, exec: &str) -> Result<Option<Value>> {
+    let first: Option<(i64, String)> = sqlx::query_as(
+        "SELECT e.id,e.envelope FROM work_runs r JOIN work_nodes w ON w.id=r.work JOIN work_nodes root ON root.id=w.root
+         JOIN executions x ON x.id=r.execution JOIN executions o ON o.id=root.owner_execution
+         JOIN events e ON e.id=o.source AND e.entry_id=root.entry
+         WHERE r.execution=?1 AND w.entry=root.entry AND x.source IS NOT e.id
+          AND NOT EXISTS(SELECT 1 FROM main_inputs WHERE execution=?1 AND event=e.id)
+          AND NOT EXISTS(SELECT 1 FROM compact_view_items v JOIN history_items h ON h.id=v.item
+           WHERE v.execution=?1 AND v.message IS NOT NULL AND h.source_event=e.id)
+          AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)",
+    )
+    .bind(exec)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((event, envelope)) = first else {
+        return Ok(None);
+    };
+    // Withdrawing the message later reaches this run too.
+    sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
+        .bind(exec)
+        .bind(event)
+        .execute(&mut *conn)
+        .await?;
+    let text = crate::context::event::shown_text(conn, event, &envelope).await?;
+    Ok(Some(json!({"event_id":event,"text":text})))
 }
 /// The unread mail of the turn's Work, and what `private_sent` marks once a request carries it.
 pub async fn private_input(

@@ -91,7 +91,8 @@ fn configuration(namespace: &str, native: &str, stage: &str) -> Config {
             stage: stage.into(),
             token_env: Some(TOKEN.into()),
             token_file: None,
-            typing_private: false,
+            // Upstream's SnowLuma gateway always has it (`typing_private`), and no setting turns it off.
+            typing_private: true,
         }],
         reply: settings.reply(Default::default()),
         groups: settings.groups(),
@@ -164,7 +165,11 @@ async fn serve(
     let session = inner
         .next
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    connection(inner, bot, socket, held, (session, Join::Snow(generation))).await;
+    let (follower, watched) = (inner.clone(), bot.clone());
+    tokio::select! {
+        () = connection(inner, bot, socket, held, (session, Join::Snow(generation))) => {}
+        () = super::activity::follow(&follower, &watched) => {}
+    }
 }
 
 /// The configured gateway, set up for this Bot if no other was first. The caller still admits the

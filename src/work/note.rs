@@ -33,7 +33,7 @@ pub(super) async fn validate(
                         "SELECT EXISTS(SELECT 1 FROM work_mail WHERE id=?1 AND work=?2 AND body IS NOT NULL AND ?3 IS NOT NULL)"
                     }
                     "event" => {
-                        "SELECT EXISTS(SELECT 1 FROM events WHERE id=?1 AND id IN(SELECT event FROM main_dependencies WHERE execution=?3 UNION SELECT event FROM work_sources WHERE work=?2) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=events.id))"
+                        "SELECT EXISTS(SELECT 1 FROM events WHERE id=?1 AND id IN(SELECT event FROM main_dependencies WHERE execution=?3 UNION SELECT event FROM work_sources WHERE work=?2 UNION SELECT h.source_event FROM compact_view_items v JOIN history_items h ON h.id=v.item WHERE v.execution=?3) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=events.id))"
                     }
                     "effect" => {
                         "SELECT EXISTS(SELECT 1 FROM operations o JOIN work_runs r ON r.execution=o.namespace WHERE o.operation_id=?1 AND o.state NOT IN('intent','dispatched') AND r.work=?2 AND ?3 IS NOT NULL)"

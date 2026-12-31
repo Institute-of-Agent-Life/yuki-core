@@ -476,7 +476,12 @@ async fn image(call: &Call<'_>, file: &File) -> Result<Value> {
     let route = images::current(call.store).await?;
     let explicit = route.head.is_some();
     let usable: Vec<_> = if explicit {
-        route.connections.iter().collect()
+        // One whose key is missing is loaded, and draws nothing until the key is there.
+        route
+            .connections
+            .iter()
+            .filter(|c| !images::credentials(call.store, c).is_some_and(|held| held.missing))
+            .collect()
     } else {
         route.connections.iter().take(1).collect()
     };

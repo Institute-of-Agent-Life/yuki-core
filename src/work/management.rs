@@ -129,8 +129,13 @@ async fn view(
     let sent:i64=sqlx::query_scalar("SELECT count(*) FROM social_outbound o JOIN work_runs r ON r.execution=o.namespace WHERE r.work=? AND o.observed_at IS NOT NULL").bind(id).fetch_one(&mut *db).await?;
     let active:Option<i64>=sqlx::query_scalar("SELECT CASE WHEN count(*)=count(a.active_ms) THEN sum(a.active_ms+CASE WHEN a.running_since IS NULL THEN 0 ELSE max(0,CAST(unixepoch('subsec')*1000 AS INTEGER)-a.running_since) END) END FROM work_runs r LEFT JOIN work_run_activity a ON a.execution=r.execution WHERE r.work=?")
         .bind(id).fetch_one(&mut *db).await?;
-    let reason = row
-        .try_get::<Option<&str>, _>("suspension")?
+    let failed = if status == "failed" {
+        row.try_get::<Option<&str>, _>("management_reason")?
+    } else {
+        None
+    };
+    let reason = failed
+        .or(row.try_get::<Option<&str>, _>("suspension")?)
         .or(
             if status != "cancelled" && row.try_get::<Option<&str>, _>("run_state")? == Some("held")
             {
@@ -299,6 +304,7 @@ pub(crate) async fn mutate(
                 return Err(reason.into());
             }
             let run = original_run(db, id).await?;
+            let said = super::failed::resumed(db, id).await?;
             sqlx::query("DELETE FROM work_suspensions WHERE work=?")
                 .bind(id)
                 .execute(&mut *db)
@@ -309,16 +315,7 @@ pub(crate) async fn mutate(
                 .await
                 .map_err(|_| "precondition_failed")?;
             sqlx::query("UPDATE work_waits SET state='cancelled' WHERE work=? AND state IN('proposed','armed')").bind(id).execute(&mut *db).await?;
-            super::mailbox::put(
-                db,
-                id,
-                &run,
-                key,
-                "operator_control",
-                "Resume the original Work",
-                None,
-            )
-            .await?;
+            super::mailbox::put(db, id, &run, key, "operator_control", said, None).await?;
             sqlx::query("UPDATE executions SET state='pending' WHERE id=? AND NOT cancelled")
                 .bind(&run)
                 .execute(&mut *db)

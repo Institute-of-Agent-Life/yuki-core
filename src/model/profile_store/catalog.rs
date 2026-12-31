@@ -20,6 +20,9 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
     // The fixture is older than the chains; 4.2.1's document has them (oracle admin_api/model_models.py).
     api["components"]["schemas"]["ModelDocument"]["properties"]["fallbacks"] = json!({
         "type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}});
+    // So is what bounds a profile's connect phase alone.
+    api["components"]["schemas"]["ModelProfileDocument"]["properties"]["connect_timeout_seconds"] =
+        json!({"title":"Connect Timeout Seconds","type":"number"});
     // Keep the v4 fixture intact. Yuki 704dd0b domain/audio.py defines the
     // persisted ASR protocol names independently of chat and runtime support.
     let fields = &mut api["components"]["schemas"]["ASRConnection"]["properties"];
@@ -38,6 +41,8 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
 pub(super) fn metadata() -> Result<Value> {
     let mut metadata: Value =
         serde_json::from_str(include_str!("../../../protocol/admin/model-metadata.json"))?;
+    metadata["profile_schema"]["properties"]["connect_timeout_seconds"] = json!({"default":10.0,
+        "exclusiveMinimum":0,"title":"Connect Timeout Seconds","type":"number"});
     metadata["connection_schemas"]["asr"] = schema("ASRConnection").clone();
     Ok(metadata)
 }

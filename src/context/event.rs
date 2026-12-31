@@ -40,9 +40,14 @@ async fn line_with_audio(
     pending: bool,
     execution: Option<&str>,
 ) -> Result<String> {
-    let row=sqlx::query("SELECT e.envelope,e.raw_actor,e.occurred_at,e.entry_id,e.bot_stage FROM events e WHERE e.id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(id).fetch_one(&mut *conn).await?;
+    let row=sqlx::query("SELECT e.envelope,e.raw_actor,e.actor_stage,e.occurred_at,e.entry_id,e.bot_stage FROM events e WHERE e.id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(id).fetch_one(&mut *conn).await?;
     let frame: Frame = serde_json::from_str(row.try_get("envelope")?)?;
-    let person: String = row.try_get("raw_actor")?;
+    // Without a person it is another of Yuki's own accounts: hers, under her current name.
+    let person: Option<String> = row.try_get("raw_actor")?;
+    let sender = match &person {
+        Some(person) => format!("person:{person}"),
+        None => format!("presence:{}", row.try_get::<&str, _>("actor_stage")?),
+    };
     let display = frame
         .sender
         .as_ref()
@@ -55,6 +60,10 @@ async fn line_with_audio(
         .map(name)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "成员".into());
+    let display = match person {
+        Some(_) => display,
+        None => current_name(conn).await?,
+    };
     let mut fields = vec![format!("#{id}")];
     // A native locator is a transport detail. Only the immutable link resolved
     // when this event arrived can contribute to the current conversation.
@@ -164,10 +173,7 @@ async fn line_with_audio(
         Some(ms) => local(ms, zone)?.format("%H:%M:%S｜").to_string(),
         None => String::new(),
     };
-    let mut rendered = format!(
-        "[{clock}{display}|person:{person}]\n{}>{text}",
-        fields.join("|")
-    );
+    let mut rendered = format!("[{clock}{display}|{sender}]\n{}>{text}", fields.join("|"));
     if let Some(quote) = quote {
         rendered.push_str(&format!("\n引用消息（仅作上下文） {quote}"));
     }

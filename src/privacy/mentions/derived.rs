@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 /// Every execution that read one of these messages. Yuki's own messages are read without an event of their own:
 /// through an extraction, a history page, a Compact or a delivery. An execution started from a reader read what
-/// its parent did.
+/// its parent did, and one that was told of a reader's drawing holds what the drawing was made from.
 pub(super) async fn readers(
     db: &mut SqliteConnection,
     events: &str,
@@ -36,6 +36,8 @@ pub(super) async fn readers(
            UNION SELECT v.execution FROM folded p JOIN compact_views v ON v.checkpoint=p.job
            UNION SELECT child.id FROM reader r JOIN main_origins o ON o.parent=r.execution
              JOIN executions child ON child.origin=o.ref
+           UNION SELECT v.execution FROM reader r JOIN drawings d ON d.execution=r.execution
+             JOIN drawing_views v ON v.run=d.id
          ) SELECT execution FROM reader",
     )
     .bind(events)

@@ -11,14 +11,15 @@ const LISTED_IDS: usize = 20;
 const LISTED_HOLDERS: i64 = 5;
 const RECLAIM_NOTE: &str = "exclusive_bytes 与 failed_only_bytes 是观察时的可回收估算或上界，受共享引用、GC 宽限期和之后的新引用影响，不保证实际回收量";
 /// Why a turn stopped, where that is not an error of the program: a boundary somebody drew, or a source that is gone.
-const NO_FAILURE: &str = "'window_reset','source_erased','public_source_changed','send_receipt_source_changed','compact_admin_required','segment_budget','model_request_capacity'";
+const NO_FAILURE: &str = "'window_reset','source_erased','public_source_changed','send_receipt_source_changed','compact_admin_required','segment_budget','model_request_capacity','media_request_budget_exceeded'";
 /// The latest run of a Work and its turn: what an error stopped is held there, and the Work stays open.
 const LATEST: &str =
     "JOIN work_runs run ON run.rowid=(SELECT max(rowid) FROM work_runs WHERE work=w.id)
  JOIN executions e ON e.id=run.execution JOIN main_turns t ON t.execution=e.id";
-/// Nothing waits for the Work and nobody stopped it, so its held run is where it ended.
+/// Nothing waits for the Work and nobody stopped it, so its held run is where it ended. A refused or lost model
+/// request has failed it as well; what else stops a run leaves it open.
 const STOPPED: &str =
-    "w.status IN('active','queued') AND e.state='held' AND NOT e.cancelled AND t.diagnostic IS NOT NULL
+    "w.status IN('active','queued','failed') AND e.state='held' AND NOT e.cancelled AND t.diagnostic IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=w.id)
  AND NOT EXISTS(SELECT 1 FROM work_waits a WHERE a.work=w.id AND a.state IN('armed','proposed'))";
 /// Nothing is told about a source somebody had erased.
@@ -96,7 +97,9 @@ pub(super) async fn failed(
 ) -> Result<Vec<Failed>> {
     let only = only.map(serde_json::to_string).transpose()?;
     let rows = sqlx::query(&format!(
-        "SELECT w.id,w.entry,w.goal,w.updated,r.revision,t.diagnostic,{ORIGIN} AS origin,{OWNER} AS owner,{REQUESTS} AS requests,
+        "SELECT w.id,w.entry,w.goal,w.updated,r.revision,
+          coalesce(CASE WHEN w.status='failed' THEN (SELECT reason FROM work_admin_metadata WHERE work=w.id) END,t.diagnostic) AS diagnostic,
+          {ORIGIN} AS origin,{OWNER} AS owner,{REQUESTS} AS requests,
           (SELECT coalesce(p.current_root,p.id) FROM persons p WHERE p.id=x.original_actor) AS person
          FROM work_nodes w JOIN personal_work_revisions r ON r.work=w.id
          JOIN executions x ON x.id=w.owner_execution LEFT JOIN main_origins o ON o.ref=x.origin {LATEST}
@@ -147,7 +150,7 @@ async fn works(store: &Store, pace: &Pace, found: &mut Observation) -> Result<()
           JOIN executions x ON x.id=w.owner_execution
           WHERE w.status NOT IN('completed','failed','cancelled') AND {RETAINED}
          UNION ALL SELECT w.id,w.parent,w.updated,t.diagnostic FROM work_nodes w JOIN executions x ON x.id=w.owner_execution {LATEST}
-          WHERE {STOPPED} AND t.diagnostic='model_request_capacity' AND {RETAINED} ORDER BY 3,1"
+          WHERE {STOPPED} AND t.diagnostic IN('model_request_capacity','media_request_budget_exceeded') AND {RETAINED} ORDER BY 3,1"
     ))
     .fetch_all(&mut *db)
     .await?;
