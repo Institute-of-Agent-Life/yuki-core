@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
+from tests.harness import app_entries, person_claims, person_forget, person_ingress, person_material
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -113,15 +114,19 @@ def authority(ctx, p):
     source, plain = p.person("Paused superuser", admin=True), p.person("Plain")
     p.enabled(source, False)
     refused = o.svc.command("operator", "person", "merge", source, plain, accepted=False, name="that merge is refused")
-    ctx.equal("a paused superuser is not merged into a person who is none",
-              ("superuser_merge_direction" in refused, p.get(source)["root"]), (True, source))
+    lost = "a paused superuser is not merged into a person who is none"
+    ctx.equal(lost, ("superuser_merge_direction" in refused, p.get(source)["root"]), (True, source))
     target = p.person("Target superuser", admin=True)
     p.merge(source, target)
-    ctx.equal("the target of a merge of two superusers is one and the source is not",
-              (p.get(target)["admin"], p.get(source)["admin"]), (True, False))
+    both = "the target of a merge of two superusers is one and the source is not"
+    ctx.equal(both, (p.get(target)["admin"], p.get(source)["admin"]), (True, False))
     o.op("person", "set-admin", target, "false", name="the target is a superuser no longer")
+    mark = "the merged person's own mark stays on record"
+    ctx.equal(mark, o.rows("SELECT admin,current_root FROM persons WHERE id=?", source), [(1, target)])
     p.enabled(source, True)
-    ctx.equal("a resumed source brings no qualification back", (p.get(source)["admin"], p.get(target)["admin"]), (False, False))
+    none = "a resumed source brings no qualification back"
+    ctx.equal(none, (p.get(source)["admin"], p.get(target)["admin"]), (False, False))
+    ctx.witness(AUTHORITY + "test_merge_preserves_paused_qualification_without_reviving_old_source", lost, both, mark, none)
 
 
 def families(ctx, p):
@@ -608,4 +613,9 @@ def run(ctx):
             two_apps(ctx, app)
             changed_binding(ctx, app)
             settings(ctx, app)
+            person_claims.run(ctx, app)
             works(ctx, app)
+    app_entries.run(ctx, App)
+    person_material.run(ctx, App)
+    person_forget.run(ctx, App)
+    person_ingress.run(ctx)

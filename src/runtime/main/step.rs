@@ -90,6 +90,7 @@ pub async fn prepare(
     let mut media = crate::context::request_media::Window::default();
     let mut measure = crate::context::trigger::Measure::default();
     let mut original_logical = None;
+    let mut private = None;
     // The hop whose protocol the conversation is held in: the one that answered the previous
     // request, or the head for a first request.
     let mut shape = (0, cfg.clone());
@@ -126,6 +127,31 @@ pub async fn prepare(
             state.as_deref(),
             Some("unknown" | "response_held" | "rejected" | "dispatched")
         ) {
+            // A Work waits out an outage; nothing was bought, so it asks again (oracle work_supervisor).
+            if let Some(work) = crate::work::bound(conn, exec).await?
+                && let Some(due) = crate::model::retry::due(conn, &logical).await?
+            {
+                // What is said meanwhile does not wait with it.
+                let told: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM main_inputs i WHERE i.execution=?1 AND NOT i.consumed
+                     AND i.event>(SELECT m.event FROM work_request_marks m WHERE m.logical=?2))",
+                )
+                .bind(exec)
+                .bind(&logical)
+                .fetch_one(&mut *conn)
+                .await?;
+                if !told && super::now()? < due.at {
+                    return wait_out(conn, exec, &work, &due).await;
+                }
+                let again = format!("{exec}:logical:{}", row.try_get::<i64, _>("ordinal")? + 1);
+                if crate::model::retry::reserve(conn, &logical, &again).await? {
+                    sqlx::query("UPDATE main_turns SET diagnostic=NULL WHERE execution=?")
+                        .bind(exec)
+                        .execute(conn)
+                        .await?;
+                    return Ok(json!({"logical":again,"actor":actor,"task":material.structured}));
+                }
+            }
             hold(conn, exec, state.as_deref().unwrap()).await?;
             return Ok(Value::Null);
         }
@@ -204,6 +230,9 @@ pub async fn prepare(
                         )
                         .await?;
                     }
+                    if fresh.is_empty() && crate::work::pause(conn, exec, &logical).await? {
+                        return Ok(Value::Null);
+                    }
                     if crate::work::wait::settle(conn, exec, &logical).await? {
                         return Ok(Value::Null);
                     }
@@ -258,7 +287,8 @@ pub async fn prepare(
         }
         if crate::work::bound(conn, exec).await?.is_some() {
             let mut state = crate::work::context(conn, exec).await?;
-            let inbox = crate::work::private_input(conn, exec).await?;
+            let (inbox, last) = crate::work::private_input(conn, exec).await?;
+            private = last;
             if !inbox.is_empty() {
                 state["private_inbox"] = json!(inbox);
             }
@@ -292,7 +322,8 @@ pub async fn prepare(
             origin_kind = Some(kind);
         }
         let mut work = crate::work::context(conn, exec).await?;
-        let inbox = crate::work::private_input(conn, exec).await?;
+        let (inbox, last) = crate::work::private_input(conn, exec).await?;
+        private = last;
         if !inbox.is_empty() {
             work["private_inbox"] = json!(inbox);
         }
@@ -469,6 +500,9 @@ pub async fn prepare(
     )
     .await?;
     crate::tools::registry::refreeze(conn, exec, cfg).await?;
+    if let Some(last) = private {
+        crate::work::private_sent(conn, exec, last).await?;
+    }
     sqlx::query("UPDATE main_inputs SET consumed=1 WHERE execution=?")
         .bind(exec)
         .execute(&mut *conn)
@@ -527,8 +561,7 @@ async fn left(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
 }
 
 /// Whether the Host admits this private request into a Work before the batch is paired: its first
-/// batch holding a call that is neither send nor a Work control, unless the model starts or resumes
-/// a Work in it. Group chat, children, Work runs and automation are never admitted.
+/// batch holding a call that is neither send nor a Work control, unless the model starts a Work in it. Group chat, children, Work runs and automation are never admitted.
 async fn admit(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -559,8 +592,7 @@ async fn admit(
     ];
     let own = calls.iter().any(|(name, payload)| {
         name == "manage_task"
-            && serde_json::from_str::<Value>(payload)
-                .is_ok_and(|p| matches!(p["action"].as_str(), Some("start" | "resume")))
+            && serde_json::from_str::<Value>(payload).is_ok_and(|p| p["action"] == "start")
     });
     let effect = calls
         .iter()
@@ -571,6 +603,28 @@ async fn admit(
     crate::work::admit(conn, cfg, exec, actor, event).await?;
     Ok(true)
 }
+/// Leaves a Work queued until `due`: its turn comes back by itself then.
+async fn wait_out(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    work: &str,
+    due: &crate::model::retry::Due,
+) -> Result<Value> {
+    sqlx::query("UPDATE work_nodes SET status='queued' WHERE id=? AND status='active'")
+        .bind(work)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "UPDATE main_turns SET ready_after=max(ready_after,?),diagnostic=? WHERE execution=?",
+    )
+    .bind(due.at)
+    .bind(due.reason)
+    .bind(exec)
+    .execute(conn)
+    .await?;
+    Ok(Value::Null)
+}
+
 pub async fn hold(conn: &mut SqliteConnection, exec: &str, diagnostic: &str) -> Result<Value> {
     sqlx::query("UPDATE executions SET state='held' WHERE id=? AND state IN ('pending','running')")
         .bind(exec)
@@ -599,6 +653,42 @@ mod tests {
         {"id":"call","type":"function","function":{"name":"send","arguments":"{\"text\":\"late\"}"}}]}}]}');
      INSERT INTO operations(namespace,operation_id,action,target,payload,state) VALUES('turn-3','send-1','external','send','{"text":"late"}','intent');
      INSERT INTO model_tool_intents(logical,ordinal,call_id,execution,operation_id) VALUES('request',0,'call','turn-3','send-1');"#;
+
+    #[tokio::test]
+    async fn a_private_instruction_is_read_with_the_request_that_carries_it() {
+        crate::commands::tests::opened("private-inbox", async |db| {
+            sqlx::raw_sql(ANSWERED).execute(&mut *db).await?;
+            // It answered in words, and an instruction came for its Work. The request that follows is too large.
+            sqlx::raw_sql(r#"DELETE FROM model_tool_intents; DELETE FROM operations WHERE namespace='turn-3';
+                 UPDATE model_attempts SET response='{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}';
+                 UPDATE model_requests SET request_json=json_object('messages',json_array(json_object('role','user','content',printf('%.400000c','x'))));
+                 UPDATE executions SET work_id='work-3' WHERE id='turn-3';
+                 INSERT INTO work_runs(execution,work,occurrence,kind) VALUES('turn-3','work-3','3','start');
+                 INSERT INTO work_mail(work,origin_execution,source_key,kind,body) VALUES('work-3','turn-1','told','instruction','use the blue one');"#)
+                .execute(&mut *db)
+                .await?;
+            let cfg: Config = serde_json::from_value(json!({"endpoint":"http://127.0.0.1:9/v1/chat/completions",
+                "model":"fixture","name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":100000,"max_output":128,
+                "max_input_tokens":20000}))?;
+            const READ: &str = "SELECT count(*) FROM work_consumption WHERE work='work-3' AND watermark=(SELECT max(id) FROM work_mail)";
+            assert_eq!(prepare(db, &cfg, "turn-3", "", None).await?, Value::Null);
+            assert_eq!(sqlx::query_scalar::<_, i64>(READ).fetch_one(&mut *db).await?, 0);
+            // Once it fits, the instruction is still in it.
+            sqlx::raw_sql(r#"UPDATE model_requests SET request_json='{"messages":[{"role":"user","content":"x"}]}';
+                 UPDATE executions SET state='running' WHERE id='turn-3';"#)
+                .execute(&mut *db)
+                .await?;
+            let step = prepare(db, &cfg, "turn-3", "", None).await?;
+            let sent: String = sqlx::query_scalar("SELECT request_json FROM model_requests WHERE id=?")
+                .bind(step["logical"].as_str())
+                .fetch_one(&mut *db)
+                .await?;
+            assert!(sent.contains("private_inbox") && sent.contains("use the blue one"), "{sent}");
+            assert_eq!(sqlx::query_scalar::<_, i64>(READ).fetch_one(&mut *db).await?, 1);
+            Ok(())
+        })
+        .await;
+    }
 
     #[tokio::test]
     async fn no_call_is_carried_out_for_a_turn_whose_session_is_over() {

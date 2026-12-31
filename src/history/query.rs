@@ -129,6 +129,42 @@ pub(crate) async fn for_person(
     })
 }
 
+/// What Main's own read tools reach (upstream `social/history_sources.py`): a turn of hers reads every
+/// original conversation, a turn a plugin's notice woke reads the one it was published to, and a run
+/// she delegated keeps the narrower scope of `scope`. The private conversations of a person who asked
+/// to be forgotten are gone for every reader.
+pub(crate) async fn reach(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Result<Scope> {
+    effects::authorize(conn, exec, actor, false).await?;
+    let own: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT o.kind,o.ref,o.conversation FROM executions x JOIN main_origins o ON o.ref=x.origin WHERE x.id=?",
+    )
+    .bind(exec)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match own {
+        None => {}
+        Some((kind, _, _)) if matches!(kind.as_str(), "self" | "schedule") => {}
+        Some((kind, notice, Some(home)))
+            if kind == "plugin" && notice.starts_with("notification:") =>
+        {
+            return Ok(Scope {
+                entries: vec![home.clone()],
+                home,
+                subject: String::new(),
+            });
+        }
+        Some(_) => return scope(conn, exec, actor).await,
+    }
+    let mut reached = members::scope(conn, exec, actor).await?;
+    reached.entries = sqlx::query_scalar(
+        "SELECT d.id FROM entries d LEFT JOIN assignments a ON a.id=d.actor_stage LEFT JOIN persons p ON p.id=a.original_person
+         WHERE NOT EXISTS(SELECT 1 FROM forgotten_people f WHERE f.person IN(p.id,p.current_root)) ORDER BY d.id",
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(reached)
+}
+
 pub(crate) async fn directory(
     conn: &mut SqliteConnection,
     exec: &str,

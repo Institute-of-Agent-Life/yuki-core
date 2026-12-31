@@ -254,7 +254,7 @@ pub(super) async fn publish(db: &mut SqliteConnection, call: &Call) -> Result<Va
                 key: id.clone(),
                 body: json!({"text":manifest["summary"],"context":[{
                     "publisher":call.plugin,"event":event,"intent":manifest["agent_intent"],
-                    "payload":manifest["payload"],"text":manifest["text"]}]})
+                    "text":manifest["text"]}]})
                 .to_string(),
             }),
         )

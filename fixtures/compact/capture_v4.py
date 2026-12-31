@@ -74,7 +74,7 @@ def record(source):
         None,
     )
     cuts = []
-    for limit in [None, *range(200, 440)]:
+    for limit in [None, *range(100, 440)]:
         try:
             plan = public_compact_plan(
                 context,

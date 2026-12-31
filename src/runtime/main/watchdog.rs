@@ -49,6 +49,53 @@ pub(super) async fn configure(
     Ok(json!({"person":person,"entry":entry,"enabled":true}))
 }
 
+/// Two people become one, and so do the places they are written to of Yuki's own accord. The person who stays keeps
+/// a place they paused or can still be reached at; otherwise they get the other one's, if that is open and works.
+pub(crate) async fn merge(db: &mut SqliteConnection, source: &str, target: &str) -> Result<()> {
+    // Whose a route is, where it leads, whether it is on, and whether either of them is reached there now.
+    type Kept = (String, String, bool, bool);
+    let routes: Vec<Kept> = sqlx::query_as(
+        "SELECT r.person,r.entry,r.enabled,EXISTS(SELECT 1 FROM entries e
+           JOIN assignments a ON a.id=e.actor_stage AND a.kind='person' AND a.status='active'
+           JOIN assignments b ON b.id=e.bot_stage AND b.kind='self' AND b.status='active'
+           JOIN persons p ON p.id=a.original_person AND p.enabled
+           JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled AND root.id IN(?1,?2)
+           WHERE e.id=r.entry AND e.scope='private' AND e.closed_at IS NULL)
+         FROM proactive_routes r WHERE r.person IN(?1,?2)",
+    )
+    .bind(source)
+    .bind(target)
+    .fetch_all(&mut *db)
+    .await?;
+    let of = |person: &str| routes.iter().find(|route| route.0 == person);
+    let kept = of(target).is_some_and(|route| !route.2 || route.3);
+    let open: bool = sqlx::query_scalar("SELECT enabled FROM persons WHERE id=?")
+        .bind(target)
+        .fetch_one(&mut *db)
+        .await?;
+    let inherited = of(source).filter(|route| !kept && open && route.2 && route.3);
+    if let Some(route) = inherited {
+        let revision = new_id(db).await?;
+        sqlx::query(
+            "INSERT INTO proactive_routes(person,entry,revision,enabled) VALUES(?,?,?,1)
+             ON CONFLICT(person) DO UPDATE SET entry=excluded.entry,revision=excluded.revision,enabled=1",
+        )
+        .bind(target)
+        .bind(&route.1)
+        .bind(revision)
+        .execute(&mut *db)
+        .await?;
+    }
+    let lapsed = !kept && inherited.is_none();
+    sqlx::query("DELETE FROM proactive_routes WHERE person=?1 OR (?3 AND person=?2)")
+        .bind(source)
+        .bind(target)
+        .bind(lapsed)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Reports to a person after this time keep the next one back.
 fn quiet_since() -> Result<i64> {
     let now = std::time::SystemTime::now()

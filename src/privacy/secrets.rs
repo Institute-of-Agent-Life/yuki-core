@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 use sqlx::SqliteConnection;
 use std::{
     collections::{BTreeMap, HashSet},
+    ffi::OsString,
     fs::{File, OpenOptions, TryLockError},
     io::ErrorKind,
     path::{Component, Path, PathBuf},
@@ -34,10 +35,21 @@ const RETRY: Duration = Duration::from_secs(5);
 const LIMIT: usize = 256 * 1024;
 
 /// The file, found as the `yuki` command finds it: beside the profiles the environment names, or else the
-/// configuration, or else the image.
+/// configuration, or else the image. An upgrade gives the Host a model file of its own in another folder and
+/// moves no credential, so deploy/start.sh then also names the operator's own model file, and that one counts.
 pub(crate) fn location(data: &Path, configured: Option<&Path>) -> Result<PathBuf> {
-    let profiles = std::env::var_os("MODEL_PROFILES_FILE")
-        .filter(|name| !name.is_empty())
+    let named = ["YUKI_COMMAND_SECRETS_BESIDE", "MODEL_PROFILES_FILE"].map(std::env::var_os);
+    located(named, data, configured)
+}
+fn located(
+    named: [Option<OsString>; 2],
+    data: &Path,
+    configured: Option<&Path>,
+) -> Result<PathBuf> {
+    let profiles = named
+        .into_iter()
+        .flatten()
+        .find(|name| !name.is_empty())
         .map(PathBuf::from)
         .or_else(|| configured.map(|name| data.join(name)))
         .unwrap_or_else(|| "webui-config/model_profiles.toml".into());
@@ -464,14 +476,9 @@ async fn settle(store: &Store, place: &Place) -> Result<()> {
         return settled(store, place, people, Vec::new()).await;
     }
     let held = enter(&place.file, false).await?;
-    catch_up(store, place).await?;
-    let file = place.file.clone();
-    tokio::task::spawn_blocking(move || {
-        let done = abandoned(&file);
-        drop(held);
-        done
-    })
-    .await?
+    let done = catch_up(store, place).await;
+    drop(held);
+    done
 }
 
 /// The forgotten people a place was not checked for yet.
@@ -511,7 +518,8 @@ async fn enter(file: &Path, begins: bool) -> Result<File> {
 }
 
 /// With the lock held: whatever is due in this place. The rows are read under the lock and a save comes here
-/// first, so a name on them is never one that was saved after its delete.
+/// first, so a name on them is never one that was saved after its delete. They are settled only when no file of
+/// the place has any of it.
 async fn catch_up(store: &Store, place: &Place) -> Result<()> {
     let people = owed(store, &place.kept).await?;
     let forgotten: HashSet<String> = sqlx::query_scalar("SELECT person FROM forgotten_people")
@@ -522,7 +530,11 @@ async fn catch_up(store: &Store, place: &Place) -> Result<()> {
     let removed = removed_at(store, &place.kept).await?;
     let names: Vec<_> = removed.names.iter().cloned().collect();
     let file = place.file.clone();
-    tokio::task::spawn_blocking(move || erase(&file, &forgotten, &removed)).await??;
+    tokio::task::spawn_blocking(move || {
+        erase(&file, &forgotten, &removed)?;
+        abandoned(&file)
+    })
+    .await??;
     settled(store, place, people, names).await
 }
 
@@ -555,7 +567,8 @@ pub(crate) fn valid_name(name: &str) -> bool {
 
 /// Store one value for a person who may use it. The writers' lock is held from before the person is looked up
 /// until the file is written: a forget that is already done is seen, and a later one clears the file after
-/// this. The refusals are upstream's codes and repeat nothing.
+/// this. What is due is settled before the person is looked up. In the other order a forget in between would be
+/// settled there, and this value be written after it. The refusals are upstream's codes and repeat nothing.
 pub(crate) async fn save(store: &Store, person: &str, name: &str, value: &str) -> Result<Value> {
     if !valid_name(name) {
         return Err("invalid_name".into());
@@ -583,6 +596,10 @@ pub(crate) async fn save(store: &Store, person: &str, name: &str, value: &str) -
         file: path.to_path_buf(),
         used: true,
     };
+    // An open deletion is of the value before this one.
+    catch_up(store, &place)
+        .await
+        .map_err(|_| "secret_unavailable")?;
     let owners: Option<String> = sqlx::query_scalar(
         "SELECT (SELECT json_group_array(id) FROM (SELECT id,id<>r.id AS child FROM persons WHERE id=r.id OR current_root=r.id ORDER BY child,id))
          FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id)
@@ -593,10 +610,6 @@ pub(crate) async fn save(store: &Store, person: &str, name: &str, value: &str) -
     .fetch_optional(store.readers())
     .await?;
     let owners: Vec<String> = serde_json::from_str(&owners.ok_or("secret_owner_required")?)?;
-    // An open deletion is of the value before this one.
-    catch_up(store, &place)
-        .await
-        .map_err(|_| "secret_unavailable")?;
     let id = crate::identity::new_id(&mut *store.readers().acquire().await?).await?;
     let (name, saved) = (name.to_owned(), json!({"id":id,"value":value}));
     tokio::task::spawn_blocking(move || {
@@ -770,18 +783,22 @@ fn rewrite(path: &Path, change: impl FnOnce(&mut Map<String, Value>) -> bool) ->
     root.replace(STAGED, FILE)
 }
 
-/// Remove what a killed writer of an earlier version left, which may hold the whole file. A new one may be the
-/// model settings being written now, so the place waits for it.
+/// Remove what a killed writer of an earlier version left, which may hold the whole file. The Bot wrote its other
+/// settings under such names too, so one that does not show the form of this file is somebody else's and stays.
+/// A new one may be written now, so the place waits for it.
 fn abandoned(path: &Path) -> Result<()> {
     let folder = path.parent().ok_or(UNAVAILABLE)?;
     let mut found = false;
     for item in std::fs::read_dir(folder)? {
         let item = item?;
-        if !item.file_name().to_string_lossy().starts_with(UNFINISHED) {
+        let about = item.metadata()?;
+        if !item.file_name().to_string_lossy().starts_with(UNFINISHED)
+            || !about.is_file()
+            || !credentials(&std::fs::read(item.path())?)
+        {
             continue;
         }
-        let age = item.metadata()?.modified()?.elapsed().unwrap_or_default();
-        if age < ABANDONED {
+        if about.modified()?.elapsed().unwrap_or_default() < ABANDONED {
             return Err(UNAVAILABLE.into());
         }
         std::fs::remove_file(item.path())?;
@@ -791,6 +808,30 @@ fn abandoned(path: &Path) -> Result<()> {
         Root::open(&folder.canonicalize()?)?.sync()?;
     }
     Ok(())
+}
+
+/// Whether these are the bytes of a credentials file: people, each with values under valid names. One that was cut
+/// off is known by the person it begins with.
+fn credentials(bytes: &[u8]) -> bool {
+    let Ok(whole) = serde_json::from_slice::<Value>(bytes) else {
+        let first = bytes.strip_prefix(b"{\"").and_then(|rest| rest.get(..38));
+        return first
+            .and_then(|first| first.strip_suffix(b"\":"))
+            .is_some_and(|id| id.iter().all(|c| c.is_ascii_hexdigit() || *c == b'-'));
+    };
+    let mut any = false;
+    for names in whole.as_object().into_iter().flat_map(Map::values) {
+        let Some(names) = names.as_object() else {
+            return false;
+        };
+        for (name, saved) in names {
+            if !valid_name(name) || !saved["value"].is_string() {
+                return false;
+            }
+            any = true;
+        }
+    }
+    any
 }
 
 /// The values `owners`, one person and the people merged into them, saved under `names`, each marked as
@@ -1028,6 +1069,83 @@ mod tests {
             note(store, &dots, true).await.unwrap();
         }
         d.end();
+    }
+
+    /// Forget the person as another process would, and clear nothing yet.
+    async fn forget(store: &Store) {
+        let forget = super::super::Action::Forget {
+            key: "forget".into(),
+            person: ME.into(),
+        };
+        store.write(Mutation::Privacy(forget)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_save_settles_what_is_due_before_it_looks_the_person_up() {
+        let d = Deployment::new("order").await;
+        save(&d.store, ME, "KEY", "a value").await.unwrap();
+        forget(&d.store).await;
+        assert_eq!(pending(&d.store).await.unwrap(), [ME]);
+        let refused = save(&d.store, ME, "KEY", "another").await.unwrap_err();
+        assert_eq!(refused.to_string(), "secret_owner_required");
+        // Looked up first, the person would still be open here, and a forget in between written back.
+        assert!(pending(&d.store).await.unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(d.file("now")).unwrap(), "{}");
+        d.end();
+    }
+
+    #[tokio::test]
+    async fn a_forget_is_open_until_no_unfinished_write_has_the_person() {
+        let d = Deployment::new("unfinished").await;
+        save(&d.store, ME, "KEY", "a value").await.unwrap();
+        let part = |name: &str| d.root.join("now").join(format!("{UNFINISHED}{name}"));
+        let private = format!(r#"{{"{ME}": {{"KEY": {{"value": "a value"}}}}}}"#);
+        std::fs::write(part("whole"), &private).unwrap();
+        std::fs::write(part("cut"), &private[..60]).unwrap();
+        // The Bot wrote its model settings and their keys under such names too.
+        let others = [
+            ("models", "schema_version = 3\n"),
+            ("keys", r#"{"keys":{"LLM_API_KEY":"theirs"},"version":1}"#),
+            ("empty", ""),
+        ];
+        for (name, text) in others {
+            std::fs::write(part(name), text).unwrap();
+        }
+        let old = std::time::SystemTime::now() - 2 * ABANDONED;
+        let age = |name: &str| {
+            let file = File::options().write(true).open(part(name)).unwrap();
+            file.set_modified(old).unwrap();
+        };
+        for name in ["cut", "models", "keys", "empty"] {
+            age(name);
+        }
+        forget(&d.store).await;
+        assert!(super::clear(&d.store).await.is_err());
+        assert_eq!(pending(&d.store).await.unwrap(), [ME]);
+        age("whole");
+        super::clear(&d.store).await.unwrap();
+        assert!(pending(&d.store).await.unwrap().is_empty());
+        assert!(!part("whole").exists() && !part("cut").exists());
+        for (name, text) in others {
+            assert_eq!(std::fs::read_to_string(part(name)).unwrap(), text);
+        }
+        d.end();
+    }
+
+    #[test]
+    fn credentials_stay_beside_the_operator_s_model_file_after_an_upgrade() {
+        let data = Path::new("/srv/yuki/data");
+        let new = "/srv/yuki/webui-config/yuki-core/model_profiles.toml";
+        let configured = Some(Path::new("../webui-config/yuki-core/model_profiles.toml"));
+        for (beside, expected) in [
+            (Some("/srv/yuki/mine/models.toml"), "/srv/yuki/mine"),
+            (Some(""), "/srv/yuki/webui-config/yuki-core"),
+            (None, "/srv/yuki/webui-config/yuki-core"),
+        ] {
+            let named = [beside.map(OsString::from), Some(new.into())];
+            let found = located(named, data, configured).unwrap();
+            assert_eq!(found, Path::new(expected).join(FILE));
+        }
     }
 
     #[tokio::test]

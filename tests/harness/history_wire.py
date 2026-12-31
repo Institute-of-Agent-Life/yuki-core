@@ -187,8 +187,39 @@ def external_history(ctx, sdk):
         ctx.equal('external query retains original publisher and kind',[row[k] for k in ('event_kind','source_plugin_id','external_source','external_event_type','author_kind','origin','direction')],['external_event','history-news','feed-fixture','subscription_update','system','plugin_background','external'])
         ctx.equal('external publisher never becomes a human',[row['person_id'],row['presence_id']],[None,None])
         ctx.equal('default message query excludes external publication',[r['event_id'] for r in query({})['events']],[source])
+        external_kinds(ctx,owner,query,lambda key,**extra:peer.call('notification.publish',notification.request(entry,space,key,text='',
+            target={'target_type':'private','target_id':owner.actor,'conversation_id':entry},**extra))['source_event_id'])
         owner.op('privacy','forget','forget-original-notification',owner.actor)
         replay=owner.svc.command('operator','history','chat-query',execution,owner.actor,json.dumps(request),'--operation',operation,accepted=False)
         ctx.equal('erased external body is removed from saved original row',owner.rows('SELECT body FROM history_public_rows WHERE execution=? AND operation=?',execution,operation),[(None,)])
         ctx.equal('offline original query starts no model or delivery',owner.rows('SELECT (SELECT count(*) FROM model_requests),(SELECT count(*) FROM social_outbound)'),[(0,0)])
         return {'publication':published,'original':result,'after_erasure':replay}
+
+
+def external_kinds(ctx,owner,query,publish):
+    """A plugin's event between two messages: no reading of messages shows it, counts it, or finds its payload."""
+    before=owner.human('before external')
+    event=publish('between-messages',summary='外部事件摘要 external',payload={'hidden_key':'秘密負載'})
+    after=owner.human('after external')
+    def found(**request):
+        return [r['event_id'] for r in query(request)['events']]
+    ctx.equal('a plugin event is found by its summary and never by its payload',
+              [found(view='search',event_kind='external_event',keyword=word) for word in ('外部事件','hidden_key','秘密负载')],
+              [[event],[],[]])
+    ctx.check('no reading of messages shows a plugin event, whatever it asks for',
+              all(event not in found(**request) for request in
+                  ({},{'view':'search','keyword':'摘要'},{'view':'search','keyword':'hidden_key'})))
+    searched=query({'view':'search','keyword':'external','limit':10,'order':'oldest'})
+    ctx.equal('a page of messages is filled past the plugin event',
+              (found(limit=2),[r['event_id'] for r in searched['events']],searched['has_more'],found(view='search',keyword='x')),
+              ([after,before],[before,after],False,[after,before]))
+    ctx.equal('a reading of every kind has the plugin event in its place',
+              [r['event_kind'] for r in query({'view':'search','event_kind':'all','keyword':'external','order':'oldest'})['events']],
+              ['message','external_event','message'])
+    ctx.witness('tests/unit/test_history_search_index.py::test_external_event_indexes_actual_summary_without_payload_json',
+                'a plugin event is found by its summary and never by its payload')
+    ctx.witness('tests/integration/test_history_interfaces.py::test_external_events_are_not_chat_messages_and_payload_is_not_searchable',
+                'no reading of messages shows a plugin event, whatever it asks for')
+    ctx.witness('tests/unit/test_external_event_runtime_fences.py::test_message_history_filters_external_before_limit',
+                'a page of messages is filled past the plugin event',
+                'a reading of every kind has the plugin event in its place')

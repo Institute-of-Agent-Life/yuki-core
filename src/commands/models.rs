@@ -9,6 +9,7 @@ mod parameters;
 use super::{
     Caller, Failure,
     catalog::word,
+    coded,
     run::{Answer, Call, need, pretty},
     said, unavailable,
 };
@@ -52,19 +53,20 @@ impl File {
             let mut names = self.names();
             names.sort_unstable();
             names.truncate(20);
-            said(format!(
-                "没有“{asked}”这个模型配置。已配置：{}。",
-                names.join("、")
-            ))
+            coded(
+                "usage",
+                format!("没有“{asked}”这个模型配置。已配置：{}。", names.join("、")),
+            )
         })
     }
     /// A profile that may answer a chat, which always offers tools.
     fn chats(&self, name: &str) -> Result<&Value> {
         let profile = self.profile(name)?;
         if !declares(profile, "tools") {
-            return Err(said(format!(
-                "{name} 没有声明工具能力，不能用来聊天。没有修改。"
-            )));
+            return Err(coded(
+                "model_without_tools",
+                format!("{name} 没有声明工具能力，不能用来聊天。没有修改。"),
+            ));
         }
         Ok(profile)
     }
@@ -118,6 +120,12 @@ impl File {
     /// Why a profile cannot answer after this head, in the words of the refusal.
     fn unfit(&self, task: &str, head: &str, spare: &str) -> Option<String> {
         let profiles = &self.raw()["profiles"];
+        let chat = |name: &str| parameters::protocol(&profiles[name]) == "chat_completions";
+        if matches!(task, CHAT | "plugin_agent_session") && chat(spare) && !chat(head) {
+            return Some(format!(
+                "{spare} 用 chat_completions 协议，接不上 {head} 的对话，不能兜底"
+            ));
+        }
         let mode = profiles[head]["structured_output_mode"]
             .as_str()
             .unwrap_or("function_tool");
@@ -245,6 +253,8 @@ fn saved(mut answer: Value, result: &Value) -> Result<Answer> {
 
 pub(super) fn failure(category: &str) -> &'static str {
     match category {
+        "model_unavailable" => "服务商说这个模型不存在，或这个密钥不能用它",
+        "refused" => "服务商拒绝了带工具的请求",
         "authentication" => "认证失败，密钥无效或没有权限",
         "rate_limit" => "请求太频繁，服务商限流",
         "quota" => "额度用完",
@@ -275,9 +285,12 @@ async fn attempt(call: &Call<'_>, file: &File, name: &str, changes: Value) -> Re
             )));
         }
         if result["of"] != json!(trial.of) {
-            return Err(said(format!(
-                "{name} 的配置或密钥在试连之后变过，那次结果不算数，没有再发，也没有修改。要再试请另发一条消息。"
-            )));
+            return Err(coded(
+                "version_conflict",
+                format!(
+                    "{name} 的配置或密钥在试连之后变过，那次结果不算数，没有再发，也没有修改。要再试请另发一条消息。"
+                ),
+            ));
         }
         if let Some(fields) = result.as_object_mut() {
             fields.remove("of");
@@ -296,10 +309,11 @@ async fn answers(call: &Call<'_>, file: &File, name: &str, changes: Value) -> Re
     if result["ok"] == true {
         return Ok(());
     }
-    Err(said(format!(
-        "{name} 试连失败：{}。没有修改，仍用原来的模型。",
-        failure(result["error_category"].as_str().unwrap_or_default())
-    )))
+    let why = failure(result["error_category"].as_str().unwrap_or_default());
+    Err(coded(
+        "model_test_failed",
+        format!("{name} 试连失败：{why}。没有修改，仍用原来的模型。"),
+    ))
 }
 
 /// The whole answer of a save this request already made.
@@ -361,7 +375,7 @@ pub(super) async fn run(call: &Call<'_>, name: &str, rest: &str) -> Result<Answe
         }
         ("use", [name]) => switch(call, &file, name).await,
         ("fallback", [_, ..]) => fallback(call, &file, &words).await,
-        ("test" | "use" | "fallback", _) => Err(said("要写模型配置名，见 model list。")),
+        ("test" | "use" | "fallback", _) => Err(coded("usage", "要写模型配置名，见 model list。")),
         ("rollback", _) => rollback(call, &file, &words).await,
         ("route", [task, values @ ..]) => route(&file, task, values)?.save(call, &file).await,
         ("route", _) => Err(said(
@@ -422,7 +436,7 @@ async fn show(call: &Call<'_>, file: &File) -> Result<Answer> {
             Value::Null
         }
     };
-    let chains: Map<String, Value> = raw["routes"]
+    let routes: Map<String, Value> = raw["routes"]
         .as_object()
         .into_iter()
         .flatten()
@@ -435,8 +449,7 @@ async fn show(call: &Call<'_>, file: &File) -> Result<Answer> {
         // The profile of the latest answer, only when it was not the main one.
         "answering_now":if fact["healthy"] == false {fact["state"].clone()} else {Value::Null},
         "profiles":profiles(file),
-        "routes":raw["routes"],
-        "chains":chains,
+        "routes":routes,
         "image_generation":image(call, file).await?,
         "connections":{
             "search":{"backend":raw["search_backend"].as_str().unwrap_or("auto"),
@@ -670,19 +683,21 @@ async fn switch(call: &Call<'_>, file: &File, name: &str) -> Result<Answer> {
         file.route(CHAT, Some(name), &kept),
     )
     .undo(ROLLBACK);
+    plan.note.push(format!("主模型：{old} → {name}"));
     plan.note.push(format!("兜底：{}", order(&kept)));
     plan.note.extend(refused);
-    spareless(&mut plan, &kept);
+    spareless(call, &mut plan, &kept);
     plan.save(call, file).await
 }
 
-fn spareless(plan: &mut Plan, spares: &[&str]) {
+fn spareless(call: &Call<'_>, plan: &mut Plan, spares: &[&str]) {
     if spares.is_empty() {
         plan.note
             .push("现在没有兜底，主模型出错时无法回答。用 model fallback 加一个。".into());
     }
     plan.note
         .push("新对话立即生效，正在进行的任务沿用原模型和备用顺序。".into());
+    plan.note.push(format!("撤回：{}", call.undo(ROLLBACK)));
 }
 
 async fn fallback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer> {
@@ -692,15 +707,18 @@ async fn fallback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
     for (n, name) in names.iter().enumerate() {
         file.chats(name)?;
         if *name == main {
-            return Err(said(format!("{main} 是主模型，不能同时当兜底。")));
+            return Err(coded("usage", format!("{main} 是主模型，不能同时当兜底。")));
         }
         if names[..n].contains(name) {
-            return Err(said("同一个模型写了两次。"));
+            return Err(coded("usage", "同一个模型写了两次。"));
         }
         refused.extend(file.unfit(CHAT, main, name));
     }
     if !refused.is_empty() {
-        return Err(said(format!("{}。没有修改。", refused.join("；"))));
+        return Err(coded(
+            "fallback_incompatible",
+            format!("{}。没有修改。", refused.join("；")),
+        ));
     }
     let known = file.spares(CHAT);
     for name in names.iter().filter(|name| !known.contains(name)) {
@@ -713,12 +731,68 @@ async fn fallback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
         file.route(CHAT, Some(main), names),
     )
     .undo(ROLLBACK);
-    spareless(&mut plan, names);
+    plan.note.push(format!("主模型：{main}（没变）"));
+    plan.note
+        .push(format!("兜底：{} → {}", order(&known), order(names)));
+    spareless(call, &mut plan, names);
     plan.save(call, file).await
 }
 
 fn path(edit: &Value) -> Option<Vec<&str>> {
     edit["path"].as_array()?.iter().map(Value::as_str).collect()
+}
+
+/// The same places the other way round.
+fn reversed(made: &[Value]) -> Vec<Value> {
+    made.iter()
+        .rev()
+        .map(|edit| {
+            let mut back =
+                json!({"path":edit["path"],"before":edit["after"],"after":edit["before"]});
+            // What tells a profile from another of its name, and where its headers come from.
+            for name in ["whole", "headers_of"] {
+                if edit[name].is_string() {
+                    back[name] = edit[name].clone();
+                }
+            }
+            back
+        })
+        .collect()
+}
+
+/// Whether a change after `made` touched a place of it and still stands. A rollback takes away the change it took
+/// back; a profile deleted and made anew under its name is another one, however equal.
+fn overtaken(made: &[Value], later: &[(String, Vec<Value>)]) -> bool {
+    let places = |edits: &[Value]| -> Vec<(Value, Value, Value)> {
+        let place = |edit: &Value| {
+            (
+                edit["path"].clone(),
+                edit["before"].clone(),
+                edit["after"].clone(),
+            )
+        };
+        edits.iter().map(place).collect()
+    };
+    let touches = |edits: &[Value]| {
+        edits.iter().filter_map(path).any(|one| {
+            made.iter()
+                .filter_map(path)
+                .any(|other| one.iter().zip(&other).all(|(a, b)| a == b))
+        })
+    };
+    let mut standing: Vec<&[Value]> = Vec::new();
+    for (command, edits) in later.iter().filter(|(_, edits)| touches(edits)) {
+        let back = standing
+            .iter()
+            .rposition(|one| command == ROLLBACK && places(&reversed(one)) == places(edits));
+        match back {
+            Some(index) => {
+                standing.remove(index);
+            }
+            None => standing.push(edits),
+        }
+    }
+    !standing.is_empty()
 }
 
 /// Back over a recorded change: the one `undo` named, else the latest change of who answers. It asks
@@ -737,20 +811,30 @@ async fn rollback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
     .bind(number)
     .fetch_optional(call.store.readers())
     .await?
-    .ok_or_else(|| said("还没有用命令切换过模型，没有可撤回的。"))?;
+    .ok_or_else(|| {
+        coded(
+            "nothing_to_roll_back",
+            "还没有用命令切换过模型，没有可撤回的。",
+        )
+    })?;
     let made: Vec<Value> = serde_json::from_str(row.try_get("model")?)?;
-    let edits: Vec<Value> = made
-        .iter()
-        .rev()
-        .map(|edit| {
-            let mut back =
-                json!({"path":edit["path"],"before":edit["after"],"after":edit["before"]});
-            if edit["whole"].is_string() {
-                back["whole"] = edit["whole"].clone();
-            }
-            back
-        })
-        .collect();
+    if let Some(number) = number {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT command,json_extract(detail,'$.model') FROM chat_changes
+             WHERE id>? AND json_type(detail,'$.model')='array' ORDER BY id",
+        )
+        .bind(number)
+        .fetch_all(call.store.readers())
+        .await?;
+        let later: Vec<(String, Vec<Value>)> = rows
+            .into_iter()
+            .map(|(command, edits)| Ok((command, serde_json::from_str(&edits)?)))
+            .collect::<Result<_>>()?;
+        if overtaken(&made, &later) {
+            return Err(super::changes::conflict("这里后来又改过，没有覆盖。"));
+        }
+    }
+    let edits = reversed(&made);
     // Taking an addition back deletes the configuration, unless something came to use it since.
     if let [edit] = edits.as_slice()
         && let Some(["profiles", name]) = path(edit).as_deref()
@@ -761,15 +845,28 @@ async fn rollback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
     let value =
         |name: &str| -> Result<Value> { Ok(serde_json::from_str(row.try_get::<&str, _>(name)?)?) };
     let command: &str = row.try_get("command")?;
-    let plan = Plan::new(
+    let mut plan = Plan::new(
         format!("撤回 {command}"),
         value("after")?,
         value("before")?,
         edits,
     )
     .undo(if number.is_some() { UNDO } else { ROLLBACK });
-    // Only a profile that answers now and would call another model is tried.
-    parameters::check(call, file, &plan).await?;
+    if let Some(edit) = plan
+        .edits
+        .iter()
+        .find(|edit| matches!(path(edit).as_deref(), Some(["routes", CHAT])))
+    {
+        let shown = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let line = format!(
+            "主模型：{} → {}",
+            shown(&edit["before"]),
+            shown(&edit["after"])
+        );
+        plan.note.push(line);
+    }
+    // What answered before is put back untried: this must work while no model answers.
+    parameters::keeps_tools(file, &plan)?;
     plan.save(call, file).await
 }
 
@@ -816,13 +913,7 @@ fn route(file: &File, task: &str, values: &[&str]) -> Result<Plan> {
         file.route(task, Some(*first), &values[1..])
     };
     let undo = format!("model route {task} {}", before.join(" "));
-    Ok(Plan::new(
-        format!("用途 {task}"),
-        json!(before.join(" ")),
-        json!(values.join(" ")),
-        edits,
-    )
-    .undo(undo))
+    Ok(Plan::new(format!("用途 {task}"), json!(before), json!(values), edits).undo(undo))
 }
 
 /// The messages of the sender this command may quote: the one that asked, and what the Work it runs
@@ -864,4 +955,49 @@ fn usage(line: &str) -> Failure {
 /// What follows this many words, for a value that keeps its spaces.
 fn after(text: &str, words: usize) -> &str {
     (0..words).fold(text, |rest, _| word(rest).1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_numbered_rollback_sees_what_later_changes_left() {
+        let edit = |path: Value, before: Value, after: Value| {
+            vec![json!({"path":path,"before":before,"after":after})]
+        };
+        let made = |command: &str, edits: &[Value]| (command.to_owned(), edits.to_vec());
+        let profile = json!({"model":"spare-model"});
+        let mut added = edit(json!(["profiles", "spare"]), Value::Null, profile);
+        added[0]["whole"] = json!("digest");
+        added[0]["headers_of"] = json!("head");
+        let model = edit(
+            json!(["profiles", "spare", "model"]),
+            json!("spare-model"),
+            json!("other"),
+        );
+        let route = edit(
+            json!(["fallbacks", "chat_agent"]),
+            Value::Null,
+            json!(["spare"]),
+        );
+        let deleted = reversed(&added);
+        assert_eq!(reversed(&deleted), added);
+        assert!(!overtaken(&added, &[]));
+        // Another place, and a change that was taken back.
+        assert!(!overtaken(&added, &[made("model fallback", &route)]));
+        let edited = made("model edit", &model);
+        assert!(overtaken(&added, std::slice::from_ref(&edited)));
+        assert!(!overtaken(
+            &added,
+            &[edited, made(ROLLBACK, &reversed(&model))]
+        ));
+        // Taken back itself, then made again as it was.
+        let gone = made(ROLLBACK, &deleted);
+        assert!(overtaken(
+            &added,
+            &[gone.clone(), made("model add", &added)]
+        ));
+        assert!(!overtaken(&deleted, &[made(ROLLBACK, &added), gone]));
+    }
 }

@@ -277,7 +277,15 @@ pub(super) async fn run(
     }
     let (name, rest) = (found.command.name.as_str(), found.rest.as_str());
     if found.family.name == "model" && name != "stats" {
-        return super::models::run(&call, name, rest).await;
+        let answer = super::models::run(&call, name, rest).await;
+        return answer.map_err(|error| match error.downcast_ref::<super::Said>() {
+            // What does not fit a command is answered with the usage of just that command.
+            Some(said) if said.1 == "usage" && !said.0.contains("用法") => {
+                let line = super::catalog::usage(prefix, found.family, found.command);
+                super::coded("usage", format!("{}\n{line}", said.0))
+            }
+            _ => error,
+        });
     }
     let text = match found.family.name.as_str() {
         "person" => person(&call, name, rest).await,

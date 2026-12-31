@@ -136,7 +136,7 @@ async fn prepare(
     if physical["dispatch_now"] != true {
         return Err("original native search already dispatched".into());
     }
-    Ok(json!({"logical":logical,"wire":physical["request_raw"]}))
+    Ok(json!({"logical":logical,"wire":physical["request_raw"],"session":physical["session"]}))
 }
 async fn finish(
     conn: &mut SqliteConnection,
@@ -155,6 +155,7 @@ async fn finish(
                 conn,
                 &attempt::Action::Unknown {
                     attempt: physical.clone(),
+                    diagnostic: None,
                 },
             )
             .await?;
@@ -198,6 +199,7 @@ async fn finish(
                         unbilled_before_model: false,
                         body: raw.to_string(),
                         usage,
+                        retry_after: None,
                     },
                 )
                 .await?;
@@ -329,10 +331,11 @@ pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> 
     let id = prepared["logical"]
         .as_str()
         .ok_or("missing original logical request")?;
+    let addressed = chain::in_session(profile, prepared["session"].as_str());
     let outcome = match chain::send_in(
         &place,
         &eng.client,
-        profile,
+        &addressed,
         prepared["wire"].as_str().ok_or("missing wire")?,
     )
     .await
@@ -341,6 +344,7 @@ pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> 
             status,
             bytes,
             complete,
+            ..
         } => Reply::Response(status, bytes, complete),
         chain::Exchange::NotSent(refusal, _) => Reply::NotSent(refusal),
         chain::Exchange::Unknown(_) => Reply::Unknown,

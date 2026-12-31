@@ -183,7 +183,7 @@ impl Hub {
         let place = crate::social::send::Place {
             stage: row.try_get("bot_stage")?,
             entry: row.try_get("entry_id")?,
-            recipient: moved.as_ref().map(|m| m.binding.clone()),
+            recipient: moved.as_ref().and_then(|m| m.binding.clone()),
             native: match &native_group {
                 Some(group) => group.clone(),
                 None => row.try_get("sender")?,

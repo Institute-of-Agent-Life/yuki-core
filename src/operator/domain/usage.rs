@@ -179,7 +179,7 @@ pub(super) async fn read(db: &mut SqliteConnection, args: &Value) -> Result<Valu
     // fallbacks keeps one invocation under its route's dimensions. A request names the
     // purpose it served; rows from before 0068 keep the dimension captured for them.
     let rows=sqlx::query("SELECT d.logical,coalesce(r.route_task,d.task) AS task,coalesce(t.provider,d.provider) AS provider,coalesce(t.model,d.model) AS model,
-        coalesce(t.profile_id,d.profile_id) AS profile_id,t.refusal,t.hop,t.ordinal,t.state,t.usage_json,EXISTS(SELECT 1 FROM model_usage_unbilled u WHERE u.attempt=t.id) AS unbilled,
+        coalesce(t.profile_id,d.profile_id) AS profile_id,t.refusal,r.ask_json IS NOT NULL AS chained,t.hop,t.ordinal,t.state,t.usage_json,EXISTS(SELECT 1 FROM model_usage_unbilled u WHERE u.attempt=t.id) AS unbilled,
         t.dispatched_at,t.received_at FROM model_usage_dimensions d JOIN model_requests r ON r.id=d.logical JOIN model_attempts t ON t.logical=d.logical ORDER BY d.logical,t.ordinal").fetch_all(db).await?;
     let mut logical = BTreeMap::<
         (String, i64),
@@ -226,6 +226,11 @@ pub(super) async fn read(db: &mut SqliteConnection, args: &Value) -> Result<Valu
         if dispatched >= end || start.is_some_and(|s| dispatched < s) {
             continue;
         }
+        let refusal: Option<&str> = row.try_get("refusal")?;
+        // A route without fallbacks whose key is missing made no invocation (oracle executor).
+        if refusal == Some("credential_missing") && !row.try_get::<bool, _>("chained")? {
+            continue;
+        }
         item.4.calls = 1;
         let usage = row
             .try_get::<Option<&str>, _>("usage_json")?
@@ -234,7 +239,7 @@ pub(super) async fn read(db: &mut SqliteConnection, args: &Value) -> Result<Valu
             .unwrap_or(Value::Null);
         if item.3 != "dispatched" {
             extra.moved += i64::from(spare && counted);
-            if drawing && row.try_get::<Option<&str>, _>("refusal")? != Some("connect_failed") {
+            if drawing && !matches!(refusal, Some("connect_failed" | "credential_missing")) {
                 match usage["billed_microusd"].as_i64().filter(|n| *n >= 0) {
                     Some(micros) => {
                         let sum = extra.costs.entry(provider).or_default();

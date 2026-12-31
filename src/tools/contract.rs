@@ -179,16 +179,24 @@ pub fn retired(name: &str) -> bool {
 pub struct Refusal {
     pub error: String,
     pub message: String,
+    /// What there is to choose from, by its own keys.
+    pub choices: Value,
 }
 impl Refusal {
     pub fn new(error: &str, message: impl Into<String>) -> Self {
         Self {
             error: error.into(),
             message: message.into(),
+            choices: Value::Null,
         }
     }
     pub fn result(&self) -> Value {
-        json!({"error":self.error,"message":self.message,"executed":false,"dispatched":false})
+        let mut out =
+            json!({"error":self.error,"message":self.message,"executed":false,"dispatched":false});
+        for (key, value) in self.choices.as_object().into_iter().flatten() {
+            out[key] = value.clone();
+        }
+        out
     }
 }
 impl std::fmt::Display for Refusal {

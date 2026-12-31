@@ -202,7 +202,7 @@ def native_handoff(ctx):
                 and "[Host 会话上下文压缩要求]" not in str(ordinary),
             )
             # Contract 41 retired get; a chat search carries the same oversized arguments.
-            args = {"query": "original lookup " + "原" * 14_000}
+            args = {"query": "original lookup " + "原" * 28_000}
             signed = {
                 "functionCall": {"name": "read_chat", "args": args, "id": "native-original"},
                 "thoughtSignature": "only-original-physical-chain",
@@ -327,7 +327,7 @@ def public_handoff(ctx, reject):
                 and "[Host 会话上下文压缩要求]" not in str(ordinary)
                 and approx(ordinary) < HANDOFF_LIMIT,
             )
-            args = {"query": "expensive paired private input " + "重" * 14_000}
+            args = {"query": "expensive paired private input " + "重" * 28_000}
             reply(q, calls=[call("h07-original", "read_chat", args)])
             public, q = o.wire(http)
             ctx.check(

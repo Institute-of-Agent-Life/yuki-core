@@ -59,6 +59,9 @@ def scenes(ctx):
         code, _, errors = doctor(**{name: value})
         ctx.check(f"a bad {name} is refused by name and not repeated",
                   code == 1 and name in errors and CANARY not in errors)
+    ctx.witness("tests/unit/test_compact_trigger_configuration.py::"
+                "test_compact_trigger_rejects_nonpositive_configuration",
+                "a bad CONTEXT_COMPACT_TRIGGER_TOKENS is refused by name and not repeated")
     ctx.equal("a database in the data directory is where the Host keeps it",
               doctor(DATABASE_URL=f"sqlite+aiosqlite:///{owner.data / 'yuki.db'}")[0], 0)
     code, _, errors = doctor(DATABASE_URL=f"sqlite+aiosqlite:///{owner.data / (CANARY + '.db')}")
