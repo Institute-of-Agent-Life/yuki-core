@@ -29,6 +29,7 @@ pub(crate) fn local(ms: i64, zone: &str) -> Result<DateTime<chrono_tz::Tz>> {
         .ok_or("event time outside supported range")?
         .with_timezone(&zone.parse::<chrono_tz::Tz>()?))
 }
+const FORWARD: &str = "[含合併轉發]";
 pub async fn line(conn: &mut SqliteConnection, id: i64, zone: &str) -> Result<String> {
     line_with_audio(conn, id, zone, false, None).await
 }
@@ -109,15 +110,19 @@ async fn line_with_audio(
             }
         } else if target
             .as_ref()
-            .is_some_and(|r| r.get::<&str, _>("state") == "external")
-            && let Some(snapshot) = snapshot
+            .is_none_or(|r| r.get::<&str, _>("state") != "linked")
         {
-            fields.push("回复:外部引用".into());
-            if execution.is_some() {
+            // Upstream `_reply_field`: the message quoted was never stored here. One stored and since
+            // erased leaves no reply behind.
+            fields.push("回复:账本外消息".into());
+            if execution.is_some()
+                && let Some(snapshot) = snapshot
+                && target
+                    .as_ref()
+                    .is_some_and(|r| r.get::<&str, _>("state") == "external")
+            {
                 quote = Some(serde_json::to_value(snapshot)?);
             }
-        } else {
-            fields.push("回复:引用不可用".into());
         }
     }
     let envelope: String = row.try_get("envelope")?;
@@ -161,6 +166,15 @@ async fn line_with_audio(
             &mention_places(conn, id, &envelope).await?,
             &character,
         );
+    }
+    // Upstream `event_content`: a forward is said to be there, unopened.
+    if frame
+        .segments
+        .iter()
+        .any(|s| matches!(s, Segment::Media { kind, .. } if kind == "forward"))
+        && !text.contains(FORWARD)
+    {
+        text = format!("{text}\n{FORWARD}").trim().to_owned();
     }
     if !mentions.is_empty() {
         fields.push(format!("提及:{}", mentions.join(",")));

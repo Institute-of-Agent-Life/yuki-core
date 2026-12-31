@@ -86,6 +86,12 @@ impl Config {
         config.memory.validate()?;
         if let Some(search) = &config.search {
             search.validate()?;
+            if search.bridge()
+                && search.connection.is_none()
+                && config.model_profiles_file.is_none()
+            {
+                return Err("selected native search requires an independent connection".into());
+            }
         }
         if let Some(main) = &mut config.main {
             // The old explicit native_web_search flag remains an opt-in when no search

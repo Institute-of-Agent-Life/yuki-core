@@ -123,6 +123,19 @@ async fn prepare(
             }),
         )
         .await?;
+        // What it spends is told under the profile that searched (oracle NativeSearchBridge._record), which
+        // the contract of the execution it belongs to does not name.
+        let binding = profile.profile_binding.as_ref();
+        sqlx::query(
+            "UPDATE model_usage_dimensions SET task='web_search',model=?,
+               provider=coalesce(?,provider),profile_id=coalesce(?,profile_id) WHERE logical=?",
+        )
+        .bind(&profile.model)
+        .bind(binding.and_then(|b| b.profile["provider"].as_str()))
+        .bind(binding.map(|b| b.id.as_str()))
+        .bind(&logical)
+        .execute(&mut *conn)
+        .await?;
     }
     let physical = attempt::apply(
         conn,

@@ -23,14 +23,14 @@ impl std::fmt::Display for Withdrawn {
 }
 impl std::error::Error for Withdrawn {}
 
-/// With the first dispatch of the compaction `logical` belongs to, read once more that it still stands in its session
-/// and that whoever asked for it still may.
+/// With every dispatch of the compaction `logical` belongs to, a resend and another profile's included, read once
+/// more that it still stands in its session and that whoever asked for it still may.
 pub(crate) async fn may_send(conn: &mut SqliteConnection, logical: &str) -> Result<()> {
     let job: Option<(Option<i64>, bool)> = sqlx::query_as(
         "SELECT coalesce(m.event,j.asked),j.state='pending'
           AND j.generation=coalesce((SELECT generation FROM main_windows WHERE conversation=j.entry),1)
          FROM compact_jobs j LEFT JOIN compact_manual m ON m.execution=j.execution
-         WHERE j.logical=?1 AND NOT EXISTS(SELECT 1 FROM model_attempts WHERE logical=?1)",
+         WHERE j.logical=?1",
     )
     .bind(logical)
     .fetch_optional(&mut *conn)
@@ -187,7 +187,8 @@ pub async fn recover(
         Some(event) => permitted(conn, event).await?,
         None => true,
     };
-    let Some(state) = state else {
+    // What was only refused was never answered: withdrawn since, it ends as one that was not sent.
+    let Some(state) = state.filter(|state| authorized || state != "rejected") else {
         if !authorized {
             sqlx::query("UPDATE compact_jobs SET state='rejected',diagnostic='compact_admin_required' WHERE id=? AND state='pending'")
                 .bind(&id)
@@ -318,6 +319,20 @@ pub async fn consider(
     .fetch_one(&mut *conn)
     .await?;
     if !same_window {
+        // A Work, a schedule or a turn of Yuki's own goes on through a reset of its conversation, with what it read.
+        let asked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM executions WHERE id=?1 AND source IS NOT NULL)
+             OR EXISTS(SELECT 1 FROM notification_publications WHERE agent_execution=?1)",
+        )
+        .bind(exec)
+        .fetch_one(&mut *conn)
+        .await?;
+        if manual.is_none() && !asked {
+            if limit.is_some_and(|l| wire::estimate(shape, body) > l) {
+                return Err("model_request_capacity".into());
+            }
+            return Ok(None);
+        }
         if manual.is_some() {
             finish_manual(conn, exec, "window_reset").await?;
         } else {
@@ -487,6 +502,13 @@ pub async fn consider(
         }
     }
     let selected = &rows[..ends[cut - 1]];
+    // Asking again for a compaction brings nothing new to compact.
+    let wishes: Vec<i64> = sqlx::query_scalar(
+        "SELECT h.id FROM history_items h JOIN compact_manual m ON m.event=h.source_event WHERE h.entry=?",
+    )
+    .bind(&entry)
+    .fetch_all(&mut *conn)
+    .await?;
     let stamp = json!([
         entry,
         generation,
@@ -496,6 +518,7 @@ pub async fn consider(
         hash(&json!(static_program)),
         selected
             .iter()
+            .filter(|r| !wishes.contains(&r.get::<i64, _>("item")))
             .map(|r| json!([
                 r.get::<i64, _>("item"),
                 r.get::<i64, _>("revision"),
@@ -775,6 +798,12 @@ mod tests {
         serde_json::from_value(profile("head", vec![profile("backup", vec![])])).unwrap()
     }
 
+    /// The compaction was sent once, and its provider certainly did not take it.
+    const REFUSED: &str = r#"INSERT INTO root_budgets(root,max_requests,max_units) VALUES('turn-3',4,100000);
+     INSERT INTO model_requests(id,activation,ordinal,root,estimated_input,max_output,retry_unbilled,native_tools,request_json)
+      VALUES('compact:job','main:turn-3',0,'turn-3',1,128,0,0,'{"messages":[]}');
+     INSERT INTO model_attempts(id,logical,ordinal,state,refusal,not_accepted) VALUES('refused','compact:job',0,'rejected','unavailable',1);"#;
+
     #[tokio::test]
     async fn a_compaction_is_not_sent_once_its_sender_may_no_longer_have_it() {
         crate::commands::tests::opened("compact-right", async |db| {
@@ -789,6 +818,9 @@ mod tests {
             may_send(db, "compact:job").await?;
             let step = recover(db, &cfg, "turn-3", "actor").await?.unwrap();
             assert_eq!(step["logical"], "compact:job");
+            // Its first send is refused, and before the next one the right to it is gone.
+            sqlx::raw_sql(REFUSED).execute(&mut *db).await?;
+            may_send(db, "compact:job").await?;
             sqlx::query("UPDATE persons SET admin=0").execute(&mut *db).await?;
             assert!(may_send(db, "compact:job").await.unwrap_err().is::<Withdrawn>());
             let step = recover(db, &cfg, "turn-3", "actor").await?.unwrap();
@@ -818,7 +850,9 @@ mod tests {
             .execute(&mut *db)
             .await?;
             may_send(db, "compact:job").await?;
-            // `/ai new` while the request waits for its place.
+            sqlx::raw_sql(REFUSED).execute(&mut *db).await?;
+            may_send(db, "compact:job").await?;
+            // `/ai new` while the request waits to be sent again.
             sqlx::query("UPDATE main_windows SET generation=2")
                 .execute(&mut *db)
                 .await?;

@@ -438,6 +438,11 @@ mod tests {
             (r#"{"error":{"message":"busy","type":"overloaded"}}"#, false),
             (r#"{"choices":[{"message":{"content":"{}"}}]}"#, true),
             (r#"{"id":"job-1","status":"queued"}"#, true),
+            (r#"{"error":{"message":"m","status":"processing"}}"#, true),
+            (
+                r#"{"error":{"message":"m","metadata":{"result":{"status":"processing"}}}}"#,
+                true,
+            ),
             ("<html>bad gateway</html>", true),
         ] {
             assert_eq!(super::unproven(503, body.as_bytes()), unproven, "{body}");
