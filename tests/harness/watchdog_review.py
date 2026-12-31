@@ -1,15 +1,16 @@
 """What the review of the watchdog asked for, in the store its scenes leave behind: whose task a notice names, which
 requests of a device it lists, what a process that died had sent, and a person who is reached in the App.
 
-Upstream has no test of its own for these."""
+Upstream has no test of its own for most of these; the stuck delegations and the cut connections are its own."""
 import json
 import sqlite3
 import subprocess
+import time
 import uuid
 from contextlib import closing
 from urllib.request import Request, urlopen
 
-from tests.harness.watchdog_nodes import issues
+from tests.harness.watchdog_nodes import INCIDENT, REFUSED, issues
 from tests.peers.onebot.peer import Peer
 
 
@@ -95,26 +96,132 @@ def whose(ctx, w):
 
 
 def requests(ctx, w):
-    """What a delegated run asks its parent is listed by the ID stored here; what only its terminal answers is not."""
-    s, record = w.s, str(uuid.uuid4())
+    """Delegated runs that are stuck, each in its own way; what one asks its parent is listed by the ID stored here, and
+    what only its terminal answers is not."""
+    s, later = w.s, round(time.time() * 1000) + 3600000
+    asking, unknown, refused, silent, young = (str(uuid.uuid4()) for _ in range(5))
+
+    def record(work, state, at, control=None):
+        out = [("INSERT INTO work_nodes(id,root,owner_execution,principal,entry,budget,profile,goal,status,updated) "
+                "SELECT ?1,?1,owner_execution,principal,entry,budget,profile,'SECRET','active',?2 FROM work_nodes WHERE id=?3",
+                work, at, w.mine[0]),
+               ("INSERT INTO work_delegations(work,plugin,device,agent,relationship,scope,notify_turn_end,turn,state,created) "
+                "VALUES(?,'agents',?,'claude','delegate','{}',0,'t',?,?)", work, str(uuid.uuid4()), state, at)]
+        if control:
+            out.append(("INSERT INTO work_native_controls(key,work,execution,turn,revision,intent,body,state,created) "
+                        "SELECT 'op-'||?1,?1,owner_execution,'t','r','prompt','{\"text\":\"SECRET\"}',?2,?3 FROM work_nodes "
+                        "WHERE id=?1", work, control, at))
+        return out
+
     ask = ("INSERT INTO work_delegation_requests(work,turn,permission,kind,tool,answer_at,received,answer_state) "
            "VALUES(?,'t',?,'permission','Bash',?,1,'open')")
-    w.edit(("INSERT INTO work_nodes(id,root,owner_execution,principal,entry,budget,profile,goal,status,updated) "
-            "SELECT ?,?,owner_execution,principal,entry,budget,profile,'委派','active',1 FROM work_nodes WHERE id=?",
-            record, record, w.mine[0]),
-           ("INSERT INTO work_delegations(work,plugin,device,agent,relationship,scope,notify_turn_end,turn,state,created) "
-            "VALUES(?,'agents',?,'claude','delegate','{}',0,'t','waiting_parent',1)", record, str(uuid.uuid4())),
-           (ask, record, "rm -rf SECRET", "yuki_or_user"), (ask, record, "SECRET terminal", "native_terminal"))
-    stored, = s.rows("SELECT id FROM agent_permission_ids WHERE work=? AND permission='rm -rf SECRET'", record)[0]
+    w.edit(*record(asking, "waiting_parent", 1), (ask, asking, "rm -rf SECRET", "yuki_or_user"),
+           (ask, asking, "SECRET terminal", "native_terminal"), *record(unknown, "running", 1, "unknown"),
+           *record(refused, "running", 1, "refused"), *record(silent, "running", 1, "sent"),
+           *record(young, "running", later, "unknown"))
+    stored, = s.rows("SELECT id FROM agent_permission_ids WHERE work=? AND permission='rm -rf SECRET'", asking)[0]
+    count = len(w.sent)
     block, _, q = w.notice()
-    facts = issues(block)[f"delegation_waiting_parent:{record}"]
+    facts = issues(block)
+    said, asked = json.dumps(block, ensure_ascii=False), facts[f"delegation_waiting_parent:{asking}"]
     ctx.equal("a waiting run's request is told by its stored ID, and one for its own terminal is not told",
-              [[(item["permission_id"], item["kind"], item["tool"]) for item in facts["requests"]], facts["request_count"],
-               "SECRET" in json.dumps(block, ensure_ascii=False)],
-              [[(str(stored), "permission", "Bash")], 1, False])
-    w.tell(q, "有个委派在等回答", w.wire)
-    w.edit(("UPDATE work_delegations SET state='cancelled' WHERE work=?", record),
-           ("UPDATE work_nodes SET status='cancelled' WHERE id=?", record))
+              [[(item["permission_id"], item["kind"], item["tool"]) for item in asked["requests"]], asked["request_count"],
+               "SECRET" in said], [[(str(stored), "permission", "Bash")], 1, False])
+    w.tell(q, "几个委派卡住了", w.wire)
+    stuck = "a control nobody confirmed, a run whose start was refused and a silent one are told at once, a young one is not"
+    ctx.equal(stuck, [{f"operation_unconfirmed:op-{unknown}", f"delegation_orphaned:{refused}",
+                       f"delegation_silent:{silent}:offline"} <= w.keys(s.b),
+                      {f"operation_unconfirmed:op-{unknown}", f"delegation_orphaned:{refused}",
+                       f"delegation_silent:{silent}:offline"} <= set(facts),
+                      [key for key in w.keys(s.b) if young in key], len(w.sent) - count, "SECRET" in said],
+              [True, True, [], 1, False])
+    ctx.witness(INCIDENT + "test_delegation_stuck_shapes_are_detected", stuck)
+    for work in (asking, unknown, refused, silent, young):
+        w.edit(("UPDATE work_delegations SET state='cancelled' WHERE work=?", work),
+               ("UPDATE work_native_controls SET state='settled' WHERE work=?", work),
+               ("UPDATE work_nodes SET status='cancelled' WHERE id=?", work))
+
+
+def gone(ctx, w):
+    """The route is one Bot's; when that Bot is no longer Yuki's, no other one stands in for it."""
+    s = w.s
+    other = s.op("account", "open", "qq", "schedule", "101", 1, "--start", 1)["assignment"]
+    place = str(uuid.uuid4())
+    w.edit(("INSERT INTO entries(id,scope,actor_stage,bot_stage) SELECT ?,'private',actor_stage,? FROM entries WHERE id=?",
+            place, other, w.entries[s.b]),
+           ("UPDATE proactive_routes SET entry=?,enabled=1 WHERE person=?", place, s.b),
+           ("UPDATE assignments SET status='ended',ended_at=2 WHERE id=?", other))
+    count = len(w.sent)
+    key = fresh(w, 3)
+    w.last(s.b, "pending", "route_presence_unavailable", 0)
+    waits = "a notice whose Bot is gone waits and costs no request, though the person is reachable by another"
+    ctx.equal(waits, [w.quiet(), len(w.sent) - count], [True, 0])
+    ctx.witness(INCIDENT + "test_a_route_whose_presence_is_gone_is_not_rerouted", waits)
+    w.route(s.b)
+    block, _, q = w.notice()
+    ctx.check("it is told once the route is the Bot's that is there", key in issues(block))
+    w.tell(q, "提醒 " + key, w.wire)
+
+
+def cut(ctx, w):
+    """The connection breaks while a message is on its way: nobody knows whether it arrived, and it is not sent again."""
+    s = w.s
+
+    def sends(q, text, arrive):
+        """The calls that reach the platform; the last one is never answered."""
+        s.number += 1
+        call = f"node-call-{s.number}"
+        w.answer(q, calls=[(call, "send", {"text": text})])
+        for _ in range(arrive):
+            w.locator += 1
+            s.deliver(w.wire, "send_private_msg", w.locator)
+        s.outgoing(w.wire)
+        w.wire.close()
+        w.wire = w.peer().__enter__()
+        return s.take(lambda body: any(m.get("tool_call_id") == call for m in body["messages"]))[1]
+
+    def ended():
+        w.over(s.b)
+        return s.rows("SELECT id,state,reason,attempts,result FROM proactive_turns WHERE person=? "
+                      "ORDER BY rowid DESC LIMIT 1", s.b)[0]
+
+    fresh(w, 4)
+    q = sends(w.notice()[2], "notice", 0)
+    q.put(REFUSED)
+    _, *turn, _ = ended()
+    once = "a send whose fate is unknown is not sent again, though the model failed after it"
+    ctx.equal(once, [turn, w.quiet(3.3)], [["unknown", "delivery_unknown", 1], True])
+    ctx.witness(INCIDENT + "test_unknown_send_then_model_failure_is_not_resent", once)
+
+    for whole, at in ((False, 5), (True, 6)):
+        after = " after a whole one" if whole else ""
+        fresh(w, at)
+        _, _, q = w.notice()
+        if whole:
+            s.number += 1
+            call = f"node-call-{s.number}"
+            w.answer(q, calls=[(call, "send", {"text": "FULL"})])
+            w.locator += 1
+            s.deliver(w.wire, "send_private_msg", w.locator)
+            _, q = s.take(lambda body: any(m.get("tool_call_id") == call for m in body["messages"]))
+        w.answer(sends(q, "FIRST\nLOSE\nLAST", 1), "说完了")
+        turn, state, reason, _, result = ended()
+        deliveries = json.loads(result)["deliveries"]
+        name = f"a send cut off half way{after} is settled from its receipts"
+        ctx.equal(name, [state, reason, len(deliveries), [[part["status"] for part in item["parts"]] for item in deliveries
+                                                          if item["status"] == "partial"]],
+                  ["finished" if whole else "unknown", None if whole else "partial_delivery", 1 + whole,
+                   [["succeeded", "unknown", "not_sent"]]])
+        w.edit(("UPDATE proactive_turns SET state='running',reason=NULL,result=NULL WHERE id=?", turn))
+        _, again, _, _, result = ended()
+        same = f"settling it again{after} says the same, and nothing more is sent"
+        ctx.equal(same, [again, json.loads(result)["deliveries"], w.quiet()], [state, deliveries, True])
+        key = fresh(w, at + 2)
+        block, _, q = w.notice()
+        only = f"the next notice{after} tells the new problem alone, not the one that was cut off"
+        ctx.equal(only, set(issues(block)), {key})
+        w.tell(q, "提醒 " + key, w.wire)
+        ctx.witness(INCIDENT + f"test_split_send_settlement_and_restart[{whole}-unknown]", name, same, only)
 
 
 def receipts(ctx, w):
@@ -190,6 +297,11 @@ def run(ctx, w):
         requests(ctx, w)
         receipts(ctx, w)
         elsewhere(ctx, w)
+        gone(ctx, w)
+        try:
+            cut(ctx, w)
+        finally:
+            w.wire.close()
     s = w.s
     env = {**s.env, "WATCHDOG_CHECK_INTERVAL_SECONDS": "1", "WATCHDOG_NO_PROGRESS_SECONDS": "2",
            "WATCHDOG_NOTIFY_MIN_INTERVAL_SECONDS": "1"}
