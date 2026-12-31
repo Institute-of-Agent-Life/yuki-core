@@ -37,9 +37,11 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
 });
 
 pub(crate) struct Service {
-    root: Root,
+    soul: Root,
+    platforms: Root,
     operators: Option<PathBuf>,
     name: String,
+    first_name: Option<String>,
     aliases: Vec<String>,
     workers: health::Workers,
 }
@@ -54,8 +56,17 @@ impl Service {
         name: &str,
         aliases: &[String],
     ) -> Result<Arc<Self>> {
+        let settings = crate::settings::get();
+        let directories = &settings.directories;
         Ok(Arc::new(Self {
-            root: Root::open(data)?,
+            soul: directories
+                .soul_file(data)
+                .parent()
+                .and_then(|directory| Root::open(directory).ok())
+                .ok_or("SOUL_FILE is in a directory that cannot be opened")?,
+            platforms: Root::open(&directories.platforms_directory(data))
+                .map_err(|_| "PLATFORMS_FILE is in a directory that cannot be opened")?,
+            first_name: settings.app.character_name.clone(),
             operators: operators.map(|path| {
                 if path.is_absolute() {
                     path.to_owned()

@@ -89,13 +89,14 @@ macro_rules! families {
         }
     };
 }
+// `directories` comes first: it may add the [main] section the others then change.
 families!(
+    directories,
     app,
     audio,
     automation,
     context,
     conversation,
-    directories,
     dream,
     embedding,
     limits,

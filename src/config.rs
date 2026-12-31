@@ -17,6 +17,9 @@ pub struct Config {
     pub listen: std::net::SocketAddr,
     #[serde(default)]
     pub plugins: Vec<crate::host::Install>,
+    /// What PLUGIN_SYSTEM_ENABLED leaves out of `plugins`.
+    #[serde(skip)]
+    pub(crate) plugins_off: Vec<crate::host::Install>,
     #[serde(default)]
     pub main: Option<crate::runtime::main::Config>,
     #[serde(default)]

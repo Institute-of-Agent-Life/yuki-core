@@ -264,7 +264,8 @@ async fn execute(args: Args) -> Result<()> {
             let owner = config::Owner::acquire(&data)?;
             let version = store::bootstrap(&owner.data).await?;
             let mut report = json!({"status":"migrated","schema_version":version});
-            if let Some(name) = character_name {
+            let given = settings::get().app.character_name.clone();
+            if let Some(name) = character_name.or(given) {
                 report["character"] = store::name_character(&owner.data, &name).await?;
             }
             println!("{report}");

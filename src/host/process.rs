@@ -274,7 +274,9 @@ pub async fn launch(
         .stderr(Stdio::null())
         .kill_on_drop(true);
     for key in &install.env {
-        if let Some(value) = std::env::var_os(key) {
+        let given = std::env::var_os(key)
+            .or_else(|| crate::settings::get().directories.plugin_variable(key));
+        if let Some(value) = given {
             command.env(key, value);
         }
     }
