@@ -109,6 +109,9 @@ pub(in crate::host) async fn apply(conn: &mut SqliteConnection, change: &Change)
                     return Ok(json!({"dispatch_now":false}));
                 }
             }
+            if !unedited(conn, subject).await? {
+                return Ok(json!({"dispatch_now":false}));
+            }
             let exec = new_id(conn).await?;
             let logical = format!("{PREFIX}{exec}");
             open(conn, &exec, &logical).await?;
@@ -187,29 +190,10 @@ async fn asked(
         scope::observed(conn, plugin, generation, event, true).await?;
         (event, format!("vision:{event}"))
     };
-    let rows: Vec<(i64, i64, String, bool)> = sqlx::query_as(
-        "SELECT h.source,h.source_slot,coalesce(t.summary,''),
-          EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot) AS own
-         FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
-         LEFT JOIN sticker_sources t ON t.event=s.event AND t.slot=s.slot
-         WHERE h.event=? AND s.kind='image' AND s.state!='erased' ORDER BY own DESC,h.slot",
-    )
-    .bind(event)
-    .fetch_all(&mut *conn)
-    .await?;
-    let Some(&(.., own)) = rows.first() else {
+    let pictures = pictures(conn, event).await?;
+    if pictures.is_empty() {
         return Ok(None);
-    };
-    let pictures: Vec<Picture> = rows
-        .into_iter()
-        .filter(|row| row.3 == own)
-        .take(PICTURES)
-        .map(|(event, slot, summary, _)| Picture {
-            event,
-            slot,
-            summary,
-        })
-        .collect();
+    }
     let sources: BTreeSet<i64> = std::iter::once(event)
         .chain(pictures.iter().map(|picture| picture.event))
         .collect();
@@ -224,6 +208,40 @@ async fn asked(
         sources,
         pictures,
     }))
+}
+
+/// The pictures of a message as it is now, its own before those of the message it answers.
+async fn pictures(conn: &mut SqliteConnection, event: i64) -> Result<Vec<Picture>> {
+    let rows: Vec<(i64, i64, String, bool)> = sqlx::query_as(
+        "SELECT h.source,h.source_slot,coalesce(t.summary,''),
+          EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot) AS own
+         FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
+         LEFT JOIN sticker_sources t ON t.event=s.event AND t.slot=s.slot
+         WHERE h.event=? AND s.kind='image' AND s.state!='erased' ORDER BY own DESC,h.slot",
+    )
+    .bind(event)
+    .fetch_all(&mut *conn)
+    .await?;
+    let own = rows.first().is_some_and(|row| row.3);
+    Ok(rows
+        .into_iter()
+        .filter(|row| row.3 == own)
+        .take(PICTURES)
+        .map(|(event, slot, summary, _)| Picture {
+            event,
+            slot,
+            summary,
+        })
+        .collect())
+}
+
+/// Whether the message still has the pictures that were asked about, each where it was.
+async fn unedited(conn: &mut SqliteConnection, subject: &Subject) -> Result<bool> {
+    let now = pictures(conn, subject.event).await?;
+    let places = |pictures: &[Picture]| -> Vec<(i64, i64)> {
+        pictures.iter().map(|one| (one.event, one.slot)).collect()
+    };
+    Ok(places(&now) == places(&subject.pictures))
 }
 
 async fn record(store: &Store, change: Change) -> Result<Value> {
@@ -245,17 +263,22 @@ pub(in crate::host) async fn callback(
     let question = params["question"].as_str().unwrap_or_default().to_owned();
     let asked = Change::Asked(plugin.into(), generation.into(), params);
     let subject: Option<Subject> = serde_json::from_value(record(store, asked).await?)?;
-    let sources = subject.as_ref().map(|subject| subject.sources.clone());
-    let seen = match subject {
+    let mut seen = match &subject {
         None => Err("no_current_media".into()),
-        Some(subject) => look(store, subject, question).await,
+        Some(subject) => look(store, subject.clone(), question).await,
     };
     // The look took its time: who asked may no longer be there, or no longer be told.
     let mut conn = store.readers().acquire().await?;
     domain::active(&mut conn, plugin, generation, "vision.analyze").await?;
-    for id in sources.into_iter().flatten() {
-        if source::is_erased(&mut conn, id).await? {
-            return Err("original message erased".into());
+    if let Some(subject) = &subject {
+        for id in &subject.sources {
+            if source::is_erased(&mut conn, *id).await? {
+                return Err("original message erased".into());
+            }
+        }
+        // What was seen of a picture that an edit took out is not told of the message as it is now.
+        if !unedited(&mut conn, subject).await? {
+            seen = Err("no_current_media".into());
         }
     }
     Ok(match seen {
@@ -500,7 +523,7 @@ impl Look {
         )
         .await?;
         let seen = match said {
-            // Its message was forgotten while it waited.
+            // Its message was forgotten, or its picture edited out, while it waited.
             None => Err("resource_unavailable".into()),
             Some(Said::Answer(seen)) => Ok(seen),
             Some(Said::Nothing(why)) => Err(why),
