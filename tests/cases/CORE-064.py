@@ -1514,7 +1514,8 @@ def completion_owned_session(ctx, s):
 
 def completion_grandchild(ctx, s):
     """R2-B5/B6: a Work completes only after every native run under it, at any depth, has ended; the accepted
-    finishes above a run its Work had stopped then commit in its transaction, without a model request."""
+    finish of the Work that had stopped the run then commits in its transaction, without a model request. That finish
+    is itself a result, which the Work above reads before its own finish commits (#924, U1)."""
     with Bench(ctx, s, "r2b5c") as b, b.running():
         o, c = b.o, b.connector
         o.human("开个子任务，让它找电脑上的 Claude 修登录")
@@ -1545,14 +1546,23 @@ def completion_grandchild(ctx, s):
         s.until("the parent's run ends", o, lambda: o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", owner))
         s.equal("the parent's finish waits for its grandchild's native run", o.rows("SELECT status FROM work_nodes WHERE id=?", parent),
                 [("active",)])
-        paid = o.rows("SELECT count(*) FROM model_requests")
+        def paid(work):
+            return o.rows("SELECT count(*) FROM model_requests q JOIN work_runs r ON q.activation='main:'||r.execution "
+                          "WHERE r.work=?", work)[0][0]
+        before = paid(middle), paid(parent)
         b.notify(record, "end-1", {"kind": "cancelled", "control": key(prompt), "text": "停下了"})
-        s.until("the grandchild's end completes both", o, lambda: o.rows(
+        body, q = s.wire("the parent is asked over its child Work's finish", o, b.model)
+        s.equal("the parent's one request shows the finish its child Work had accepted",
+                (texts(body).count("子任务交给 Claude 了"), o.rows("SELECT status FROM work_nodes WHERE id=?", middle)),
+                (1, [("completed",)]))
+        reply(q, calls=[call("fin-p2", "manage_task", {"action": "finish", "result": "都安排好了"})])
+        s.until("the parent completes after its child Work", o, lambda: o.rows(
             "SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", parent))
+        # The child Work's finish commits without a request; its parent had not seen it, so it was asked once.
         s.equal("both accepted finishes commit as accepted, with no model request",
                 (o.rows("SELECT summary FROM work_nodes WHERE id IN(?,?) ORDER BY id=?", middle, parent, parent),
-                 o.rows("SELECT count(*) FROM model_requests")),
-                ([("子任务交给 Claude 了",), ("都安排好了",)], paid))
+                 (paid(middle), paid(parent))),
+                ([("子任务交给 Claude 了",), ("都安排好了",)], (before[0], before[1] + 1)))
     return {"record": record, "child": middle, "parent": parent}
 
 
@@ -1577,21 +1587,21 @@ def cancel_delivered(ctx, s):
 
 
 def resume_after_release(ctx, s):
-    """R2-B7: a released record is resumed only once the device let its session go, so the old turn's detach can
-    never release the new turn's owner."""
+    """R2-B7: a record its parent gave up as failed is resumed only once the device let its session go, so the old
+    turn's cancel can never release the new turn's owner. (A released record is cancelled, and is not resumed.)"""
     with Bench(ctx, s, "r2b7b") as b, b.running():
         c = b.connector
         record, parent, prompt, q = delegated(b, {"session": "native-sess-r2b7b"})
         c.sent(prompt)
-        _, q, _ = b.ask(q, call("rel", "manage_task", {"action": "release", "id": record}))
-        detach = c.take("the release is written out")
-        c.sent(detach)
+        _, q, _ = b.ask(q, call("rel", "manage_task", {"action": "fail", "id": record, "text": "这一轮放弃"}))
+        stop = c.take("the given-up turn's cancel is written out")
+        c.sent(stop)
         s.behaviour()
         _, q, seen = b.ask(q, call("r1", "manage_task", {"action": "resume", "id": record, "text": "接着改"}))
         s.equal("a resume before the device let the session go is refused",
                 (seen["r1"].get("ok"), seen["r1"].get("error")), (False, "session_release_pending"))
         s.equal("the refused resume writes nothing out", len(c.frames()), 2)
-        b.notify(record, "rcpt-1", {"kind": "control_receipt", "control": key(detach), "outcome": "detached"})
+        b.notify(record, "rcpt-1", {"kind": "control_receipt", "control": key(stop), "outcome": "cancelled"})
         _, q, seen = b.ask(q, call("r2", "manage_task", {"action": "resume", "id": record, "text": "接着改"}))
         s.check("once the device let it go the record resumes", seen["r2"].get("ok", True) is not False)
         resumed = c.take("the resume is written out")
@@ -2330,7 +2340,7 @@ def operator_reads_failed_record(ctx, s):
 
 def observation_stopped(ctx, s):
     """R3-B16: the Client and the Operator stopping an observation are told the state it actually took: an
-    observation only detaches, so it completes."""
+    observation only detaches, and is over as cancelled, as upstream's manage_external leaves it."""
     token = "fixture-core064-operator-token-00000000000016"
     with Bench(ctx, s, "r3b16") as b:
         o, c = b.o, b.connector
@@ -2362,7 +2372,7 @@ def observation_stopped(ctx, s):
                     (client.get("data", client).get("state"),
                      (admin.get("data", admin).get("effective_state") or {}).get("status"),
                      o.rows("SELECT status FROM work_nodes WHERE id IN(?,?) ORDER BY id=?", first, second, second)),
-                    ("completed", "completed", [("completed",), ("completed",)]))
+                    ("cancelled", "cancelled", [("cancelled",), ("cancelled",)]))
     return {"observations": [first, second]}
 
 

@@ -60,6 +60,10 @@ pub enum Request {
         reason: String,
         cancel: bool,
     },
+    /// The task and its own turns stop until a resume; what it waits for goes on.
+    Pause {
+        id: Option<String>,
+    },
     Resume {
         id: Option<String>,
         text: Option<String>,
@@ -182,11 +186,13 @@ pub async fn private_input(conn: &mut SqliteConnection, exec: &str) -> Result<Ve
         None => Ok(Vec::new()),
     }
 }
-/// Mail that asks for another request. A command's exit does not: it is read with the next one. Nor does
-/// the end of a child that was stopped rather than returned (#924): of a record, one closed under the
+/// Mail that asks for another request. A command's exit, a child's report on its progress and its pause do
+/// not: they are read with the next one. Nor does the end of a child that was stopped rather than returned (#924): of a record, one closed under the
 /// stopping call's own key; of another Work, one its own run did not decide.
 pub async fn has_mail(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_runs r JOIN work_mail m ON m.work=r.work WHERE r.execution=? AND m.body IS NOT NULL AND m.kind!='sandbox_completion' AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=r.work),0)
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_runs r JOIN work_mail m ON m.work=r.work WHERE r.execution=? AND m.body IS NOT NULL AND m.kind NOT IN('sandbox_completion','child_suspended') AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=r.work),0)
+        AND NOT(m.kind='message' AND EXISTS(SELECT 1 FROM work_runs c JOIN work_nodes n ON n.id=c.work
+            WHERE c.execution=m.origin_execution AND n.parent=m.work))
         AND NOT(m.kind='child_terminal' AND CASE WHEN EXISTS(SELECT 1 FROM work_result_boundaries b WHERE b.mail=m.id)
             THEN substr(m.source_key,1,length(m.origin_execution)+1)=m.origin_execution||':'
             ELSE NOT EXISTS(SELECT 1 FROM work_runs c JOIN work_nodes n ON n.id=c.work
@@ -249,6 +255,66 @@ pub(crate) async fn command_read(
         .await?;
     Ok(())
 }
+/// The run's Work is paused, if pausing it is the last decision of the request's calls: the run is over, and
+/// a resume starts the next one. What the same calls had decided before is withdrawn.
+pub async fn pause(conn: &mut SqliteConnection, exec: &str, logical: &str) -> Result<bool> {
+    let Some(id) = bound(conn, exec).await? else {
+        return Ok(false);
+    };
+    let accepted: Option<String> = sqlx::query_scalar(
+        "WITH RECURSIVE calls(op,n) AS(SELECT operation_id,ordinal FROM model_tool_intents WHERE execution=?1 AND logical=?2
+            UNION SELECT o.operation_id,c.n FROM calls c JOIN operations o ON o.namespace=?1 AND o.parent=c.op)
+         SELECT o.operation_id FROM calls c JOIN operations o ON o.namespace=?1 AND o.operation_id=c.op
+         WHERE o.target='manage_task' AND o.state='confirmed'
+         AND json_extract(o.result,'$.proposal')='suspended' AND json_extract(o.result,'$.settlement')='after_original_batch'
+         AND NOT EXISTS(SELECT 1 FROM calls later WHERE later.n>c.n
+            AND (later.op IN(SELECT operation FROM work_proposals WHERE execution=?1)
+              OR later.op IN(SELECT operation FROM work_waits WHERE execution=?1 AND state='proposed')))
+         ORDER BY c.n DESC LIMIT 1",
+    )
+    .bind(exec)
+    .bind(logical)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(op) = accepted else {
+        return Ok(false);
+    };
+    sqlx::query("DELETE FROM work_proposals WHERE execution=? AND logical=?")
+        .bind(exec)
+        .bind(logical)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("UPDATE work_waits SET state='cancelled' WHERE execution=? AND logical=? AND state='proposed'")
+        .bind(exec)
+        .bind(logical)
+        .execute(&mut *conn)
+        .await?;
+    // Settled once: the run may be taken up again after the pause.
+    sqlx::query("UPDATE operations SET result=json_set(result,'$.settlement','settled') WHERE namespace=? AND operation_id=?")
+        .bind(exec)
+        .bind(&op)
+        .execute(&mut *conn)
+        .await?;
+    let parent: Option<String> = sqlx::query_scalar("SELECT parent FROM work_nodes WHERE id=?")
+        .bind(&id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if let Some(parent) = parent {
+        let told = json!({"child_id":id,"state":"suspended"}).to_string();
+        mailbox::put(conn, &parent, exec, &op, "child_suspended", &told, None).await?;
+    }
+    sqlx::query("UPDATE main_turns SET result=? WHERE execution=?")
+        .bind(json!({"suspended":id}).to_string())
+        .bind(exec)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("UPDATE executions SET state='completed' WHERE id=?")
+        .bind(exec)
+        .execute(&mut *conn)
+        .await?;
+    control::suspend(conn, &id).await?;
+    Ok(true)
+}
 pub async fn settle(
     conn: &mut SqliteConnection,
     exec: &str,
@@ -287,8 +353,10 @@ pub async fn settle(
     };
     if !(kind == "completed" && delegation::defer(conn, &id, exec, &op, &summary).await?) {
         tree::terminal(conn, &id, exec, &op, &kind, &summary).await?;
-        if kind != "need_input" {
-            delegation::returned(conn, &id, &format!("{exec}:{op}")).await?;
+        // The turn that held the finishes above is over, whatever became of the Work.
+        if kind == "need_input" || !delegation::returned(conn, &id, &format!("{exec}:{op}")).await?
+        {
+            delegation::release_above(conn, &id).await?;
         }
     }
     if kind == "need_input"

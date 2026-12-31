@@ -204,6 +204,9 @@ pub async fn prepare(
                         )
                         .await?;
                     }
+                    if fresh.is_empty() && crate::work::pause(conn, exec, &logical).await? {
+                        return Ok(Value::Null);
+                    }
                     if crate::work::wait::settle(conn, exec, &logical).await? {
                         return Ok(Value::Null);
                     }

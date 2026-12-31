@@ -2,6 +2,7 @@
 what a parent stopped itself, or a parent that is over, buys no request. Each scene's inputs are those of the upstream
 test it witnesses in test_unread_subtask_result_e2e.py; the case passes its Bench and the frame helpers in."""
 
+import json
 import threading
 import time
 import uuid
@@ -9,6 +10,8 @@ import uuid
 from tests.harness.compact import call, reply
 
 NODE = "tests/integration/test_unread_subtask_result_e2e.py::test_"
+RELEASED = ("tests/integration/test_delegation_resume_parent_e2e.py::"
+            "test_release_by_another_work_lets_the_deferred_parent_complete")
 UNREAD = ("SELECT count(*) FROM work_mail m WHERE m.work=? AND m.kind='child_terminal' AND m.body IS NOT NULL "
           "AND m.id>coalesce((SELECT watermark FROM work_consumption c WHERE c.work=m.work),0)")
 # Longer than the 2 s pass that commits a finish nothing holds any more, so that pass has run at least once.
@@ -201,6 +204,105 @@ def scenes(Bench, http, http_json, phone, key, results, texts):
         reply(cq, "晚到的回复")
         t.witness("worker_cancelled_under_the_ending_buys_no_request", stopped, t.quiet(tag, parent, "completed", paid))
 
+    def worker_after_the_ending(t):
+        tag = "worker after the ending"
+        parent, child, q, cq = worker(t, tag, "检查 A")
+        reply(q, calls=[finish("finish")])
+        waits, paid, text = t.deferred(tag, parent), t.paid(), t.text(tag, "A")
+        reply(cq, calls=[finish("w-finish", text)])
+        read = t.reads_once(tag, parent, [text], paid)
+        ended = f"{tag}: the worker completed with that result"
+        t.s.equal(ended, t.o.rows("SELECT status,summary FROM work_nodes WHERE id=?", child), [("completed", text)])
+        t.witness("worker_result_after_the_ending_is_read_once", waits, ended, *read)
+
+    def worker_failed(t):
+        tag = "failed worker"
+        parent, child, q, cq = worker(t, tag, "检查 A")
+        reply(q, calls=[finish("finish")])
+        waits, paid, text = t.deferred(tag, parent), t.paid(), "缺少资料 " + tag
+        reply(cq, calls=[call("w-fail", "manage_task", {"action": "fail", "text": text})])
+        read = t.reads_once(tag, parent, [text], paid)
+        ended = f"{tag}: the worker failed with that reason"
+        t.s.equal(ended, t.o.rows("SELECT status,summary FROM work_nodes WHERE id=?", child), [("failed", text)])
+        t.witness("failed_worker_is_a_returned_result", waits, ended, *read)
+
+    def state(t, work):
+        return t.o.op("control", "read", "work.get", json.dumps({"id": work}))
+
+    def worker_paused(t):
+        tag = "paused worker"
+        parent, child, q, cq = worker(t, tag, "检查 A")
+        reply(q, calls=[finish("finish")])
+        waits, paid = t.deferred(tag, parent), t.paid()
+        reply(cq, calls=[call("w-pause", "manage_task", {"action": "pause"})])
+        t.s.until(f"{tag}: the parent completes", t.o, lambda: t.status(parent) == "completed")
+        over = t.quiet(tag, parent, "completed", paid)
+        paused = f"{tag}: the worker stays suspended"
+        t.s.equal(paused, state(t, child)["state"], "suspended")
+        t.witness("worker_that_only_pauses_buys_no_request", waits, over, paused)
+
+    def together(t):
+        """Upstream runs no scheduler pass between the two returns; here the parent is paused over them."""
+        tag = "together"
+        parent, (a, b), (pa, pb), q = t.open(tag, "A", "B")
+        reply(q, calls=[finish("finish")])
+        waits, paid = t.deferred(tag, parent), t.paid()
+        owner = t.o.rows("SELECT owner_execution FROM work_nodes WHERE id=?", parent)[0][0]
+        t.o.op("work", "suspend", owner, t.o.actor, parent, "两个结果一起回来")
+        t.returns(tag, "A", a, pa)
+        t.returns(tag, "B", b, pb)
+        stored = f"{tag}: both results are unread, and nothing was asked"
+        t.s.equal(stored, (t.o.rows(UNREAD, parent), t.paid(), t.status(parent)), ([(2,)], paid, "active"))
+        t.o.op("control", "write", "work.resume", json.dumps(
+            {"id": parent, "request_id": str(uuid.uuid4()), "expected_revision": state(t, parent)["revision"]}))
+        t.witness("results_returned_together_are_read_in_one_request", waits, stored,
+                  *t.reads_once(tag, parent, [t.text(tag, "A"), t.text(tag, "B")], paid))
+
+    def large(t):
+        tag = "large"
+        parent, (a, b), (pa, pb), q = t.open(tag, "A", "B")
+        reply(q, calls=[finish("finish")])
+        waits, paid = t.deferred(tag, parent), t.paid()
+        owner = t.o.rows("SELECT owner_execution FROM work_nodes WHERE id=?", parent)[0][0]
+        t.o.op("work", "suspend", owner, t.o.actor, parent, "两个结果一起回来")
+        whole = {label: t.text(tag, label) * 1000 for label in "AB"}
+        for label, record, prompt in (("A", a, pa), ("B", b, pb)):
+            t.b.notify(record, f"end-{label}", {"kind": "completed", "control": key(prompt), "text": whole[label]})
+        t.o.op("control", "write", "work.resume", json.dumps(
+            {"id": parent, "request_id": str(uuid.uuid4()), "expected_revision": state(t, parent)["revision"]}))
+        body, q = t.s.wire(f"{tag}: the parent is asked over the first result", t.o, t.model)
+        first = f"{tag}: one request takes one larger result whole, and only it"
+        t.s.equal(first, [texts(body).count(whole[label]) for label in "AB"], [1, 0])
+        reply(q, calls=[finish("finish-2", "A 已核对")])
+        body, q = t.s.wire(f"{tag}: the parent is asked over the second result", t.o, t.model)
+        second = f"{tag}: the next request shows the other one, and each once"
+        t.s.equal(second, [texts(body).count(whole[label]) for label in "AB"], [1, 1])
+        reply(q, calls=[finish("finish-3", "B 已核对")])
+        t.s.until(f"{tag}: the parent completes", t.o, lambda: t.status(parent) == "completed")
+        t.witness("large_results_returned_together_are_all_read", waits, first, second,
+                  t.quiet(tag, parent, "completed", paid + 2))
+
+    def released_elsewhere(t):
+        tag = "released by another Work"
+        parent, (a,), (pa,), q = t.open(tag, "A")
+        reply(q, calls=[finish("finish")])
+        waits = t.deferred(tag, parent)
+        t.o.human("另一件事 " + tag)
+        _, q = t.s.wire(f"{tag}: another request is asked", t.o, t.model)
+        _, q, seen = t.b.ask(q, call("other", "manage_task", {"action": "start", "goal": "另一件事 " + tag}),
+                             call("release-1", "manage_task", {"action": "release", "id": a}))
+        paid = t.paid()
+        ended = f"{tag}: the released delegation reads as cancelled"
+        t.s.equal(ended, (seen["release-1"].get("ok", True), t.status(a)), (True, "cancelled"))
+        detach = t.c.take(f"{tag}: the release is written out")
+        t.c.sent(detach)
+        t.b.notify(a, "rcpt-A", {"kind": "control_receipt", "control": key(detach), "outcome": "detached"})
+        t.s.until(f"{tag}: the parent completes", t.o, lambda: t.status(parent) == "completed")
+        over = f"{tag}: the parent completes with its own finish, and no request is made for it"
+        t.s.equal(over, (t.o.rows("SELECT summary FROM work_nodes WHERE id=?", parent), t.paid()), ([("已交出",)], paid))
+        reply(q, calls=[finish("other-done")])
+        t.ctx.witness(RELEASED, *(f"{t.s.name} behaviour: {what}" for what in (waits, ended, over)))
+
     def failing_parent(t):
         tag = "failing parent"
         parent, (a,), (pa,), q = t.open(tag, "A")
@@ -272,4 +374,6 @@ def scenes(Bench, http, http_json, phone, key, results, texts):
     return [("unread-ending", staged("unread-a", after_the_ending, under_the_ending, racing, interrupted_elsewhere)),
             ("unread-waits", staged("unread-b", one_after_another, all_wait, wait_over_unread)),
             ("unread-stopped", staged("unread-c", cancelled_by_parent, worker_cancelled_under_the_ending, failing_parent,
-                                      cancelled_parent, worker_delegates))]
+                                      cancelled_parent, worker_delegates)),
+            ("unread-workers", staged("unread-d", worker_after_the_ending, worker_failed, worker_paused)),
+            ("unread-together", staged("unread-e", together, large, released_elsewhere))]

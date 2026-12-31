@@ -565,6 +565,7 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     reason,
                     cancel: true,
                 },
+                "pause" => work::Request::Pause { id },
                 "resume" => work::Request::Resume {
                     id,
                     text: text(args, "text"),

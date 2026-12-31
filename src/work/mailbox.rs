@@ -27,17 +27,24 @@ pub async fn put(
 
 /// This runs in the writer transaction that reserves the next logical request. A refused
 /// budget, revoked source, or failed wire assembly rolls the cursor and its input back together.
+/// One request takes 8 KiB of inputs, or one larger input whole; the rest stay unread for the next.
 pub async fn consume(conn: &mut SqliteConnection, work: &str, exec: &str) -> Result<Vec<Value>> {
     let rows=sqlx::query("SELECT m.* FROM work_mail m WHERE m.work=? AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=m.work),0) ORDER BY m.id")
         .bind(work).fetch_all(&mut *conn).await?;
     let mut items = Vec::new();
     let mut watermark = None;
+    let mut size = 0;
     for r in rows {
         let id: i64 = r.try_get("id")?;
-        watermark = Some(id);
         let Some(body) = r.try_get::<Option<String>, _>("body")? else {
+            watermark = Some(id);
             continue;
         };
+        if size + body.len() > 8192 && !items.is_empty() {
+            break;
+        }
+        size += body.len();
+        watermark = Some(id);
         sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,id FROM events WHERE id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=events.id)")
             .bind(exec).bind(r.try_get::<String,_>("origin_execution")?).execute(&mut *conn).await?;
         sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,m.source_event FROM work_wait_mail m WHERE m.mail=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=m.source_event)").bind(exec).bind(id).execute(&mut *conn).await?;

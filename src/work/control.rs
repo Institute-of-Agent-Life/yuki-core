@@ -98,6 +98,12 @@ pub(super) async fn halt(
         .await?;
         tree::terminal(conn, node, exec, &format!("{op}:{node}"), closing, reason).await?;
     }
+    // An end the Work decided itself is a result its parent reads; one decided for it is not. What the
+    // stopped turns held above them may commit.
+    let own = super::bound(conn, exec).await?.as_deref() == Some(id);
+    if !own || !super::delegation::returned(conn, id, &format!("{exec}:{op}")).await? {
+        super::delegation::release_above(conn, id).await?;
+    }
     out["affected"] = json!(nodes);
     Ok(out)
 }
@@ -127,6 +133,12 @@ async fn steer(
     if instruction.trim().is_empty() {
         return Err("new Work input required".into());
     }
+    mailbox::put(conn, id, exec, op, "instruction", instruction, None).await?;
+    let run = take_up(conn, id, exec, op).await?;
+    Ok(json!({"work_id":id,"execution":run,"status":"active"}))
+}
+/// The Work goes on now, in the run it has or in a new one: its pause and its wait are over.
+async fn take_up(conn: &mut SqliteConnection, id: &str, exec: &str, op: &str) -> Result<String> {
     sqlx::query("DELETE FROM work_suspensions WHERE work=?")
         .bind(id)
         .execute(&mut *conn)
@@ -137,14 +149,48 @@ async fn steer(
     .bind(id)
     .execute(&mut *conn)
     .await?;
-    mailbox::put(conn, id, exec, op, "instruction", instruction, None).await?;
     let active:Option<String>=sqlx::query_scalar("SELECT x.id FROM work_runs r JOIN executions x ON x.id=r.execution WHERE r.work=? AND x.state IN('pending','running') AND NOT x.cancelled ORDER BY x.rowid DESC LIMIT 1").bind(id).fetch_optional(&mut *conn).await?;
-    let run = if let Some(run) = active {
-        run
-    } else {
-        tree::wake(conn, id, exec, op).await?
-    };
-    Ok(json!({"work_id":id,"execution":run,"status":"active"}))
+    match active {
+        Some(run) => Ok(run),
+        None => tree::wake(conn, id, exec, op).await,
+    }
+}
+/// The Work takes no turn until it is resumed: its waits, its mail and what it handed out stay.
+pub(super) async fn suspend(conn: &mut SqliteConnection, id: &str) -> Result<()> {
+    sqlx::query("INSERT INTO work_suspensions VALUES(?,'operator_paused') ON CONFLICT(work) DO UPDATE SET reason=excluded.reason")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    super::delegation::release_above(conn, id).await
+}
+/// manage_task(pause): the current Work pauses once the calls beside it are done, any other one now.
+async fn pause(conn: &mut SqliteConnection, s: &Scope, id: Option<&str>) -> Result<Value> {
+    let current = s.work.as_deref();
+    let id = id.or(current).ok_or("no_active_work")?;
+    tree::authorize(conn, s, id).await?;
+    if super::delegation::is_record(conn, id).await? {
+        return Err(super::delegation::Refused::new(
+            "pause_unavailable",
+            "编码 Agent 子任务不能暂停；用 cancel 取消，或用 release 交还会话",
+        )
+        .into());
+    }
+    if current == Some(id) {
+        return Ok(
+            json!({"work_id":id,"proposal":"suspended","settlement":"after_original_batch"}),
+        );
+    }
+    let open: bool = sqlx::query_scalar(
+        "SELECT status IN('active','need_input','queued') FROM work_nodes WHERE id=?",
+    )
+    .bind(id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !open {
+        return Err("precondition_failed".into());
+    }
+    suspend(conn, id).await?;
+    Ok(json!({"work_id":id,"status":"suspended"}))
 }
 struct Assignment<'a> {
     goal: &'a str,
@@ -391,6 +437,47 @@ async fn update(
         .await?;
     tree::detail(conn, s, id).await
 }
+/// Whether `id` is a worker of Yuki's own that this turn may take up again: one under its Work, or with no
+/// Work of its own any the same person started here.
+async fn subtask(conn: &mut SqliteConnection, s: &Scope, id: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "WITH RECURSIVE above(id) AS(SELECT parent FROM work_nodes WHERE id=?1
+        UNION SELECT w.parent FROM work_nodes w JOIN above a ON w.id=a.id)
+        SELECT EXISTS(SELECT 1 FROM above WHERE id IS NOT NULL AND (?2 IS NULL OR id=?2))",
+    )
+    .bind(id)
+    .bind(s.work.as_deref())
+    .fetch_one(conn)
+    .await?)
+}
+/// A subtask goes on under its own goal, its ancestors as they are; only a cancelled one is over for good
+/// (upstream `manage_subtask`).
+async fn resume_subtask(
+    conn: &mut SqliteConnection,
+    s: &Scope,
+    exec: &str,
+    op: &str,
+    id: &str,
+    text: Option<&str>,
+) -> Result<Value> {
+    tree::authorize(conn, s, id).await?;
+    let status: String = sqlx::query_scalar("SELECT status FROM work_nodes WHERE id=?")
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if status == "cancelled" {
+        return Err("subagent_not_resumable".into());
+    }
+    let mut resumed = match text.filter(|text| !text.trim().is_empty()) {
+        Some(text) => steer(conn, s, id, exec, op, text).await?,
+        None => {
+            let run = take_up(conn, id, exec, op).await?;
+            json!({"work_id":id,"execution":run})
+        }
+    };
+    resumed["status"] = json!("queued");
+    Ok(resumed)
+}
 /// manage_task(resume) reopens a task only from a neutral foreground (A1 work_control).
 async fn resume(
     conn: &mut SqliteConnection,
@@ -400,6 +487,11 @@ async fn resume(
     id: Option<&str>,
     text: Option<&str>,
 ) -> Result<Value> {
+    if let Some(id) = id
+        && subtask(conn, s, id).await?
+    {
+        return resume_subtask(conn, s, exec, op, id, text).await;
+    }
     if s.work.is_some() {
         return Err("resume_requires_neutral_foreground".into());
     }
@@ -525,6 +617,7 @@ pub async fn run(
             let status = if *cancel { "cancelled" } else { "failed" };
             stop(conn, s, id, exec, op, status, reason).await
         }
+        Request::Pause { id } => pause(conn, s, id.as_deref()).await,
         Request::Resume { id, text } => {
             resume(conn, s, exec, op, id.as_deref(), text.as_deref()).await
         }
