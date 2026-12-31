@@ -916,7 +916,13 @@ async fn memory(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
         "self-reflection status" if rest.is_empty() => {
             return health_row(call, "memory_self_reflection").await;
         }
-        "dream list" => return health_row(call, "memory_dream_worker").await,
+        "dream list" => {
+            let mut row: Value =
+                serde_json::from_str(&health_row(call, "memory_dream_worker").await?)?;
+            let mut reader = call.store.readers().acquire().await?;
+            row["runs"] = crate::memory::upkeep::manual::list(&mut reader, "dream").await?;
+            return pretty(&row);
+        }
         "embedding status" | "embedding doctor" => {
             return pretty(&embedding::status(call.store).await?);
         }

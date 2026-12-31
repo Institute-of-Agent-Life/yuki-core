@@ -17,6 +17,7 @@ use sqlx::SqliteConnection;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use reflection_budget::ReflectionBudget;
+pub(crate) use upkeep::ready as upkeep_ready;
 
 #[derive(Debug)]
 pub(crate) struct ReflectionDeferred;

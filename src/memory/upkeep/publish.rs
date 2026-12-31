@@ -135,7 +135,7 @@ fn still(kind: &str, asked: &Value, chosen: &Value, begun: &Value) -> bool {
 /// Publish what this run chose, each choice against the facts and the owner's settings as they stand now.
 pub(super) async fn publish(db: &mut SqliteConnection, run: &Run) -> Result<()> {
     let held: Vec<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT kind,work,subject,fingerprint,held FROM memory_upkeep_items WHERE run=? AND state='applied' AND held IS NOT NULL ORDER BY ordinal",
+        "SELECT kind,work,subject,fingerprint,held FROM memory_upkeep_items WHERE run=? AND state='applied' AND held IS NOT NULL AND kind IN('resident','episodes','profile') ORDER BY ordinal",
     )
     .bind(&run.id)
     .fetch_all(&mut *db)

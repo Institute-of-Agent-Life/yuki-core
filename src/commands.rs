@@ -10,6 +10,7 @@ mod changes;
 mod local;
 pub(crate) mod model;
 mod models;
+mod night;
 mod ops;
 mod preferences;
 mod run;
@@ -640,7 +641,11 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
                         .execute(&mut *conn)
                         .await?;
                     let result = local::apply(conn, &who, &found, prefix).await;
-                    (found.title(), close(conn, result).await?)
+                    let result = close(conn, result).await?;
+                    if result.is_ok() && night::waits(conn, &who, &found).await? {
+                        return Ok(serde_json::Value::Null);
+                    }
+                    (found.title(), result)
                 }
                 Plan::Own(name, rest) => {
                     sqlx::query("SAVEPOINT chat_command")
@@ -770,6 +775,9 @@ async fn step(store: &Store, event: i64) -> Result<()> {
         Plan::Run(found, prefix) => {
             family = &found.family.name;
             let title = found.title();
+            if night::waits(&mut *store.readers().acquire().await?, &who, &found).await? {
+                return Ok(());
+            }
             match way(store, &who, found, prefix).await {
                 Way::Inside => Change::Perform(event),
                 Way::Outside(result, ran) => {

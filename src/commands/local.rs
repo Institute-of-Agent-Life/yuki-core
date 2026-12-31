@@ -15,7 +15,10 @@ pub(super) fn holds(found: &Found) -> bool {
         "automation" | "share" | "computer" | "device" | "route" | "agent" | "delegation"
         | "trace" | "changes" | "config" | "skill" | "preference" => true,
         "update" => !found.command.name.is_empty(),
-        "memory" => crate::memory::commands::MORE.contains(&found.command.name.as_str()),
+        "memory" => {
+            crate::memory::commands::MORE.contains(&found.command.name.as_str())
+                || super::night::holds(found)
+        }
         _ => false,
     }
 }
@@ -74,8 +77,11 @@ pub(super) async fn apply(
     if found.family.name == "config" {
         return settings::run(conn, who, prefix, &found.command.name, &found.rest).await;
     }
+    if super::night::holds(found) {
+        return super::night::apply(conn, who, found, prefix).await;
+    }
     let before = state(conn, who, found).await?;
-    let text = perform(conn, who, found).await?;
+    let text = perform(conn, who, found, prefix).await?;
     if found.command.changes {
         note(conn, who, found, before, &text).await?;
     }
@@ -168,7 +174,12 @@ async fn note(
     Ok(())
 }
 
-async fn perform(conn: &mut SqliteConnection, who: &Caller, found: &Found) -> Result<String> {
+async fn perform(
+    conn: &mut SqliteConnection,
+    who: &Caller,
+    found: &Found,
+    prefix: &'static str,
+) -> Result<String> {
     let (name, rest) = (found.command.name.as_str(), found.rest.as_str());
     match found.family.name.as_str() {
         "automation" => automation(conn, who, name, rest).await,

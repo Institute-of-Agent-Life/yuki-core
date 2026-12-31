@@ -177,8 +177,12 @@ async fn route(db: &mut SqliteConnection, plugin: &str, name: &str) -> Result<Op
     }
     Ok(Some(route))
 }
+/// Whether a model stands behind a kind of run.
+pub(crate) async fn ready(db: &mut SqliteConnection, plugin: &str, kind: &str) -> Result<bool> {
+    Ok(route(db, plugin, name(kind)).await?.is_some())
+}
 async fn open(db: &mut SqliteConnection, c: &Change, kind: &str, zone: &str) -> Result<Value> {
-    let ready = route(db, &c.plugin, name(kind)).await?.is_some();
+    let ready = ready(db, &c.plugin, kind).await?;
     if c.params["asked"] == true {
         return upkeep::asked(db, &c.plugin, kind, ready).await;
     }

@@ -155,7 +155,7 @@ async fn basis(
 }
 
 /// Rest an execution on every message a fact, as it stands and as it was, rests on.
-async fn depend(db: &mut SqliteConnection, execution: &str, fact: &str) -> Result<()> {
+pub(super) async fn depend(db: &mut SqliteConnection, execution: &str, fact: &str) -> Result<()> {
     sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT event FROM memory_evidence WHERE fact=?2
           UNION SELECT x.source FROM executions x WHERE x.id IN(SELECT origin_execution FROM memory_evidence WHERE fact=?2 UNION SELECT execution FROM memory_versions WHERE fact=?2)
           UNION SELECT d.event FROM main_dependencies d WHERE d.execution IN(SELECT origin_execution FROM memory_evidence WHERE fact=?2 UNION SELECT execution FROM memory_versions WHERE fact=?2))
@@ -165,7 +165,7 @@ async fn depend(db: &mut SqliteConnection, execution: &str, fact: &str) -> Resul
 }
 
 /// Move a fact to its next revision. No body is a retraction; the earlier revisions keep their text.
-async fn revise(
+pub(super) async fn revise(
     db: &mut SqliteConnection,
     execution: &str,
     fact: &str,
@@ -195,7 +195,7 @@ async fn revise(
     .await?;
     Ok(())
 }
-async fn clear(db: &mut SqliteConnection, fact: &str) -> Result<()> {
+pub(super) async fn clear(db: &mut SqliteConnection, fact: &str) -> Result<()> {
     sqlx::query("DELETE FROM memory_conflict_flags WHERE fact=?")
         .bind(fact)
         .execute(db)
@@ -222,7 +222,7 @@ async fn supersede(
         .bind(&source.id).bind(source.revision + 1).bind(&item.execution).bind(key).bind(source.number).bind(target).execute(db).await?;
     Ok(())
 }
-async fn copy_evidence(db: &mut SqliteConnection, from: &str, to: &str) -> Result<()> {
+pub(super) async fn copy_evidence(db: &mut SqliteConnection, from: &str, to: &str) -> Result<()> {
     sqlx::query("INSERT OR IGNORE INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote,attribution,relation)
         SELECT ?1,kind,source_key,source_version,entry,author,origin_execution,event,quote,attribution,relation FROM memory_evidence WHERE fact=?2 AND quote IS NOT NULL ORDER BY id")
         .bind(to).bind(from).execute(db).await?;
@@ -880,6 +880,21 @@ pub(super) async fn rollback(
     }
     if standing != json!(after) {
         return Ok(answer(false, Some("changed_since")));
+    }
+    for old in &before {
+        let now = after.iter().find(|now| now["fact"] == old["fact"]);
+        if now.is_some_and(|now| now["revision"] != old["revision"]) {
+            let kept: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM memory_versions v JOIN memory_facts f ON f.id=v.fact WHERE f.number=? AND v.revision=? AND v.body IS NOT NULL)",
+            )
+            .bind(old["fact"].as_i64())
+            .bind(old["revision"].as_i64())
+            .fetch_one(&mut *db)
+            .await?;
+            if !kept {
+                return Ok(answer(false, Some("earlier_text_unavailable")));
+            }
+        }
     }
     sqlx::query("DELETE FROM memory_equivalences WHERE execution=? AND operation LIKE ?||':%'")
         .bind(&execution)

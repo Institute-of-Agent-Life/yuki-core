@@ -217,6 +217,15 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
     let settings = &crate::settings::get().reflection;
     let entry = subject["entry"].as_str().ok_or("conversation required")?;
     let after = subject["after"].as_i64().ok_or("cursor required")?;
+    let read: Option<i64> =
+        sqlx::query_scalar("SELECT through FROM memory_upkeep_cursors WHERE entry=?")
+            .bind(entry)
+            .fetch_optional(&mut *db)
+            .await?;
+    if read.is_some_and(|read| read > after) {
+        // Another run read these messages since this batch failed.
+        return Ok(Skip("read_since"));
+    }
     let ids: Vec<i64> = sqlx::query_scalar(&format!(
         "SELECT e.id FROM {SAID} WHERE e.entry_id=? AND e.id>? AND {} AND {OURS} ORDER BY e.id LIMIT ?",
         readable()

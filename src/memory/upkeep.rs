@@ -4,6 +4,8 @@
 mod apply;
 mod audience;
 mod facts;
+pub(crate) mod join;
+pub(crate) mod manual;
 mod material;
 mod output;
 mod publish;
@@ -232,10 +234,15 @@ struct Run {
     zone: String,
     calls: i64,
     selections: i64,
+    /// Somebody asked for it: it looks at everything, however little is new.
+    asked: bool,
+    /// It waits for somebody to start it. Until then only what they want to preview is asked.
+    planned: bool,
 }
-async fn running(db: &mut SqliteConnection, plugin: &str, run: &str) -> Result<Run> {
+async fn run_of(db: &mut SqliteConnection, plugin: &str, run: &str) -> Result<Run> {
     let row = sqlx::query(
-        "SELECT kind,phase,zone,calls,selections FROM memory_upkeep_runs WHERE id=? AND plugin=? AND state='running'",
+        "SELECT kind,phase,zone,calls,selections,event IS NOT NULL AS asked,state='planned' AS planned FROM memory_upkeep_runs
+         WHERE id=? AND plugin=? AND state IN('planned','running')",
     )
     .bind(run)
     .bind(plugin)
@@ -249,6 +256,8 @@ async fn running(db: &mut SqliteConnection, plugin: &str, run: &str) -> Result<R
         zone: row.try_get("zone")?,
         calls: row.try_get("calls")?,
         selections: row.try_get("selections")?,
+        asked: row.try_get("asked")?,
+        planned: row.try_get("planned")?,
     })
 }
 async fn phase(db: &mut SqliteConnection, run: &mut Run, next: &str) -> Result<()> {
@@ -287,7 +296,7 @@ async fn count(db: &mut SqliteConnection, run: &str, kind: &str) -> Result<usize
 // ------------------------------------------------------------------ what is due
 
 /// Conversations with enough unread messages, or old enough ones, the longest waiting first.
-async fn plan_batches(db: &mut SqliteConnection, run: &str) -> Result<usize> {
+async fn plan_batches(db: &mut SqliteConnection, run: &str, asked: bool) -> Result<usize> {
     let settings = &settings::get().reflection;
     let room = settings
         .batches
@@ -296,7 +305,7 @@ async fn plan_batches(db: &mut SqliteConnection, run: &str) -> Result<usize> {
         &format!("SELECT e.entry_id,coalesce(c.through,0) AS after FROM {} LEFT JOIN memory_upkeep_cursors c ON c.entry=e.entry_id
          WHERE e.id>coalesce(c.through,0) AND {} AND {}
           AND NOT EXISTS(SELECT 1 FROM memory_upkeep_items i WHERE i.run=?5 AND i.kind='reflect' AND i.work=e.entry_id||':'||coalesce(c.through,0))
-         GROUP BY e.entry_id HAVING count(*)>=?1 OR min(e.observed_at)<=unixepoch('subsec')*1000-?3
+         GROUP BY e.entry_id HAVING ?6 OR count(*)>=?1 OR min(e.observed_at)<=unixepoch('subsec')*1000-?3
           OR sum((SELECT coalesce(sum(length(json_extract(j.value,'$.text'))),0) FROM json_each(e.envelope,'$.segments') j WHERE json_extract(j.value,'$.type')='text'))>=?2
          ORDER BY min(e.observed_at),e.entry_id LIMIT ?4", material::SAID, material::readable(), material::OURS),
     )
@@ -305,6 +314,7 @@ async fn plan_batches(db: &mut SqliteConnection, run: &str) -> Result<usize> {
     .bind(settings.max_wait * 1000.0)
     .bind(i64::try_from(room)?)
     .bind(run)
+    .bind(asked)
     .fetch_all(&mut *db)
     .await?;
     let mut queued = 0;
@@ -333,7 +343,7 @@ async fn plan_episodes(db: &mut SqliteConnection, run: &str) -> Result<usize> {
          JOIN entries n ON n.id=f.visibility_entry LEFT JOIN assignments s ON s.id=n.actor_stage LEFT JOIN persons p ON p.id=s.original_person
          LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE n.closed_at IS NULL AND (n.scope='group' OR (p.enabled AND r.enabled))
           AND NOT EXISTS(SELECT 1 FROM memory_upkeep_sent t JOIN memory_upkeep_items i ON i.id=t.item
-           WHERE t.fact=u.id AND t.revision=u.revision AND (i.run=? OR i.reason='reply_unknown')) ORDER BY u.number",
+           WHERE t.fact=u.id AND t.revision=u.revision AND (i.run=? OR i.state='open' OR i.reason='reply_unknown')) ORDER BY u.number",
     )
     .bind(run)
     .fetch_all(&mut *db)
@@ -437,7 +447,8 @@ pub(crate) async fn partitions(
     after: &str,
     profile: Option<&str>,
 ) -> Result<Vec<Partition>> {
-    if running(db, plugin, run).await?.phase != "organize" {
+    let run = run_of(db, plugin, run).await?;
+    if run.phase != "organize" {
         return Err("run is not being organized".into());
     }
     let facts = facts::load(db, None).await?;
@@ -463,7 +474,7 @@ pub(crate) async fn partitions(
         let mark = seen.get(&fact.id);
         groups.entry(fact.partition).or_default().push(Compared {
             number: fact.number,
-            changed: mark.is_none_or(|(signature, _)| *signature != fact.signature),
+            changed: run.asked || mark.is_none_or(|(signature, _)| *signature != fact.signature),
             tried: mark.and_then(|(_, tried)| tried.clone()),
             text: format!("{} {}", fact.key, fact.body),
             vector,
@@ -546,7 +557,7 @@ pub(crate) async fn queue(
     clusters: &[Vec<i64>],
     reviewed: &[i64],
 ) -> Result<Value> {
-    let mut run = running(db, plugin, run).await?;
+    let mut run = run_of(db, plugin, run).await?;
     if run.phase == "clusters" {
         return Ok(json!({"queued":count(db, &run.id, "cluster").await?}));
     }
@@ -702,13 +713,14 @@ fn room(run: &Run, kind: &str) -> bool {
 }
 /// Whether the run of an item may still send a request for it.
 pub(crate) async fn may_leave(db: &mut SqliteConnection, item: &Item) -> Result<bool> {
-    let run: Option<String> =
-        sqlx::query_scalar("SELECT plugin FROM memory_upkeep_runs WHERE id=? AND state='running'")
-            .bind(&item.run)
-            .fetch_optional(&mut *db)
-            .await?;
+    let run: Option<String> = sqlx::query_scalar(
+        "SELECT plugin FROM memory_upkeep_runs WHERE id=? AND state IN('planned','running')",
+    )
+    .bind(&item.run)
+    .fetch_optional(&mut *db)
+    .await?;
     match run {
-        Some(plugin) => Ok(room(&running(db, &plugin, &item.run).await?, &item.kind)),
+        Some(plugin) => Ok(room(&run_of(db, &plugin, &item.run).await?, &item.kind)),
         None => Ok(false),
     }
 }
@@ -763,18 +775,23 @@ pub(crate) async fn claim(
     run: &str,
     place: &Place<'_>,
 ) -> Result<Claim> {
-    let mut run = running(db, plugin, run).await?;
+    let mut run = run_of(db, plugin, run).await?;
     loop {
         let row: Option<(String, String, String, String, String)> = sqlx::query_as(
-            "SELECT id,kind,subject,state,work FROM memory_upkeep_items WHERE run=? AND state IN('open','queued') ORDER BY state='queued',ordinal LIMIT 1",
+            "SELECT id,kind,subject,state,work FROM memory_upkeep_items WHERE run=? AND state IN('open','queued') AND (NOT ? OR preview='asked')
+             ORDER BY state='queued',ordinal LIMIT 1",
         )
         .bind(&run.id)
+        .bind(run.planned)
         .fetch_optional(&mut *db)
         .await?;
         let Some((id, kind, subject, state, work)) = row else {
+            if run.planned && run.phase != "organize" {
+                return Ok(Claim::Idle("planned".into()));
+            }
             match run.phase.clone().as_str() {
                 "batches" => {
-                    if plan_batches(db, &run.id).await? == 0 {
+                    if plan_batches(db, &run.id, run.asked).await? == 0 {
                         phase(db, &mut run, "finish").await?;
                     }
                 }
@@ -855,14 +872,23 @@ pub(crate) async fn repaired(
     item: &Item,
     execution: &str,
 ) -> Result<()> {
+    inherit(db, execution, &item.execution).await?;
+    sqlx::query("UPDATE memory_upkeep_items SET execution=?1 WHERE execution=?2 AND state='open'")
+        .bind(execution)
+        .bind(&item.execution)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+/// Rest an answer that shows what an item read on everything that item rests on.
+async fn inherit(db: &mut SqliteConnection, execution: &str, from: &str) -> Result<()> {
     for copy in [
         "INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,event FROM main_dependencies WHERE execution=?2",
         "INSERT OR IGNORE INTO memory_reads(fact,revision,execution) SELECT fact,revision,?1 FROM memory_reads WHERE execution=?2",
-        "UPDATE memory_upkeep_items SET execution=?1 WHERE execution=?2 AND state='open'",
     ] {
         sqlx::query(copy)
             .bind(execution)
-            .bind(&item.execution)
+            .bind(from)
             .execute(&mut *db)
             .await?;
     }
@@ -920,7 +946,7 @@ pub(crate) async fn admits(
 pub(crate) async fn current(db: &mut SqliteConnection, execution: &str) -> Result<()> {
     let row: Option<(String, String, String)> = sqlx::query_as(
         "SELECT i.aliases,i.fingerprint,r.kind FROM memory_upkeep_items i JOIN memory_upkeep_runs r ON r.id=i.run
-         WHERE i.execution=? AND i.state='open' AND r.state='running'",
+         WHERE i.execution=? AND i.state='open' AND (r.state='running' OR (r.state='planned' AND i.preview IS NOT NULL))",
     )
     .bind(execution)
     .fetch_optional(&mut *db)
@@ -975,7 +1001,14 @@ pub(crate) async fn settle(
     if open.state != "open" {
         return Ok((open, false));
     }
-    let run = running(db, plugin, &open.run).await?;
+    let run = run_of(db, plugin, &open.run).await?;
+    if !run.planned {
+        // What a preview showed is applied from the receipt itself.
+        sqlx::query("UPDATE memory_upkeep_items SET held=NULL WHERE id=?")
+            .bind(id)
+            .execute(&mut *db)
+            .await?;
+    }
     let outcome: Result<apply::Done> = match reply {
         Reply::Failed(reason) => Ok(("failed", Some(reason.to_owned()))),
         Reply::Skipped(reason) => Ok(("skipped", Some(reason.to_owned()))),
@@ -988,7 +1021,7 @@ pub(crate) async fn settle(
                 .execute(&mut *db)
                 .await?;
             let done = apply::settle(db, &open, &value).await;
-            if done.is_err() {
+            if done.is_err() || run.planned {
                 sqlx::query("ROLLBACK TO upkeep_item")
                     .execute(&mut *db)
                     .await?;
@@ -1003,6 +1036,15 @@ pub(crate) async fn settle(
                 sqlx::query("UPDATE memory_upkeep_items SET aliases=json_set(aliases,'$.first',json(?)) WHERE id=?")
                     .bind(value.to_string()).bind(id).execute(&mut *db).await?;
             }
+            if done.is_ok() && run.planned {
+                // It could be applied: it is shown, and waits.
+                sqlx::query("UPDATE memory_upkeep_items SET preview='ready',held=? WHERE id=?")
+                    .bind(value.to_string())
+                    .bind(id)
+                    .execute(&mut *db)
+                    .await?;
+                return Ok((open, false));
+            }
             done
         }
     };
@@ -1011,7 +1053,7 @@ pub(crate) async fn settle(
         Err(error) => match error.downcast_ref::<Invalid>() {
             Some(invalid) => {
                 if open.attempt == 1 && room(&run, &open.kind) {
-                    sqlx::query("UPDATE memory_upkeep_items SET attempt=2 WHERE id=?")
+                    sqlx::query("UPDATE memory_upkeep_items SET attempt=2,sent=0 WHERE id=?")
                         .bind(id)
                         .execute(&mut *db)
                         .await?;
@@ -1066,7 +1108,7 @@ pub(crate) async fn finish(
     .await?;
     let new = ended.is_none();
     if new {
-        let open = running(db, plugin, run).await?;
+        let open = run_of(db, plugin, run).await?;
         if open.phase != "finish" {
             return Err("run is not done".into());
         }

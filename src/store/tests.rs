@@ -1478,13 +1478,8 @@ async fn an_import_is_taken_over_without_touching_what_was_here() {
     readers.close().await;
 }
 
-/// A night's consolidation on the real schema: planned inside one partition, applied once, and taken back.
-#[tokio::test]
-async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
-    use crate::memory::upkeep::{self, Claim, Reply};
-    let (_temp, mut driver, readers) = fixture().await;
-    let conn = driver.connection();
-    seed_history_event(conn).await;
+/// Two memories of one person that say the same, and what the group heard of it.
+async fn seed_tea(conn: &mut sqlx::SqliteConnection) {
     sqlx::raw_sql(
         "INSERT INTO executions(id,source,original_actor,state) VALUES('run',1,'00000000-0000-4000-8000-000000000088','running');
          INSERT INTO memory_facts(id,kind,person,space,visibility,fact_key,created_execution,status) VALUES
@@ -1499,6 +1494,16 @@ async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
     .execute(&mut *conn)
     .await
     .unwrap();
+}
+
+/// A night's consolidation on the real schema: planned inside one partition, applied once, and taken back.
+#[tokio::test]
+async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
+    use crate::memory::upkeep::{self, Claim, Reply};
+    let (_temp, mut driver, readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    seed_tea(conn).await;
     let opened = upkeep::open(conn, "memory", "dream", HERE.zone, true)
         .await
         .unwrap();
@@ -1613,5 +1618,209 @@ async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
         .await
         .unwrap();
     assert_eq!(count, 1);
+    readers.close().await;
+}
+
+/// A plan waits for the person who asked for it: one group's answer is bought to be looked at and nothing changes; the
+/// started run uses that same answer; a cancelled one asks nothing more; and a rollback stops at a later change.
+#[tokio::test]
+async fn a_plan_asks_nothing_until_somebody_does_and_applies_what_it_showed() {
+    use crate::memory::upkeep::{self, Claim, Reply, manual};
+    let (_temp, mut driver, readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    seed_tea(conn).await;
+    let refused = manual::plan(conn, 1).await.err().unwrap();
+    assert!(crate::said(&*refused).contains("没有运行"));
+    sqlx::query("INSERT INTO host_installations(plugin,namespace,revision,grants,tools,enabled,online) VALUES('memory','memory','1','[\"maintenance.upkeep.next\"]','[]',1,1)")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(manual::plan(conn, 1).await.unwrap().changed);
+    assert!(!manual::plan(conn, 1).await.unwrap().changed);
+    assert!(manual::waits(conn, 1, "dream plan", "").await.unwrap());
+    let (run, state): (String, String) = sqlx::query_as("SELECT id,state FROM memory_upkeep_runs")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(state, "planned");
+    assert_eq!(
+        upkeep::asked(conn, "memory", "dream", false).await.unwrap()["run"],
+        json!(run)
+    );
+    let numbers: Vec<i64> = sqlx::query_scalar("SELECT number FROM memory_facts ORDER BY number")
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    upkeep::queue(conn, "memory", &run, &[vec![numbers[0], numbers[1]]], &[])
+        .await
+        .unwrap();
+    assert!(!manual::waits(conn, 1, "dream plan", "").await.unwrap());
+    let text = manual::plan(conn, 1).await.unwrap().text;
+    assert!(text.contains("候选簇 1，预计最多调用 2 次"), "{text}");
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    assert!(matches!(claim, Claim::Idle(phase) if phase == "planned"));
+    assert!(manual::back(conn, "run", &run).await.is_err());
+
+    sqlx::raw_sql(
+        "UPDATE memory_upkeep_items SET preview='asked',asked_at=unixepoch('now');
+         INSERT INTO main_origins(ref,kind,conversation) VALUES('upkeep','plugin','private');
+         INSERT INTO executions(id,origin,state) VALUES('call','upkeep','running')",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let group: i64 = sqlx::query_scalar("SELECT number FROM memory_upkeep_items")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    let asked = format!("{run} {group}");
+    assert!(
+        manual::waits(conn, 1, "dream preview", &asked)
+            .await
+            .unwrap()
+    );
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    let Claim::New(id, prepared) = claim else {
+        panic!("the group somebody wants to see is due")
+    };
+    upkeep::bind(conn, "call", &prepared).await.unwrap();
+    upkeep::opened(conn, "memory", &id, "call", &prepared)
+        .await
+        .unwrap();
+    upkeep::current(conn, "call").await.unwrap();
+    upkeep::leaving(conn, "call").await.unwrap();
+    let merge = json!({"actions":[{"operation":"merge","source_refs":["memory_1","memory_2"],"anchor_ref":"memory_2"}]});
+    let (item, repair) = upkeep::settle(conn, "memory", &id, Reply::Value(merge.clone()))
+        .await
+        .unwrap();
+    assert_eq!((item.state.as_str(), repair), ("open", false));
+    let states = "SELECT status FROM memory_facts ORDER BY number";
+    let facts: Vec<String> = sqlx::query_scalar(states)
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(facts, ["active", "active", "active"]);
+    let shown = manual::preview(conn, "run", &run, group).await.unwrap();
+    assert!(shown.text.contains("merge") && shown.text.contains("尚未写入"));
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    assert!(matches!(claim, Claim::Idle(phase) if phase == "planned"));
+
+    // Cancelled: the request is refused where it would leave, and the run is not offered again.
+    manual::cancel(conn, &run).await.unwrap();
+    assert!(manual::cancel(conn, &run).await.is_err());
+    assert!(upkeep::current(conn, "call").await.is_err());
+    assert!(upkeep::asked(conn, "memory", "dream", true).await.unwrap()["run"].is_null());
+    // Going on needs a model, which this deployment does not have.
+    let refused = manual::start(conn, &run, manual::RESUME)
+        .await
+        .err()
+        .unwrap();
+    assert!(crate::said(&*refused).contains("没有配置可用的模型"));
+    sqlx::query("UPDATE memory_upkeep_runs SET state='running',completed_at=NULL")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let Claim::Open(again) = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap() else {
+        panic!("the answer that was shown is used")
+    };
+    assert_eq!(
+        (again.call(), again.execution),
+        (item.call(), item.execution)
+    );
+    let (item, _) = upkeep::settle(conn, "memory", &id, Reply::Value(merge))
+        .await
+        .unwrap();
+    assert_eq!(item.state, "applied");
+    sqlx::raw_sql(
+        "UPDATE memory_upkeep_runs SET state='completed',completed_at='now';
+         INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES('two',2,'likes black tea',0.9,'run');
+         UPDATE memory_facts SET revision=2 WHERE id='two'",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let stopped = manual::back(conn, "run", &run).await.unwrap();
+    assert!(!stopped.changed && stopped.text.contains("后来又变了"));
+    let facts: Vec<String> = sqlx::query_scalar(states)
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(facts, ["retracted", "active", "active"]);
+    readers.close().await;
+}
+
+/// Joining and settling keep to one person and one place, and lose neither evidence nor history.
+#[tokio::test]
+async fn memories_are_joined_and_settled_inside_one_audience() {
+    use crate::memory::upkeep::join;
+    let (_temp, mut driver, readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    seed_tea(conn).await;
+    let numbers: Vec<i64> = sqlx::query_scalar("SELECT number FROM memory_facts ORDER BY number")
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    let (one, two, here) = (numbers[0], numbers[1], numbers[2]);
+    for (source, target) in [(one, one), (one, here), (one, here + 1)] {
+        assert!(join::merge(conn, "run", source, target).await.is_err());
+    }
+    assert!(
+        join::resolve(conn, "run", "/ai ", one, &[two, here])
+            .await
+            .is_err()
+    );
+    let states = "SELECT s.status,s.conflict_state FROM memory_fact_states s JOIN memory_facts f ON f.id=s.id ORDER BY f.number";
+    let clear = |status: &str| (status.to_owned(), "clear".to_owned());
+    let found: Vec<(String, String)> = sqlx::query_as(states).fetch_all(&mut *conn).await.unwrap();
+    assert_eq!(found, [clear("active"), clear("active"), clear("active")]);
+    // A disputed alternative is chosen: its own words come back, and the other one goes.
+    sqlx::raw_sql(
+        "UPDATE memory_facts SET status='retracted',revision=2 WHERE id='two';
+         INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES('two',2,NULL,0.9,'run');
+         INSERT INTO memory_conflict_flags(fact,role) VALUES('one','original'),('two','alternative')",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let text = join::resolve(conn, "run", "/ai ", two, &[one, one, two])
+        .await
+        .unwrap();
+    assert!(text.contains("失效 1 条") && text.contains("/ai memory restore"));
+    let body: String = sqlx::query_scalar("SELECT v.body FROM memory_versions v JOIN memory_facts f ON f.id=v.fact AND f.revision=v.revision WHERE f.id='two'")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(body, "likes green tea with honey");
+    let found: Vec<(String, String)> = sqlx::query_as(states).fetch_all(&mut *conn).await.unwrap();
+    assert_eq!(
+        found,
+        [clear("retracted"), clear("active"), clear("active")]
+    );
+    assert!(join::merge(conn, "run", one, two).await.is_err());
+    // Past its end, a memory goes out of use once.
+    sqlx::query("UPDATE extract_fact_details SET temporal_mode='temporary',valid_until='2020-01-01T00:00:00Z' WHERE fact='two'")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(
+        join::expire(conn, "run")
+            .await
+            .unwrap()
+            .contains("更新 1 条")
+    );
+    assert!(
+        join::expire(conn, "run")
+            .await
+            .unwrap()
+            .contains("更新 0 条")
+    );
+    sqlx::query("DELETE FROM memory_retrieval_fts")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let text = join::reindex(conn).await.unwrap();
+    assert_eq!(text, "记忆索引已重建：事实 1，索引 1，缺失 0，孤儿 0。");
     readers.close().await;
 }
