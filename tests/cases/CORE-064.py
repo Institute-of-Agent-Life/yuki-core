@@ -23,7 +23,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 
-from tests.harness import CaseFailure, delegation_owners, delegation_results, group_turns, handoffs, pauses, worker_questions
+from tests.harness import CaseFailure, delegation_owners, delegation_results, group_turns, handoffs, pauses, qq_typing, worker_questions
 from tests.harness.cargo_target import cargo_binary
 from tests.harness.compact import Owner, call, reply
 from tests.harness.crash import kill_writer
@@ -2855,7 +2855,7 @@ def run(ctx):
             ("client-share-revocation", client_share_revocation), ("client-acp-batch", acp_batch_cancel)]:
         play(name, scenario)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(lambda scene: play(*scene), UNREAD + OWNERS + WORKERS + HANDOFFS + GROUPS + PAUSES))
+        list(pool.map(lambda scene: play(*scene), UNREAD + OWNERS + WORKERS + HANDOFFS + GROUPS + PAUSES + qq_typing.scenes()))
     ctx.write("scenarios.json", outcomes)
     ctx.write("invariants.json", kept)
     failed = [name for name, outcome in outcomes.items() if not outcome["passed"]]
