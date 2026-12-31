@@ -19,7 +19,9 @@ pub(super) fn timezone(env: &Env, name: &str) -> Result<Option<String>> {
         .as_ref()
         .is_some_and(|zone| zone.parse::<chrono_tz::Tz>().is_err())
     {
-        return Err(format!("{name} must be a valid IANA timezone").into());
+        return Err(crate::refused(format!(
+            "{name} must be a valid IANA timezone"
+        )));
     }
     Ok(zone)
 }

@@ -457,7 +457,7 @@ pub(super) async fn own(
             Ok(format!("绑定码：{code}（10 分钟内有效，使用一次后失效）。"))
         }
         "stop" => {
-            // The sender's own turn in this conversation; a Work keeps its own command.
+            // The sender's own turn in this conversation, then the Work they have open in it.
             let stopped = sqlx::query(
                 "UPDATE executions SET cancelled=1,state='held' WHERE NOT cancelled AND work_id IS NULL
                  AND state IN('pending','running') AND id IN(SELECT t.execution FROM main_turns t
@@ -466,10 +466,13 @@ pub(super) async fn own(
             )
             .bind(&who.entry)
             .bind(&who.root)
-            .execute(conn)
+            .execute(&mut *conn)
             .await?
             .rows_affected();
-            Ok(if stopped > 0 {
+            let key = format!("chat-stop:{}", who.event);
+            let works =
+                crate::work::management::stop_open(conn, &who.entry, &who.root, &key).await?;
+            Ok(if stopped > 0 || works > 0 {
                 "已取消当前 AI 请求。"
             } else {
                 "当前没有正在处理的 AI 请求。"

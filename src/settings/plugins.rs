@@ -24,11 +24,14 @@ struct Bundle {
 /// the same tool or command, stands in for the image's. Grants, digests and approval are those of
 /// any other installation.
 fn bundle(text: &str, plugins: &mut Vec<Install>) -> Result<()> {
-    let bundle: Bundle = toml::from_str(text)
-        .map_err(|_| format!("{BUNDLED} must name a file of plugin declarations"))?;
+    let bundle: Bundle = toml::from_str(text).map_err(|_| {
+        crate::refused(format!("{BUNDLED} must name a file of plugin declarations"))
+    })?;
     for install in bundle.plugins {
         if !install.namespace.starts_with(OFFICIAL) {
-            return Err(format!("{BUNDLED} may only declare official plugins").into());
+            return Err(crate::refused(format!(
+                "{BUNDLED} may only declare official plugins"
+            )));
         }
         let replaced = plugins.iter().any(|own| {
             own.id == install.id
@@ -103,8 +106,9 @@ impl Family for Settings {
             config.plugins_off = off;
         }
         if let Some(file) = &self.bundled {
-            let text = std::fs::read_to_string(file)
-                .map_err(|_| format!("{BUNDLED} names a file that cannot be read"))?;
+            let text = std::fs::read_to_string(file).map_err(|_| {
+                crate::refused(format!("{BUNDLED} names a file that cannot be read"))
+            })?;
             bundle(&text, &mut config.plugins)?;
         }
         Ok(())

@@ -54,7 +54,7 @@ impl Env {
         match self.values.get(name) {
             None => Ok(None),
             Some(Some(value)) => Ok(Some(value.trim())),
-            Some(None) => Err(format!("{name} must be text").into()),
+            Some(None) => Err(crate::refused(format!("{name} must be text"))),
         }
     }
     /// Text without the space around it. A blank value is a variable that is not set.
@@ -79,7 +79,7 @@ impl Env {
             .map(|value| match value.to_ascii_lowercase().as_str() {
                 "1" | "true" | "t" | "yes" | "y" | "on" => Ok(true),
                 "0" | "false" | "f" | "no" | "n" | "off" => Ok(false),
-                _ => Err(format!("{name} must be true or false").into()),
+                _ => Err(crate::refused(format!("{name} must be true or false"))),
             })
             .transpose()
     }
@@ -95,7 +95,7 @@ impl Env {
                         } else {
                             format!("{name} must be a whole number from {low} to {high}")
                         };
-                        refusal.into()
+                        crate::refused(refusal)
                     })
             })
             .transpose()
@@ -113,7 +113,7 @@ impl Env {
                     .parse::<f64>()
                     .ok()
                     .filter(|number| number.is_finite() && accepts(*number))
-                    .ok_or_else(|| format!("{name} must be a number {bounds}").into())
+                    .ok_or_else(|| crate::refused(format!("{name} must be a number {bounds}")))
             })
             .transpose()
     }
