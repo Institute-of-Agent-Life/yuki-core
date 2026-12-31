@@ -40,10 +40,12 @@ pub(crate) async fn original(
     let scope = crate::history::query::members::scope(db, exec, actor).await?;
     let row=sqlx::query("SELECT o.*,a.platform,s.status,s.kind,d.scope,coalesce(p.original_person,c.id) AS target FROM personal_deliveries e JOIN social_outbound o ON o.id=e.outbound JOIN assignments s ON s.id=o.stage JOIN accounts a ON a.id=s.account_id JOIN entries d ON d.id=o.entry LEFT JOIN assignments p ON p.id=d.actor_stage LEFT JOIN contact_spaces c ON (c.space_key=d.space OR c.id=lower(d.space)) WHERE e.event=? AND o.body!='{}' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.event OR i.source=o.echo_event)")
         .bind(request.event_id).fetch_optional(&mut *db).await?.ok_or("not_own_message")?;
-    if !scope
-        .entries
-        .iter()
-        .any(|id| id == row.get::<&str, _>("entry"))
+    // What this turn itself sent elsewhere it may also take back.
+    if row.get::<&str, _>("namespace") != exec
+        && !scope
+            .entries
+            .iter()
+            .any(|id| id == row.get::<&str, _>("entry"))
     {
         return Err("recall_outside_original_scope".into());
     }

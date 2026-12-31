@@ -56,6 +56,7 @@ pub enum Operator {
 }
 pub enum Request {
     PublishWork(String, String, String),
+    OpenSend(String, String, String),
     Operator(Operator),
     Pair {
         purpose: Purpose,
@@ -97,6 +98,7 @@ pub async fn write(store: &Store, r: Request) -> Result<Value> {
 pub async fn apply(conn: &mut SqliteConnection, r: &Request) -> Result<Value> {
     match r {
         Request::PublishWork(exec, actor, op) => delivery::publish(conn, exec, actor, op).await,
+        Request::OpenSend(exec, actor, op) => delivery::open(conn, exec, actor, op).await,
         Request::Operator(Operator::Issue {
             owner,
             request_id,

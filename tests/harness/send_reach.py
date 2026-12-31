@@ -1,0 +1,237 @@
+"""Whom Yuki may write to (upstream `social/service.py`, `send_target`, `check_target` and `route`): anybody enabled who
+has written to her and any group open to her, whoever's turn it is, and nobody else."""
+
+import json
+import os
+import select
+import uuid
+from contextlib import closing
+
+from tests.harness.compact import Owner, call, reply
+from tests.harness.history_ledger import ids
+from tests.harness.own_lines import GROUPS, RELAY, Lines
+from tests.harness.permanent_history import fixture
+from tests.peers.chat.recorder import Recorder
+from tests.peers.onebot.peer import Peer
+
+ROUND = "tests/integration/test_history_query_roundtrip.py::"
+
+
+def exercise(ctx):
+    o = Owner(ctx, "send-reach", 66)
+    with Recorder() as model:
+        o.config(model, "root_tool_calls=80\nresult_page_budget=32000\n", binding=False)
+        path = o.svc.data / "yuki.toml"
+        path.write_text(path.read_text(encoding="utf-8").replace("root_slots=8\n", "root_slots=60\n")
+                        + '\n[qq]\nnamespace="compact"\ndesignated_ingress="100"\n[qq.groups]\n"700"="open"\n"701"="open"\n'
+                        + '[[qq.bots]]\nself_id="100"\nstage=%s\ntoken_env="SEND_REACH_QQ"\n' % json.dumps(o.bot["assignment"]),
+                        encoding="utf-8")
+        with o.svc.running(environment={**os.environ, "SEND_REACH_QQ": "send-reach-fixture"}), \
+                closing(Peer(o.svc.address, "100", "send-reach-fixture")) as qq:
+            o.until(lambda: o.op("qq", "status", "100")["online"])
+            reach = Reach(ctx, o, model, qq)
+            allowed(reach)
+            others(reach)
+            refused(reach)
+            radar(reach)
+    return {"sent": reach.sent}
+
+
+class Reach(Lines):
+    def person(self, native, *more):
+        """A person with these QQ accounts."""
+        who = str(uuid.uuid4())
+        self.o.op("person", "create", who)
+        return who, [self.o.op("account", "open", "qq", "compact", n, 1, "--person", who, "--start", 1) for n in (native, *more)]
+
+    def hears(self, account, text, *flags, space=None, bot=None, **fields):
+        self.o.seq += 1
+        frame = {"source": "reach-%d" % self.o.seq, "account": account["account"], "bot_stage": (bot or self.o.bot)["assignment"],
+                 "reply_bot": "100", "kind": "message", "occurred": 100 * self.o.seq, "observed": 100 * self.o.seq,
+                 "segments": [{"type": "text", "text": text}], **fields}
+        if space:
+            frame["space"] = space
+        return self.o.op("ingress", "record", json.dumps(frame, ensure_ascii=False), *flags)["event"]
+
+    def entry(self, event):
+        return self.o.rows("SELECT entry_id FROM events WHERE id=?", event)[0][0]
+
+    def space(self, group):
+        return self.o.rows("SELECT id FROM contact_spaces WHERE space_key=?", group)[0][0]
+
+    def tries(self, q, *targets):
+        """Sends that may be refused, and what the model is told of each."""
+        calls = [call(str(uuid.uuid4()), "send", {"text": "不该送到", "target": target}) for target in targets]
+        reply(q, calls=calls)
+        wire, q = self.o.wire(self.model)
+        told = {m["tool_call_id"]: json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id")}
+        return [told[c["id"]] for c in calls], q
+
+    def goes(self, q, text, target):
+        """One send to a target, and where QQ was asked to put it."""
+        self.wanted = None
+        receive = self.qq.receive
+
+        class Watched:
+            @staticmethod
+            def receive():
+                self.wanted = receive()
+                return self.wanted
+
+            send = self.qq.send
+
+        original, self.qq = self.qq, Watched
+        try:
+            (event,), q = self.send(q, text, target=target)
+        finally:
+            self.qq = original
+        params = self.wanted["params"]
+        return event, (self.wanted["action"], params.get("user_id") or params.get("group_id")), q
+
+    def quiet(self):
+        return not select.select([self.qq.socket], [], [], 0.3)[0]
+
+
+def allowed(reach):
+    ctx, o = reach.ctx, reach.o
+    bea, (hers,) = reach.person("71002")
+    private = reach.entry(reach.hears(hers, "只在私聊里说过话"))
+    cal, (his,) = reach.person("71003")
+    reach.hears(his, "只在群里说过话", space=GROUPS["701"])
+    # Bea has begun a new window since: what Yuki sends her now belongs to that one.
+    fixture(o, ("INSERT INTO main_windows(conversation,generation) VALUES(?,2)"
+                " ON CONFLICT(conversation) DO UPDATE SET generation=2", (private,)))
+    asked, _, q = reach.turn("替我转告", "700")
+    for name, target in (("person", {"person_id": bea}), ("account", {"binding_id": hers["assignment"]}),
+                         ("conversation", {"conversation_id": private})):
+        event, went, q = reach.goes(q, "转告 " + name, target)
+        ctx.equal("a group turn writes to another person who has written to her, named by " + name,
+                  (went, reach.entry(event)), (("send_private_msg", 71002), private))
+    event, went, q = reach.goes(q, "转告另一位", {"person_id": cal})
+    opened = reach.entry(event)
+    ctx.equal("somebody she knows only from a group is written to in private, in a conversation of their own",
+              (went, o.rows("SELECT scope,actor_stage,bot_stage FROM entries WHERE id=?", opened)),
+              (("send_private_msg", 71003), [("private", his["assignment"], o.bot["assignment"])]))
+    event, went, q = reach.goes(q, "转告那个群", {"space_id": reach.space(GROUPS["701"])})
+    ctx.equal("a group the asking person never spoke in is written to", went, ("send_group_msg", 701))
+    reach.end(q, asked)
+    answer = reach.hears(hers, "收到", "--accept")
+    wire, q = o.wire(reach.model)
+    reach.end(q, answer)
+    ctx.equal("what she sent stands in that person's history, in the window it was sent to, and names what asked for it",
+              [(fields, text) for role, _, fields, text in reach.history(wire) if role == "assistant"],
+              [("|转达:#%d" % asked, "转告 " + name) for name in ("person", "account", "conversation")])
+    reach.bea, reach.hers, reach.private = bea, hers, private
+
+
+def others(reach):
+    """A Work of the turn, and a turn of Yuki's own."""
+    ctx, o = reach.ctx, reach.o
+    asked, _, q = reach.turn("开个任务去转告", "700")
+    reply(q, calls=[call("reach-work", "manage_task", {"action": "start", "goal": "转告"})])
+    _, q = o.wire(reach.model)
+    _, went, q = reach.goes(q, "任务转告", {"person_id": reach.bea})
+    ctx.equal("a Work writes where its turn may", went, ("send_private_msg", 71002))
+    reply(q, calls=[call("reach-rest", "wait", {"for": [{"seconds": 3600}]})])
+    o.finished(asked)
+
+    o.op("main", "register", "self", "reach-self", reach.entry(asked))
+    execution = o.op("main", "trigger", "reach-self", "once", json.dumps({"text": "想起一件事"}))["execution"]
+    _, q = o.wire(reach.model)
+    own, went, q = reach.goes(q, "没有请求事件", {"person_id": reach.bea})
+    reply(q, "NO_REPLY")
+    o.until(lambda: o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", execution))
+    answer = reach.hears(reach.hers, "嗯", "--accept")
+    wire, q = o.wire(reach.model)
+    reach.end(q, answer)
+    name = "a turn of her own writes to a person, and what nobody asked for names no message"
+    ctx.equal(name, (went, [(fields, text) for _, event, fields, text in reach.history(wire) if event == own]),
+              (("send_private_msg", 71002), [("", "没有请求事件")]))
+    ctx.witness(RELAY + "test_r7_send_without_request_event_keeps_no_cause", name)
+
+
+def refused(reach):
+    ctx, o = reach.ctx, reach.o
+    paused, (account,) = reach.person("71004")
+    paused_entry = reach.entry(reach.hears(account, "以后停用"))
+    o.op("person", "set-enabled", paused, "false")
+    silent, _ = reach.person("71005")
+    erased, (account,) = reach.person("71006")
+    o.op("privacy", "erase", "reach-erased", erased, json.dumps([reach.hears(account, "会被删除")]))
+    gone, (account,) = reach.person("71007")
+    gone_entry = reach.entry(reach.hears(account, "以后被忘记"))
+    o.op("privacy", "forget", "reach-forgotten", gone)
+    twice, (first, _) = reach.person("71008", "71009")
+    reach.hears(first, "有两个号")
+    shut = json.dumps(["qq", "compact", "702"], separators=(",", ":"))
+    reach.hears(o.user, "没有开放的群", space=shut)
+    group_binding, = o.rows("SELECT b.id FROM contact_space_bindings b WHERE b.native='701'")[0]
+    asked, _, q = reach.turn("都试一遍", "700")
+    sent = o.rows("SELECT count(*) FROM social_outbound")
+    cases = (("a disabled person", {"person_id": paused}, "contact_not_allowed"),
+             ("a disabled person's conversation", {"conversation_id": paused_entry}, "contact_not_allowed"),
+             ("a person who never wrote to her", {"person_id": silent}, "contact_not_allowed"),
+             ("a person whose only message was erased", {"person_id": erased}, "contact_not_allowed"),
+             ("a forgotten person", {"person_id": gone}, "contact_not_allowed"),
+             ("a forgotten person's conversation", {"conversation_id": gone_entry}, "contact_not_allowed"),
+             ("a person nobody knows", {"person_id": str(uuid.uuid4())}, "contact_not_allowed"),
+             ("a group that is not open to her", {"space_id": reach.space(shut)}, "space_not_allowed"),
+             ("a conversation that does not exist", {"conversation_id": str(uuid.uuid4())}, "target_not_found"),
+             ("a group's binding", {"binding_id": group_binding}, "binding_unavailable"),
+             ("a binding that does not exist", {"binding_id": str(uuid.uuid4())}, "binding_unavailable"),
+             ("a person with two accounts", {"person_id": twice}, "binding_required"))
+    told, q = reach.tries(q, *(target for _, target, _ in cases))
+    for (who, _, code), result in zip(cases, told):
+        ctx.equal("a send to %s is refused" % who, (result.get("ok"), result.get("error")), (False, code))
+    ctx.equal("a person with two accounts is refused with both to choose from", len(told[-1].get("bindings", [])), 2)
+    ctx.equal("none of the refused sends reaches QQ or is kept", (reach.quiet(), o.rows("SELECT count(*) FROM social_outbound")),
+              (True, sent))
+    reach.end(q, asked)
+
+
+def radar(reach):
+    """A group turn finds a Telegram group by the name it shares with its own, reads it, and answers where it was asked."""
+    ctx, o, name = reach.ctx, reach.o, "雷达讨论"
+    group = json.dumps(["telegram", "compact", "-10088001"], separators=(",", ":"))
+    bot = o.op("account", "open", "telegram", "compact", "88001", 1, "--start", 1)
+    said, people = [], []
+    for n in range(2):
+        who = str(uuid.uuid4())
+        o.op("person", "create", who)
+        author = o.op("account", "open", "telegram", "compact", "9100%d" % n, 1, "--person", who, "--start", 1)
+        people.append(who)
+        said.append(reach.hears(author, "雷达站方案%d" % n, space=group, bot=bot, topic="17", group_name=name, reply_bot="88001"))
+    entry = reach.entry(said[0])
+    decoy = reach.hears(o.user, "雷达站在QQ说过的另一件事", space=GROUPS["700"], group_name=name)
+    asked, _, q = reach.turn("查看TG同名群的雷达站记录", "700")
+    home = reach.entry(asked)
+
+    def read(tool, query):
+        nonlocal q
+        key = str(uuid.uuid4())
+        reply(q, calls=[call(key, tool, query)])
+        wire, q = o.wire(reach.model)
+        return next(json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id") == key)
+
+    directory = read("find_contacts", {"type": "group", "platform": "telegram", "name": name})
+    found = "a group turn finds the Telegram group that has its own group's name"
+    ctx.equal(found, (len(directory["items"]), [c["conversation_id"] for i in directory["items"] for c in i["conversations"]],
+                      entry != home), (1, [entry], True))
+    history = read("read_chat", {"target": {"conversation_id": entry}, "platform": "telegram", "scope": "group", "query": "雷达站"})
+    whole = "it reads every author there, in the topic it was said in, and not its own group's message"
+    ctx.equal(whole, (sorted((row["event_id"], row["person_id"]) for row in history["events"]), decoy in ids(history),
+                      [(s["platform"], s["scope"], s["thread_id"], s["name"]) for s in history["sources"]],
+                      any("conversation_id" in row for row in history["events"])),
+              (sorted(zip(said, people)), False, [("telegram", "group", "17", name)], False))
+    silent = "finding and reading it asks no platform for anything"
+    ctx.equal(silent, (reach.quiet(), o.rows("SELECT count(*) FROM social_outbound WHERE entry=?", entry)), (True, [(0,)]))
+    text = "TG记录：" + "；".join(row["content"] for row in history["events"])
+    (event,), q = reach.send(q, text)
+    reach.end(q, asked)
+    answered = "the answer goes to the QQ group it was asked in, as it was written, and nothing goes to Telegram"
+    ctx.equal(answered, (reach.sent[-1], reach.entry(event), o.rows(
+        "SELECT stage,json_extract(body,'$.message[0].data.text') FROM personal_live_deliveries WHERE event=?", event),
+        o.rows("SELECT count(*) FROM social_outbound WHERE entry=?", entry)),
+              (("send_group_msg", text), home, [(o.bot["assignment"], text)], [(0,)]))
+    ctx.witness(ROUND + "test_qq_discovers_telegram_group_reads_all_authors_and_replies_to_original_entry",
+                found, whole, silent, answered)
