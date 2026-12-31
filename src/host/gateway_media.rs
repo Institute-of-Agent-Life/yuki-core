@@ -2,8 +2,9 @@
 use crate::{
     Result,
     media::{
-        blob::{MAX_BYTES, Snapshot},
+        blob::MAX_BYTES,
         handles, previews,
+        streamed::{Arrived, Arriving},
     },
     store::Store,
 };
@@ -204,7 +205,7 @@ pub(crate) async fn fetch(
     reader: Option<(String, String)>,
     event: i64,
     slot: i64,
-) -> Result<(Snapshot, Gate)> {
+) -> Result<(Arrived, Gate)> {
     transfer(store, reader, event, slot, false).await
 }
 /// The still picture of the sticker there, by the same way and under the same checks.
@@ -213,7 +214,7 @@ pub(crate) async fn fetch_preview(
     reader: Option<(String, String)>,
     event: i64,
     slot: i64,
-) -> Result<(Snapshot, Gate)> {
+) -> Result<(Arrived, Gate)> {
     transfer(store, reader, event, slot, true).await
 }
 async fn transfer(
@@ -222,7 +223,7 @@ async fn transfer(
     event: i64,
     slot: i64,
     preview: bool,
-) -> Result<(Snapshot, Gate)> {
+) -> Result<(Arrived, Gate)> {
     let gate = {
         let mut tx = store.readers().begin().await?;
         Gate::new(&mut tx, reader, event, slot, preview).await?
@@ -239,12 +240,12 @@ async fn transfer(
     let contract = &super::grants::methods()["methods"]["gateway.media"];
     let params = jsonschema::validator_for(&contract["params"])?;
     let result = jsonschema::validator_for(&contract["result"])?;
-    let mut bytes = Vec::new();
+    let mut arriving = Arriving::new()?;
     let mut original = None;
     loop {
         let mut request = gate.descriptor.clone();
         request["transfer"] = json!(transfer);
-        request["offset"] = json!(bytes.len());
+        request["offset"] = json!(arriving.size());
         request["length"] = json!(24576);
         if !params.is_valid(&request) {
             return Err("original gateway media locator exceeds wire bounds".into());
@@ -252,14 +253,14 @@ async fn transfer(
         let reply = session.fetch_page(store, request, gate.clone()).await?;
         if !result.is_valid(&reply)
             || reply["transfer"] != transfer
-            || reply["offset"] != bytes.len()
+            || reply["offset"] != arriving.size()
         {
             return Err("invalid original media page".into());
         }
         let size = usize::try_from(reply["size"].as_u64().ok_or("missing media size")?)?;
         let digest = reply["sha256"].as_str().ok_or("missing media digest")?;
         if size > MAX_BYTES
-            || size <= bytes.len()
+            || size <= arriving.size()
             || original
                 .as_ref()
                 .is_some_and(|x: &(usize, String)| x.0 != size || x.1 != digest)
@@ -268,12 +269,12 @@ async fn transfer(
         }
         original.get_or_insert_with(|| (size, digest.to_owned()));
         let page = STANDARD.decode(reply["data"].as_str().ok_or("missing media page")?)?;
-        if page.len() != (size - bytes.len()).min(24576) {
+        if page.len() != (size - arriving.size()).min(24576) {
             return Err("incomplete or oversized gateway media page".into());
         }
-        bytes.extend_from_slice(&page);
-        if bytes.len() == size {
-            let data = Snapshot::new(bytes)?;
+        arriving.push(&page, size).await?;
+        if arriving.size() == size {
+            let data = arriving.done().await?;
             if data.digest != digest {
                 return Err("original gateway content digest differs".into());
             }

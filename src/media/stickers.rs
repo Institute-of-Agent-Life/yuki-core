@@ -1,6 +1,10 @@
 //! The original of a sticker somebody sent, for Yuki's own collection. Nobody has to have spoken to
 //! her: the picture is fetched from the account that received it and kept as every original is.
-use super::{Bound, Change, Snapshot, handles, mime, runtime, write};
+use super::{
+    Bound, Change, handles, mime_bytes, runtime,
+    streamed::{Arrived, Stored},
+    write,
+};
 use crate::{Result, gateway::qq::Hub, store::Store};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -33,7 +37,7 @@ pub(crate) async fn proof(conn: &mut SqliteConnection, event: i64, slot: i64) ->
     )
 }
 
-pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) -> Result<Snapshot> {
+pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) -> Result<Stored> {
     let (found, hosted) = {
         let mut conn = store.readers().acquire().await?;
         (
@@ -42,15 +46,7 @@ pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) ->
         )
     };
     if let Some(digest) = found["digest"].as_str() {
-        let bytes: Vec<u8> = sqlx::query_scalar("SELECT bytes FROM media_objects WHERE digest=?")
-            .bind(digest)
-            .fetch_one(store.readers())
-            .await?;
-        let kept = Snapshot::new(bytes)?;
-        if kept.digest != digest {
-            return Err("sticker_original_changed".into());
-        }
-        return Ok(kept);
+        return stored(store, digest).await;
     }
     let mut found = found;
     let data = if hosted {
@@ -71,10 +67,10 @@ pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) ->
         let bound = Bound::of("sticker");
         runtime(store)?.receive(store, hub, &found, bound).await?
     };
-    if !(mime(&data).starts_with("image/") || hosted && animation(&data.data)) {
+    if !(mime_bytes(&data.head).starts_with("image/") || hosted && animation(&data.head)) {
         return Err("sticker_not_an_image".into());
     }
-    let kept = Snapshot::new(data.data.clone())?;
+    let digest = data.digest.clone();
     write(
         store,
         Change::Original {
@@ -85,7 +81,13 @@ pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) ->
         },
     )
     .await?;
-    Ok(kept)
+    stored(store, &digest).await
+}
+
+async fn stored(store: &Store, digest: &str) -> Result<Stored> {
+    Stored::find(store, digest)
+        .await?
+        .ok_or_else(|| "sticker_original_unavailable".into())
 }
 
 /// Telegram's animated and video stickers: gzipped Lottie, and WebM.
@@ -98,7 +100,7 @@ pub(super) async fn keep(
     event: i64,
     slot: i64,
     proved: &Value,
-    data: &Snapshot,
+    data: &Arrived,
 ) -> Result<Value> {
     let mut proved = proved.clone();
     let gate = proved
@@ -122,10 +124,10 @@ pub(super) async fn keep(
     if current != proved {
         return Err("sticker_source_changed".into());
     }
-    handles::store_blob(conn, data).await?;
+    data.store(conn).await?;
     sqlx::query("UPDATE media_sources SET digest=?1,mime=?2,expires=min(coalesce(expires,?3),?3),acquired_via=?6,state='cached' WHERE event=?4 AND slot=?5 AND state='unprepared'")
         .bind(&data.digest)
-        .bind(mime(data))
+        .bind(mime_bytes(&data.head))
         .bind(handles::now()?.checked_add(handles::LIFETIME).ok_or("media expiry overflow")?)
         .bind(event)
         .bind(slot)
