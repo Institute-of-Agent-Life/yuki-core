@@ -110,12 +110,72 @@ fi
 # What the Host writes becomes its own. What only the previous image reads keeps its owner: the files an
 # upgrade left as they were, and upstream's databases.
 chown -R "$yuki_uid:$yuki_gid" "$app/character"
-# The admin API writes model settings here; the installer created them as its own user.
+# Let the Host pass through every directory from the deployment down to this one.
+pass() {
+    step=$1
+    while case "$step" in "$app"/?*) true ;; *) false ;; esac; do
+        if [ -d "$step" ] &&
+            [ -z "$(find -H "$step" -prune \( -perm -001 -o -user "$yuki_uid" -perm -100 \))" ]; then
+            chown ":$yuki_gid" "$step"
+            chmod g+x "$step"
+        fi
+        step=${step%/*}
+    done
+}
+# Let the Host read a file that is somebody else's.
+readable() {
+    pass "${1%/*}"
+    if [ -z "$(find -H "$1" -prune \( -perm -004 -o -user "$yuki_uid" \))" ]; then
+        chown ":$yuki_gid" "$1"
+        chmod g+r "$1"
+    fi
+}
+# A directory where the Host replaces its files by renaming new ones, beside files that are not its own. Those
+# keep their owner and content.
+share() {
+    pass "${1%/*}"
+    chown "$yuki_uid:$yuki_gid" "$1"
+    chmod u+rwx "$1"
+    for name in platforms.toml platforms.secrets.json command.secrets.json .command.secrets.lock \
+        .command.secrets.staged; do
+        if [ -f "$1/$name" ] && [ ! -L "$1/$name" ]; then
+            chown "$yuki_uid:$yuki_gid" "$1/$name"
+        fi
+    done
+}
+# The admin API writes model settings here; the installer created them as its own user. After an upgrade the
+# Host has its own model file, and the user's beside it is the previous image's.
 if [ -d "$app/webui-config/yuki-core" ]; then
+    share "$app/webui-config"
     chown -R "$yuki_uid:$yuki_gid" "$app/webui-config/yuki-core"
 else
     chown -R "$yuki_uid:$yuki_gid" "$app/webui-config"
 fi
+# Files the settings name elsewhere in the deployment.
+for named in "${MODEL_PROFILES_FILE:-}" "${PLATFORMS_FILE:-}" "${CONTROL_OPERATORS_FILE:-}"; do
+    case "$named" in
+        '') continue ;;
+        /*) ;;
+        *) named="$app/$named" ;;
+    esac
+    folder=${named%/*}
+    case "$folder" in
+        "$app/webui-config"|"$app/webui-config/yuki-core"|"$data"|"$data"/*) continue ;;
+        "$app"/?*) ;;
+        *) continue ;;
+    esac
+    if [ "$named" != "$app/${CONTROL_OPERATORS_FILE:-}" ] && [ "$named" != "${CONTROL_OPERATORS_FILE:-}" ] &&
+        [ -d "$folder" ]; then
+        share "$folder"
+        # The keys beside a model file are the Host's to replace, and it takes them only as its own.
+        if [ -f "$folder/model_profiles.secrets.json" ] && [ ! -L "$folder/model_profiles.secrets.json" ]; then
+            chown "$yuki_uid:$yuki_gid" "$folder/model_profiles.secrets.json"
+        fi
+    fi
+    if [ -f "$named" ]; then
+        readable "$named"
+    fi
+done
 chmod 750 "$app/character"
 chown "$yuki_uid:$yuki_gid" "$app/workspace" "$app/social-transfer"
 chmod 755 "$app/social-transfer"
