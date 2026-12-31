@@ -13,6 +13,7 @@ IDENTITY = "tests/unit/test_person_identity.py::"
 UPDATES = "tests/integration/test_managed_updates_e2e.py::"
 PLUGIN = "people.fixture"
 SECRET, BODY = "secret-that-must-never-reach-audit", "PRIVATE PROFILE BODY"
+ROLLBACK = "test_rollback_requires_original_configuration_row_not_equal_value_version"
 
 
 def archived(o, person):
@@ -211,6 +212,62 @@ def settings(ctx, app):
     ctx.witness(IDENTITY + "test_rollback_human_follows_merge_but_independent_operator_does_not[False]", merged, back)
 
 
+def operators(ctx, app):
+    """An operator is nobody's person: what they set for somebody follows a merge, and only the same operator takes it back."""
+    o, name = app.o, "context.compact_trigger_tokens"
+    default = app.control("read", "config.get", key=name)["value"]
+
+    def now(who):
+        return app.control("read", "config.get", key=name, scope_type="user", scope_id=who)["value"]
+
+    def sets(who, principal=None):
+        body = dict(principal_id=principal) if principal else {}
+        return app.control("write", "config.set", key=name, value="70000", scope_type="user", scope_id=who, **body)["change_id"]
+
+    def refused(change, **body):
+        return o.svc.command("operator", "control", "write", "config.rollback", json.dumps(
+            dict(change_id=change, request_id=key(), **body)), accepted=False, name="that change is not taken back")
+
+    one, two = app.person("Set by an operator"), app.person("Since the merge")
+    change = sets(one)
+    app.merge(one, two)
+    moved = "what an operator set for a person is the merged person's"
+    ctx.equal(moved, (now(one), now(two), default == "70000"), ("70000", "70000", False))
+    request = key()
+    done = app.control("write", "config.rollback", change_id=change, request_id=request)
+    back = "the operator takes it back, once, and the default applies"
+    ctx.equal(back, (done["before"], done["after"], now(two), app.control("write", "config.rollback", change_id=change, request_id=request)),
+              ("70000", None, default, done))
+    ctx.witness(IDENTITY + ROLLBACK + "[False-False]", moved, back)
+
+    one, two = app.person("Set by an operator, dropped"), app.person("Has the same value")
+    change = sets(one)
+    sets(two)
+    app.merge(one, two)
+    conflict = "an equal value of the current person's own is not what the operator set, and stays"
+    ctx.equal(conflict, ("rollback_conflict" in refused(change), now(two)), (True, "70000"))
+    ctx.witness(IDENTITY + ROLLBACK + "[True-False]", conflict)
+
+    one, two = app.person("Set by one operator"), app.person("Asked for by another")
+    first, second = key(), key()
+    change = sets(one, first)
+    app.merge(one, two)
+    other = "another operator does not take it back, nor does the local one or a superuser in chat"
+    boss = app.account("73200", app.person("Superuser beside operators", admin=True))
+    said = typed(o, boss, "/ai admin config rollback %d" % change)
+    ctx.equal(other, ("permission_denied" in refused(change, principal_id=second), "permission_denied" in refused(change),
+                      "只能恢复当前管理员本人执行的配置修改" in said, now(two)), (True, True, True, "70000"))
+    ctx.witness(IDENTITY + "test_rollback_human_follows_merge_but_independent_operator_does_not[True]", other)
+    app.control("write", "config.rollback", change_id=change, principal_id=first)
+    same = "the operator who set it does, whoever the person is by now"
+    ctx.equal(same, now(two), default)
+    ctx.witness(IDENTITY + "test_legacy_opaque_operator_rollback_uses_original_principal_exactly", same)
+    kept = "a person's own change is not an operator's to take back"
+    typed(o, boss, "/ai admin config set %s 71000 user %s" % (name, two))
+    number = o.rows("SELECT max(id) FROM chat_changes")[0][0]
+    ctx.equal(kept, ("permission_denied" in refused(number), now(two)), (True, "71000"))
+
+
 def updates(ctx, app):
     """Who may choose an update for whose computer, and what is left when the offer or the right is gone."""
     o, owner, member = app.o, app.person("Update owner", admin=True), app.person("Update member")
@@ -275,5 +332,5 @@ def run(ctx, make):
         o.config(model, binding=False)
         app = make(ctx, o, model)
         with o.svc.running():
-            for scene in (facts, own, plugin, settings, updates):
+            for scene in (facts, own, plugin, settings, operators, updates):
                 scene(ctx, app)

@@ -402,6 +402,8 @@ pub(crate) async fn apply(
         "plugin.configuration.read" => "control.plugin.config.content.read",
         "plugin.configuration.save" => "control.plugin.config.mutate",
         "plugin.observe" => "control.plugin.config.content.read",
+        "config.get" => "control.config.read",
+        "config.set" | "config.unset" | "config.rollback" => "control.config.mutate",
         "plugin.list" | "plugin.get" | "plugin.outbox.get" => "control.plugin.read",
         "plugin.enable"
         | "plugin.disable"
@@ -495,6 +497,7 @@ pub(crate) async fn apply(
                 "trace.read" => trace::read(db, args, authority).await,
                 "trace.export" => trace::export(db, args, authority).await,
                 "plugin.configuration.read" => crate::host::configuration::read(db, args).await,
+                "config.get" => crate::commands::settings::inspected(db, args).await,
                 "plugin.list" | "plugin.get" => crate::host::configuration::status(db, args).await,
                 "plugin.observe" => crate::host::configuration::observation(db, args).await,
                 "plugin.outbox.get" => {
@@ -563,6 +566,16 @@ pub(crate) async fn apply(
                     record(db, &actor, m, body, &result).await?;
                     Ok(result)
                 }
+                "config.set" | "config.unset" | "config.rollback" => {
+                    if let Some(old) = previous(db, &actor, m, body).await? {
+                        return Ok(old["result"].clone());
+                    }
+                    let principal = settings_principal(authority, &actor, body)?;
+                    let result =
+                        crate::commands::settings::operated(db, &principal, m, body).await?;
+                    record(db, &actor, m, body, &result).await?;
+                    Ok(result)
+                }
                 "character.update" => character::update(db, &actor, body).await,
                 "character.soul.save" => soul::prepare(db, service, &actor, body).await,
                 "character.soul.reload" => soul::reload(db, service, &actor, body).await,
@@ -620,6 +633,25 @@ pub(crate) async fn apply(
     result
 }
 
+/// Who a setting is changed by. The protected local channel may say which operator it acts for; an operator's own
+/// credential speaks only for itself. A person changes settings in chat, as themselves.
+fn settings_principal(authority: &Authority, actor: &Actor, body: &Value) -> Result<String> {
+    match (authority, body.get("principal_id")) {
+        (Authority::Os, Some(id)) => {
+            let id = id.as_str().ok_or("validation_error")?.to_ascii_lowercase();
+            crate::host::personal::credentials::uuid(&id)?;
+            Ok(format!("operator:{id}"))
+        }
+        (_, Some(_)) => Err("forbidden".into()),
+        (_, None)
+            if matches!(authority, Authority::Os) || actor.namespace.starts_with("operator:") =>
+        {
+            Ok(actor.namespace.clone())
+        }
+        _ => Err("forbidden".into()),
+    }
+}
+
 pub(crate) async fn invoke(store: &Store, request: Request) -> Result<Value> {
     if let Request::Read(authority, method, _) = &request
         && method == "model.read"
@@ -642,6 +674,11 @@ pub(crate) async fn invoke(store: &Store, request: Request) -> Result<Value> {
         ))
         .await?;
     let result = receipts::outcome(result)?;
+    if let Request::Write(_, method, _) = &request
+        && method.starts_with("config.")
+    {
+        crate::settings::stored::reread(store).await?;
+    }
     if let Request::Read(authority, method, args) = &request
         && matches!(
             method.as_str(),

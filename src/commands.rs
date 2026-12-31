@@ -15,7 +15,7 @@ mod ops;
 mod preferences;
 mod run;
 pub(crate) mod secrets;
-mod settings;
+pub(crate) mod settings;
 mod skills;
 mod sticker;
 #[cfg(test)]
