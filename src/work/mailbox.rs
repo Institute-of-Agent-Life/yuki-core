@@ -27,6 +27,7 @@ pub async fn put(
 
 /// What the Work has not been sent yet, and the last of it. Reading takes nothing away: a compaction or a hold
 /// can still come before the request that carries it, and `sent` marks it where that request is reserved.
+/// One request takes 8 KiB of inputs, or one larger input whole; the rest stay unread for the next.
 pub async fn unread(
     conn: &mut SqliteConnection,
     work: &str,
@@ -36,12 +37,18 @@ pub async fn unread(
         .bind(work).fetch_all(&mut *conn).await?;
     let mut items = Vec::new();
     let mut watermark = None;
+    let mut size = 0;
     for r in rows {
         let id: i64 = r.try_get("id")?;
-        watermark = Some(id);
         let Some(body) = r.try_get::<Option<String>, _>("body")? else {
+            watermark = Some(id);
             continue;
         };
+        if size + body.len() > 8192 && !items.is_empty() {
+            break;
+        }
+        size += body.len();
+        watermark = Some(id);
         sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,id FROM events WHERE id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=events.id)")
             .bind(exec).bind(r.try_get::<String,_>("origin_execution")?).execute(&mut *conn).await?;
         sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,m.source_event FROM work_wait_mail m WHERE m.mail=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=m.source_event)").bind(exec).bind(id).execute(&mut *conn).await?;

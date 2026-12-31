@@ -68,7 +68,7 @@ def run(ctx):
             # group is open; its sends then pause under it, and the Bot goes offline, before it reads.
             event=owner.human('Read the observed member directory',group=space)
             wire,q=owner.wire(model)
-            ctx.equal('the group closes while the turn waits',switch('/ai admin group current disable',13002),'group control: disabled')
+            ctx.equal('the group closes while the turn waits',switch('/ai admin group current disable',13002),f'已停用群 {space}：启用 → 停用，已立即生效。撤回：/ai admin group {space} enable')
             ctx.equal('normal Main declares get_members as contract 41 pins it',next(t['function'] for t in wire['tools'] if t['function']['name']=='get_members'),outcome.declaration('get_members'))
             snapshots=[]
             def invoke(args,accepted=True):
@@ -109,12 +109,12 @@ def run(ctx):
             reply(q);owner.finished(event)
             owner.op('privacy','forget','member-bob-erasure',bob)
         with owner.svc.running(environment=environment):
-            ctx.equal('the group reopens after restart',switch('/ai admin group current enable',13003,True),'group recovery: enabled')
+            ctx.equal('the group reopens after restart',switch('/ai admin group current enable',13003,True),'已启用当前群并恢复可用路由；会话和记忆保持不变。')
             fresh=owner.human('Read current observed directory after restart',group=space)
             _,q=owner.wire(model)
             # The fresh turn is admitted while the group is open; the ordinary member then reads with the group
             # closed and the Bot offline.
-            ctx.equal('the group closes again before the fresh read',switch('/ai admin group current disable',13004),'group control: disabled')
+            ctx.equal('the group closes again before the fresh read',switch('/ai admin group current disable',13004),f'已停用群 {space}：启用 → 停用，已立即生效。撤回：/ai admin group {space} enable')
             reply(q,calls=[call('after-erasure','get_members',{})])
             wire,q=owner.wire(model)
             result=outcome.receipt(json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')=='after-erasure')))

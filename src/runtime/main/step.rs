@@ -230,6 +230,9 @@ pub async fn prepare(
                         )
                         .await?;
                     }
+                    if fresh.is_empty() && crate::work::pause(conn, exec, &logical).await? {
+                        return Ok(Value::Null);
+                    }
                     if crate::work::wait::settle(conn, exec, &logical).await? {
                         return Ok(Value::Null);
                     }
@@ -558,8 +561,7 @@ async fn left(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
 }
 
 /// Whether the Host admits this private request into a Work before the batch is paired: its first
-/// batch holding a call that is neither send nor a Work control, unless the model starts or resumes
-/// a Work in it. Group chat, children, Work runs and automation are never admitted.
+/// batch holding a call that is neither send nor a Work control, unless the model starts a Work in it. Group chat, children, Work runs and automation are never admitted.
 async fn admit(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -590,8 +592,7 @@ async fn admit(
     ];
     let own = calls.iter().any(|(name, payload)| {
         name == "manage_task"
-            && serde_json::from_str::<Value>(payload)
-                .is_ok_and(|p| matches!(p["action"].as_str(), Some("start" | "resume")))
+            && serde_json::from_str::<Value>(payload).is_ok_and(|p| p["action"] == "start")
     });
     let effect = calls
         .iter()
