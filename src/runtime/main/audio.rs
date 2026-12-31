@@ -1,4 +1,10 @@
-use crate::{Result, gateway::qq::Hub, store::Store};
+use crate::{
+    Result,
+    gateway::qq::Hub,
+    ingress::admit::{self, Frame, Segment},
+    store::Store,
+};
+use sqlx::SqliteConnection;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
@@ -60,6 +66,66 @@ pub(super) const MISSING: &str =
      AND NOT EXISTS(SELECT 1 FROM invalidated_sources f WHERE f.source=i.event)
      AND NOT EXISTS(SELECT 1 FROM history_transcripts t WHERE t.source=s.event AND t.segment=s.segment)
      ORDER BY i.event,s.slot";
+
+/// Answers each message that is only a recording nobody could transcribe with why, and gives the turn the rest (upstream
+/// services/processor.py `_audio_failed`: no words, no other attachment, nothing heard). The model is not asked about it.
+pub(super) async fn failed(
+    conn: &mut SqliteConnection,
+    fresh: Vec<i64>,
+    audio: Option<&Unheard>,
+) -> Result<Vec<i64>> {
+    let mut rest = Vec::with_capacity(fresh.len());
+    for event in fresh {
+        if !alone(conn, event).await? {
+            rest.push(event);
+            continue;
+        }
+        let reason = audio.map_or("disabled", |all| {
+            all.get(&event).copied().unwrap_or_default()
+        });
+        // One that joined this turn is answered as its own sender's.
+        for statement in [
+            "UPDATE main_inputs SET consumed=1 WHERE event=?1 AND execution=(SELECT id FROM executions WHERE source=?1)",
+            "DELETE FROM main_inputs WHERE event=?1 AND NOT consumed",
+        ] {
+            sqlx::query(statement)
+                .bind(event)
+                .execute(&mut *conn)
+                .await?;
+        }
+        let claim = admit::claim(conn, event).await?;
+        sqlx::query("INSERT INTO limited_inputs(event,execution,notice) VALUES(?,?,?)")
+            .bind(event)
+            .bind(claim["execution"].as_str().ok_or("missing execution")?)
+            .bind(format!("{}。", unheard(reason)))
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(rest)
+}
+
+async fn alone(conn: &mut SqliteConnection, event: i64) -> Result<bool> {
+    let nothing: Option<String> = sqlx::query_scalar(
+        "SELECT e.envelope FROM events e WHERE e.id=?1
+         AND EXISTS(SELECT 1 FROM media_sources WHERE event=?1 AND kind IN('audio','record') AND state!='erased')
+         AND NOT EXISTS(SELECT 1 FROM media_sources WHERE event=?1 AND kind IN('image','video','file'))
+         AND NOT EXISTS(SELECT 1 FROM history_transcripts WHERE source=?1)",
+    )
+    .bind(event)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(frame) = nothing.and_then(|raw| serde_json::from_str::<Frame>(&raw).ok()) else {
+        return Ok(false);
+    };
+    let said = frame.segments.iter().any(|segment| {
+        matches!(segment, Segment::Media { kind, .. } if matches!(kind.as_str(), "audio" | "record"))
+    });
+    Ok(said
+        && crate::ingress::reading::words(conn, &frame)
+            .await?
+            .trim()
+            .is_empty())
+}
 
 /// Only fresh audio in an admitted human turn uses the decoder or paid route.
 /// Keep the bounded wait outside the writer and out of other Main lanes.

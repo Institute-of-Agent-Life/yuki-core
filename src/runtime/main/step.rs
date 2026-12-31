@@ -79,6 +79,15 @@ pub async fn prepare(
     .bind(exec)
     .fetch_all(&mut *conn)
     .await?;
+    let asked = !fresh.is_empty();
+    let fresh = super::audio::failed(conn, fresh, audio).await?;
+    if first && asked && fresh.is_empty() && crate::work::bound(conn, exec).await?.is_none() {
+        sqlx::query("UPDATE executions SET state='completed' WHERE id=?")
+            .bind(exec)
+            .execute(conn)
+            .await?;
+        return Ok(Value::Null);
+    }
     let mut material = match turn.try_get::<Option<String>, _>("material")? {
         Some(raw) => serde_json::from_str::<Input>(&raw)?,
         None => Input::default(),
