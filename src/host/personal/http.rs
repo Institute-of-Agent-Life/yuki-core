@@ -385,7 +385,14 @@ async fn relocate(
     Json(v): Json<MoveRequest>,
 ) -> Response {
     let command = Command::Move(id, v.request_id, v.conversation_id, v.previous_id);
-    reply(action(&s, &h, Purpose::Chat, command).await, true)
+    let moved = action(&s, &h, Purpose::Chat, command).await;
+    reply(
+        moved.and_then(|moved| match moved["refused"].as_str() {
+            Some(code) => Err(code.into()),
+            None => Ok(moved),
+        }),
+        true,
+    )
 }
 
 async fn new_session(

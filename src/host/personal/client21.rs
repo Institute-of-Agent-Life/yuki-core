@@ -196,6 +196,8 @@ pub(super) async fn current_move(db: &mut SqliteConnection, id: &str) -> Result<
     }))
 }
 
+const CONFLICT: &str = "version_conflict";
+
 pub(super) async fn relocate(
     db: &mut SqliteConnection,
     who: &Principal,
@@ -219,8 +221,17 @@ pub(super) async fn relocate(
     if let Some(result) = op.previous(db).await? {
         return Ok(result);
     }
-    let generation = movable(db, &who.root, id, target, previous).await?;
+    let checked = movable(db, &who.root, id, target, previous).await;
     let event = work::action_event(db, who, request, op.kind).await?;
+    let generation = match checked {
+        // That somebody moved it first is an answer as well: the request keeps it and is never tried anew.
+        Err(error) if error.to_string() == CONFLICT => {
+            return op
+                .record(db, event, json!({"work_id":id,"refused":CONFLICT}))
+                .await;
+        }
+        checked => checked?,
+    };
     let moved = shift(db, id, target, generation, previous, event).await?;
     op.record(db, event, moved).await
 }
@@ -257,7 +268,7 @@ pub(super) async fn movable(
         .bind(target).bind(id).bind(root).fetch_optional(&mut *db).await?.ok_or("not_found")?;
     let current = current_move(db, id).await?;
     if current.as_ref().and_then(|row| row["id"].as_str()) != previous {
-        return Err("version_conflict".into());
+        return Err(CONFLICT.into());
     }
     Ok(generation)
 }
@@ -294,12 +305,8 @@ pub(super) async fn shift(
     )
     .bind(&location)
     .bind(id)
-    .execute(&mut *db)
+    .execute(db)
     .await?;
-    sqlx::query("UPDATE personal_work_revisions SET revision=revision+1 WHERE work=?")
-        .bind(id)
-        .execute(db)
-        .await?;
     Ok(
         json!({"id":location,"work_id":id,"conversation_id":target,"generation":generation,"previous_id":previous}),
     )

@@ -184,6 +184,12 @@ pub async fn receipt(conn: &mut SqliteConnection, who: &Principal, op: &str) -> 
             .ok_or("not_found")?;
     // The command has committed, even when the resulting Work is still queued.
     let kind = r.get::<&str, _>("class");
+    if let Some(code) = result["refused"].as_str() {
+        return Ok(
+            json!({"found":true,"status":"failed","operation_kind":kind,"payload_hash":r.get::<&str,_>("digest"),"event_id":r.get::<i64,_>("event"),
+            "result":{"work_id":result["work_id"]},"problem_code":code,"problem":{"code":code},"conversation_id":conversation,"target":r.get::<Option<String>,_>("target")}),
+        );
+    }
     let status = match kind {
         "client.work_cancel" | "client.work_input" => "succeeded",
         _ => "accepted",

@@ -71,8 +71,19 @@ async fn snapshot(
         });
         activity.push(json!({"conversation_id":id,"revision":trace.as_ref().map_or(0,|r|r.0),"evidence":if sources.is_empty(){"insufficient"}else{"executing"},"step_kind":(!sources.is_empty()).then_some(step),"sources":sources}));
     }
-    let rows=sqlx::query("SELECT w.id,r.revision,(SELECT count(*) FROM tool_charges c JOIN work_runs u ON u.execution=c.execution WHERE u.work=w.id) AS steps,(SELECT coalesce(max(c.id),0) FROM control_trace_entries c JOIN work_runs u ON u.execution=c.execution WHERE u.work=w.id AND c.kind='tool') AS last_step FROM work_nodes w JOIN personal_work_revisions r ON r.work=w.id JOIN persons p ON p.id=w.principal AND p.enabled WHERE coalesce(p.current_root,p.id)=? AND w.goal IS NOT NULL AND (NOT ? OR (w.parent IS NULL AND w.status NOT IN ('completed','cancelled','failed'))) AND NOT EXISTS(SELECT 1 FROM work_sources s JOIN invalidated_sources i ON i.source=s.event WHERE s.work=w.id) ORDER BY w.id").bind(&who.root).bind(active).fetch_all(&mut *db).await?;
-    let works:Vec<Value>=rows.iter().map(|r|json!({"work_id":r.get::<&str,_>("id"),"revision":r.get::<i64,_>("revision"),"steps_token":format!("{}:{}",r.get::<i64,_>("steps"),r.get::<i64,_>("last_step"))})).collect();
+    let rows=sqlx::query("SELECT w.id,r.revision,(SELECT count(*) FROM tool_charges c JOIN work_runs u ON u.execution=c.execution WHERE u.work=w.id) AS steps,(SELECT coalesce(max(c.id),0) FROM control_trace_entries c JOIN work_runs u ON u.execution=c.execution WHERE u.work=w.id AND c.kind='tool') AS last_step,(SELECT m.id FROM personal_work_moves m WHERE m.work=w.id AND NOT EXISTS(SELECT 1 FROM personal_work_moves newer WHERE newer.previous=m.id)) AS move_id FROM work_nodes w JOIN personal_work_revisions r ON r.work=w.id JOIN persons p ON p.id=w.principal AND p.enabled WHERE coalesce(p.current_root,p.id)=? AND w.goal IS NOT NULL AND (NOT ? OR (w.parent IS NULL AND w.status NOT IN ('completed','cancelled','failed'))) AND NOT EXISTS(SELECT 1 FROM work_sources s JOIN invalidated_sources i ON i.source=s.event WHERE s.work=w.id) ORDER BY w.id").bind(&who.root).bind(active).fetch_all(&mut *db).await?;
+    let works: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let mut row = json!({"work_id":r.get::<&str,_>("id"),"revision":r.get::<i64,_>("revision"),
+                "steps_token":format!("{}:{}",r.get::<i64,_>("steps"),r.get::<i64,_>("last_step"))});
+            // A move is no change of the Work itself.
+            if let Some(location) = r.get::<Option<&str>, _>("move_id") {
+                row["move_id"] = json!(location);
+            }
+            row
+        })
+        .collect();
     let mut view = json!({"conversations":conversations,"activity":activity,"works":works});
     if let Some(profile) = crate::operator::domain::get(db, "character-profile").await? {
         view["character"] = json!({"id":profile["id"],"revision":profile["revision"],"avatar_revision":profile["avatar_revision"]});
