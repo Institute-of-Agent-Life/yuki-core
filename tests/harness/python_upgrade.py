@@ -217,7 +217,29 @@ def never_started(ctx, database):
               (code, "Two personas differ" in errors, python.files()), (0, True, before))
 
 
+def decided(ctx, database):
+    """The core reads the model file as TOML to tell whose form it has; no spelling of a key hides it."""
+    python = Deployment(ctx, "upgrade-quoted-routes", database)
+    python.database.unlink()
+    python.lock.unlink()
+    python.models.write_text(MODELS.replace("\nchat_agent =", '\n"chat_agent" ='), encoding="utf-8")
+    code, _, errors = python.start()
+    ctx.equal("a model file with a quoted route name is converted too", (code, errors, python.converted.is_file()),
+              (0, "", True))
+    # Secrets left beside the place of the converted file belong to nobody known.
+    python.converted.unlink()
+    secrets = python.converted.with_name("model_profiles.secrets.json")
+    secrets.write_text(SECRETS.replace("synthetic-saved-key", "synthetic-older-key"), encoding="utf-8")
+    before = python.files()
+    code, _, errors = python.upgrade()
+    ctx.equal("other secrets beside the converted file stop the upgrade by name",
+              (code, secrets.name in errors, "synthetic-" in errors, json.loads(errors)["public"]),
+              (1, True, False, True))
+    ctx.equal("they are kept and nothing is written", python.files(), before)
+
+
 def scenes(ctx, database):
     refusals(ctx, database)
     taken_over(ctx, database)
     never_started(ctx, database)
+    decided(ctx, database)
