@@ -203,6 +203,17 @@ def unspoken(ctx, o, model, ex, shown, called):
               ([], [("completed",)], before, True))
     spoken = episode("named", "对方让我叫宝宝。", {"kind": "event", "id": called, "quote": "叫我宝宝"})
     ctx.equal("an episode citing a person's own words waits to be distilled", pending(), [spoken])
+    read = episode("named-as-read", "对方在群里点名让我叫宝宝。", {"kind": "event", "id": called, "quote": "@Agent 叫我宝宝"})
+    ctx.equal("an episode quoting a mention as the model read it waits too", pending(), [spoken, read])
+
+    def review(*apply):
+        return o.svc.command("operator", "memory", "distill", ex, o.actor, str(read), "--proposal", json.dumps({
+            "kind": "preference", "subject": "person_1", "importance": 3, "content": "希望别人叫自己宝宝",
+            "evidence": ["event_1"]}), *apply)
+    applied = review("--apply", review()["review"])
+    ctx.equal("the same quote is accepted as that person's words, and the episode leaves the queue",
+              (o.rows("SELECT author,event,quote FROM memory_evidence WHERE fact=?", applied["result"]["fact"]), pending()),
+              ([(o.actor, called, "@Agent 叫我宝宝")], [spoken]))
     ctx.witness("tests/integration/test_memory_distill_e2e.py::test_d11_episodes_without_a_persons_words_close_without_a_request",
                 "an episode without a person's words is settled by a finished night, without a model request",
                 "an episode citing a person's own words waits to be distilled")
