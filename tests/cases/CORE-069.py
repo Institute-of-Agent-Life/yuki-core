@@ -19,7 +19,7 @@ from contextlib import closing
 from tests.harness.compact import Owner, call, reply
 from tests.harness.crash import kill_writer
 from tests.harness.control_config import wait
-from tests.harness import outcome
+from tests.harness import outcome, profile_nodes
 from tests.peers.chat.recorder import Recorder
 
 TABLES = ["memory_profile_versions", "memory_profiles", "memory_prompt_members", "memory_space_members"]
@@ -81,6 +81,7 @@ def run(ctx):
             s.stop()
         finally:
             s.end()
+    profile_nodes.run(ctx, Scene)
     visibility["authority"] = authority
     ctx.write("profile-history-topics.json", history)
     ctx.write("fact-evidence-redaction.json", redaction)

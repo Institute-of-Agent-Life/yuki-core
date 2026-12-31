@@ -187,7 +187,7 @@ def run(ctx):
                 encoding="utf-8"
             )
             grounding = json.loads((ctx.root / "fixtures/memory/v4-grounding.json").read_text(encoding="utf-8"))
-            ctx.equal("Memory guidance comes from the fixed behavior baseline",grounding["source_commit"],"329ca7c487414d2f54ddd98ff4727446ed2446cd")
+            ctx.equal("Memory guidance comes from the fixed behavior baseline",grounding["source_commit"],"704dd0bb48d25cd2997aa7cb1deb61aa456221d8")
             ctx.equal("Memory guidance preserves the exact original rule",(ctx.root / "src/context/memory-program.txt").read_text(encoding="utf-8").rstrip(),grounding["text"])
             ctx.equal(
                 "physical Chat request preserves original identity, SOUL and program order",
