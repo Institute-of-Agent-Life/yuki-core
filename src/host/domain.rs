@@ -330,9 +330,10 @@ async fn inbound(
     )
     .await?;
     if created && let Some(event) = result["event"].as_i64() {
-        crate::media::previews::record(conn, event, &previews).await?;
         if p["kind"] == "edit" {
-            crate::media::previews::edited(conn, event).await?;
+            crate::media::previews::edited(conn, event, &previews).await?;
+        } else {
+            crate::media::previews::record(conn, event, &previews).await?;
         }
     }
     if let Some(identity) = media {
