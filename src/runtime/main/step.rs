@@ -218,6 +218,16 @@ pub async fn prepare(
                             &mut parsed.result,
                         )
                         .await?;
+                        if let Some(most) = crate::settings::get().limits.output_characters {
+                            for field in ["content", "text"] {
+                                if let Some(text) = parsed.result[field].as_str()
+                                    && text.chars().count() > most
+                                {
+                                    let kept: String = text.chars().take(most).collect();
+                                    parsed.result[field] = json!(kept);
+                                }
+                            }
+                        }
                     }
                     if crate::work::settle(conn, exec, &logical, Some(&parsed.result)).await? {
                         return Ok(Value::Null);

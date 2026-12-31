@@ -1,6 +1,6 @@
 //! How often people may ask, how long a message may be, how many model calls run at once.
 //! Unset, none of them is limited.
-use super::{Env, Family, Unsupported};
+use super::{Env, Family};
 use crate::Result;
 
 pub(crate) struct Settings {
@@ -10,11 +10,11 @@ pub(crate) struct Settings {
     pub(crate) per_user: Option<i64>,
     pub(crate) per_group: Option<i64>,
     pub(crate) input_characters: Option<usize>,
+    /// Characters a turn's final text keeps.
+    pub(crate) output_characters: Option<usize>,
 }
 
 impl Family for Settings {
-    const WITHOUT_EFFECT: &'static [Unsupported] =
-        &[Unsupported("MAX_OUTPUT_CHARACTERS", &["12000"])];
     fn read(env: &Env) -> Result<Self> {
         let most = tokio::sync::Semaphore::MAX_PERMITS as i64;
         Ok(Self {
@@ -26,6 +26,10 @@ impl Family for Settings {
             per_group: env.integer("PER_GROUP_REQUESTS_PER_MINUTE", 1..=i64::MAX)?,
             input_characters: env
                 .integer("MAX_INPUT_CHARACTERS", 1..=i64::MAX)?
+                .map(usize::try_from)
+                .transpose()?,
+            output_characters: env
+                .integer("MAX_OUTPUT_CHARACTERS", 1..=i64::MAX)?
                 .map(usize::try_from)
                 .transpose()?,
         })
