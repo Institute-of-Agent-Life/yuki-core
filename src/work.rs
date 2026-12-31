@@ -138,9 +138,12 @@ pub async fn apply(conn: &mut SqliteConnection, call: &Call) -> Result<Value> {
             sqlx::query("ROLLBACK TO work_action")
                 .execute(&mut *conn)
                 .await?;
-            let body = match e.downcast_ref::<delegation::Refused>() {
-                Some(refused) => refused.result(),
-                None => json!({"error":e.to_string()}),
+            let body = if let Some(refused) = e.downcast_ref::<delegation::Refused>() {
+                refused.result()
+            } else if let Some(refusal) = e.downcast_ref::<crate::tools::contract::Refusal>() {
+                refusal.result()
+            } else {
+                json!({"error":e.to_string()})
             };
             ("failed", body)
         }

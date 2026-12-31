@@ -4,6 +4,7 @@ import runpy
 import sqlite3
 import time
 from contextlib import closing
+from tests.harness import schedule_nodes
 from tests.peers.onebot.peer import Peer
 from tests.peers.chat.recorder import Recorder
 
@@ -142,3 +143,4 @@ def run(ctx):
             ctx.write("abandon-seven-facts.json", abandon(ctx, scene, model, helpers))
             ctx.write("scheduled-runs.json", data)
         watchdog(ctx, scene, model, helpers)
+        schedule_nodes.run(ctx, helpers, model)
