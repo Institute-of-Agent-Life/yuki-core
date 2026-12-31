@@ -1068,7 +1068,7 @@ async fn usage(call: &Call<'_>, rest: &str) -> Result<String> {
 
 async fn features(call: &Call<'_>) -> Result<String> {
     let rows = call.read("health.read", json!({})).await?;
-    let lines: Vec<String> = rows
+    let mut lines: Vec<String> = rows
         .as_array()
         .into_iter()
         .flatten()
@@ -1084,5 +1084,9 @@ async fn features(call: &Call<'_>) -> Result<String> {
             Some(format!("{name}：{state}"))
         })
         .collect();
+    lines.push(format!(
+        "画图：{}",
+        super::models::drawing(call.store).await?
+    ));
     Ok(lines.join("\n"))
 }

@@ -144,6 +144,17 @@ fn declares(profile: &Value, capability: &str) -> bool {
         .is_some_and(|all| all.iter().any(|name| name == capability))
 }
 
+/// A plan login may chat and never draws.
+fn draws(profile: &Value) -> Result<()> {
+    if profile["oauth_account"]
+        .as_str()
+        .is_some_and(|account| !account.is_empty())
+    {
+        return Err(said("画图只支持 API 连接。没有修改。"));
+    }
+    Ok(())
+}
+
 /// The model of a profile, without what an environment variable holds.
 fn model_of(profile: &Value) -> Value {
     if profile.get("model_env").is_some() {
@@ -292,7 +303,8 @@ pub(super) async fn run(call: &Call<'_>, name: &str, rest: &str) -> Result<Answe
         ("show", _) => show(call, &file).await,
         ("list", _) => Answer::shown(&json!({"profiles":profiles(&file),
             "routes":file.raw()["routes"]})),
-        ("image", _) => Answer::shown(&image(call, &file).await?),
+        ("image", []) => Answer::shown(&image(call, &file).await?),
+        ("image", _) => Err(usage("image")),
         ("keys", _) => Answer::shown(&keys(&file)),
         ("inspect", [name]) => Answer::shown(&parameters::inspect(&file, name)?),
         ("options", [name]) => Answer::shown(&parameters::options(&file, name)?),
@@ -401,6 +413,18 @@ async fn show(call: &Call<'_>, file: &File) -> Result<Answer> {
                 "profile":if search.is_string() {search} else {&raw["search_connection"]}},
             "embedding":enabled("embedding"),"vision":enabled("vision"),"asr":enabled("asr")}
     }))
+}
+
+/// Whether the next drawing has a connection with a key.
+pub(super) async fn drawing(store: &crate::store::Store) -> Result<&'static str> {
+    let route = images::current(store).await?;
+    Ok(match route.connections.first() {
+        None => "未配置",
+        Some(first) if images::credentials(store, first).is_some_and(|c| c.key.is_some()) => {
+            "已配置"
+        }
+        Some(_) => "缺少密钥",
+    })
 }
 
 /// Which connections draw, in order, as they are loaded now.
@@ -724,6 +748,9 @@ fn route(file: &File, task: &str, values: &[&str]) -> Result<Plan> {
     } else {
         for (n, name) in values.iter().enumerate() {
             let profile = file.profile(name)?;
+            if task == IMAGE {
+                draws(profile)?;
+            }
             if task == "plugin_agent_session" && !declares(profile, "tools") {
                 return Err(said(format!("{name} 没有声明工具能力，不能用于 {task}。")));
             }

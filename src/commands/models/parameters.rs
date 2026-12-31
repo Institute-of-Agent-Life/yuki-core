@@ -428,6 +428,9 @@ pub(super) fn fresh(file: &File, name: &str) -> Result<()> {
 fn add(file: &File, name: &str, source: &str, model: &str, image: bool) -> Result<Plan> {
     fresh(file, name)?;
     let mut profile = file.profile(source)?.clone();
+    if image {
+        super::draws(&profile)?;
+    }
     let fields = profile.as_object_mut().ok_or("validation_error")?;
     fields.insert("model".into(), json!(model));
     fields.remove("model_env");

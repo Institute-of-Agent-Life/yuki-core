@@ -870,6 +870,148 @@ def own_defaults(ctx, evidence):
     evidence["defaults"] = {"saved": held[0][0]}
 
 
+def commanded(ctx, evidence):
+    """The drawing model chosen, made, edited and reset from chat, by the person's own line or Yuki's `yuki` tool."""
+    blue, green = picture(BLUE), picture(GREEN)
+    env = {**os.environ, "PRIVATE_DRAW_MODEL": "private-draw-model"}
+    with Recorder() as http, Recorder("/") as art:
+        address = f"http://127.0.0.1:{art.server.server_port}/v1"
+        secret = profile(address, model_env="PRIVATE_DRAW_MODEL")
+        del secret["model"]
+        studio = Studio(ctx, "draw-commands", http, {
+            "main": profile(base(http), "openai_compatible", api_key_env=""), "api": profile(address),
+            "backup": profile(address, model="backup-image", capabilities=[]), "secret": secret,
+            "subscription": {**profile(address), "oauth_account": "private-plan"}})
+        o, file = studio.o, studio.data / "model_profiles.toml"
+
+        def typed(line):
+            """One line the person sends, and its reply."""
+            event = o.human("/ai admin " + line)
+            (payload,), = o.until(lambda: o.rows(
+                "SELECT p.payload FROM memory_command_events c JOIN operations p ON p.namespace=c.execution "
+                "AND p.operation_id='memory-reply:'||c.event WHERE c.event=?", event))
+            return json.loads(payload)["text"]
+
+        def refused(line):
+            before = file.read_bytes()
+            return typed(line)[:1] != "{" and file.read_bytes() == before
+
+        def yuki(line):
+            said = studio.call("yuki", {"command": line})
+            return json.loads(said["output"]) if "output" in said else said
+
+        def saved(name):
+            return tomllib.loads(file.read_text())["profiles"][name]
+
+        def asked(got):
+            return [json.loads(raw) for _, raw in got.asked]
+
+        with o.svc.running(environment=env):
+            o.op("person", "set-admin", o.actor, "true")
+            typed("model route image_generation auto")
+            studio.open("换成备用的画图模型，现在就画海")
+            switched = yuki("model route image_generation backup")
+            got = studio.draw({"prompt": "蓝色的海"}, (art, drawn(blue)))
+            studio.close()
+            same = "a drawing model switched in a turn draws in that same turn"
+            ctx.equal(same, (switched["change"]["to"], got.result["status"], [b["model"] for b in asked(got)],
+                             studio.file(got.result["images"][0]["path"]).read_bytes() == blue, http.wires.empty()),
+                      ("backup", "succeeded", ["backup-image"], True, True))
+            ctx.witness(MODEL_E2E + "test_same_turn_switch_reaches_the_real_drawing_request", same)
+
+            typed("model route image_generation main")
+            keyless = "a route to a connection without a key is shown as such"
+            ctx.equal(keyless, ("without_key" in typed("model image"), "画图：缺少密钥" in typed("status features")),
+                      (True, True))
+            typed("model route image_generation auto")
+            o.op("person", "set-admin", o.actor, "false")
+            studio.open("看看画图模型，添一个")
+            auto, denied = yuki("model image"), yuki("model add art api canvas image_generation")
+            studio.close()
+            o.op("person", "set-admin", o.actor, "true")
+            member = "a member sees the drawing model and adds none"
+            ctx.equal(member, (auto["mode"], auto["profile"], auto["model"] != "vendor-model", len(auto["chain"]),
+                               denied["error"]), ("auto", "api", True, 1, "superuser_required"))
+            wrong = "a plan login, a superfluous word and a drawing model for chat are refused without a change"
+            ctx.equal(wrong, [refused(line) for line in (
+                "model image backup", "model add art subscription canvas image_generation",
+                "model route image_generation subscription")], [True] * 3)
+
+            studio.open("用现有连接创建一个独立的画图模型")
+            yuki("model add art api canvas image_generation")
+            still = yuki("model image")
+            studio.close()
+            made = saved("art")
+            created = "a drawing model made from a connection changes neither the route nor the chat"
+            ctx.equal(created, (still == auto, made["model"], made["timeout_seconds"], made.get("capabilities"),
+                                made.get("search_mode"), refused("model use art")),
+                      (True, "canvas", 600.0, [], None, True))
+            typed("model route image_generation art backup")
+            explicit, shown = json.loads(typed("model image")), json.loads(typed("model show"))
+            named = "an explicit drawing route is shown in its order, the same in both views"
+            ctx.equal(named, (explicit == shown["image_generation"], explicit["mode"], explicit["profile"],
+                              explicit["model"], [row["profile"] for row in explicit["chain"]],
+                              shown["main"]["profile"], http.wires.empty(), art.wires.empty()),
+                      (True, "explicit", "art", "canvas", ["art", "backup"], "main", True, True))
+            studio.open("把画图模型改成 canvas-next，画海")
+            yuki("model edit art model canvas-next")
+            current = yuki("model image")
+            edited = studio.draw({"prompt": "画海"}, (art, drawn(blue)))
+            yuki("model route image_generation auto")
+            back = yuki("model image")
+            reset = studio.draw({"prompt": "海"}, (art, drawn(blue)))
+            studio.close()
+            follows = "each drawing follows the model as just edited, then the automatic one again"
+            ctx.equal(follows, (current["model"], back == auto, [b["model"] for b in asked(edited) + asked(reset)]),
+                      ("canvas-next", True, ["canvas-next", auto["model"]]))
+            ctx.witness(MODEL_E2E + "test_owner_creates_routes_edits_and_resets_without_switching_chat", keyless, member,
+                        wrong, created, named, follows)
+
+            typed("model route image_generation secret")
+            bad = "an aspect or format no drawing has is refused and leaves the file as it was"
+            ctx.equal(bad, [refused("model edit secret " + line) for line in ("image_aspect wide", "image_format gif")],
+                      [True, True])
+            studio.open("设画图默认值")
+            for field, value in (("image_edit_model", "retouch"), ("image_aspect", "portrait"), ("image_format", "jpeg")):
+                yuki(f"model edit secret {field} {value}")
+            yuki("model edit main image_aspect landscape")
+            studio.close()
+            quiet = "changing drawing defaults asks no model"
+            ctx.equal(quiet, (http.wires.empty(), art.wires.empty()), (True, True))
+        with o.svc.running(environment=env):
+            o.op("person", "set-admin", o.actor, "false")
+            studio.open("用什么画图")
+            shown = yuki("model image")
+            studio.close()
+            o.op("person", "set-admin", o.actor, "true")
+            (row,) = shown["chain"]
+            kept = "drawing defaults set from chat survive a restart, and the private model is only called env"
+            ctx.equal(kept, (shown["model"], "private-draw-model" in str(shown), row["edit_model"], row["aspect"],
+                             row["format"]), ("env", False, "retouch", "portrait", "jpeg"))
+            typed("model unset secret image_edit_model")
+            gone = "edit_model" not in typed("model image")
+            typed("undo")
+            undone = "a default removed from chat is back after undo"
+            ctx.equal(undone, (gone, json.loads(typed("model image")) == shown), (True, True))
+            studio.file("/workspace/sea.png").write_bytes(green)
+            edit = {"prompt": "换成蓝色", "references": [{"path": "/workspace/sea.png", "what": "海"}]}
+            studio.open("画图")
+            bodies, formats, runs = [], [], []
+            for args in ({"prompt": "海"}, {**edit, "format": "webp", "aspect": "landscape"}, edit):
+                got = studio.draw(args, (art, drawn(blue)))
+                bodies += [(b["model"], b["size"], b["output_format"]) for b in asked(got)]
+                formats.append(got.result["images"][0]["format"])
+                runs += [r["model"] for r in studio.attempts(got.result)]
+            studio.close()
+            used = "each drawing uses the defaults, what its call names comes before them, and is recorded so"
+            ctx.equal(used, (bodies, formats, runs),
+                      ([("private-draw-model", "1024x1536", "jpeg"), ("retouch", "1536x1024", "webp"),
+                        ("retouch", "1024x1536", "jpeg")], ["png"] * 3, [b[0] for b in bodies]))
+            ctx.witness(DEFAULTS_E2E + "test_chat_controls_for_drawing_are_durable_and_reversible", bad, quiet, kept,
+                        undone, used)
+        evidence["commands"] = {"auto": auto, "explicit": explicit, "requests": bodies}
+
+
 def in_flight(ctx, evidence):
     """A drawing keeps the route it began with; a cancelled one is paid, kept and never told; one cut by a
     crash stays unknown and is never drawn again."""
@@ -1172,7 +1314,7 @@ def vendors(ctx, evidence):
 def accounting(ctx):
     """The paid side, for the card that owns physical attempts."""
     evidence = {}
-    for scene in (failures, references, routes, own_defaults, in_flight, vendors, spent, addresses):
+    for scene in (failures, references, routes, own_defaults, commanded, in_flight, vendors, spent, addresses):
         scene(ctx, evidence)
     ctx.write("drawing-attempts.json", evidence)
 
