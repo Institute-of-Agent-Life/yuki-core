@@ -458,6 +458,22 @@ def withdrawn(ctx, c):
               [c.skill("收拾"), line in c.system("member"), third > second,
                c.o.rows("SELECT count(*) FROM skill_versions WHERE skill NOT IN(SELECT id FROM skills)")],
               [None, False, True, [(0,)]])
+    draft = says("skill new 叠衣 要叠衣时\n草稿步骤。")
+    approved = says("skill edit 叠衣 1 要叠衣时\n公开步骤。")
+    c.yuki("owner", "批准", ["skill approve 叠衣"])
+    c.dream()
+    public, = c.yuki("other", "叠衣", ["skill show 叠衣"])
+    listed = "- 叠衣「" in c.system("other")
+    erase(approved)
+    hidden = c.yuki("other", "叠衣", ["skill show 叠衣", "skill list"])
+    own, = c.yuki("member", "叠衣", ["skill show 叠衣"])
+    row = c.skill("叠衣")
+    ctx.equal("skills: a draft nobody approved does not take over for everybody, and its teacher has it again",
+              ["公开步骤" in out(public), listed, "没有" in hidden[0]["message"],
+               any(word in json.dumps(hidden[1], ensure_ascii=False) for word in ("叠衣", "草稿")), "- 叠衣「" in c.system("other"),
+               "草稿步骤" in out(own), row["common"], row["version"]],
+              [True, True, True, False, False, True, 0, 1])
+    erase(draft)
 
 
 def install(ctx, c, site):
