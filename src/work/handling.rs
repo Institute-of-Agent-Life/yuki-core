@@ -27,7 +27,7 @@ pub(super) async fn signal(
         let hit = term["hit"].as_str().unwrap_or_default();
         for (kind, found) in [(DIRECT, &mut requests), (ASKED, &mut answers)] {
             if let Some(event) = hit.strip_prefix(kind) {
-                let event = event.parse()?;
+                let event = event.parse::<i64>()?;
                 if !found.contains(&event) {
                     found.push(event);
                 }
