@@ -1371,7 +1371,7 @@ pub async fn event(
                 )
                 .await?;
                 signal(conn, parent, id, &format!("request:{permission}")).await?;
-                // A question for the parent is the one thing that wakes an accepted completion.
+                // A question for the parent wakes an accepted completion, as a returned result does.
                 ask_deferred(conn, parent, &asked).await?;
             }
         }
@@ -1510,15 +1510,14 @@ async fn retire_questions(conn: &mut SqliteConnection, id: &str) -> Result<()> {
     sync_questions(conn, id).await
 }
 
-/// The record's turn ended with nothing left to answer: it closes, its parent hears once, and the
-/// accepted completions above it are recomputed, all in this transaction.
+/// The record's turn ended with nothing left to answer: it closes, its parent hears once, and a parent
+/// whose accepted completion waited reads that result, else the completions above are recomputed, all in
+/// this transaction. A record its Work already closed never comes here: its device only lets it go.
 async fn finish(conn: &mut SqliteConnection, id: &str, end: &Value) -> Result<()> {
     let from = origin(conn, id).await?;
     retire_questions(conn, id).await?;
     let key = end["key"].as_str().ok_or("lost turn end")?;
     let outcome = end["outcome"].as_str().ok_or("lost turn end")?;
-    // A record its Work had already stopped returns nothing: this is only its device letting go.
-    let result = live(conn, id).await?;
     tree::terminal(
         conn,
         id,
@@ -1534,7 +1533,7 @@ async fn finish(conn: &mut SqliteConnection, id: &str, end: &Value) -> Result<()
         .bind(id)
         .execute(&mut *conn)
         .await?;
-    if result && returned(conn, id, key).await? {
+    if returned(conn, id, key).await? {
         return Ok(());
     }
     release_above(conn, id).await
