@@ -139,7 +139,7 @@ pub(super) async fn list(conn: &mut SqliteConnection, who: &Caller, rest: &str) 
         "WITH receipts AS (SELECT json_extract(m.value,'$.request_id') AS request,json_extract(m.value,'$.method') AS method,
            json_extract(m.value,'$.status') AS status,json_extract(m.value,'$.created_at') AS at,json_extract(m.value,'$.principal') AS principal
           FROM core_meta m WHERE m.key LIKE 'control-receipt:%')
-         SELECT r.request,r.method AS what,r.status,r.at,c.id AS number,NULL AS before,NULL AS after,NULL AS target
+         SELECT r.request,r.method AS what,r.status,r.at,c.id AS number,c.before,c.after,c.target
           FROM receipts r JOIN persons p ON 'person:'||p.id=r.principal
           LEFT JOIN chat_changes c ON json_extract(c.detail,'$.request')=r.request
           WHERE (?1 OR coalesce(p.current_root,p.id)=?2) AND (?3='' OR r.method LIKE ?3||'.%')
@@ -166,24 +166,31 @@ pub(super) async fn list(conn: &mut SqliteConnection, who: &Caller, rest: &str) 
         let at: &str = row.try_get("at")?;
         let number: Option<i64> = row.try_get("number")?;
         let number = number.map(|n| format!("编号 {n}"));
+        let changed = || -> Result<String> {
+            let value = |name: &str| -> Result<String> {
+                Ok(brief(&serde_json::from_str(row.try_get(name)?)?))
+            };
+            Ok(format!(
+                "{} {} → {}",
+                row.try_get::<&str, _>("target")?,
+                value("before")?,
+                value("after")?
+            ))
+        };
         lines.push(match row.try_get::<Option<&str>, _>("request")? {
             Some(request) => {
                 let status: &str = row.try_get("status")?;
-                let number = number.map_or(String::new(), |n| format!(" · {n}"));
+                let number = match number {
+                    Some(number) => format!(" · {number} · {}", changed()?),
+                    None => String::new(),
+                };
                 format!("{request} · {what} · {status} · {at}{number}")
             }
-            None => {
-                let value = |name: &str| -> Result<String> {
-                    Ok(brief(&serde_json::from_str(row.try_get(name)?)?))
-                };
-                format!(
-                    "{} · {what} · {} {} → {} · {at}",
-                    number.unwrap_or_default(),
-                    row.try_get::<&str, _>("target")?,
-                    value("before")?,
-                    value("after")?
-                )
-            }
+            None => format!(
+                "{} · {what} · {} · {at}",
+                number.unwrap_or_default(),
+                changed()?
+            ),
         });
     }
     if rows.len() > PAGE as usize {
