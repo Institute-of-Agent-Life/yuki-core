@@ -101,28 +101,51 @@ async fn configure(
     .fetch_all(&mut *conn)
     .await?;
     for install in installs {
-        let approved = super::lifecycle::configure(conn, install).await?;
-        let enabled =
-            sqlx::query_scalar::<_, bool>("SELECT enabled FROM host_installations WHERE plugin=?")
-                .bind(&install.id)
-                .fetch_optional(&mut *conn)
-                .await?
-                .map(|enabled| enabled || paused.contains(&install.id))
-                .unwrap_or(install.enabled);
-        let decision =
-            crate::operator::domain::get(conn, &format!("plugin-approval:{}", install.id))
-                .await?
-                .ok_or("missing_approval")?;
-        register(
-            conn,
-            install,
-            &approved,
-            enabled && decision["approved"].is_array(),
-        )
-        .await?;
+        settle(conn, install, paused.contains(&install.id)).await?;
     }
     Ok(json!({"configured":names}))
 }
+/// Register one plugin as a start does: with what is approved of it, and on or off as it was.
+async fn settle(conn: &mut SqliteConnection, install: &Install, paused: bool) -> Result<()> {
+    let approved = super::lifecycle::configure(conn, install).await?;
+    let enabled =
+        sqlx::query_scalar::<_, bool>("SELECT enabled FROM host_installations WHERE plugin=?")
+            .bind(&install.id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .map(|enabled| enabled || paused)
+            .unwrap_or(install.enabled);
+    let decision = crate::operator::domain::get(conn, &format!("plugin-approval:{}", install.id))
+        .await?
+        .ok_or("missing_approval")?;
+    register(
+        conn,
+        install,
+        &approved,
+        enabled && decision["approved"].is_array(),
+    )
+    .await
+}
+
+/// Register one plugin of a stopped Host, for the decision that follows. Whether it was on before, and with what
+/// approved; None for one the Host never had.
+pub(super) async fn known(
+    conn: &mut SqliteConnection,
+    install: &Install,
+) -> Result<Option<(bool, Value)>> {
+    let key = format!("{PAUSED}{}", install.id);
+    let paused = crate::operator::domain::get(conn, &key).await?.is_some();
+    let before: Option<(bool, String)> =
+        sqlx::query_as("SELECT enabled,grants FROM host_installations WHERE plugin=?")
+            .bind(&install.id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    settle(conn, install, paused).await?;
+    before
+        .map(|(enabled, grants)| Ok((enabled || paused, serde_json::from_str(&grants)?)))
+        .transpose()
+}
+
 pub(super) async fn register(
     conn: &mut SqliteConnection,
     install: &Install,
