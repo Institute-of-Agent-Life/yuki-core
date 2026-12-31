@@ -72,6 +72,27 @@ pub async fn name_character(data: &Path, name: &str) -> Result<serde_json::Value
     result
 }
 
+/// Apply to a stopped, migrated store what a person decided about its plugins, whole or not at all.
+pub(crate) async fn decide_plugins(
+    data: &Path,
+    installs: &[crate::host::Install],
+    declared: &[Value],
+    body: &Value,
+) -> Result<Value> {
+    let mut connection =
+        SqliteConnection::connect_with(&options(data).synchronous(SqliteSynchronous::Full)).await?;
+    let result = async {
+        let mut tx = connection.begin().await?;
+        let done =
+            crate::operator::domain::plugins::decide(&mut tx, installs, declared, body).await?;
+        tx.commit().await?;
+        Ok(done)
+    }
+    .await;
+    connection.close().await?;
+    result
+}
+
 /// Fill a new, bootstrapped store with what a Python Yuki knew, whole or not at all, and check it. The
 /// caller owns the directory it is in.
 pub(crate) async fn take_over(
