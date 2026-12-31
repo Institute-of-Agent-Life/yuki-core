@@ -1,4 +1,8 @@
-use crate::{Result, history::query, runtime::effects};
+use crate::{
+    Result,
+    history::query,
+    runtime::{acting, effects},
+};
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection};
 
@@ -31,6 +35,9 @@ impl Reader {
                     "explicit memory administration requires the original administrator".into(),
                 );
             }
+            let root = acting::person(conn, exec)
+                .await?
+                .map_or_else(String::new, |person| person.root);
             return Ok(Self {
                 archived_evidence: false,
                 write_subject: None,
@@ -40,15 +47,19 @@ impl Reader {
                     home,
                     subject: actor.into(),
                 },
-                // No person stands behind a SELF turn, so no person's memory is its own.
-                root: String::new(),
+                // It reads what the person it acts for may read, and writes only her own (upstream #920).
+                root,
                 actor: actor.into(),
                 admin: false,
                 delegated: false,
                 myself: true,
             });
         }
-        let base = query::scope(conn, exec, actor).await?;
+        // A private notice's turn reads as its recipient, in the chat it was published to.
+        let base = match acting::recipient(conn, exec).await? {
+            Some((person, entry)) => query::for_person(conn, &person, &entry, true).await?,
+            None => query::scope(conn, exec, actor).await?,
+        };
         let (root,admin):(String,bool)=sqlx::query_as("SELECT r.id,r.admin FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE p.id=? AND p.enabled AND r.enabled").bind(&base.subject).fetch_one(&mut *conn).await?;
         let delegated: bool =
             sqlx::query_scalar("SELECT origin IS NOT NULL FROM executions WHERE id=?")
@@ -125,7 +136,8 @@ pub(super) async fn writable_state(
             return Err("fact outside installed maintenance subject".into());
         }
     } else if !r.admin
-        && (row.try_get::<String, _>("kind")? != "person"
+        && (r.myself
+            || row.try_get::<String, _>("kind")? != "person"
             || row.try_get::<Option<String>, _>("owner")?.as_deref() != Some(&r.root))
     {
         return Err(

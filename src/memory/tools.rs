@@ -106,6 +106,13 @@ pub(super) async fn original_event(
         .bind(exec)
         .fetch_one(&mut *conn)
         .await?;
+    // A notice is nobody's statement, and what its turn read is none of its recipient's either.
+    if crate::runtime::acting::recipient(conn, exec)
+        .await?
+        .is_some()
+    {
+        return Err("untrusted_evidence_event".into());
+    }
     if let Some(n) = evidence.tool {
         // A turn a message started cites that message; a SELF turn cites what its own tools
         // returned (upstream unsupported_evidence_reference).
