@@ -23,6 +23,7 @@ class Context:
         self.fault = fault
         self.assertions = []
         self._poll = threading.local()  # this thread's open poll: what it recorded so far
+        self.upstream = {}
 
     def check(self, name, condition):
         poll = getattr(self._poll, "recorded", None)
@@ -47,6 +48,15 @@ class Context:
 
     def equal(self, name, actual, expected):
         self.check(name, actual == expected)
+
+    def witness(self, node, *names):
+        """Name the assertions of this run that establish the behaviour of one upstream pytest node, by its
+        full nodeid with parameters. ci/upstream_nodes.py finds the T number, so none is written here."""
+        passed = {a["name"] for a in self.assertions if a["passed"]}
+        absent = [name for name in names if name not in passed]
+        if not names or absent or node in self.upstream:
+            raise CaseFailure(f"no fresh passing assertion for {node}: {absent}")
+        self.upstream[node] = list(names)
 
     def rejects(self, name, exception, operation):
         try:

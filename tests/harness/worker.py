@@ -39,6 +39,8 @@ def main():
             if not ctx.assertions:
                 raise CaseFailure("empty case")
             ctx.write(lock["cards"][args.card]["artifact"], artifact)
+            if ctx.upstream:
+                ctx.write("upstream-nodes.json", ctx.upstream)
     except Exception as error:
         result["failure"] = str(error) or type(error).__name__
         (args.output / "failure.txt").write_text(traceback.format_exc(), encoding="utf-8")
