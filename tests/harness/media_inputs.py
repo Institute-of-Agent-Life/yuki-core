@@ -14,6 +14,7 @@ from tests.harness.sticker_previews import change, digest, give, held, kept, lot
 STALE = "tests/integration/test_stale_observed_media_e2e.py::test_changed_view_source_is_withheld_not_fatal"
 STICKERS = "tests/integration/test_telegram_sticker_inputs.py::"
 SHARED = "tests/unit/test_shared_inbound_media.py::"
+OWNERS = "tests/integration/test_media_cache_owner_regressions.py::"
 FROZEN = "tests/integration/test_shared_frozen_media_dispatch.py::"
 ROUNDS = "tests/integration/test_tool_media_long_loop_e2e.py::test_a_round_of_new_images_is_seen_before_it_is_replaced"
 WITHHELD, NOT_CARRIED = "原图像不再随请求发送", "这条观察的图像未随本次请求发送"
@@ -209,6 +210,61 @@ def moving(ctx, stage, telegram, vision):
               ([data], [data], [True], 1, looks))
     ctx.witness(STICKERS + "test_telegram_gif_animation_reuses_bytes_for_current_cache_history_and_workspace"
                 "[attachment_tools0-metadata0]", same)
+
+
+def raw(ctx, stage, telegram):
+    """Compressed files are kept as they are, whole or broken, and a cleanup leaves one that is arriving alone."""
+    o = stage.o
+    whole = gzip.compress(b"plain original log\n" * 65536, mtime=0)
+    files = {"cut-gzip": gzip.compress(b"actual original")[:12],
+             "bad-gzip": b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x07" + b"x" * 8, "whole-gzip": whole}
+    for name, data in files.items():
+        (telegram.folder / "originals" / name).write_bytes(data)
+        event = telegram.say([{"type": "media", "kind": "file", "reference": name}])
+        look = {"event_id": event, "attachment": 0, "question": "看看"}
+        telegram.ask("看看这个文件")
+        told = [stage.studio.call("view_file", look, f"look-{number}-at-{name}") for number in range(2)]
+        ended(stage)
+        kept_whole = f"{name}: a compressed file is kept byte for byte and named by its own digest, and fetched once"
+        ctx.equal(kept_whole, ([(one["sha256"], one["mime"]) for one in told], telegram.read(name),
+                               o.rows("SELECT size,bytes FROM media_objects WHERE digest=?", digest(data))),
+                  ([(digest(data), "application/octet-stream")] * 2, 1, [(len(data), data)]))
+        node = {"cut-gzip": "test_incomplete_or_bad_gzip_does_not_gate_raw_original_storage[attachment_tools0]",
+                "bad-gzip": "test_incomplete_or_bad_gzip_does_not_gate_raw_original_storage[attachment_tools1]",
+                "whole-gzip": "test_compressed_original_cache_does_not_require_semantic_decompression[attachment_tools0]"}
+        ctx.witness(OWNERS + node[name], kept_whole)
+
+    data = picture((61, 7, 88)) + bytes(100_000)  # several pages
+    (telegram.folder / "originals" / "slow-photo").write_bytes(data)
+    hold = telegram.folder / "hold-rest-slow-photo"
+    hold.touch()
+    event = telegram.say([{"type": "media", "kind": "image", "reference": "slow-photo"}])
+    telegram.ask("看看这张大图")
+    reply(stage.studio.answer, calls=[call("look-while-arriving", "view_file",
+                                           {"event_id": event, "attachment": 0, "question": "画面"})])
+    o.until((telegram.folder / "begun-slow-photo").exists)
+    o.op("media", "gc")
+    hold.unlink()
+    stage.studio.body, stage.studio.answer = o.wire(stage.http)
+    pictures = shown(stage.studio.body, "look-while-arriving")
+    ended(stage)
+    arrives = "an original that is arriving while the store is cleaned arrives whole, from one download"
+    ctx.equal(arrives, (pictures, held(stage, data), telegram.read("slow-photo")), ([data], [True], 1))
+    ctx.witness(OWNERS + "test_cleanup_keeps_actual_stream_owner_even_when_staging_mtime_is_old", arrives)
+
+
+def unindexed(ctx, stage, telegram):
+    """The Host no longer has a sticker's place in its message when the original arrives."""
+    hold = telegram.folder / "hold-unindexed"
+    hold.touch()
+    event, data = fresh(stage, telegram, "unindexed")
+    stage.o.until(lambda: telegram.read("unindexed"))
+    change(stage, "DELETE FROM media_sources WHERE event=?", event)
+    hold.unlink()
+    time.sleep(1.5)
+    lost = "a sticker whose place in its message is gone when its original arrives is not collected"
+    ctx.equal(lost, (kept(stage, data), held(stage, data), telegram.read("unindexed")), (False, [False], 1))
+    ctx.witness(SHARED + "test_collection_rechecks_original_source_after_download_wait[unindex]", lost)
 
 
 def together(ctx, stage, telegram):

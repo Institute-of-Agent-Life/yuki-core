@@ -62,6 +62,7 @@ def scenes(ctx):
             first_reply(ctx, view)
             named = mentions(ctx, view)
             seen_names(ctx, view)
+            own_quote(ctx, view)
             own_words(ctx, view)
         settings.write_text(settings.read_text(encoding="utf-8").replace('name="Yuki"', 'name="ゆき"'), encoding="utf-8")
         with g.running(), closing(g.connect()) as view.peer:
@@ -293,6 +294,27 @@ def seen_names(ctx, view):
                          o.rows("SELECT state,target FROM event_reply_links WHERE event=?", event)),
               (("get_msg", {"message_id": 999999903}), True, [("external", None)]))
     ctx.witness(SNAPSHOTS + "test_captured_quote_without_keeper_keeps_its_native_name", captured)
+
+
+def own_quote(ctx, view):
+    """A reply to words of the Bot that only the platform still has is said to her, on arrival and in its turn."""
+    g, o = view.g, view.g.o
+    works = []
+    for native, author, *mention in ((999999911, BOT), (999999912, "202", at(BOT)), (999999913, "202")):
+        view.peer.quotes = True
+        packet = view.packet(CHAT if author == BOT or mention else VIEWS, quoted(native), *mention, text("查一下这句"))
+        view.peer.send(packet)
+        asked = asked_for(view.peer)
+        view.peer.send({"echo": asked["echo"], "status": "ok", "retcode": 0, "data": {
+            "message_id": native, "sender": {"user_id": int(author)}, "message": [text("之前的话")]}})
+        event = o.until(lambda: g.stored(packet))[0][0]
+        view.peer.quotes = False
+        reply(view.request()[2], calls=[call("look-%d" % native, "read_chat", {"limit": 1})])
+        reply(view.request()[2], "NO_REPLY")
+        o.finished(event)
+        works.append(o.rows("SELECT count(*) FROM work_accept_sources WHERE event=?", event)[0][0])
+    ctx.equal("a turn asked by a reply to the Bot's own words, or by a mention, becomes a Work when it looks something"
+              " up, and one of open talk does not", works, [1, 1, 0])
 
 
 def own_words(ctx, view):

@@ -114,13 +114,21 @@ async fn line_with_audio(
             fields.push("回复:账本外消息".into());
             if execution.is_some()
                 && let Some(snapshot) = snapshot
+                // Its words are gone when whoever wrote them was forgotten.
+                && !(snapshot.text.is_empty()
+                    && snapshot.segments.is_empty()
+                    && snapshot.attachments.is_empty())
                 && target
                     .as_ref()
                     .is_some_and(|r| r.get::<&str, _>("state") == "external")
             {
-                let mut words = snapshot.clone();
-                words.author = None;
-                quote = Some(serde_json::to_value(words)?);
+                let mut shown = serde_json::to_value(snapshot)?;
+                // The attachments below have them, without where they are read from; who wrote it is not said.
+                if let Some(shown) = shown.as_object_mut() {
+                    shown.remove("media");
+                    shown.remove("author");
+                }
+                quote = Some(shown);
             }
         }
     }
@@ -190,8 +198,16 @@ async fn line_with_audio(
     if let Some(quote) = quote {
         rendered.push_str(&format!("\n引用消息（仅作上下文） {quote}"));
     }
-    if !frame.segments.iter().any(|segment| {
-        matches!(segment, Segment::Media { kind, .. } if matches!(kind.as_str(), "audio" | "record"))
+    if !frame.segments.iter().any(|segment| match segment {
+        Segment::Media { kind, .. } => matches!(kind.as_str(), "audio" | "record"),
+        Segment::Reply {
+            snapshot: Some(quoted),
+            ..
+        } => quoted
+            .media
+            .iter()
+            .any(|item| matches!(item.kind.as_str(), "audio" | "record")),
+        _ => false,
     }) {
         return Ok(rendered);
     }
@@ -437,6 +453,10 @@ async fn index(conn: &mut SqliteConnection, id: i64) -> Result<String> {
             "filename":name.rsplit('/').next().unwrap_or_default(),
             "cache_status":row.try_get::<&str, _>("cache")?,
         });
+        // Read from the platform with the quote: the quoted message itself was never stored.
+        if !own && event == id {
+            item["origin"] = "reply_observed".into();
+        }
         if let Some(mime) = row.try_get::<Option<&str>, _>("mime")? {
             item["mime_type"] = mime.into();
         }

@@ -421,10 +421,64 @@ pub async fn aggregate(conn: &mut SqliteConnection, exec: &str, id: &str) -> Res
     } else {
         // A later positive ACK resolves only its own original part. Remaining ordinals
         // can be claimed by a fresh authorized caller; no network call occurs here.
-        sqlx::query("UPDATE operations SET state='dispatched',result=NULL WHERE namespace=? AND operation_id=? AND state='unknown'")
-            .bind(exec).bind(id).execute(conn).await?;
+        // One that was stopped stays so.
+        sqlx::query("UPDATE operations SET state='dispatched',result=NULL WHERE namespace=? AND operation_id=? AND state='unknown'
+             AND json_extract(result,'$.error') IS NOT ?")
+            .bind(exec).bind(id).bind(STOPPED).execute(conn).await?;
         return Ok(());
     };
+    conclude(conn, exec, id, &states, state).await
+}
+
+/// What a send says that ended between two of its parts.
+const STOPPED: &str = "delivery_uncertain";
+
+/// Ends a send of which something arrived and the rest may not go any more, as upstream's `stop_sequence`: the parts
+/// that did not leave stay as they were prepared, and the same call never sends them. False when it is not such a send.
+pub(super) async fn stop(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    id: &str,
+    actor: &str,
+) -> Result<Value> {
+    effects::authorize(conn, exec, actor, true).await?;
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT p.state FROM social_parts p JOIN operations o ON o.namespace=p.namespace AND o.operation_id=p.operation_id
+         WHERE p.namespace=? AND p.operation_id=? AND o.state='dispatched' ORDER BY p.ordinal",
+    )
+    .bind(exec)
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let has = |state: &str| states.iter().any(|part| part == state);
+    if !has("confirmed")
+        || !has("prepared")
+        || !states
+            .iter()
+            .all(|part| matches!(part.as_str(), "confirmed" | "prepared"))
+    {
+        return Ok(json!(false));
+    }
+    conclude(conn, exec, id, &states, "unknown").await?;
+    sqlx::query(
+        "UPDATE operations SET result=json_set(result,'$.error',?) WHERE namespace=? AND operation_id=?",
+    )
+    .bind(STOPPED)
+    .bind(exec)
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(json!(true))
+}
+
+/// The send's own result, once none of its parts will change it.
+async fn conclude(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    id: &str,
+    states: &[String],
+    state: &str,
+) -> Result<()> {
     let image: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM social_images WHERE namespace=? AND operation_id=?)",
     )

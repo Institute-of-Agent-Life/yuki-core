@@ -1,7 +1,8 @@
 """A stand-in for the installed Telegram gateway: the frames the real plugin sends and takes, without Telegram.
 
 A message put in frame.json is handed to the Host and its receipt written to handed.json. Originals are the files of
-originals/, each fetch is a line of read.log, and one waits while `hold-<its name>` exists. While `full-<its name>`
+originals/, each fetch is a line of read.log, and one waits while `hold-<its name>` exists, or after its first page
+while `hold-rest-<its name>` does. While `full-<its name>`
 exists the gateway has no room for it, and while `hold-forget` exists it is busy with a forgetting. Every dispatched part is
 logged to sent.jsonl with its bytes' digest. While `lose-pictures` exists a picture's answer is lost, and while
 `hold-start` exists the plugin does not start."""
@@ -56,6 +57,10 @@ def original(params):
         with mutex, (folder / "read.log").open("a", encoding="utf-8") as log:
             log.write(params["reference"] + "\n")
         while (folder / ("hold-" + params["reference"])).exists():
+            time.sleep(0.02)
+    elif (folder / ("hold-rest-" + params["reference"])).exists():
+        (folder / ("begun-" + params["reference"])).touch()
+        while (folder / ("hold-rest-" + params["reference"])).exists():
             time.sleep(0.02)
     path = folder / "originals" / params["reference"]
     data, digest = content(path, path.stat().st_mtime_ns)

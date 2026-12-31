@@ -14,7 +14,7 @@ mod text;
 use super::source;
 use crate::{
     Result,
-    ingress::admit::{Frame, Segment},
+    ingress::admit::{Frame, ReplySnapshot, Segment},
     memory::{evidence, extract},
 };
 pub(super) use due::{Due, due};
@@ -153,7 +153,8 @@ impl Mentions {
     }
 }
 
-/// Take the words of a quote away when these people wrote them. Says whether there were any.
+/// Take the words of a quote away when these people wrote them, and keep its attachments, as upstream does. Says
+/// whether there were any.
 fn unquote(frame: &mut Frame, theirs: impl Fn(&str) -> bool) -> bool {
     let mut found = false;
     for segment in &mut frame.segments {
@@ -163,7 +164,16 @@ fn unquote(frame: &mut Frame, theirs: impl Fn(&str) -> bool) -> bool {
                 .and_then(|quote| quote.author.as_deref())
                 .is_some_and(&theirs)
         {
-            *snapshot = None;
+            *snapshot = snapshot
+                .take()
+                .filter(|quote| !quote.media.is_empty())
+                .map(|quote| ReplySnapshot {
+                    text: String::new(),
+                    segments: vec![],
+                    attachments: vec![],
+                    author: None,
+                    ..quote
+                });
             found = true;
         }
     }
@@ -251,6 +261,13 @@ async fn rewrite(
                 .await?;
         }
     }
+    sqlx::query(
+        "UPDATE media_sources SET origin=q.origin FROM quoted_media q
+         WHERE media_sources.event=?1 AND q.event=?1 AND q.slot=media_sources.slot AND media_sources.origin IS NOT NULL",
+    )
+    .bind(event)
+    .execute(&mut *db)
+    .await?;
     let speech: Vec<(i64, String)> =
         sqlx::query_as("SELECT segment,text FROM history_transcripts WHERE source=?")
             .bind(event)

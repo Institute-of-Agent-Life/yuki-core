@@ -6,6 +6,7 @@ The plugin, the vision model, the chat model, the Telegram and the QQ gateway ar
 import json
 import queue
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from tests.harness import media_inputs, sticker_previews
 from tests.harness.drawing import base, inline, picture
@@ -17,6 +18,7 @@ from tests.peers.chat.recorder import Recorder
 EDITS = "tests/integration/test_plugin_vision_source_edits.py::"
 SHARED = "tests/unit/test_shared_inbound_media.py::"
 FAILS = "tests/unit/test_vision_retry_configuration.py::test_vision_failure_makes_one_http_request"
+LONG = "tests/integration/test_tool_media_long_loop_e2e.py::"
 PER_SENDER = 6
 
 
@@ -25,11 +27,13 @@ class Eyes(queue.Queue):
 
     def __init__(self):
         super().__init__()
-        self.asked, self.lose, self.refuse, self.stalled = [], False, 0, None
+        self.asked, self.lose, self.refuse, self.stalled, self.meanwhile = [], False, 0, None, None
 
     def put(self, item, *args, **kwargs):
         body = json.loads(item[1])
         self.asked.append(body)
+        if self.meanwhile:
+            self.meanwhile()
         if self.stalled is not None:
             return self.stalled.append(item[2])
         if self.lose:
@@ -49,8 +53,10 @@ class Looker:
             settings.write('\n[[plugins]]\nid="looker"\nnamespace="looker"\nprogram=' + json.dumps(sys.executable)
                            + "\nargs=" + json.dumps([str(stage.ctx.root / "tests/peers/stickers/looker.py"),
                                                      str(stage.ctx.root / "sdk/python")])
-                           + '\ngrants=["tool.call","observe.metadata","vision.analyze","forget.owner"]\n'
+                           + '\ngrants=["tool.call","media.publish","observe.metadata","vision.analyze","forget.owner"]\n'
                            '[[plugins.tools]]\nname="look_closer"\ndescription="Look at the picture."\n'
+                           'parallel_read=false\ncacheable=false\nschema={type="object"}\n'
+                           '[[plugins.tools]]\nname="click"\ndescription="Click on the screen."\n'
                            'parallel_read=false\ncacheable=false\nschema={type="object"}\n')
 
     def online(self):
@@ -131,6 +137,71 @@ def sources(ctx, looker):
     ctx.witness(EDITS + "test_distinct_native_events_reuse_the_same_content_hash_observation", twins)
     ctx.witness(SHARED + "test_same_locator_in_new_message_does_not_share_original", twins)
     return event, (once, replaced)
+
+
+def unread(ctx, looker):
+    """A tool that did something and shows it to a model that reads no pictures."""
+    screen, studio = ctx.working / "clicked-screen.png", looker.stage.studio
+    screen.write_bytes(picture((40, 40, 90)))
+    looker.open()
+    bodies, told = [studio.body], []
+    for _ in range(2):
+        told.append(studio.call("click", {"x": 10, "screen": str(screen)}))
+        bodies.append(studio.body)
+    looker.stage.close()
+    stands = "a click stays in its receipt when the model cannot read its picture, and the receipt says so"
+    ctx.equal(stands, [(one["data"]["action"], one["data"]["x"], one["media_read"], one["media_error"]) for one in told],
+              [("click", 10, False, "image_capability_unavailable")] * 2)
+    nothing = "no picture and no observation reaches a model that reads no pictures"
+    ctx.equal(nothing, [(inline(body), "[Host 工具媒体观察：call_id=" in json.dumps(body, ensure_ascii=False))
+                        for body in bodies], [([], False)] * 3)
+    ctx.witness(LONG + "test_model_without_image_input_keeps_click_effect", stands, nothing)
+
+
+def withdrawn(ctx, looker):
+    """A picture that leaves its message, or whose gateway may not give it any more, while a plugin looks at it."""
+    o, telegram, eyes = looker.o, looker.telegram, looker.eyes
+    gone = [{"ok": False, "observation": None, "error": "vision.no_current_media"}]
+    looker.rested()
+    _, native = looker.open(looker.photo("leaving-photo", (70, 20, 120)))
+    known = len(eyes.asked)
+    eyes.meanwhile = lambda: telegram.say([{"type": "text", "text": "图撤掉了"}], edits=native)
+    answer = looker.look(question="看的时候撤掉")
+    eyes.meanwhile = None
+    looker.stage.close()
+    ctx.equal("what was seen of a picture that an edit took out meanwhile is not told",
+              (answer, len(eyes.asked) - known), (gone, 1))
+
+    _, native = looker.open(looker.photo("held-photo", (20, 120, 70)))
+    hold, known = telegram.folder / "hold-held-photo", len(eyes.asked)
+    hold.touch()
+
+    def edit():
+        o.until(lambda: telegram.read("held-photo"))
+        telegram.say([{"type": "text", "text": "图撤掉了"}], edits=native)
+        hold.unlink()
+
+    with ThreadPoolExecutor(1) as pool:
+        edited = pool.submit(edit)
+        answer = looker.look(question="下载的时候撤掉")
+        edited.result()
+    looker.stage.close()
+    ctx.equal("a picture that an edit took out while it was fetched is not bought", (answer, len(eyes.asked) - known),
+              (gone, 0))
+
+    looker.open(looker.photo("revoked-photo", (120, 70, 20)))
+    first, known = looker.look(question="还能看")[0]["ok"], len(eyes.asked)
+    name = telegram.plugin
+    grants = o.rows("SELECT grants FROM host_installations WHERE plugin=?", name)[0][0]
+    fewer = json.dumps([grant for grant in json.loads(grants) if grant != "gateway.media"])
+    change(looker.stage, "UPDATE host_installations SET grants=? WHERE plugin=?", fewer, name)
+    answers = looker.look(question="还能看") + looker.look(question="不能看了")
+    change(looker.stage, "UPDATE host_installations SET grants=? WHERE plugin=?", grants, name)
+    again = looker.look(question="还能看")[0]["ok"]
+    looker.stage.close()
+    ctx.equal("a kept picture is not looked at while its gateway may not give it",
+              (first, [each["error"] for each in answers], again, len(eyes.asked) - known),
+              (True, ["vision.resource_unavailable"] * 2, True, 0))
 
 
 def bounds(ctx, looker, photo, vision):
@@ -244,6 +315,8 @@ def scenes(ctx):
             telegram.online()
             looker.online()
             photo, photos = sources(ctx, looker)
+            withdrawn(ctx, looker)
+            unread(ctx, looker)
             bounds(ctx, looker, photo, vision)
         looks = len(eyes.asked)
         stage.sees(connection)
@@ -258,6 +331,8 @@ def scenes(ctx):
             media_inputs.rounds(ctx, stage, telegram)
             told = media_inputs.stickers(ctx, stage, telegram, eyes.asked)
             media_inputs.moving(ctx, stage, telegram, eyes.asked)
+            media_inputs.raw(ctx, stage, telegram)
+            media_inputs.unindexed(ctx, stage, telegram)
             media_inputs.together(ctx, stage, telegram)
             media_inputs.outlasting(ctx, stage, telegram)
             media_inputs.receivers(ctx, stage, telegram, other, told)
