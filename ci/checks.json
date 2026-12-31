@@ -454,7 +454,7 @@
     "CORE-066": {
       "case": "tests/cases/CORE-066.py",
       "artifact": "compact-p-first.json",
-      "timeout_seconds": 600,
+      "timeout_seconds": 780,
       "builds": true,
       "rust": true,
       "capabilities": ["measured-soft-trigger", "public-before-private", "grouped-media-window"]

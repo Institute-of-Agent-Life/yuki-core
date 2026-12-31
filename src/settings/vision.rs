@@ -80,7 +80,7 @@ impl Family for Settings {
                     "above 0 and at most 86400",
                     |seconds| seconds > 0.0 && seconds <= 86400.0,
                 )?
-                .map_or(Duration::from_secs(20), Duration::from_secs_f64),
+                .map_or(Duration::from_secs(120), Duration::from_secs_f64),
             max_download_bytes: download.min(MAX_BYTES),
             per_person: env
                 .integer("VISION_PER_USER_REQUESTS_PER_MINUTE", 1..=i64::MAX)?
@@ -154,7 +154,7 @@ mod tests {
         }
         let unset = given(&[]).unwrap().vision;
         assert_eq!(unset.max_download_bytes, MAX_BYTES);
-        assert_eq!(unset.download_timeout, Duration::from_secs(20));
+        assert_eq!(unset.download_timeout, Duration::from_secs(120));
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::time::Duration;
 pub(crate) struct Settings {
     /// Off, no task is created and none starts. One already running still ends.
     pub(crate) enabled: bool,
-    /// How often due tasks are looked for. Unset, on every tick of Main.
+    /// How often due tasks are looked for.
     pub(crate) poll: Option<Duration>,
 }
 
@@ -22,7 +22,8 @@ impl Family for Settings {
                 .number("AUTOMATION_POLL_SECONDS", "above 0", |seconds| {
                     seconds > 0.0 && Duration::try_from_secs_f64(seconds).is_ok()
                 })?
-                .map(Duration::from_secs_f64),
+                .map(Duration::from_secs_f64)
+                .or(Some(Duration::from_secs(2))),
         })
     }
 }

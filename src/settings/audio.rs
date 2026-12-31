@@ -14,12 +14,12 @@ const CONNECTION: [Unsupported; 4] = [
 pub(crate) struct Settings {
     idle: Vec<&'static str>,
     disabled: bool,
-    /// For all the recordings of one turn, waiting for a place included. Unset, 8 seconds.
+    /// For all the recordings of one turn, waiting for a place included.
     pub(crate) timeout: Option<Duration>,
     pub(crate) max_bytes: usize,
     /// How many recordings are transcribed at once.
     pub(crate) concurrency: usize,
-    /// How many may be under way or waiting for a place. Unset, none waits.
+    /// How many may be under way or waiting for a place.
     pub(crate) pending: Option<usize>,
 }
 
@@ -41,13 +41,14 @@ impl Family for Settings {
                     "above 0 and at most 180",
                     |seconds| seconds > 0.0 && seconds <= 180.0,
                 )?
-                .map(Duration::from_secs_f64),
-            // Upstream takes 20 MiB, and one stored file here holds 16.
+                .map(Duration::from_secs_f64)
+                .or(Some(Duration::from_secs(60))),
+            // Upstream allows 20 MiB, and one stored file here holds 16.
             max_bytes: env
                 .integer("ASR_MAX_DOWNLOAD_BYTES", 1..=20_971_520)?
                 .map(usize::try_from)
                 .transpose()?
-                .map_or(MAX_BYTES, |bytes| bytes.min(MAX_BYTES)),
+                .map_or(10_485_760, |bytes| bytes.min(MAX_BYTES)),
             concurrency: env
                 .integer("ASR_GLOBAL_CONCURRENCY", 1..=16)?
                 .map(usize::try_from)
@@ -56,7 +57,8 @@ impl Family for Settings {
             pending: env
                 .integer("ASR_QUEUE_MAX_PENDING", 1..=64)?
                 .map(usize::try_from)
-                .transpose()?,
+                .transpose()?
+                .or(Some(8)),
         })
     }
     fn apply(&self, config: &mut Config, _data: &Path) -> Result<()> {
@@ -85,8 +87,11 @@ mod tests {
     #[test]
     fn limits_replace_the_hosts_own_and_a_key_is_named_only() {
         let unset = given(&[]).unwrap().audio;
-        assert_eq!((unset.concurrency, unset.pending), (2, None));
-        assert_eq!((unset.timeout, unset.max_bytes), (None, MAX_BYTES));
+        assert_eq!((unset.concurrency, unset.pending), (2, Some(8)));
+        assert_eq!(
+            (unset.timeout, unset.max_bytes),
+            (Some(Duration::from_secs(60)), 10_485_760)
+        );
         let set = given(&[
             ("ASR_GLOBAL_CONCURRENCY", "3"),
             ("ASR_QUEUE_MAX_PENDING", "8"),

@@ -38,7 +38,6 @@ const POLL: Duration = Duration::from_millis(250);
 
 const CONTENT: &str = "看门狗发现了上面运行资料 watchdog 里的新问题。用 send 告诉对方发生了什么、影响什么、建议怎么处理，用你自己的话说，并写出处理需要的内部 ID；这次只汇报，不执行任何管理操作，对方同意后会在普通对话里处理。";
 const OWN_CONTENT: &str = "对方交给你的事里，上面运行资料 stopped_tasks 列出的几件因为程序出错停下了，还没做完。用 send 告诉对方是哪件事停了，用你自己的话说。can_continue 是 true 的，告诉对方想接着做，就在 where 写的那个聊天里说“继续”；是 false 的，说明原来的接不上了，还需要就重新说一次。只说这些：不讲内部编号和错误细节，不给排查或管理建议，这次也不替对方接着做。";
-const REPLY_HINT: &str = "上面是聊天记录，显示的是已送达的消息，不要模仿记录续写。你写在最终正文里的话，对方一个字都看不到。想发言就直接调用 send 工具，把原话放进 text，想安静就不调用。";
 
 pub(super) async fn configure(
     db: &mut SqliteConnection,
@@ -455,7 +454,7 @@ impl Attempt {
         };
         material["origin"] = json!("proactive_private");
         material["proactive_turn_id"] = json!(self.turn);
-        material["reply_hint"] = json!(REPLY_HINT);
+        material["reply_hint"] = json!(super::reply_hint::text(false));
         let attempt = row.try_get::<i64, _>("attempts")? + 1;
         let origin = format!("proactive:{}:{attempt}", self.turn);
         sqlx::query("INSERT INTO main_origins(ref,kind,conversation) VALUES(?,'self',?)")

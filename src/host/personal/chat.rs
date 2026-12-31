@@ -271,7 +271,7 @@ pub(crate) async fn link(db: &mut SqliteConnection, from: &Sender<'_>) -> Result
     Ok(issued["code"].as_str().ok_or("state_mismatch")?.to_owned())
 }
 
-/// A code the sender got elsewhere: whoever it was issued for and the sender are one person from now on.
+/// A code the sender got elsewhere, by its digest: whoever it was issued for and the sender are one person from now on.
 pub(crate) async fn claim(
     db: &mut SqliteConnection,
     from: &Sender<'_>,
