@@ -12,6 +12,7 @@ pub(crate) fn native_id(v: &serde_json::Value) -> Option<String> {
 mod projection;
 mod recovery;
 mod snowluma;
+mod takeover;
 
 use crate::{Result, store::Store};
 use axum::{
@@ -176,6 +177,8 @@ struct Inner {
     /// The Bot came from the database, not from `[qq]`.
     adopted: bool,
     topology: tokio::sync::RwLock<()>,
+    /// One change of who answers a group at a time.
+    routing: tokio::sync::Mutex<()>,
     active: Mutex<HashMap<String, Peer>>,
     /// Connections a verified key switch replaced, by session: each settles only its own
     /// in-flight receipts until it closes or drains, and none of its events is accepted.
@@ -399,6 +402,7 @@ impl Inner {
             shared,
             adopted,
             topology: tokio::sync::RwLock::new(()),
+            routing: tokio::sync::Mutex::new(()),
             active: Mutex::new(HashMap::new()),
             retired: Mutex::new(HashMap::new()),
             next: AtomicU64::new(first as u64),
@@ -654,6 +658,7 @@ async fn connection(
             tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
         return;
     };
+    takeover::changed(&inner);
     // Receipts and writes stop on their own: a write the peer never takes does not keep the
     // reader from settling a receipt that has arrived. At the drain deadline both stop, whatever
     // they are waiting on.
@@ -681,6 +686,7 @@ async fn connection(
         && let Some(peer) = active.remove(&bot)
     {
         inner.monitor.lost(&bot, &peer.health);
+        takeover::changed(&inner);
     }
     inner.retired.lock().unwrap().remove(&session);
 }
@@ -770,10 +776,15 @@ async fn inbound(
                         }
                         match frame::receive(inner,bot,&packet).await {
                             Err(_) => break,
-                            Ok(None) if controls.len()<8 && !frame::ignored(&packet) && recovery::commanded(&packet,bot) => {
-                                controls.spawn(recovery::hint(inner.clone(),bot.to_owned(),session,packet));
+                            Ok(Some(_)) => {}
+                            Ok(None) if frame::ignored(&packet) => {}
+                            Ok(None) => {
+                                if controls.len()<32 && takeover::orphan(inner,bot,&packet).await {
+                                    controls.spawn(takeover::late(inner.clone(),bot.to_owned(),packet));
+                                } else if controls.len()<8 && recovery::commanded(&packet,bot) {
+                                    controls.spawn(recovery::hint(inner.clone(),bot.to_owned(),session,packet));
+                                }
                             }
-                            Ok(_) => {}
                         }
                     }else if let Some(echo)=packet["echo"].as_str(){
                         if let Some(child)=echo.strip_prefix("social:") && packet["retcode"].as_i64().is_some() {

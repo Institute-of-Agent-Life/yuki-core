@@ -3,7 +3,6 @@ import json
 import hashlib
 import os
 import sqlite3
-import select
 from contextlib import closing
 from tests.harness.compact import Owner,call,reply
 from tests.harness.crash import kill_writer
@@ -83,7 +82,7 @@ def run(ctx):
                 result,_=invoke('not-own-message',current);ctx.equal('human inbound cannot be recalled',result['state'],'failed')
                 reply(q);o.finished(current)
                 ctx.equal('each original part acquires at most one physical recall',o.rows('SELECT count(*) FROM social_recalls'),[(3,)])
-                ctx.equal('replacement bot received no recall',select.select([other.socket],[],[],0)[0],[])
+                ctx.equal('replacement bot received no recall',[p for p in (other,) if not p.idle(0)],[])
             finally:peer.close();other.close()
         with o.svc.running(environment=env):
             event=o.human('Read original unknown recall after restart')
@@ -99,7 +98,7 @@ def run(ctx):
                 wire,q=o.wire(model);offline=receipt(wire,'offline-original')
                 ctx.equal('offline original rejects even when replacement is online',offline['state'],'failed')
                 ctx.equal('offline original acquires no recall',o.rows('SELECT count(*) FROM social_recalls'),[(3,)])
-                ctx.equal('replacement socket stays empty',select.select([other.socket],[],[],0)[0],[])
+                ctx.equal('replacement socket stays empty',[p for p in (other,) if not p.idle(0)],[])
                 reply(q);o.finished(offline_event)
             finally:other.close()
             crash_exec=o.rows('SELECT id FROM executions WHERE source=?',offline_event)[0][0]

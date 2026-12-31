@@ -7,7 +7,6 @@ and new sends. The later sections turn each blocking finding of the first review
 import http.client
 import json
 import os
-import select
 import sqlite3
 import stat
 import struct
@@ -20,7 +19,7 @@ from contextlib import ExitStack, closing
 from itertools import count
 
 from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, group_recovery,
-                           message_views, outcome, separate_pictures, sticker_descriptions, sticker_platforms, sticker_recovery,
+                           message_views, outcome, route_takeover, separate_pictures, sticker_descriptions, sticker_platforms, sticker_recovery,
                            tool_settings)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
@@ -93,7 +92,7 @@ def expect(peer, action):
 
 
 def quiet(peer, seconds=0.4):
-    return select.select([peer.socket], [], [], seconds)[0] == []
+    return peer.idle(seconds)
 
 
 def layout(frames):
@@ -1697,44 +1696,52 @@ def run(ctx):
     s = Scene(ctx)
     source = review(ctx)
     ctx.write("domain-source-review.json", source)
+    # Each fail condition and each review finding runs on its own groups; a red run reports every
+    # section's first failure. These share one owner and one store, so they run one after another. The model
+    # section runs first, before other sections leave messages waiting for Main.
+    shared = (("B10-B11", model, "model-send-receipts.json"),
+              (2, namespace, "qq-native-namespace.json"), (3, images, "image-part-effects.json"),
+              (4, disabled, "disabled-group-denials.json"), (1, credentials, "credential-switch-races.json"),
+              ("B3", keyfile, "key-file-writes.json"), ("B4", rotations, "rotate-identities.json"),
+              ("B5", bare, "bare-group-spaces.json"), ("B6", closed, "closed-group-commands.json"),
+              ("B7", two_bots, "two-bot-group-switch.json"), ("B8", notices, "closed-group-notifications.json"),
+              ("B9", control_replay, "group-control-replays.json"),
+              ("r2-B3", restarted_notice, "restarted-group-notification.json"),
+              ("r3-B2-B4", spellings, "group-spellings.json"), ("r3-rows", older_rows, "older-group-rows.json"),
+              ("snowluma", snowluma, "snowluma-lifecycle.json"), ("deployment", lifecycle, "snowluma-deployment.json"))
+    # Each of these has its own data directory, owner process, loopback port, peers and recorder, and changes no
+    # state of this process, so they run beside the ones above and one another.
+    apart = (("recovery", group_recovery.scenes, "group-recovery.json"),
+             ("takeover", route_takeover.scenes, "route-takeover.json"),
+             ("views", message_views.scenes, "message-view-counts.json"),
+             ("names", group_names.messages, "group-names.json"),
+             ("adoption", adopted_bot.scenes, "adopted-bot.json"),
+             ("called", adopted_bot.called, "called-by-name.json"),
+             ("limits", adopted_bot.limits, "deployment-limits.json"),
+             ("conversation", conversation_settings.scenes, "conversation-settings.json"),
+             ("tools", tool_settings.scenes, "tool-settings.json"),
+             ("drawing", lambda ctx: drawing.delivery(ctx, ack, expect), "drawing-delivery.json"),
+             ("stickers", sticker_recovery.scenes, "sticker-delivery.json"),
+             ("platform-stickers", sticker_platforms.scenes, "platform-stickers.json"),
+             ("described-stickers", sticker_descriptions.scenes, "described-stickers.json"))
+
+    def ran(section, on):
+        try:
+            return section(on), None
+        except Exception as error:
+            return None, error
+
     evidence = {}
     failures = []
-    # Each fail condition and each review finding runs on its own groups; a red run reports every
-    # section's first failure. The model section runs first, before other sections leave messages
-    # waiting for Main.
-    for name, section, artifact in (("B10-B11", model, "model-send-receipts.json"),
-                                    (2, namespace, "qq-native-namespace.json"), (3, images, "image-part-effects.json"),
-                                    (4, disabled, "disabled-group-denials.json"),
-                                    (1, credentials, "credential-switch-races.json"),
-                                    ("B3", keyfile, "key-file-writes.json"), ("B4", rotations, "rotate-identities.json"),
-                                    ("B5", bare, "bare-group-spaces.json"), ("B6", closed, "closed-group-commands.json"),
-                                    ("B7", two_bots, "two-bot-group-switch.json"),
-                                    ("B8", notices, "closed-group-notifications.json"),
-                                    ("B9", control_replay, "group-control-replays.json"),
-                                    ("r2-B3", restarted_notice, "restarted-group-notification.json"),
-                                    ("r3-B2-B4", spellings, "group-spellings.json"),
-                                    ("r3-rows", older_rows, "older-group-rows.json"),
-                                    ("snowluma", snowluma, "snowluma-lifecycle.json"),
-                                    ("recovery", lambda _: group_recovery.scenes(ctx), "group-recovery.json"),
-                                    ("views", lambda _: message_views.scenes(ctx), "message-view-counts.json"),
-                                    ("names", lambda _: group_names.messages(ctx), "group-names.json"),
-                                    ("adoption", lambda _: adopted_bot.scenes(ctx), "adopted-bot.json"),
-                                    ("called", lambda _: adopted_bot.called(ctx), "called-by-name.json"),
-                                    ("limits", lambda _: adopted_bot.limits(ctx), "deployment-limits.json"),
-                                    ("conversation", lambda _: conversation_settings.scenes(ctx),
-                                     "conversation-settings.json"),
-                                    ("tools", lambda _: tool_settings.scenes(ctx), "tool-settings.json"),
-                                    ("drawing", lambda _: drawing.delivery(ctx, ack, expect), "drawing-delivery.json"),
-                                    ("stickers", lambda _: sticker_recovery.scenes(ctx), "sticker-delivery.json"),
-                                    ("platform-stickers", lambda _: sticker_platforms.scenes(ctx),
-                                     "platform-stickers.json"),
-                                    ("described-stickers", lambda _: sticker_descriptions.scenes(ctx),
-                                     "described-stickers.json"),
-                                    ("deployment", lifecycle, "snowluma-deployment.json")):
-        try:
-            evidence[artifact] = section(s)
-            ctx.write(artifact, evidence[artifact])
-        except Exception as error:
+    with ThreadPoolExecutor(4) as pool:
+        in_turn = pool.submit(lambda: [ran(section, s) for _, section, _ in shared])
+        beside = [pool.submit(ran, section, ctx) for _, section, _ in apart]
+        outcomes = in_turn.result() + [one.result() for one in beside]
+    for (name, _, artifact), (found, error) in zip(shared + apart, outcomes, strict=True):
+        if error is None:
+            evidence[artifact] = found
+            ctx.write(artifact, found)
+        else:
             failures.append(f"fail {name}: {type(error).__name__}: {error}")
     if failures:
         ctx.write("section-failures.json", failures)

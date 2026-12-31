@@ -5,7 +5,7 @@ use crate::{
         addressed,
         admit::{self, Frame, Kind, Segment, Sender},
         group_recovery::{Group, number},
-        reading, space_name,
+        reading, space_name, takeover,
     },
     store::Mutation,
 };
@@ -274,7 +274,8 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
                 Some(stage) => *stage == inner.bots[bot].stage,
                 None => inner.groups.contains_key(g),
             };
-            if !enabled || !routed {
+            let mut reader = inner.store.readers().acquire().await?;
+            if !enabled || !routed || takeover::paused(&mut reader, &inner.namespace, g).await? {
                 return Ok(None);
             }
         } else if !inner.groups.contains_key(g)
