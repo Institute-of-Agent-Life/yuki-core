@@ -374,7 +374,7 @@ impl Target {
 async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
     use crate::ingress::group_recovery::Group;
     use sqlx::Row;
-    let stage = &inner.bots[bot].stage;
+    let stage = &inner.stage(bot);
     let lost = inner
         .monitor
         .activity
@@ -563,7 +563,7 @@ impl Place {
         let spaces = if group {
             let mut reader = inner.store.readers().acquire().await?;
             let named = json!(["qq", inner.namespace, id]).to_string();
-            let group = group_recovery::group(&mut reader, &named, &inner.bots[bot].stage)
+            let group = group_recovery::group(&mut reader, &named, &inner.stage(bot))
                 .await?
                 .ok_or("no QQ group")?;
             let mut spaces = group_recovery::spellings(&mut reader, &group).await?;
@@ -629,7 +629,7 @@ async fn take(
     )
     .bind(&target.entry)
     .bind(target.generation)
-    .bind(&inner.bots[bot].stage)
+    .bind(inner.stage(bot))
     .bind(frame::id(&item["message_id"]))
     .bind(&inner.namespace)
     .bind(&place.number)

@@ -256,6 +256,13 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     if kind != Kind::Echo && ignored(packet) {
         return Ok(None);
     }
+    // A Bot whose account is paused or no longer Yuki's hears nothing, and stays connected.
+    if kind == Kind::Message {
+        let mut reader = inner.store.readers().acquire().await?;
+        if !crate::ingress::group_recovery::receives(&mut reader, &inner.stage(bot)).await? {
+            return Ok(None);
+        }
+    }
     // The group is keyed by its number in one spelling from here on: route, policy and frame.
     let group_id = if group {
         Some(number(&packet["group_id"]).ok_or("missing native group")?)
@@ -271,7 +278,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     if let Some(g) = &group_id {
         if let Some((pin, _, enabled)) = &recovered {
             let routed = match pin {
-                Some(stage) => *stage == inner.bots[bot].stage,
+                Some(stage) => *stage == inner.stage(bot),
                 None => inner.groups.contains_key(g),
             };
             if !enabled || !routed {
@@ -359,7 +366,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         source,
         native_id: Some(native),
         account: actor,
-        bot_stage: inner.bots[bot].stage.clone(),
+        bot_stage: inner.stage(bot),
         space: group_id
             .as_ref()
             .map(|id| json!(["qq", inner.namespace, id]).to_string()),

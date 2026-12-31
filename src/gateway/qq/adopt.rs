@@ -207,6 +207,7 @@ async fn configure(hub: &Hub, adoption: &Adoption, bot: &str) -> Result<Arc<Inne
     let mut inner = Inner::build(adoption.store.clone(), config, &adoption.data, true).await?;
     inner.monitor.missed = adoption.missed.clone();
     let inner = Arc::new(inner);
+    super::stages::follow(&inner);
     // The turn is held, so no other connection has set it.
     let _ = hub.0.inner.set(inner.clone());
     Ok(inner)
