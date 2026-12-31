@@ -30,7 +30,6 @@ CREATE TABLE memory_upkeep_items(
  preview TEXT CHECK(preview IN('asked','ready')), asked_at INTEGER, reason TEXT,
  UNIQUE(run,ordinal), UNIQUE(run,kind,work), CHECK((state='open')=(input IS NOT NULL)));
 CREATE INDEX memory_upkeep_open ON memory_upkeep_items(run,state,ordinal);
-CREATE INDEX memory_upkeep_unknown ON memory_upkeep_items(kind,work) WHERE reason='reply_unknown';
 CREATE TRIGGER forget_upkeep_item AFTER INSERT ON invalidated_sources BEGIN
  UPDATE memory_upkeep_items SET state='failed',reason='source_erased',input=NULL,aliases=NULL
   WHERE state='open' AND execution IN(SELECT execution FROM main_dependencies WHERE event=NEW.source);
@@ -45,11 +44,16 @@ CREATE TRIGGER forget_upkeep_held AFTER INSERT ON participation_mention_redactio
  UPDATE memory_upkeep_items SET state='failed',reason='source_erased',input=NULL,aliases=NULL,held=NULL
   WHERE held IS NOT NULL AND execution=NEW.execution;
 END;
--- The unread episodes a request carried, at their revision, from the moment it leaves. None is sent twice in one run, and
--- none again while nobody knows what became of the request that carried it.
-CREATE TABLE memory_upkeep_sent(item TEXT NOT NULL REFERENCES memory_upkeep_items(id), fact TEXT NOT NULL REFERENCES memory_facts(id),
- revision INTEGER NOT NULL, PRIMARY KEY(item,fact));
-CREATE INDEX memory_upkeep_sent_fact ON memory_upkeep_sent(fact,revision);
+-- What each request really held, by number and without any text: a fact at its revision, a message, or a reply of Yuki's
+-- (both version 0). Written as the request leaves, and kept when its sources are forgotten. For one purpose, what is out or
+-- unknown is never sent again, in any place of a request; what was certainly refused may be; what was answered follows the
+-- marks of what has been read.
+CREATE TABLE memory_upkeep_sent(item TEXT NOT NULL REFERENCES memory_upkeep_items(id), purpose TEXT NOT NULL,
+ what TEXT NOT NULL CHECK(what IN('fact','event','reply')), number INTEGER NOT NULL, version INTEGER NOT NULL,
+ state TEXT NOT NULL CHECK(state IN('out','refused','unknown','answered')), PRIMARY KEY(item,what,number,version)) WITHOUT ROWID;
+CREATE INDEX memory_upkeep_unsettled ON memory_upkeep_sent(purpose) WHERE state IN('out','unknown');
+-- Whether the walk along a call's models is over. One whose Host stopped never says so; its generation does.
+ALTER TABLE host_aux_requests ADD COLUMN ended INTEGER NOT NULL DEFAULT 0 CHECK(ended IN(0,1));
 -- before/after: each touched fact's number, status, revision and signature. No text.
 CREATE TABLE memory_upkeep_operations(
  id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL REFERENCES memory_upkeep_items(id), ordinal INTEGER NOT NULL,

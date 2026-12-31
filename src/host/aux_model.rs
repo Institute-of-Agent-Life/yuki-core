@@ -96,6 +96,8 @@ pub enum Change {
         /// The fallback hop after a refusal the provider never accepted.
         next: Option<Box<crate::model::attempt::Hop>>,
     },
+    /// The walk along a call's models is over; one stopped for the foreground goes on later.
+    Ended { request: String },
     Result {
         plugin: String,
         generation: String,

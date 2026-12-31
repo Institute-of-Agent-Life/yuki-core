@@ -1,6 +1,6 @@
 //! What each item's one model call reads. Every row is chosen here from the item's own conversation or partition;
 //! the plugin names items and never sees this text.
-use super::{Place, audience::Audience, facts};
+use super::{Place, audience::Audience, facts, sent};
 use crate::{
     Result,
     memory::{layers, profiles, rank, scope},
@@ -20,6 +20,8 @@ pub(crate) struct Prepared {
     pub events: Vec<i64>,
     /// Those whose words it holds.
     pub said: Vec<i64>,
+    /// Yuki's own replies whose words it holds, by their number.
+    pub replies: Vec<i64>,
     /// The conversation the call is accounted to.
     pub entry: String,
 }
@@ -153,18 +155,19 @@ async fn entry_of(db: &mut SqliteConnection, facts: &[i64]) -> Result<Option<Str
     Ok(sqlx::query_scalar("SELECT e.entry FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact WHERE f.number IN(SELECT value FROM json_each(?)) ORDER BY e.id DESC LIMIT 1")
         .bind(serde_json::to_string(facts)?).fetch_optional(db).await?)
 }
+/// The open conversation of a group, or of a person as written.
 async fn entry_at(
     db: &mut SqliteConnection,
     space: Option<&str>,
-    root: Option<&str>,
+    person: Option<&str>,
 ) -> Result<Option<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT n.id FROM entries n LEFT JOIN assignments s ON s.id=n.actor_stage LEFT JOIN persons p ON p.id=s.original_person
-         WHERE CASE WHEN ?1 IS NULL THEN n.scope='private' AND coalesce(p.current_root,p.id)=?2 ELSE n.space=?1 END
-         ORDER BY n.closed_at IS NOT NULL,n.id LIMIT 1",
+        "SELECT n.id FROM entries n LEFT JOIN assignments s ON s.id=n.actor_stage
+         WHERE n.closed_at IS NULL AND CASE WHEN ?1 IS NULL THEN n.scope='private' AND s.original_person=?2 AND s.status='active' ELSE n.space=?1 END
+         ORDER BY n.id LIMIT 1",
     )
     .bind(space)
-    .bind(root)
+    .bind(person)
     .fetch_optional(db)
     .await?)
 }
@@ -238,11 +241,16 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
     let Some(&first) = ids.first() else {
         return Ok(Skip("nothing_new"));
     };
+    let barred = sent::barred(db, "reflect").await?;
     let mut said = vec![];
     let (mut rows, mut aliases, mut events, mut through) = (vec![], Map::new(), vec![], after);
     let mut room = settings.max_characters;
     let mut space = None;
     for id in ids {
+        if barred.event(id) {
+            through = id;
+            continue;
+        }
         let Some(message) = message(db, id).await? else {
             through = id;
             continue;
@@ -273,7 +281,12 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
         return Ok(Skip("nothing_said"));
     }
     // What came just before, and Yuki's own replies in between: readable, never evidence.
-    let mut context: Vec<(i64, String, bool)> = vec![];
+    enum Behind {
+        Message(i64),
+        /// One of Yuki's replies, and the messages it was made from.
+        Reply(i64, Vec<i64>),
+    }
+    let mut context: Vec<(i64, String, Behind)> = vec![];
     let earlier: Vec<i64> = sqlx::query_scalar(&format!(
         "SELECT e.id FROM {SAID} WHERE e.entry_id=? AND e.id<? AND {} AND {OURS} ORDER BY e.id DESC LIMIT 4",
         readable()
@@ -283,20 +296,19 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
     .fetch_all(&mut *db)
     .await?;
     for id in earlier {
-        if let Some(message) = message(db, id).await?
+        if !barred.event(id)
+            && let Some(message) = message(db, id).await?
             && !message.text.is_empty()
         {
-            events.push(id);
-            said.push(id);
             context.push((
                 message.at.unwrap_or_default(),
                 format!("{}: {}", message.name, message.text),
-                false,
+                Behind::Message(id),
             ));
         }
     }
-    let replies: Vec<(String, String, i64)> = sqlx::query_as(&format!(
-        "SELECT o.namespace,o.body,o.observed_at FROM social_outbound o WHERE o.entry=?1 AND NOT o.recalled
+    let replies: Vec<(i64, String, String, i64)> = sqlx::query_as(&format!(
+        "SELECT o.id,o.namespace,o.body,o.observed_at FROM social_outbound o WHERE o.entry=?1 AND NOT o.recalled
           AND o.observed_at>=(SELECT observed_at FROM events WHERE id=?2) AND o.observed_at<=(SELECT observed_at FROM events WHERE id=?3)+600000
           AND NOT EXISTS(SELECT 1 FROM executions x JOIN invalidated_sources i ON i.source=x.source WHERE x.id=o.namespace)
           AND NOT EXISTS(SELECT 1 FROM main_dependencies d JOIN invalidated_sources i ON i.source=d.event WHERE d.execution=o.namespace)
@@ -309,9 +321,9 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
     .bind(through)
     .fetch_all(&mut *db)
     .await?;
-    for (execution, body, at) in replies {
+    for (reply, execution, body, at) in replies {
         let text = crate::history::outbound_text(&body)?;
-        if text.trim().is_empty() {
+        if text.trim().is_empty() || barred.reply(reply) {
             continue;
         }
         let behind: Vec<i64> = sqlx::query_scalar(
@@ -321,8 +333,7 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
         .bind(&execution)
         .fetch_all(&mut *db)
         .await?;
-        events.extend(behind);
-        context.push((at, text, true));
+        context.push((at, text, Behind::Reply(reply, behind)));
     }
     // The newest of it, in the 2000 characters upstream gives context.
     context.sort_by_key(|row| std::cmp::Reverse(row.0));
@@ -337,12 +348,19 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
         shown.push((at, text, own));
     }
     shown.reverse();
-    let mut background = vec![];
-    for (index, (at, text, own)) in shown.into_iter().enumerate() {
-        let (direction, author) = if own {
-            ("outbound", "yuki")
-        } else {
-            ("inbound", "human")
+    let (mut background, mut replies) = (vec![], vec![]);
+    for (index, (at, text, source)) in shown.into_iter().enumerate() {
+        let (direction, author) = match source {
+            Behind::Reply(reply, behind) => {
+                replies.push(reply);
+                events.extend(behind);
+                ("outbound", "yuki")
+            }
+            Behind::Message(event) => {
+                said.push(event);
+                events.push(event);
+                ("inbound", "human")
+            }
         };
         background.push(json!({"ref":format!("context_{}", index + 1),"occurred_at":local(Some(at), zone)?,"direction":direction,"author_kind":author,"rendered":text}));
     }
@@ -355,6 +373,7 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
         facts: vec![],
         events,
         said,
+        replies,
         entry: entry.into(),
     })))
 }
@@ -391,49 +410,73 @@ async fn distill(db: &mut SqliteConnection, subject: &Value, here: &Place<'_>) -
     let maximum = dream.characters;
     let space = subject["space"].as_str();
     let person = subject["person"].as_str();
+    let entry = subject["entry"].as_str().ok_or("conversation required")?;
     let place = Audience::of(space, person).ok_or("conversation required")?;
+    let barred = sent::barred(db, "distill").await?;
     let pending = unread(db, &numbers(&subject["facts"])).await?;
     let all: Vec<i64> = pending.iter().map(|row| row.0).collect();
     let words = texts(db, &all, zone).await?;
+    let rests = layers::origins(db, all.iter().copied()).await?;
+    let gone = facts::gone(db, &all).await?;
     let mut input = json!({"self_name":name,"conversation":if space.is_some() {"group"} else {"private"},
         "people":[],"new_episodes":[],"messages":[],"earlier_episodes":[],"memories":[]});
     let (mut read, mut silent) = (vec![], vec![]);
-    let mut entry = None;
+    // Those that wait: they may be readable again, or are never sent a second time.
+    let mut waiting = 0;
+    let mut quoted: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
     let mut people: Vec<(String, String)> = vec![];
     let mut cited: Vec<Message> = vec![];
-    for (number, id, revision) in pending {
+    'episodes: for (number, id, revision) in pending {
         let Some(text) = words.get(&number) else {
             continue;
         };
+        if !place.whole(rests.get(&number)) {
+            // It tells of another conversation too, and always will: nobody is asked about it.
+            silent.push(json!([number, revision]));
+            continue;
+        }
+        if gone.contains(&number) || barred.fact(number) {
+            waiting += 1;
+            continue;
+        }
         let events: Vec<i64> = sqlx::query_scalar(
-            "SELECT DISTINCT event FROM memory_evidence WHERE fact=? AND kind='event' AND quote IS NOT NULL ORDER BY event",
+            "SELECT DISTINCT e.event FROM memory_evidence e JOIN events v ON v.id=e.event WHERE e.fact=? AND e.kind='event'
+              AND e.quote IS NOT NULL AND v.raw_actor IS NOT NULL ORDER BY e.event",
         )
         .bind(&id)
         .fetch_all(&mut *db)
         .await?;
         let mut added = vec![];
         let mut refs = vec![];
-        for event in events {
+        let mut hidden = false;
+        for event in &events {
+            let event = *event;
+            if barred.event(event) {
+                hidden = true;
+                continue;
+            }
             if let Some(at) = cited.iter().position(|m| m.event == event) {
                 refs.push(format!("event_{}", at + 1));
                 continue;
             }
             let Some(mut message) = message(db, event).await? else {
-                continue;
-            };
-            let local = match space {
-                Some(space) => message.space.as_deref() == Some(space),
-                None => message.space.is_none() && Some(message.person.as_str()) == person,
+                // The episode tells what one message said that may not be read now.
+                waiting += 1;
+                continue 'episodes;
             };
             message.text = cut(&message.text, dream.excerpt);
-            if local && !message.text.trim().is_empty() {
+            if message.entry == entry && !message.text.trim().is_empty() {
                 refs.push(format!("event_{}", cited.len() + added.len() + 1));
                 added.push(message);
             }
         }
         // Without a person's words there is nothing to know about anyone.
         if refs.is_empty() {
-            silent.push(json!([number, revision]));
+            if hidden {
+                waiting += 1;
+            } else {
+                silent.push(json!([number, revision]));
+            }
             continue;
         }
         let mut persons = people.clone();
@@ -468,25 +511,29 @@ async fn distill(db: &mut SqliteConnection, subject: &Value, here: &Place<'_>) -
         }
         input = trial;
         people = persons;
-        if entry.is_none() {
-            entry = added.first().map(|m| m.entry.clone());
-        }
         cited.extend(added);
+        for event in events {
+            quoted.entry(event).or_default().push(number);
+        }
         read.push((number, id, revision));
     }
     if read.is_empty() {
         super::apply::close_unread(db, &silent).await?;
-        return Ok(Skip(if silent.is_empty() {
+        return Ok(Skip(if waiting > 0 {
+            "not_readable_now"
+        } else if silent.is_empty() {
             "input_too_large"
         } else {
             "nothing_said"
         }));
     }
-    let known = known(db, space, person, &people).await?;
+    let mut known = known(db, space, person, &people).await?;
+    known.retain(|k| !barred.fact(k.fact.number));
     let earlier: Vec<i64> = sqlx::query_scalar(
         "SELECT f.number FROM memory_facts f JOIN extract_fact_details d ON d.fact=f.id AND d.kind='episode'
          JOIN entries n ON n.id=f.visibility_entry LEFT JOIN assignments s ON s.id=n.actor_stage LEFT JOIN persons p ON p.id=s.original_person
          WHERE f.kind='self' AND f.status='active' AND f.number NOT IN(SELECT value FROM json_each(?1))
+          AND f.id NOT IN(SELECT fact FROM memory_distill_unread)
           AND CASE WHEN ?2 IS NULL THEN f.visibility='private' AND p.id=?3 ELSE f.visibility='group' AND n.space=?2 END
          ORDER BY f.number DESC LIMIT 400",
     )
@@ -496,9 +543,12 @@ async fn distill(db: &mut SqliteConnection, subject: &Value, here: &Place<'_>) -
     .fetch_all(&mut *db)
     .await?;
     let origins = layers::origins(db, earlier.iter().copied()).await?;
+    let gone = facts::gone(db, &earlier).await?;
     let earlier: Vec<i64> = earlier
         .into_iter()
-        .filter(|number| place.admits(None, false, origins.get(number)))
+        .filter(|number| {
+            place.whole(origins.get(number)) && !gone.contains(number) && !barred.fact(*number)
+        })
         .collect();
     let past = texts(db, &earlier, zone).await?;
     let fresh: HashMap<i64, String> = read
@@ -565,7 +615,7 @@ async fn distill(db: &mut SqliteConnection, subject: &Value, here: &Place<'_>) -
         .map(|(n, m)| {
             (
                 format!("event_{}", n + 1),
-                json!({"event":m.event,"quote":m.text,"person":m.person}),
+                json!({"event":m.event,"quote":m.text,"person":m.person,"episodes":quoted.get(&m.event)}),
             )
         })
         .collect();
@@ -585,7 +635,8 @@ async fn distill(db: &mut SqliteConnection, subject: &Value, here: &Place<'_>) -
         facts: used,
         said: events.clone(),
         events,
-        entry: entry.ok_or("episode conversation required")?,
+        replies: vec![],
+        entry: entry.into(),
     })))
 }
 
@@ -722,18 +773,29 @@ pub(super) async fn vectors(
 
 // ------------------------------------------------------------------ consolidation
 
-async fn evidence(db: &mut SqliteConnection, fact: &facts::Fact, zone: &str) -> Result<Vec<Value>> {
+/// What a fact's evidence says, without the messages that may not be sent again. Adds those it quotes to `said`.
+async fn evidence(
+    db: &mut SqliteConnection,
+    fact: &facts::Fact,
+    zone: &str,
+    barred: &sent::Barred,
+    said: &mut Vec<i64>,
+) -> Result<Vec<Value>> {
     let dream = &crate::settings::get().dream;
-    let rows: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(
-        "SELECT v.quote,coalesce(v.relation,v.attribution),coalesce(e.occurred_at,e.observed_at) FROM memory_evidence v
+    /// The words, how they relate to the fact, when they were said and in which message.
+    type Quote = (String, Option<String>, Option<i64>, Option<i64>);
+    let mut rows: Vec<Quote> = sqlx::query_as(
+        "SELECT v.quote,coalesce(v.relation,v.attribution),coalesce(e.occurred_at,e.observed_at),v.event FROM memory_evidence v
          LEFT JOIN events e ON e.id=v.event WHERE v.fact=? AND v.quote IS NOT NULL ORDER BY coalesce(e.occurred_at,e.observed_at,0),v.id",
     )
     .bind(&fact.id)
     .fetch_all(db)
     .await?;
+    rows.retain(|row| row.3.is_none_or(|event| !barred.event(event)));
     select(rows, dream.evidence)
         .into_iter()
-        .map(|(quote, relation, at)| {
+        .map(|(quote, relation, at, event)| {
+            said.extend(event);
             Ok(json!({"occurred_at":local(at, zone)?,"relation":relation.unwrap_or_else(|| "direct".into()),"excerpt":cut(&quote, dream.excerpt)}))
         })
         .collect()
@@ -785,7 +847,11 @@ async fn cluster(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
     if subject["fingerprint"] != facts::fingerprint(&facts) {
         return Ok(Skip("facts_changed"));
     }
-    let mut rows = vec![];
+    let barred = sent::barred(db, "cluster").await?;
+    if members.iter().any(|n| barred.fact(*n)) {
+        return Ok(Skip("sent_before"));
+    }
+    let (mut rows, mut said) = (vec![], vec![]);
     let mut aliases = Map::new();
     for (n, fact) in facts.iter().enumerate() {
         let alias = format!("memory_{}", n + 1);
@@ -793,7 +859,7 @@ async fn cluster(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
         let mut row = json!({"ref":alias,"kind":fact.sort,"memory_key":fact.key,"content":fact.body,"importance":fact.importance,
             "source_type":if fact.explicit {"explicit"} else {"automatic"},"authority":if fact.authority.is_empty() {"automatic"} else {&fact.authority},
             "status":if fact.contested {"contested"} else {"active"},"conflict_state":if fact.contested {"contested"} else {"clear"},
-            "evidence":evidence(db, fact, zone).await?});
+            "evidence":evidence(db, fact, zone, &barred, &mut said).await?});
         for (key, value) in [
             ("category", json!(fact.category)),
             ("confidence", json!(fact.confidence)),
@@ -821,7 +887,8 @@ async fn cluster(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
         aliases: json!({"facts":aliases,"fingerprint":subject["fingerprint"],"own":facts[0].kind == "self"}),
         facts: members,
         events: vec![],
-        said: vec![],
+        said,
+        replies: vec![],
         entry,
     })))
 }
@@ -839,6 +906,10 @@ async fn resident(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Res
     .bind(space)
     .fetch_all(&mut *db)
     .await?;
+    let barred = sent::barred(db, "resident").await?;
+    // What may not be sent again keeps its place unasked.
+    let (stays, kept): (Vec<i64>, Vec<i64>) = kept.into_iter().partition(|n| barred.fact(*n));
+    let pinned: Vec<i64> = pinned.into_iter().filter(|n| !barred.fact(*n)).collect();
     let every: Vec<i64> = kept.iter().chain(&unseen).chain(&pinned).copied().collect();
     let words = texts(db, &every, zone).await?;
     let row = |alias: String, text: &Text| json!({"ref":alias,"content":text.body,"category":text.category,"recorded_on":text.recorded});
@@ -849,26 +920,32 @@ async fn resident(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Res
             .collect()
     };
     let mut input = json!({"kept":list("kept", &kept),"pinned":list("pinned", &pinned),"new":[]});
-    let mut offered = vec![];
+    let (mut offered, mut new) = (vec![], vec![]);
     for id in &unseen {
         // The offered facts are a prefix of the unseen ones, so one that is gone ends it.
         let Some(text) = words.get(id) else { break };
+        if barred.fact(*id) {
+            // Passed over: nobody is asked about it again.
+            offered.push(*id);
+            continue;
+        }
         let mut trial = input.clone();
         trial["new"]
             .as_array_mut()
             .ok_or("new")?
-            .push(row(format!("new_{}", offered.len() + 1), text));
-        if !offered.is_empty() && size(&trial) > dream.characters {
+            .push(row(format!("new_{}", new.len() + 1), text));
+        if !new.is_empty() && size(&trial) > dream.characters {
             break;
         }
         input = trial;
         offered.push(*id);
+        new.push(*id);
     }
-    if offered.is_empty() {
+    if new.is_empty() {
         return Ok(Skip("nothing_offered"));
     }
     let mut aliases = Map::new();
-    for (prefix, ids) in [("kept", &kept), ("new", &offered)] {
+    for (prefix, ids) in [("kept", &kept), ("new", &new)] {
         for (n, id) in ids.iter().enumerate() {
             aliases.insert(format!("{prefix}_{}", n + 1), json!(id));
         }
@@ -878,13 +955,16 @@ async fn resident(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Res
     };
     Ok(Ready(Box::new(Prepared {
         input,
-        aliases: json!({"facts":aliases,"offered":offered,"space":space}),
-        facts: every
+        aliases: json!({"facts":aliases,"offered":offered,"room":if stays.is_empty() {None} else {Some(10)},"stays":stays,"space":space}),
+        facts: kept
             .into_iter()
+            .chain(new)
+            .chain(pinned)
             .filter(|n| words.contains_key(n))
             .collect(),
         events: vec![],
         said: vec![],
+        replies: vec![],
         entry,
     })))
 }
@@ -898,6 +978,7 @@ async fn episodes(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Res
         return Ok(Skip("self_memory_off"));
     }
     let words = texts(db, &pool, zone).await?;
+    let barred = sent::barred(db, "episodes").await?;
     let build = |ids: &[i64]| {
         let mut ids: Vec<i64> = ids.to_vec();
         ids.sort_by_key(|id| (words.get(id).map(|t| t.day.clone()), *id));
@@ -911,27 +992,33 @@ async fn episodes(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Res
             .collect();
         (json!({"candidates":rows}), ids)
     };
-    let mut chosen: Vec<i64> = pool
+    // An impression that may not be sent again keeps its place unasked.
+    let (stays, mut chosen): (Vec<i64>, Vec<i64>) = pool
         .iter()
         .copied()
         .filter(|n| !offerable.contains(n) && words.contains_key(n))
-        .collect();
-    let mut offered = vec![];
+        .partition(|n| barred.fact(*n));
+    let (mut offered, mut new) = (vec![], 0);
     let mut done = build(&chosen);
     for id in &offerable {
         if !words.contains_key(id) {
             break;
         }
+        if barred.fact(*id) {
+            offered.push(*id);
+            continue;
+        }
         chosen.push(*id);
         let trial = build(&chosen);
-        if !offered.is_empty() && size(&trial.0) > dream.characters {
+        if new > 0 && size(&trial.0) > dream.characters {
             chosen.pop();
             break;
         }
+        new += 1;
         offered.push(*id);
         done = trial;
     }
-    if offered.is_empty() {
+    if new == 0 {
         return Ok(Skip("nothing_offered"));
     }
     let aliases: Map<String, Value> = done
@@ -942,7 +1029,7 @@ async fn episodes(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Res
         .collect();
     let entry = match owner.split_once(':') {
         Some(("space", space)) => entry_at(db, Some(space), None).await?,
-        Some((_, root)) => entry_at(db, None, Some(root)).await?,
+        Some((_, person)) => entry_at(db, None, Some(person)).await?,
         None => None,
     };
     let Some(entry) = entry else {
@@ -950,10 +1037,11 @@ async fn episodes(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Res
     };
     Ok(Ready(Box::new(Prepared {
         input: done.0,
-        aliases: json!({"facts":aliases,"offered":offered,"owner":owner}),
+        aliases: json!({"facts":aliases,"offered":offered,"room":subject["room"].as_u64().filter(|_| !stays.is_empty()),"stays":stays,"owner":owner}),
         facts: chosen,
         events: vec![],
         said: vec![],
+        replies: vec![],
         entry,
     })))
 }
@@ -961,13 +1049,21 @@ async fn episodes(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Res
 async fn profile(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Result<Outcome> {
     let person = subject["person_id"].as_str().ok_or("person required")?;
     let audience = subject["audience"].as_str().ok_or("audience required")?;
-    let offered = numbers(&subject["facts"]);
+    let barred = sent::barred(db, "profile").await?;
+    // What may not be sent again stays out, and so does every line that rests on it: those keep their place unasked.
+    let (unshown, offered): (Vec<i64>, Vec<i64>) = numbers(&subject["facts"])
+        .into_iter()
+        .partition(|n| barred.fact(*n));
+    if offered.is_empty() {
+        return Ok(Skip("sent_before"));
+    }
     let words = texts(db, &offered, zone).await?;
     if words.len() != offered.len() {
         return Ok(Skip("facts_changed"));
     }
+    let hidden = |n: i64| barred.fact(n);
     let mut used = offered.clone();
-    let (current, topics, cited) = profiles::shown(db, person, audience, &offered).await?;
+    let (current, topics, cited) = profiles::shown(db, person, audience, &offered, hidden).await?;
     used.extend(cited);
     let rows: Vec<Value> = offered
         .iter()
@@ -988,21 +1084,25 @@ async fn profile(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
         .fetch_all(&mut *db)
         .await?;
         let origins = layers::origins(db, asked.iter().copied()).await?;
-        // Only what they asked for in private: a group's stays with that group.
+        // Only what they asked for in their own private chat: a group's stays with that group, and that of somebody
+        // merged into them since with that somebody.
         let mut explicit: Vec<facts::Fact> = facts::load(db, Some(&asked))
             .await?
             .into_values()
             .filter(|fact| {
                 !fact.contested
-                    && fact.person.as_deref().is_some_and(|own| {
-                        Audience::Private(own).admits(Some(own), false, origins.get(&fact.number))
-                    })
+                    && !barred.fact(fact.number)
+                    && Audience::Private(person).admits(
+                        fact.person.as_deref(),
+                        false,
+                        origins.get(&fact.number),
+                    )
             })
             .collect();
         explicit.sort_by_key(|fact| fact.number);
         used.extend(explicit.iter().map(|fact| fact.number));
         let mut reference: Vec<String> = explicit.iter().map(|fact| line(&fact.body)).collect();
-        let (public, _, cited) = profiles::shown(db, person, "public", &[]).await?;
+        let (public, _, cited) = profiles::shown(db, person, "public", &[], hidden).await?;
         used.extend(cited);
         reference.extend(
             public
@@ -1026,35 +1126,70 @@ async fn profile(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Resu
     };
     Ok(Ready(Box::new(Prepared {
         input,
-        aliases: json!({"person_id":person,"audience":audience,"base_version":subject["version"],"signature":subject["signature"]}),
+        aliases: json!({"person_id":person,"audience":audience,"base_version":subject["version"],"signature":subject["signature"],"unshown":unshown}),
         facts: used,
         events: vec![],
         said: vec![],
+        replies: vec![],
         entry,
     })))
 }
 
-/// The state of the messages an open item holds: what they say, who wrote them from which account period, and that they
-/// may still be read. A later change of any of them ends the item. None of their text can be told from it.
-pub(super) async fn heard(db: &mut SqliteConnection, events: &Value) -> Result<String> {
-    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(&format!(
+/// What a request made of this holds, as it is recorded when it leaves.
+pub(super) async fn holds(db: &mut SqliteConnection, prepared: &Prepared) -> Result<Value> {
+    let facts: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT 'fact',number,revision FROM memory_facts WHERE number IN(SELECT value FROM json_each(?))",
+    )
+    .bind(serde_json::to_string(&prepared.facts)?)
+    .fetch_all(db)
+    .await?;
+    let plain = |what: &str, of: &[i64]| -> Vec<(String, i64, i64)> {
+        of.iter().map(|n| (what.to_owned(), *n, 0)).collect()
+    };
+    Ok(json!(
+        [
+            facts,
+            plain("event", &prepared.said),
+            plain("reply", &prepared.replies)
+        ]
+        .concat()
+    ))
+}
+/// Everything an open item was shown, as it stands now: each fact with its version, its dispute and the people and
+/// conversations it rests on; each message with what it says and who may read it; each reply of Yuki's; and whether
+/// Yuki's own memory is on for what is Yuki's. Any change of it ends the item. No text can be told from it.
+pub(super) async fn state(db: &mut SqliteConnection, shown: &Value) -> Result<String> {
+    let used = numbers(&shown["used"]);
+    let facts: Vec<(i64, i64, String, bool, bool, Option<String>)> = sqlx::query_as(
+        "SELECT f.number,f.revision,f.status,EXISTS(SELECT 1 FROM memory_conflict_flags c WHERE c.fact=f.id),
+          (p.id IS NULL OR (p.enabled AND r.enabled)) AND (peer.id IS NULL OR (peer.enabled AND host.enabled)),
+          (SELECT group_concat(line) FROM (SELECT DISTINCT json_array(e.kind,e.entry,n.closed_at,s.status,e.author,v.actor_stage,vs.status,
+             EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=v.id)) AS line FROM memory_evidence e JOIN entries n ON n.id=e.entry
+             LEFT JOIN assignments s ON s.id=n.actor_stage LEFT JOIN events v ON v.id=e.event LEFT JOIN assignments vs ON vs.id=v.actor_stage
+             WHERE e.fact=f.id ORDER BY line))
+         FROM memory_facts f LEFT JOIN persons p ON p.id=f.person LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id)
+         LEFT JOIN entries place ON place.id=f.visibility_entry LEFT JOIN assignments ps ON ps.id=place.actor_stage
+         LEFT JOIN persons peer ON peer.id=ps.original_person LEFT JOIN persons host ON host.id=coalesce(peer.current_root,peer.id)
+         WHERE f.number IN(SELECT value FROM json_each(?)) ORDER BY f.number",
+    )
+    .bind(serde_json::to_string(&used)?)
+    .fetch_all(&mut *db)
+    .await?;
+    let said: Vec<(i64, String, String, String)> = sqlx::query_as(&format!(
         "SELECT e.id,e.envelope,e.raw_actor,e.actor_stage FROM {SAID} WHERE e.id IN(SELECT value FROM json_each(?)) AND {} ORDER BY e.id",
         readable()
     ))
-    .bind(events.to_string())
-    .fetch_all(db)
+    .bind(shown["said"].to_string())
+    .fetch_all(&mut *db)
     .await?;
-    Ok(scope::hash(&json!(rows)))
-}
-/// The state of the facts an open item was made from. A later change of any of them ends the item.
-pub(super) async fn state(db: &mut SqliteConnection, facts: &Value) -> Result<String> {
-    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
-        "SELECT number,revision,status FROM memory_facts WHERE number IN(SELECT value FROM json_each(?)) ORDER BY number",
+    let replies: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT id,recalled FROM social_outbound WHERE id IN(SELECT value FROM json_each(?)) ORDER BY id",
     )
-    .bind(facts.to_string())
-    .fetch_all(db)
+    .bind(shown["replies"].to_string())
+    .fetch_all(&mut *db)
     .await?;
-    Ok(scope::hash(&json!(rows)))
+    let own = facts::self_on(db, &used).await?;
+    Ok(scope::hash(&json!([own, facts, said, replies])))
 }
 
 #[cfg(test)]

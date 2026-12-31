@@ -783,10 +783,6 @@ async fn reflect(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
 
 /// A paid choice waits, apart from everybody's memory, until its run publishes. A run that fails publishes none.
 async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result<Done> {
-    let used = &item.aliases["used"];
-    if material::state(db, used).await? != fingerprint(db, &item.id).await? {
-        return Err(refused("facts_changed"));
-    }
     let outcome = if item.kind == "profile" {
         let mut responses = vec![];
         if !item.aliases["first"].is_null() {
@@ -794,18 +790,22 @@ async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result
         }
         responses.push(reply.clone());
         json!({"profiles":[{"person_id":item.aliases["person_id"],"audience":item.aliases["audience"],"base_version":item.aliases["base_version"],
-            "signature":item.aliases["signature"],"profile":null,"responses":responses}]})
+            "signature":item.aliases["signature"],"unshown":item.aliases["unshown"],"profile":null,"responses":responses}]})
     } else {
         let names = output::selected(reply)?;
         let distinct: BTreeSet<&String> = names.iter().collect();
         if distinct.len() != names.len() || names.len() > 10 {
             return Err(refused("duplicate_or_too_many"));
         }
-        let chosen: Vec<i64> = names
-            .iter()
-            .map(|name| item.aliases["facts"][name].as_i64())
-            .collect::<Option<_>>()
-            .ok_or_else(|| refused("unknown_alias"))?;
+        // Those nobody was asked about keep their places first.
+        let mut chosen: Vec<i64> = serde_json::from_value(item.aliases["stays"].clone())?;
+        for name in &names {
+            let number = item.aliases["facts"][name].as_i64();
+            chosen.push(number.ok_or_else(|| refused("unknown_alias"))?);
+        }
+        if let Some(room) = item.aliases["room"].as_u64() {
+            chosen.truncate(usize::try_from(room)?);
+        }
         if item.kind == "resident" {
             let space = item.aliases["space"].as_str().ok_or("group")?;
             json!({"resident":{space:{"offered":item.aliases["offered"],"selected":chosen}}})
@@ -823,19 +823,11 @@ async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result
         return Ok(("failed", Some(code)));
     }
     sqlx::query("UPDATE memory_upkeep_items SET held=? WHERE id=?")
-        .bind(json!({"used":used,"outcome":outcome}).to_string())
+        .bind(json!({"used":item.aliases["used"],"said":item.aliases["said"],"replies":item.aliases["replies"],"outcome":outcome}).to_string())
         .bind(&item.id)
         .execute(db)
         .await?;
     Ok(APPLIED)
-}
-async fn fingerprint(db: &mut SqliteConnection, item: &str) -> Result<String> {
-    Ok(
-        sqlx::query_scalar("SELECT fingerprint FROM memory_upkeep_items WHERE id=?")
-            .bind(item)
-            .fetch_one(db)
-            .await?,
-    )
 }
 
 // ------------------------------------------------------------------ rollback

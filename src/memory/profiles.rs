@@ -116,6 +116,30 @@ struct Content {
     topics: Vec<Topic>,
 }
 impl Content {
+    /// The lines that rest only on facts that `pass`, and the others.
+    fn split(self, pass: impl Fn(i64) -> bool) -> (Self, Self) {
+        let (entries, more) = self
+            .entries
+            .into_iter()
+            .partition(|e| e.fact_ids.iter().all(|n| pass(*n)));
+        let (topics, rest) = self
+            .topics
+            .into_iter()
+            .partition(|t| t.fact_ids.iter().all(|n| pass(*n)));
+        let others = Content {
+            entries: more,
+            topics: rest,
+        };
+        (Content { entries, topics }, others)
+    }
+    fn add(&mut self, other: Self) {
+        self.entries.extend(other.entries);
+        for topic in other.topics {
+            if !self.topics.iter().any(|t| t.text == topic.text) {
+                self.topics.push(topic);
+            }
+        }
+    }
     fn ids(&self) -> impl Iterator<Item = i64> + '_ {
         self.entries
             .iter()
@@ -954,6 +978,9 @@ pub struct Proposal {
     base_version: i64,
     signature: String,
     profile: Option<Drafted>,
+    /// Available facts the call was not shown: the lines resting on them stay as they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unshown: Vec<i64>,
     /// Raw replies returned by the selection worker, at most one schema repair.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     responses: Vec<Value>,
@@ -966,12 +993,13 @@ pub struct Drafted {
     reason: String,
 }
 /// A profile as it stands, for the call that may rewrite it: its live entries and topics, citing `offered` by position,
-/// and every fact they rest on.
+/// and every fact they rest on. A line resting on a `hidden` fact is left out.
 pub(super) async fn shown(
     conn: &mut SqliteConnection,
     person: &str,
     audience: &str,
     offered: &[i64],
+    hidden: impl Fn(i64) -> bool,
 ) -> Result<(Vec<Value>, Vec<Value>, Vec<i64>)> {
     let aud = Audience::parse(audience)?;
     let version = profile(conn, person, aud).await?.map_or(0, |r| r.version);
@@ -980,6 +1008,7 @@ pub(super) async fn shown(
         .unwrap_or_default();
     let checked = Cited::load(conn, current.ids()).await?;
     let (live, _, _) = checked.content(&current, person, aud);
+    let (live, _) = live.split(|n| !hidden(n));
     let refs = |ids: &[i64]| -> Vec<String> {
         ids.iter()
             .filter_map(|id| offered.iter().position(|o| o == id))
@@ -1070,7 +1099,11 @@ async fn dream_write(conn: &mut SqliteConnection, run: &str, p: &Proposal) -> Re
                 .unwrap_or_default();
             let checked = Cited::load(conn, current.ids()).await?;
             let (live, _, _) = checked.content(&current, &p.person_id, p.audience);
-            let reply = selection::check(&p.responses, &facts, live)?;
+            let asked = |n: i64| !p.unshown.contains(&n);
+            let offered: Vec<i64> = facts.iter().copied().filter(|n| asked(*n)).collect();
+            let (live, stays) = live.split(asked);
+            let mut reply = selection::check(&p.responses, &offered, live)?;
+            reply.content.add(stays);
             (reply.content, reply.reason, reply.complete)
         }
     };
