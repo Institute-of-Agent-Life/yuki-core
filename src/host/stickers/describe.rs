@@ -545,6 +545,7 @@ impl Hub {
                             status,
                             bytes,
                             complete: false,
+                            late: false,
                         },
                         exchange => exchange,
                     })

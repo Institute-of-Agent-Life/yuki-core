@@ -436,7 +436,7 @@ async fn show(call: &Call<'_>, file: &File) -> Result<Answer> {
             Value::Null
         }
     };
-    let chains: Map<String, Value> = raw["routes"]
+    let routes: Map<String, Value> = raw["routes"]
         .as_object()
         .into_iter()
         .flatten()
@@ -449,8 +449,7 @@ async fn show(call: &Call<'_>, file: &File) -> Result<Answer> {
         // The profile of the latest answer, only when it was not the main one.
         "answering_now":if fact["healthy"] == false {fact["state"].clone()} else {Value::Null},
         "profiles":profiles(file),
-        "routes":raw["routes"],
-        "chains":chains,
+        "routes":routes,
         "image_generation":image(call, file).await?,
         "connections":{
             "search":{"backend":raw["search_backend"].as_str().unwrap_or("auto"),
@@ -856,13 +855,7 @@ fn route(file: &File, task: &str, values: &[&str]) -> Result<Plan> {
         file.route(task, Some(*first), &values[1..])
     };
     let undo = format!("model route {task} {}", before.join(" "));
-    Ok(Plan::new(
-        format!("用途 {task}"),
-        json!(before.join(" ")),
-        json!(values.join(" ")),
-        edits,
-    )
-    .undo(undo))
+    Ok(Plan::new(format!("用途 {task}"), json!(before), json!(values), edits).undo(undo))
 }
 
 /// The messages of the sender this command may quote: the one that asked, and what the Work it runs

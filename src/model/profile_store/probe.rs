@@ -115,8 +115,11 @@ fn connection(
         raw,
         fallbacks: Default::default(),
     };
-    runtime::validate_profiles(&catalog, &keys)?;
+    runtime::validate_profiles(&catalog)?;
     let cfg = runtime::compile_connection(service, &catalog, &keys, &id, false)?;
+    if cfg.credentials.as_ref().is_some_and(|held| held.missing) {
+        return Err("provider_credential_unavailable".into());
+    }
     Ok((cfg, bundle.revision))
 }
 
@@ -227,6 +230,7 @@ async fn test(
             status,
             bytes,
             complete,
+            ..
         } => (status, bytes, complete),
         crate::model::chain::Exchange::NotSent(_, error)
         | crate::model::chain::Exchange::Unknown(error) => {

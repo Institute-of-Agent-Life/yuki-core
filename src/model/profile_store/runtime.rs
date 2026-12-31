@@ -31,6 +31,14 @@ impl Binding {
 pub(crate) struct Credentials {
     pub key: Option<String>,
     pub headers: BTreeMap<String, String>,
+    /// The profile names a key that is not there: it loads, and fails at its first use, unsent.
+    #[serde(skip_serializing_if = "present")]
+    pub missing: bool,
+}
+
+/// Left out of the digest of a connection that has what it needs, whose identity is kept in records.
+fn present(missing: &bool) -> bool {
+    !missing
 }
 
 /// A field as it takes effect: the variable it names, else what the file says.
@@ -131,7 +139,7 @@ pub(super) fn options(profile: &Value) -> Result<Value> {
     Ok(options)
 }
 
-pub(super) fn validate_profiles(catalog: &Catalog, keys: &BTreeMap<String, String>) -> Result<()> {
+pub(super) fn validate_profiles(catalog: &Catalog) -> Result<()> {
     let metadata = super::catalog::metadata()?;
     let validator = jsonschema::validator_for(&metadata["profile_schema"])?;
     for (id, profile) in catalog.public["profiles"]
@@ -159,17 +167,6 @@ pub(super) fn validate_profiles(catalog: &Catalog, keys: &BTreeMap<String, Strin
             {
                 return Err("validation_error".into());
             }
-        }
-        if let Some(alias) = profile["api_key_env"]
-            .as_str()
-            .filter(|alias| !alias.is_empty())
-            && keys
-                .get(alias)
-                .cloned()
-                .or_else(|| std::env::var(alias).ok())
-                .is_none_or(|secret| secret.is_empty())
-        {
-            return Err("provider_credential_unavailable".into());
         }
         if let Some(options) = profile["wire_options"].as_object() {
             let (allowed, modes): (&[&str], &[&str]) =
@@ -236,7 +233,7 @@ pub(super) fn compile(
     catalog: &Catalog,
     keys: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, Config>> {
-    validate_profiles(catalog, keys)?;
+    validate_profiles(catalog)?;
     let mut profiles = BTreeMap::new();
     for id in catalog.public["profiles"]
         .as_object()
@@ -434,10 +431,10 @@ pub(super) fn compile_connection(
     let alias = profile["api_key_env"]
         .as_str()
         .filter(|value| !value.is_empty());
-    let key = alias.and_then(|name| keys.get(name).cloned().or_else(|| std::env::var(name).ok()));
-    if alias.is_some() && key.as_ref().is_none_or(|key| key.is_empty()) {
-        return Err("provider_credential_unavailable".into());
-    }
+    let key = alias
+        .and_then(|name| keys.get(name).cloned().or_else(|| std::env::var(name).ok()))
+        .filter(|key| !key.is_empty());
+    let missing = alias.is_some() && key.is_none();
     let headers: BTreeMap<String, String> = catalog.raw["profiles"][id]
         .get("headers")
         .cloned()
@@ -473,7 +470,11 @@ pub(super) fn compile_connection(
             .ok_or("validation_error")?;
         profile["connect_timeout_seconds"] = json!(connect.min(timeout));
     }
-    let credentials = Arc::new(Credentials { key, headers });
+    let credentials = Arc::new(Credentials {
+        key,
+        headers,
+        missing,
+    });
     let hash = super::digest(&serde_json::to_vec(&*credentials)?);
     if retain_credentials {
         service

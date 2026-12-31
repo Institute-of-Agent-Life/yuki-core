@@ -16,6 +16,7 @@ use crate::{
     runtime::main::Config,
     store::Store,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{borrow::Cow, future::Future, sync::LazyLock, time::Duration};
 
@@ -34,7 +35,21 @@ pub(crate) enum Exchange {
         status: u16,
         bytes: Vec<u8>,
         complete: bool,
+        /// The body stopped because the profile's own time was over.
+        late: bool,
     },
+}
+
+/// The kind of failure behind a request nobody answered (oracle LLMTimeoutError, LLMUnavailableError).
+fn failure(error: &Error) -> &'static str {
+    if error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(reqwest::Error::is_timeout)
+    {
+        "timeout"
+    } else {
+        "unavailable"
+    }
 }
 
 static CALLS: LazyLock<Option<tokio::sync::Semaphore>> = LazyLock::new(|| {
@@ -67,6 +82,13 @@ pub(crate) async fn send_in(
     cfg: &Config,
     raw: &str,
 ) -> Exchange {
+    // A profile may be loaded without its key; it fails here, unsent, so that a chain goes on.
+    if cfg.credentials.as_ref().is_some_and(|held| held.missing) {
+        return Exchange::NotSent(
+            "credential_missing",
+            "provider_credential_unavailable".into(),
+        );
+    }
     let client = match client_for(client, cfg) {
         Ok(client) => client,
         Err(error) => return Exchange::NotSent("not_sent", error),
@@ -85,6 +107,7 @@ pub(crate) async fn send_in(
     };
     let status = response.status().as_u16();
     let mut bytes = Vec::new();
+    let mut late = false;
     let complete = loop {
         match response.chunk().await {
             Ok(Some(part)) if bytes.len() + part.len() <= 8 * 1024 * 1024 => bytes.extend(part),
@@ -94,7 +117,10 @@ pub(crate) async fn send_in(
                 break false;
             }
             Ok(None) => break true,
-            _ => break false,
+            Err(error) => {
+                late = error.is_timeout();
+                break false;
+            }
         }
     };
     let utf8 = std::str::from_utf8(&bytes).is_ok();
@@ -102,6 +128,7 @@ pub(crate) async fn send_in(
         status,
         bytes,
         complete: complete && utf8,
+        late,
     }
 }
 
@@ -325,24 +352,67 @@ fn build(
     Ok((sending, body))
 }
 
-/// The first hop after `after` that admits the request. A hop passed over is neither reserved
-/// nor sent (oracle executor: capability and capacity refusals skip the hop).
+/// A hop passed over, and why, in the oracle's words.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Skipped {
+    pub hop: i64,
+    pub profile_id: Option<String>,
+    pub outcome: String,
+}
+
+/// Where a walk goes next: the first hop that admits the request, if any, and those before it that
+/// do not. A hop passed over is neither reserved nor sent (oracle executor: capability and capacity
+/// refusals skip the hop).
+pub(crate) struct Onward {
+    pub hop: Option<(Hop, Config)>,
+    pub skipped: Vec<Skipped>,
+}
+
+impl Onward {
+    /// What records the hops passed over, if there are any.
+    pub(crate) fn record(&self, logical: &str) -> Result<Option<Action>> {
+        if self.skipped.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Action::Skip {
+            logical: logical.into(),
+            hops: serde_json::to_string(&self.skipped)?,
+        }))
+    }
+}
+
 pub(crate) fn next(
     head: &Config,
     after: usize,
     ask: &Ask,
     finish: fn(&Config, &mut Value),
-) -> Result<Option<(Hop, Config)>> {
+) -> Result<Onward> {
+    let mut skipped = Vec::new();
     for index in after + 1..=fallbacks(head).len() {
-        let Ok((cfg, body)) = build(head, index, ask, finish) else {
-            continue;
-        };
         let mut hop = route(head, index)?;
+        let (cfg, body) = match build(head, index, ask, finish) {
+            Ok(built) => built,
+            Err(refusal) => {
+                let outcome = match refusal {
+                    Refusal::Capacity => "skipped_capacity",
+                    Refusal::Capability | Refusal::Unreachable => "skipped_capability",
+                };
+                skipped.push(Skipped {
+                    hop: hop.index,
+                    profile_id: hop.profile_id,
+                    outcome: outcome.into(),
+                });
+                continue;
+            }
+        };
         hop.request = Some(body.to_string());
         hop.output = Some(cfg.max_output);
-        return Ok(Some((hop, cfg)));
+        return Ok(Onward {
+            hop: Some((hop, cfg)),
+            skipped,
+        });
     }
-    Ok(None)
+    Ok(Onward { hop: None, skipped })
 }
 
 /// The head's body for a logical request, under the rule every later hop passes. A route
@@ -466,7 +536,15 @@ where
         // Each send is handed the permit its own hop was granted (a foreground generation is
         // per grant).
         let Some(exchange) = send(cfg.clone(), raw.clone(), permit.clone()).await else {
-            attempt::invoke(store, Action::Unknown { attempt }).await?;
+            let diagnostic = Some("interrupted".into());
+            attempt::invoke(
+                store,
+                Action::Unknown {
+                    attempt,
+                    diagnostic,
+                },
+            )
+            .await?;
             return Ok(Walk::Interrupted);
         };
         let receipt = match exchange {
@@ -480,14 +558,23 @@ where
                 )
                 .await?
             }
-            Exchange::Unknown(_) => {
-                attempt::invoke(store, Action::Unknown { attempt }).await?;
+            Exchange::Unknown(error) => {
+                let diagnostic = Some(failure(&error).into());
+                attempt::invoke(
+                    store,
+                    Action::Unknown {
+                        attempt,
+                        diagnostic,
+                    },
+                )
+                .await?;
                 return Ok(Walk::Settled);
             }
             Exchange::Answer {
                 status,
                 bytes,
                 complete,
+                late,
             } => {
                 let body = String::from_utf8_lossy(&bytes).into_owned();
                 let usage = usage(&cfg, &body).to_string();
@@ -499,7 +586,7 @@ where
                             body,
                             usage,
                             partial_bytes: Some(bytes),
-                            diagnostic: caller.incomplete.into(),
+                            diagnostic: if late { "timeout" } else { caller.incomplete }.into(),
                             unknown: true,
                             status: status.into(),
                         },
@@ -550,7 +637,14 @@ where
         let Some(ask) = ask.as_ref() else {
             return Ok(Walk::Settled);
         };
-        let Some((hop, next_cfg)) = next(head, index, ask, caller.finish)? else {
+        let onward = next(head, index, ask, caller.finish)?;
+        let logical = permit["logical"]
+            .as_str()
+            .ok_or("missing logical request")?;
+        if let Some(record) = onward.record(logical)? {
+            attempt::invoke(store, record).await?;
+        }
+        let Some((hop, next_cfg)) = onward.hop else {
             return Ok(Walk::Settled);
         };
         let next_index = usize::try_from(hop.index)?;
@@ -788,6 +882,7 @@ mod tests {
                         status,
                         bytes,
                         complete: true,
+                        late: false,
                     })
                 }
             },

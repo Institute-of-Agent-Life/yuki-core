@@ -244,7 +244,7 @@ fn draft(input: &str) -> Result<Config> {
         public,
         fallbacks: Default::default(),
     };
-    runtime::validate_profiles(&catalog, &keys)?;
+    runtime::validate_profiles(&catalog)?;
     let nowhere = std::env::temp_dir().join("model_profiles.toml");
     let service = Service::open(Path::new("."), &nowhere, None, toml::from_str(BASELINE)?)?;
     runtime::compile_connection(&service, &catalog, &keys, "setup", false)
@@ -311,7 +311,6 @@ fn settled(data: &Path, input: &str) -> std::result::Result<(), Fault> {
         at(
             "models",
             match error.to_string().as_str() {
-                "provider_credential_unavailable" => "api_key_env",
                 "profile_environment_unavailable" => "base_url_env/model_env",
                 _ => "profiles",
             },
@@ -320,6 +319,9 @@ fn settled(data: &Path, input: &str) -> std::result::Result<(), Fault> {
     let agent = routes
         .get("chat_agent")
         .ok_or_else(|| at("models", "routes.chat_agent"))?;
+    if agent.credentials.as_ref().is_some_and(|held| held.missing) {
+        return Err(at("models", "api_key_env"));
+    }
     let field = |config: &Config, name: &str| {
         config
             .profile_binding
@@ -402,6 +404,7 @@ async fn ask(input: &str) -> std::result::Result<(bool, Value), &'static str> {
             status,
             bytes,
             complete,
+            ..
         } => (status, bytes, complete),
         chain::Exchange::NotSent(_, error) | chain::Exchange::Unknown(error) => {
             let late = error

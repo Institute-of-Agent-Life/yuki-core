@@ -114,6 +114,10 @@ fn brief(value: &Value) -> String {
     match value {
         Value::Null => "无记录".into(),
         Value::String(text) => text.clone(),
+        // A route is an order of names.
+        Value::Array(names) if !names.is_empty() && names.iter().all(Value::is_string) => {
+            names.iter().map(brief).collect::<Vec<_>>().join(" ")
+        }
         other => other.to_string(),
     }
 }

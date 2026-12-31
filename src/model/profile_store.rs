@@ -733,7 +733,7 @@ async fn view(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
     let Ok(catalog) = parsed else {
         return Ok(view);
     };
-    if runtime::validate_profiles(&catalog, &bundle.keys).is_err() {
+    if runtime::validate_profiles(&catalog).is_err() {
         return Ok(view);
     }
     let connections: String =
