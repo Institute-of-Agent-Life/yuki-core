@@ -1,8 +1,9 @@
 """A stand-in for the installed Telegram gateway: the frames the real plugin sends and takes, without Telegram.
 
 A message put in frame.json is handed to the Host and its receipt written to handed.json. Originals are the files of
-originals/. Every dispatched part is logged to sent.jsonl with its bytes' digest. While `lose-pictures` exists a
-picture's answer is lost."""
+originals/, each fetch is a line of read.log, and one waits while `hold-<its name>` exists. Every dispatched part is
+logged to sent.jsonl with its bytes' digest. While `lose-pictures` exists a picture's answer is lost, and while
+`hold-start` exists the plugin does not start."""
 
 import base64
 import hashlib
@@ -43,6 +44,11 @@ def ask(method, params):
 
 
 def original(params):
+    if params["offset"] == 0:
+        with mutex, (folder / "read.log").open("a", encoding="utf-8") as log:
+            log.write(params["reference"] + "\n")
+        while (folder / ("hold-" + params["reference"])).exists():
+            time.sleep(0.02)
     data = (folder / "originals" / params["reference"]).read_bytes()
     at = params["offset"]
     return {"transfer": params["transfer"], "offset": at, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
@@ -80,7 +86,11 @@ def serve(frame):
     if frame["method"] == "forget.request":
         result = {"key": params["key"], "watermark": params["watermark"], "proof": "telegram-stand-in-keeps-nothing"}
     else:
-        result = answers[frame["method"]](params)
+        try:
+            result = answers[frame["method"]](params)
+        except FileNotFoundError:
+            send({"jsonrpc": "2.0", "id": frame["id"], "error": {"code": -32000, "message": "Telegram media unavailable"}})
+            return
     send({"jsonrpc": "2.0", "id": frame["id"], "result": result})
 
 
@@ -94,6 +104,8 @@ def inbound():
         time.sleep(0.02)
 
 
+while (folder / "hold-start").exists():
+    time.sleep(0.02)
 binding = Binding.from_json(json.loads(os.environ["YUKI_PLUGIN_BINDING"]))
 peer = Peer(binding)
 send(peer.request(1, binding.offer()))

@@ -11,6 +11,7 @@ import time
 import zlib
 from contextlib import closing
 
+from tests.harness import sticker_previews
 from tests.harness.drawing import GREEN, RED, base, picture, profile
 from tests.harness.sticker_platforms import TGS, Telegram
 from tests.harness.stickers import QUIET, Stage, sticker
@@ -215,6 +216,7 @@ def scenes(ctx):
             once(ctx, gallery)
             lost = failing(ctx, gallery)
             animated(ctx, gallery, telegram)
+            sticker_previews.described(ctx, gallery, telegram, seen)
             cut = gallery.give("cut", picture(GREEN), 208)
             gallery.asked()
         damaged, unread = changed(ctx, gallery, events[2], events[3])
@@ -231,7 +233,7 @@ def scenes(ctx):
             ctx.witness(LIBRARY + "test_close_cancels_optional_caption_without_retries", closed)
             differs = "an original that changed is not described, and its sticker stays in the collection"
             ctx.equal(differs, (refused, gallery.tags(damaged)), ([("failed", "sticker_original_changed")], ["[原来的]"]))
-            ctx.witness(READS + "test_description_rejects_a_changed_original_and_keeps_the_asset", differs, closed)
+            ctx.witness(READS + "test_description_rejects_a_changed_original_and_keeps_the_asset", differs)
             untaken = "an original that changed before it was collected never reaches the collection"
             ctx.equal(untaken, (unkept, gallery.o.rows("SELECT error FROM sticker_sources WHERE event=?", events[3]),
                                 gallery.tags(unread)), (["failed"], [("sticker_original_changed",)], None))

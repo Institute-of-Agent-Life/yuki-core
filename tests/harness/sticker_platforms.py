@@ -12,6 +12,7 @@ import uuid
 from itertools import count
 from urllib.request import Request, urlopen
 
+from tests.harness import sticker_previews
 from tests.harness.compact import call, reply
 from tests.harness.drawing import BLUE, GREEN, RED, answer_of, picture
 from tests.harness.sticker_recovery import quiet
@@ -55,13 +56,19 @@ class Telegram:
         self.stage.o.until(lambda: self.stage.o.rows(
             "SELECT 1 FROM host_installations WHERE plugin='telegram-stand-in' AND online"))
 
-    def say(self, segments, accept=False):
-        """A private message as the plugin hands it over; returns its event."""
+    def read(self, name):
+        """How often this original was asked for."""
+        log = self.folder / "read.log"
+        return log.read_text(encoding="utf-8").splitlines().count(name) if log.exists() else 0
+
+    def say(self, segments, accept=False, edits=None):
+        """A private message as the plugin hands it over; returns its event. `edits` is the one it is an edit of."""
         number = next(self.numbers)
-        native = f"{PERSON}:{number}"
+        native = edits or f"{PERSON}:{number}"
         receipt = self.folder / "handed.json"
         receipt.unlink(missing_ok=True)
-        frame = {"source": native, "native_id": native, "sender": PERSON, "kind": "message", "accept": accept,
+        frame = {"source": native, "native_id": native, "sender": PERSON, "kind": "edit" if edits else "message",
+                 "native_version": str(number) if edits else None, "accept": accept,
                  "occurred": 1_700_000_000_000 + number, "segments": segments, "media_identity": APPLICATION}
         staged = self.folder / "frame.part"
         staged.write_text(json.dumps(frame, ensure_ascii=False), encoding="utf-8")
@@ -235,9 +242,9 @@ class Device:
             said = json.load(response)
         return said.get("data", said)
 
-    def ask(self, text, session=None):
-        stage = self.stage
-        said = self.http("/client/v1/messages", {"request_id": str(uuid.uuid4()), "text": text}, session)
+    def ask(self, text, session=None, attachments=()):
+        stage, extra = self.stage, {"attachments": attachments} if attachments else {}
+        said = self.http("/client/v1/messages", {"request_id": str(uuid.uuid4()), "text": text, **extra}, session)
         stage.studio.event, self.conversation = said["event_id"], said["conversation_id"]
         stage.studio.body, stage.studio.answer = stage.o.wire(stage.http)
         return stage.studio.execution()
@@ -279,6 +286,49 @@ def desktop(ctx, stage, device):
                 plain, editor)
 
 
+def offered(stage):
+    return sorted(tool["function"]["name"] for tool in stage.studio.body["tools"])
+
+
+def waiting(ctx, stage, telegram):
+    """A turn a Telegram message began ends with its text sent and its sticker still to be chosen."""
+    execution, before = telegram.ask("临走前来一个"), len(telegram.sent())
+    tools = offered(stage)
+    stage.hold()
+    answered(stage, {"text": "稍等", "sticker": {"goal": "得意"}})
+    stage.close()
+    ctx.equal("the text is sent and its sticker waits when the owner stops",
+              (stage.image(execution)["state"], len(telegram.sent()) - before), ("pending", 1))
+    return execution, tools, before
+
+
+def resumed(ctx, stage, telegram, execution, tools, before):
+    """The owner starts before the plugin the turn came from does."""
+    stopped = "an owner that stopped sends nothing more of a waiting sticker"
+    time.sleep(1)
+    ctx.equal(stopped, (stage.image(execution)["state"], len(telegram.sent()) - before), ("pending", 1))
+    stage.hold(False)
+    (telegram.folder / "hold-start").touch()
+    with stage.running():
+        time.sleep(1.5)
+        waits = "a waiting sticker is neither sent nor given up while its plugin is still starting"
+        state = stage.image(execution)["state"]
+        ctx.equal(waits, (state in ("pending", "chosen", "sending"), len(telegram.sent()) - before), (True, 1))
+        (telegram.folder / "hold-start").unlink()
+        telegram.online()
+        goes = "it is sent once when the plugin has started"
+        ctx.equal(goes, (stage.settled(execution)["state"], len(telegram.sent()) - before), ("confirmed", 2))
+        ctx.witness("tests/integration/test_sticker_restart_dependencies.py::"
+                    "test_pending_plugin_illustration_resumes_after_real_plugin_start", waits, goes)
+        telegram.ask("还在吗")
+        again = offered(stage)
+        stage.close()
+        same = "an owner started again offers the model the same tools, sending and reading a chat among them"
+        ctx.equal(same, (again, {"send", "read_chat"} <= set(again)), (tools, True))
+    ctx.witness("tests/integration/test_sticker_container_assembly.py::"
+                "test_offline_container_starts_freezes_tools_and_closes_sticker_resources", stopped, goes, same)
+
+
 def scenes(ctx):
     with Recorder() as http:
         stage = Stage(ctx, http, "platform-stickers")
@@ -297,5 +347,11 @@ def scenes(ctx):
             device = Device(stage)
             aimed(ctx, stage, telegram, device)
             desktop(ctx, stage, device)
+            sticker_previews.uploaded(ctx, stage, device)
+            sticker_previews.lifetimes(ctx, stage, telegram)
+            sticker_previews.underway(ctx, stage, telegram)
+            sticker_previews.located(ctx, stage, telegram)
+            execution, tools, before = waiting(ctx, stage, telegram)
+        resumed(ctx, stage, telegram, execution, tools, before)
         return {"telegram": "stand-in for the installed gateway", "sent": telegram.sent(), "images":
                 stage.o.rows("SELECT state,error,count(*) FROM social_images GROUP BY state,error ORDER BY 1,2")}
