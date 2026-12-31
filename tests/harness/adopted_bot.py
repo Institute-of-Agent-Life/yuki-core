@@ -233,6 +233,44 @@ def scenes(ctx):
             ctx.equal("without observation only what asks the Bot is stored", (d.event(plain), d.event(asked)[0][1]),
                       ([], 1))
 
+    # Nobody is known here yet and the catch-up is off, so nothing but this handshake says who wrote.
+    crowded = Deployment(ctx, "early-messages", ENABLED_GROUPS="700")
+    with crowded.running():
+        early = [crowded.packet("said before the Bot said who it is") for _ in range(1024)]
+        early.append(crowded.packet("one more than is kept", 700, at="100"))
+        with closing(crowded.connect()) as peer:
+            for packet in early:
+                peer.send(packet)
+            while peer.receive() is not None:
+                pass
+            ctx.equal("a handshake with more messages than are kept ends with its reason", peer.closure,
+                      (1008, "identity_backlog"))
+        ctx.equal("nothing an unproven connection said is stored", crowded.rows("SELECT * FROM events"), [])
+        with closing(crowded.connect()) as peer:
+            prove(peer, "100")
+            asked = {}
+            for action, target, said in (("get_friend_msg_history", "user_id", early[-2]),
+                                         ("get_group_msg_history", "group_id", early[-1])):
+                frame = expect(peer, action)
+                asked[action] = (frame["params"][target], frame["params"]["count"])
+                ack(peer, frame, {"messages": [said]})
+            ctx.equal("the next proven connection asks where something was missed", asked,
+                      {"get_friend_msg_history": (200, 200), "get_group_msg_history": (700, 21)})
+            crowded.until(lambda: crowded.event(early[-1]))
+            ctx.equal("what was missed is accepted as if it had just come",
+                      [crowded.event(packet)[0][1] for packet in early[-2:]], [1, 1])
+        crowded.until(lambda: not crowded.state()[1]["connected"])
+        with closing(crowded.connect()) as peer:
+            prove(peer, "100")
+            peer.socket.settimeout(3)
+
+            def history():
+                while (frame := peer.receive()) is not None:
+                    if "history" in frame.get("action", ""):
+                        raise AssertionError(frame["action"])
+                    ack(peer, frame, {})
+            ctx.rejects("what was fetched is not asked for again", TimeoutError, history)
+
     pair = Deployment(ctx, "two-unnamed-bots")
     with pair.running(ONEBOT_ACCESS_TOKEN=""):
         for native in ("100", "101"):

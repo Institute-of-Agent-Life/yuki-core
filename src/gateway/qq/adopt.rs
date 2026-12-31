@@ -5,7 +5,9 @@
 //! that holds ONEBOT_ACCESS_TOKEN and proves its number becomes the Bot, once and for good. With
 //! one, that Bot is used again. With more than one, or with a Bot an operator closed, nothing is
 //! chosen: `[qq]` must then name every Bot and the designated ingress.
-use super::{Admission, Bot, Config, Hub, IDENTITY, Inner, Join, connection, proved, snowluma};
+use super::{
+    Admission, Bot, Config, Early, Hub, IDENTITY, Inner, Join, Missed, connection, proved, snowluma,
+};
 use crate::{Result, identity::assignment, store::Mutation, store::Store};
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
@@ -32,6 +34,8 @@ pub(super) enum Known {
 pub(super) struct Adoption {
     store: Store,
     data: PathBuf,
+    /// What connections before the first proven one could not say.
+    missed: Arc<Missed>,
     /// One connection at a time decides who the Bot is.
     turn: tokio::sync::Mutex<()>,
 }
@@ -41,6 +45,7 @@ impl Adoption {
         Self {
             store,
             data,
+            missed: Arc::default(),
             turn: tokio::sync::Mutex::new(()),
         }
     }
@@ -114,9 +119,13 @@ pub(super) fn upgrade(
 /// Every connection proves its account here before it waits for its turn, so one that finds the Bot
 /// chosen by an earlier one is held to the same proof.
 async fn examine(hub: Hub, bot: String, token: String, mut socket: WebSocket) {
-    let mut held = Vec::new();
+    let mut held = Early::new();
     let deadline = tokio::time::Instant::now() + IDENTITY;
-    if let Err(reason) = proved(&bot, 0, &mut socket, &mut held, deadline).await {
+    let Some(adoption) = &hub.0.adoption else {
+        return snowluma::refuse(socket, "unavailable").await;
+    };
+    let missed = &adoption.missed;
+    if let Err(reason) = proved(missed, &bot, 0, &mut socket, &mut held, deadline).await {
         return snowluma::refuse(socket, reason).await;
     }
     let inner = match adopt(&hub, &bot).await {
@@ -126,15 +135,16 @@ async fn examine(hub: Hub, bot: String, token: String, mut socket: WebSocket) {
     let Admission::Current(generation) = inner.credentials.admit(&bot, &token) else {
         return snowluma::refuse(socket, "unavailable").await;
     };
-    serve(inner, bot, socket, held, generation).await;
+    serve(inner, bot, socket, held.messages, generation).await;
 }
 
 /// A SnowLuma connection of an adopted Bot after a restart or a reconnection.
 pub(super) async fn again(inner: Arc<Inner>, bot: String, mut socket: WebSocket, generation: u64) {
-    let mut held = Vec::new();
+    let mut held = Early::new();
     let deadline = tokio::time::Instant::now() + IDENTITY;
-    match proved(&bot, 0, &mut socket, &mut held, deadline).await {
-        Ok(()) => serve(inner, bot, socket, held, generation).await,
+    let missed = &inner.monitor.missed;
+    match proved(missed, &bot, 0, &mut socket, &mut held, deadline).await {
+        Ok(()) => serve(inner, bot, socket, held.messages, generation).await,
         Err(reason) => snowluma::refuse(socket, reason).await,
     }
 }
@@ -189,7 +199,9 @@ async fn configure(hub: &Hub, adoption: &Adoption, bot: &str) -> Result<Arc<Inne
             configuration(NAMESPACE, bot, stage)
         }
     };
-    let inner = Arc::new(Inner::build(adoption.store.clone(), config, &adoption.data, true).await?);
+    let mut inner = Inner::build(adoption.store.clone(), config, &adoption.data, true).await?;
+    inner.monitor.missed = adoption.missed.clone();
+    let inner = Arc::new(inner);
     // The turn is held, so no other connection has set it.
     let _ = hub.0.inner.set(inner.clone());
     Ok(inner)
