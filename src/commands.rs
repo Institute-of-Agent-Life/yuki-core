@@ -47,7 +47,8 @@ pub enum Change {
     /// The reply to an irreversible command that now waits for confirmation, and the line to run then
     /// when it names what was reviewed.
     Ask(i64, String, Option<String>),
-    /// A model about to be tried for a request, or what came of it.
+    /// Something about to be done once for a request outside this store, or what came of it: a model's
+    /// trial, or a change of the private credentials.
     Trial {
         source: String,
         profile: String,
