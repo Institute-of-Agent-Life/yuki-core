@@ -1,0 +1,125 @@
+#!/bin/sh
+# The Bot container's entry point: upstream 4.2.1's scripts/start.sh for the Rust Host.
+# It runs as root only to hand the mounted directories to the account the Host runs as.
+set -eu
+
+app=/app
+bundled=/usr/local/share/yuki
+gateway_scripts=/run/yuki-snowluma-runtime
+
+yuki_uid=${YUKI_RUNTIME_UID:-10001}
+yuki_gid=${YUKI_RUNTIME_GID:-10001}
+data="$app/data"
+cd "$app"
+
+# The Host never opens upstream's database, and an empty one beside it would look like lost memory.
+if [ -e "$data/yuki.db" ] && [ ! -e "$data/core.sqlite" ]; then
+    printf '%s\n' "data/yuki.db belongs to a Python Yuki and has not been taken over; nothing was changed." \
+        "Import it with yuki-core (import-history, import-models, cutover), or go back to the previous image." >&2
+    exit 1
+fi
+
+# Compose passes the proxy variables itself. A start with only a .env takes those from it, before
+# anything else runs, and exports nothing else the file holds.
+if [ -f .env ]; then
+    exports=$(python -P -c '
+import os, shlex
+from yuki.http_environment import load_http_environment
+known = set(os.environ)
+load_http_environment()
+for name in sorted(set(os.environ) - known):
+    print(f"export {name}={shlex.quote(os.environ[name])}")
+')
+    eval "$exports"
+fi
+
+# A TOML string.
+quoted() {
+    printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g')"
+}
+# A deployment path as the data directory names it.
+from_data() {
+    case "$1" in
+        /*) quoted "$1" ;;
+        *) quoted "../$1" ;;
+    esac
+}
+# The model file replaces protocol, endpoint, model and output limit at every start.
+profile() {
+    printf '%s\n' "profile_task = \"$1\"" 'endpoint = "http://127.0.0.1:9/v1/chat/completions"' \
+        'model = "model-profiles"' 'name = "Yuki"' "timezone = $(quoted "${DEFAULT_TIMEZONE:-Asia/Shanghai}")" \
+        'merge_ms = 450' 'root_slots = 64' 'max_input_units = 4000000' 'max_output = 32768' 'allow_remote = true'
+}
+# The settings `yuki setup desktop-configure` writes, for a deployment started without it.
+settings() {
+    models=${MODEL_PROFILES_FILE:-webui-config/model_profiles.toml}
+    printf '%s\n' 'format_version = 1' 'listen = "0.0.0.0:8080"'
+    if [ -n "${CONTROL_OPERATORS_FILE:-}" ]; then
+        printf 'operator_registry_file = %s\n' "$(from_data "$CONTROL_OPERATORS_FILE")"
+    fi
+    if [ -f "$models" ]; then
+        printf 'model_profiles_file = %s\n' "$(from_data "$models")"
+    fi
+    printf '\n%s\n' '[memory]' 'mode = "lexical-only"'
+    if [ -f "$models" ]; then
+        printf '\n[main]\n'
+        profile chat_agent
+        printf '\n[extraction]\nmode = "function_tool"\n\n[extraction.profile]\n'
+        profile memory_extraction
+    fi
+}
+
+mkdir -p "$data" "$app/workspace" "$app/social-transfer" "$app/character" "$app/webui-config"
+if [ ! -e "$data/yuki.toml" ] && [ ! -e "$data/core.sqlite" ]; then
+    settings > "$data/.yuki.toml.new"
+    chmod 600 "$data/.yuki.toml.new"
+    mv "$data/.yuki.toml.new" "$data/yuki.toml"
+fi
+if [ ! -e "$data/SOUL.md" ]; then
+    soul="$app/character/SOUL.md"
+    [ -f "$soul" ] || soul="$bundled/SOUL.md"
+    cp "$soul" "$data/.SOUL.md.new"
+    mv "$data/.SOUL.md.new" "$data/SOUL.md"
+fi
+chown -R "$yuki_uid:$yuki_gid" "$app/character"
+# The admin API writes model settings here; the installer created them as its own user.
+chown -R "$yuki_uid:$yuki_gid" "$app/webui-config"
+chmod 750 "$app/character"
+chown "$yuki_uid:$yuki_gid" "$app/workspace" "$app/social-transfer"
+chmod 755 "$app/social-transfer"
+chown -R "$yuki_uid:$yuki_gid" "$data"
+
+if [ -d "$gateway_scripts" ]; then
+    yuki-core render-snowluma-runtime --output "$gateway_scripts"
+fi
+
+case ",${COMPOSE_PROFILES:-}," in
+  *,snowluma,*)
+    if [ -n "${SNOWLUMA_CONFIG_OUTPUT:-}" ]; then
+        mkdir -p "$app/snowluma-data/config"
+        snowluma_uid=${SNOWLUMA_UID:-1000}
+        snowluma_gid=${SNOWLUMA_GID:-1000}
+        case "$snowluma_uid" in
+            ''|*[!0-9]*) printf '%s\n' "Invalid SnowLuma UID" >&2; exit 1 ;;
+        esac
+        case "$snowluma_gid" in
+            ''|*[!0-9]*) printf '%s\n' "Invalid SnowLuma GID" >&2; exit 1 ;;
+        esac
+        yuki-core render-snowluma-config --output "$SNOWLUMA_CONFIG_OUTPUT"
+        chown -R "$snowluma_uid:$snowluma_gid" "$app/snowluma-data/config"
+        chmod 600 "$SNOWLUMA_CONFIG_OUTPUT"
+    fi
+    ;;
+esac
+# The Host writes this file itself when it is named. It no longer may: the file is SnowLuma's now.
+unset SNOWLUMA_CONFIG_OUTPUT
+
+# `migrate` creates the database of a new deployment. The installer records the name of a new
+# deployment's character; an existing character keeps its own.
+set -- setpriv --reuid="$yuki_uid" --regid="$yuki_gid" --clear-groups yuki-core --data "$data"
+if [ -n "${YUKI_CHARACTER_NAME:-}" ]; then
+    "$@" migrate --character-name="$YUKI_CHARACTER_NAME"
+else
+    "$@" migrate
+fi
+exec "$@" run

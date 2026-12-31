@@ -4,8 +4,10 @@ import http.client
 import json
 import os
 import queue
+import re
 import stat
 import subprocess
+import sys
 import threading
 import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -179,7 +181,212 @@ def gateway_scripts(ctx):
               (1, b"kept"))
 
 
+def character(ctx):
+    """The installer's character name counts before the first start only."""
+    def named(owner, *name):
+        return owner.command("migrate", *(("--character-name", *name) if name else ()))
+
+    def shown(owner):
+        with owner.running():
+            return fetch(owner.address, "/client/v1/meta")[1]["character"]["display_name"]
+
+    owner = Service(ctx, ctx.working / "install-character")
+    owner.command("init", "--memory-mode", "lexical-only")
+    first = named(owner, "Mio")["character"]
+    ctx.equal("a new deployment's character takes the installer's name", (first["display_name"], first["revision"]),
+              ("Mio", 1))
+    ctx.equal("a second migration keeps the character and its name", named(owner, "Rin")["character"], first)
+    ctx.equal("the first start shows the installer's name", shown(owner), "Mio")
+    ctx.equal("a later migration names nothing", "character" in named(owner), False)
+    ctx.equal("a restart keeps the name", shown(owner), "Mio")
+    ctx.check("a blank name is refused", bool(owner.command("migrate", "--character-name", " ", accepted=False,
+                                                            name="a blank character name is refused by migrate")))
+    started = Service(ctx, ctx.working / "install-character-started")
+    started.command("init", "--memory-mode", "lexical-only")
+    ctx.equal("a deployment started without a name is called Yuki", shown(started), "Yuki")
+    ctx.equal("a character that has started keeps its own name", named(started, "Rin")["character"]["display_name"],
+              "Yuki")
+
+
+# Each stand-in adds its command line to $TRACE. chown needs root, so it only records. setpriv runs its command.
+# yuki-core runs the real binary, except that `run` records what the Host would inherit.
+STAND_INS = {
+    "chown": 'printf "chown %s\\n" "$*" >> "$TRACE"',
+    "setpriv": 'printf "setpriv %s\\n" "$*" >> "$TRACE"\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"',
+    "python": 'printf "python\\n" >> "$TRACE"\nexec "$REAL_PYTHON" "$@"',
+    "yuki-core": """printf "yuki-core %s\\n" "$*" >> "$TRACE"
+for last; do :; done
+if [ "$last" = run ]; then
+    printf "%s\\n" "${HTTP_PROXY-unset}|${NO_PROXY-unset}|${PRIVATE_WORD-unset}|${SNOWLUMA_CONFIG_OUTPUT-unset}" > "$INHERITED"
+    exit 0
+fi
+exec "$REAL_CORE" "$@\"""",
+}
+# The extension repository owns the rule itself. This one takes the fixture's two names, one of them awkward to quote.
+PROXY_MODULE = """import os
+def load_http_environment():
+    for line in open(".env", encoding="utf-8"):
+        name, _, value = line.rstrip().partition("=")
+        if name in ("HTTP_PROXY", "NO_PROXY") and name not in os.environ:
+            os.environ[name] = value
+"""
+
+
+class Container:
+    """deploy/start.sh in a root of its own, where stand-ins answer for the commands it calls."""
+
+    def __init__(self, ctx, name):
+        self.ctx, self.root = ctx, ctx.working / name
+        self.app, self.scripts = self.root / "app", self.root / "gateway-scripts"
+        self.trace, self.inherited = self.root / "trace", self.root / "inherited"
+        commands, modules, bundled = self.root / "bin", self.root / "modules" / "yuki", self.root / "bundled"
+        for directory in (self.app, commands, modules, bundled):
+            directory.mkdir(parents=True)
+        for command, body in STAND_INS.items():
+            (commands / command).write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+            (commands / command).chmod(0o755)
+        (modules / "__init__.py").write_text("")
+        (modules / "http_environment.py").write_text(PROXY_MODULE, encoding="utf-8")
+        (bundled / "SOUL.md").write_text("Bundled persona.\n", encoding="utf-8")
+        script = (ctx.root / "deploy/start.sh").read_text(encoding="utf-8")
+        for variable, value in (("app", self.app), ("bundled", bundled), ("gateway_scripts", self.scripts)):
+            script, found = re.subn(rf"(?m)^{variable}=/\S+$", lambda _: f"{variable}='{value}'", script)
+            ctx.equal(f"the start script names {variable} once", found, 1)
+        self.script = self.root / "start.sh"
+        self.script.write_text(script, encoding="utf-8")
+        self.binary = Service(ctx, self.app / "data").checked_argv()[0]
+        kept = {k: v for k, v in os.environ.items() if not k.upper().endswith("_PROXY") and not k.startswith(
+            ("SNOWLUMA_", "ONEBOT_", "COMPOSE_", "YUKI_", "MODEL_", "CONTROL_", "DEFAULT_"))}
+        self.environment = {**kept, "PATH": f"{commands}{os.pathsep}{kept['PATH']}", "TRACE": str(self.trace),
+                            "INHERITED": str(self.inherited), "REAL_PYTHON": sys.executable,
+                            "REAL_CORE": self.binary, "PYTHONPATH": str(modules.parent)}
+
+    def start(self, **settings):
+        """The exit code, the commands called with this root written as ROOT, and standard error."""
+        self.trace.write_text("")
+        self.inherited.write_text("")
+        done = subprocess.run(["sh", str(self.script)], env={**self.environment, **settings}, capture_output=True,
+                              text=True, timeout=60)
+        calls = self.trace.read_text(encoding="utf-8").replace(str(self.root), "ROOT").splitlines()
+        return done.returncode, calls, done.stderr
+
+    def files(self):
+        return {p.relative_to(self.app).as_posix(): p.read_bytes() for p in sorted(self.app.rglob("*"))
+                if p.is_file() and not p.name.startswith(("core.sqlite", ".owner"))}
+
+
+def host(uid, gid, *command):
+    """The two records of one command run as the Host's account."""
+    line = " ".join(("yuki-core --data ROOT/app/data", *command))
+    return [f"setpriv --reuid={uid} --regid={gid} --clear-groups {line}", line]
+
+
+def start_script(ctx):
+    plain = Container(ctx, "start-plain")
+    owned = ["chown -R 10001:10001 ROOT/app/character", "chown -R 10001:10001 ROOT/app/webui-config",
+             "chown 10001:10001 ROOT/app/workspace ROOT/app/social-transfer", "chown -R 10001:10001 ROOT/app/data"]
+    expected = [*owned, *host(10001, 10001, "migrate"), *host(10001, 10001, "run")]
+    code, calls, errors = plain.start()
+    ctx.equal("an empty deployment gets its owners, its database, then its Host", (code, calls, errors),
+              (0, expected, ""))
+    settings = tomllib.loads((plain.app / "data/yuki.toml").read_text(encoding="utf-8"))
+    ctx.equal("the Host of an empty deployment listens where Compose looks for it", settings,
+              {"format_version": 1, "listen": "0.0.0.0:8080", "memory": {"mode": "lexical-only"}})
+    ctx.equal("an empty deployment takes the image's persona", (plain.app / "data/SOUL.md").read_text(),
+              "Bundled persona.\n")
+    ctx.equal("the shared directories keep upstream's modes",
+              [stat.S_IMODE((plain.app / name).stat().st_mode) for name in ("character", "social-transfer")],
+              [0o750, 0o755])
+    (plain.app / "data/SOUL.md").write_text("Edited persona.\n")
+    before = plain.files()
+    ctx.equal("a second start makes the same calls", plain.start(), (0, expected, ""))
+    ctx.equal("a second start changes no file", plain.files(), before)
+
+    full = Container(ctx, "start-full")
+    full.scripts.mkdir()
+    for name in ("character", "webui-config"):
+        (full.app / name).mkdir()
+    (full.app / "character/SOUL.md").write_text("Installed persona.\n")
+    (full.app / "webui-config/model_profiles.toml").write_text("schema_version = 3\n")
+    (full.app / ".env").write_text("HTTP_PROXY=http://proxy.test:1/?a='b c'\nNO_PROXY=from-file\nPRIVATE_WORD=x\n")
+    output = full.app / "snowluma-data/config/onebot.json"
+    given = {"YUKI_RUNTIME_UID": "1234", "YUKI_RUNTIME_GID": "2345", "YUKI_CHARACTER_NAME": "Mio Two",
+             "COMPOSE_PROFILES": "calendar,snowluma", "SNOWLUMA_CONFIG_OUTPUT": str(output), "SNOWLUMA_UID": "3456",
+             "ONEBOT_ACCESS_TOKEN": "synthetic-start-token", "NO_PROXY": "",
+             "MODEL_PROFILES_FILE": str(full.app / "webui-config/model_profiles.toml"),
+             "CONTROL_OPERATORS_FILE": "config/control-operators.toml", "DEFAULT_TIMEZONE": "Asia/Tokyo"}
+    code, calls, errors = full.start(**given)
+    ctx.equal("a configured deployment starts", (code, errors), (0, ""))
+    ctx.equal("proxies come first, the gateway's files are rendered as root, the character is named, the Host is last",
+              calls, ["python", *(call.replace("10001:10001", "1234:2345") for call in owned),
+                      "yuki-core render-snowluma-runtime --output ROOT/gateway-scripts",
+                      "yuki-core render-snowluma-config --output ROOT/app/snowluma-data/config/onebot.json",
+                      "chown -R 3456:1000 ROOT/app/snowluma-data/config",
+                      *host(1234, 2345, "migrate", "--character-name=Mio Two"), *host(1234, 2345, "run")])
+    ctx.equal("the Host inherits the file's proxy, keeps an explicit empty value, and gets neither the file's other "
+              "settings nor the gateway's file", full.inherited.read_text(),
+              "http://proxy.test:1/?a='b c'||unset|unset\n")
+    ctx.equal("the gateway's scripts are in the shared volume", sorted(p.name for p in full.scripts.iterdir()),
+              sorted(GATEWAY_SCRIPTS))
+    client, = json.loads(output.read_text())["networks"]["wsClients"]
+    ctx.equal("the gateway's settings hold the token and are private",
+              (client["accessToken"], stat.S_IMODE(output.stat().st_mode)), ("synthetic-start-token", 0o600))
+    settings = tomllib.loads((full.app / "data/yuki.toml").read_text(encoding="utf-8"))
+    ctx.equal("the Host is pointed at the deployment's model and operator files",
+              (settings["model_profiles_file"], settings["operator_registry_file"], settings["main"]["profile_task"],
+               settings["extraction"]["profile"]["profile_task"], settings["main"]["timezone"]),
+              (given["MODEL_PROFILES_FILE"], "../config/control-operators.toml", "chat_agent", "memory_extraction",
+               "Asia/Tokyo"))
+    ctx.equal("an installed persona is used", (full.app / "data/SOUL.md").read_text(), "Installed persona.\n")
+    data = str(full.app / "data")
+    ctx.equal("the real Host reads those settings", Service(ctx, full.app / "data").command(
+        "doctor", name="doctor reads the settings the start script wrote")["configured"], True)
+    named = subprocess.run([full.binary, "--data", data, "migrate", "--character-name", "Other"], capture_output=True,
+                           text=True, timeout=20)
+    ctx.equal("the character has the installer's name before its first start",
+              json.loads(named.stdout)["character"]["display_name"], "Mio Two")
+
+    quiet = {**given, "NO_PROXY": "", "COMPOSE_PROFILES": "calendar,snowluma2"}
+    for label, changes in (("a profile that only begins with snowluma", quiet),
+                           ("the snowluma profile without an output", {**given, "SNOWLUMA_CONFIG_OUTPUT": ""})):
+        code, calls, _ = full.start(**changes)
+        ctx.equal(f"{label} renders no gateway settings",
+                  (code, any("render-snowluma-config" in call for call in calls)), (0, False))
+    for field, message in (("SNOWLUMA_UID", "Invalid SnowLuma UID"), ("SNOWLUMA_GID", "Invalid SnowLuma GID")):
+        kept = output.read_bytes()
+        code, calls, errors = full.start(**{**given, field: "12a"})
+        ctx.equal(f"{field} that is no number stops the start before the gateway's settings and the Host",
+                  (code, errors.strip(), output.read_bytes() == kept,
+                   any("render-snowluma-config" in call or call.startswith("setpriv") for call in calls)),
+                  (1, message, True, False))
+
+    python = Container(ctx, "start-python-deployment")
+    (python.app / "data").mkdir()
+    (python.app / "data/yuki.db").write_bytes(b"an upstream database")
+    code, calls, errors = python.start()
+    ctx.equal("a Python deployment's data is refused before anything is called or written",
+              (code, calls, python.files(), "has not been taken over" in errors),
+              (1, [], {"data/yuki.db": b"an upstream database"}, True))
+
+
+def pins(ctx):
+    """Every base image is pinned by digest and every wheel by hash, as in deploy/core.Dockerfile."""
+    recipe = (ctx.root / "deploy/yuki.Dockerfile").read_text(encoding="utf-8")
+    images = re.findall(r"(?m)^FROM (\S+)", recipe)
+    ctx.check("every base of the deployment image is pinned by digest",
+              len(images) == 4 and all(re.search(r"@sha256:[0-9a-f]{64}$", image) for image in images))
+    lines = [line for line in (ctx.root / "deploy/yuki.requirements.txt").read_text(encoding="utf-8").splitlines()
+             if not line.startswith("#")]
+    ctx.check("every wheel of the deployment image is pinned by version and hash",
+              bool(lines) and all(re.fullmatch(r"[a-z0-9-]+==[0-9.]+( --hash=sha256:[0-9a-f]{64})+", line)
+                                  for line in lines))
+
+
 def scenes(ctx):
     version(ctx)
     addresses(ctx)
     gateway_scripts(ctx)
+    character(ctx)
+    pins(ctx)
+    if os.name == "posix":
+        start_script(ctx)
