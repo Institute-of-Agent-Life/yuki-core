@@ -14,6 +14,7 @@ from tests.harness.drawing import base
 from tests.harness.model_fallback import HOLD, NATIVE, READER, Chain, Vendor, chat, spare, spoken
 
 WIRE = "tests/unit/test_provider_protocols.py::"
+BOUNDS = "tests/unit/test_provider_native_result_boundaries.py::"
 EMPTY = "tests/unit/test_gemini_empty_stop.py::"
 CACHE = "tests/integration/test_model_usage_cache_fields.py::"
 CREATED = ("cache_creation", "cache_creation_5m", "cache_creation_1h")
@@ -330,6 +331,13 @@ def completions(ctx, wire, seen):
                                                        signed, chat("done"))
             ctx.witness(*replayed(ctx, "Chat Completions", "OpenAICompatibleProvider", "messages", before, after,
                                   wire.receipts(execution)[1]))
+            cut = chat("paid partial answer")
+            cut["choices"][0]["finish_reason"] = "length"
+            state, result, rows, _ = wire.one(vendor, cut)
+            once = "a text answer cut at its limit is not finished, and no second request asks for the rest"
+            ctx.equal(once, (state, result, [row[0] for row in rows], vendor.requests),
+                      ("held", None, ["response_held"], 1))
+            ctx.witness(BOUNDS + "test_text_only_truncation_spends_no_correction_request", once)
         chunks = [{"type": "thinking", "thinking": [text("private")]}, text("answer")]
         thought = {"choices": [{"finish_reason": "stop", "message": {"content": chunks}}]}
         with wire.serving(vendor, provider="mistral", thinking_mode="enabled", reasoning_effort="low",
