@@ -436,7 +436,12 @@ async fn request(store: &Store, job: &Job) -> Result<Drawn> {
                                 body: reply.receipt,
                                 usage: reply.usage,
                                 partial_bytes: None,
-                                diagnostic: "gateway_timeout".into(),
+                                diagnostic: if wire::gave_up(status) {
+                                    "gateway_timeout"
+                                } else {
+                                    "contradictory_answer"
+                                }
+                                .into(),
                                 unknown: true,
                                 status: i64::from(status),
                             },
@@ -510,13 +515,12 @@ async fn keep(
         return Err(Failure::new("invalid_image"));
     };
     let lost = || drawn_but("image_not_stored", "没能存进工作区", &address);
-    let name = format!(
-        "{}-{number}.{}",
-        &run[..8],
-        if format == "jpeg" { "jpg" } else { format }
-    );
+    let name = |run: &str| {
+        let suffix = if format == "jpeg" { "jpg" } else { format };
+        format!("{run}-{number}.{suffix}")
+    };
     let data = Arc::new(Snapshot::new(data).map_err(|_| lost())?);
-    let path = drawings::keep(store, &name, data.clone())
+    let (name, path) = drawings::keep(store, name(&run[..8]), name(run), data.clone())
         .await
         .map_err(|_| lost())?;
     Ok((
