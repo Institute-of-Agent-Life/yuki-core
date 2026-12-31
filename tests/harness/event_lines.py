@@ -11,6 +11,7 @@ from tests.harness.permanent_history import fixture, roomy
 from tests.peers.chat.recorder import Recorder
 
 IDENTITY = "tests/unit/test_event_prompt_canonical_identity.py::"
+FRAGMENTS = "tests/unit/test_incremental_event_fragments.py::"
 BODY = "tests/unit/test_message_body_preservation.py::"
 SCOPE = "tests/integration/test_permanent_history_scope.py::"
 LIMIT = "tests/integration/test_read_chat_around_limit.py::"
@@ -64,8 +65,32 @@ def exercise(ctx):
         room = Room(ctx, model)
         with room.o.svc.running():
             asker = lines(ctx, room)
+            frozen(ctx, room)
             tools(ctx, room, asker)
     return {"events": room.o.rows("SELECT count(*) FROM events")[0][0]}
+
+
+def frozen(ctx, room):
+    """A line paid for in an older form, whose account has gone to another person since."""
+    o, space = room.o, "3299"
+    who, asker = room.account("9955555", PEOPLE["A"]), room.account("9955556", PEOPLE["C"])
+    card, paid = {"card": "同名成员"}, "[同名成员|QQ:9955555]\n#%d>原已付字节"
+    old = room.say(who, "原已付字节", sender=card, space=space)
+    room.say(asker, "一", space=space)
+    fixture(o, ("UPDATE compact_view_items SET message=? WHERE source_key=?",
+                (json.dumps({"role": "user", "content": paid % old}, ensure_ascii=False), "event:%d" % old)))
+    room.at += 1000
+    o.op("account", "transfer", who["assignment"], room.at, room.at, "--person", PEOPLE["B"])
+    new = room.say(who, "新的", sender=card, space=space)
+    last, wire, q = room.open(asker, "二", space=space)
+    reply(q, "NO_REPLY")
+    o.finished(last)
+    history = [m["content"] for m in wire["messages"][1:-2]]
+    name = "a line already paid for is sent again byte for byte after its account changed hands"
+    ctx.equal(name, history[0], paid % old)
+    after = "the next line from that account names the person it has now"
+    ctx.check(after, bool(re.match(r"\[[\d:]{8}｜同名成员\|person:%s\]\n#%d>" % (PEOPLE["B"], new), history[-1])))
+    ctx.witness(IDENTITY + "test_old_frozen_paid_fragment_is_not_rewritten_after_rebinding", name, after)
 
 
 def lines(ctx, room):
@@ -93,6 +118,8 @@ def lines(ctx, room):
     plain = room.say(third, "[提及9912345] 看这里")
     # The person an older record says it mentions, with no part of the message that does.
     fixture(o, ("UPDATE events SET mentions=(SELECT mentions FROM events WHERE id=?) WHERE id=?", (mentioned, plain)))
+    twice = room.say(third, [mention(left, "9900001", "原Yuki"), mention(stays, "9900002", "新Yuki")],
+                     text="@原Yuki @新Yuki")
     bodies = ("#473 修复说明", "明天 [12:34] 见")
     kept = [room.say(third, body) for body in bodies]
     last, wire, q = room.open(third, "现在")
@@ -135,6 +162,10 @@ def lines(ctx, room):
     ctx.equal(name, ([m["original"] for m in recorded], line(plain)[1:], "新绑定人" in "".join(line(plain))),
               ([PEOPLE["A"]], ("", "[提及9912345] 看这里"), False))
     ctx.witness(IDENTITY + "test_plain_at_text_is_not_rebound_by_history_metadata", name)
+    name = "two mentions keep the names and accounts they were sent with, in order"
+    ctx.equal(name, line(twice)[1:], ("|提及:原Yuki/@{account:%s},新Yuki/@{account:%s}" % (left["account"], stays["account"]),
+                                      "@原Yuki @新Yuki"))
+    ctx.witness(FRAGMENTS + "test_duplicate_reference_ids_keep_last_metadata_and_original_mention_snapshots", name)
     for body, event in zip(bodies, kept):
         name = "the text %r reads whole after its message's ID" % body
         ctx.equal(name, line(event)[1:], ("", body))

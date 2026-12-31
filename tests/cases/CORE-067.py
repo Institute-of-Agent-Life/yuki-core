@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from tests.harness import event_lines, group_names, history_queries, ingress_facts, permanent_history
+from tests.harness import event_lines, group_names, history_groups, history_queries, ingress_facts, permanent_history
 from tests.harness.compact import Owner, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -75,5 +75,5 @@ def run(ctx):
                                             "path": "src/yuki/services/processor.py", "method": "_current_reply"})
     names = group_names.notices(ctx)
     scenes = {scene.__name__.rsplit(".", 1)[-1]: scene.exercise(ctx)
-              for scene in (history_queries, ingress_facts, event_lines, permanent_history)}
+              for scene in (history_queries, ingress_facts, event_lines, permanent_history, history_groups)}
     return {"events": events, "envelope_lengths": sizes, "group_names": names, **scenes}
