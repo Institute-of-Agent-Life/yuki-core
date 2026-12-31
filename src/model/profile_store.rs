@@ -741,6 +741,25 @@ async fn fallbacks(store: &Store) -> Result<Value> {
                 "state":latest.unwrap_or("unknown"),"durable":true}),
         );
     }
+    // Drawing keeps its own compiled route; only an explicit chain has a spare to report.
+    let images = images::current(store).await?;
+    if images.head.is_some() && images.connections.len() > 1 {
+        let chain: Vec<&str> = images.connections.iter().map(|c| c.id.as_str()).collect();
+        let latest: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT t.profile_id FROM model_attempts t JOIN model_requests q ON q.id=t.logical
+             WHERE q.route_task=? AND t.state='response' ORDER BY t.received_at DESC,t.rowid DESC LIMIT 1",
+        )
+        .bind(images::TASK)
+        .fetch_optional(store.readers())
+        .await?
+        .flatten()
+        .filter(|id| chain.contains(&id.as_str()));
+        facts.insert(
+            format!("model_fallback:{}", images::TASK),
+            json!({"chain":chain,"healthy":latest.as_deref().map(|id| id == chain[0]),
+                "state":latest.as_deref().unwrap_or("unknown"),"durable":true}),
+        );
+    }
     Ok(Value::Object(facts))
 }
 
