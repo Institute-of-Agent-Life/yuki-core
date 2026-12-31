@@ -123,6 +123,13 @@ def authorize(binary, name, target, spec, guard):
 
     allowed = ask()
     gaps = []
+    routed = False
+    if allowed["exit"] and name != target:
+        # Some names are aliases of chat alone: the Host's router resolves them, and a scene must show that it
+        # does. The manager then decides about the command they stand for.
+        context["command"] = target
+        routed = True
+        allowed = ask()
     if allowed["exit"]:
         gaps.append("manager rejected the supplied path")
     else:
@@ -132,7 +139,7 @@ def authorize(binary, name, target, spec, guard):
                 gaps.append("policy mismatch: " + field)
         if ask()["decision"] != decision or ask(revision=2)["decision"]["binding"] == decision["binding"]:
             gaps.append("binding not deterministic or not versioned")
-        if name != target:
+        if name != target and not routed:
             if ask(command=target).get("decision") != decision:
                 gaps.append("alias binding differs from target")
         member = ask(operator=False)
@@ -149,7 +156,7 @@ def authorize(binary, name, target, spec, guard):
             gaps.append("original message not required")
         if not ask(generation=0)["exit"]:
             gaps.append("invalid generation accepted")
-    return dict(canonical=target, checks=checks, gaps=gaps)
+    return dict(canonical=target, resolved_by="chat router" if routed else "manager", checks=checks, gaps=gaps)
 
 
 class Trial:
@@ -206,9 +213,11 @@ class Scene:
         return self.host.op("ingress", "record", json.dumps(frame), "--accept")
 
     def answer(self, event):
-        result, = self.rows("""SELECT o.payload FROM memory_command_events c JOIN operations o
+        """The reply the command stored. Management commands run after admission, so it is waited for."""
+        from backend_lifecycle import wait
+        result, = wait(lambda: self.rows("""SELECT o.payload FROM memory_command_events c JOIN operations o
                                ON o.namespace=c.execution AND o.operation_id='memory-reply:'||c.event
-                               WHERE c.event=? AND o.target='send'""", event)
+                               WHERE c.event=? AND o.target='send'""", event), "missing command answer")
         return json.loads(result[0])["text"]
 
 
@@ -220,10 +229,8 @@ def memory(trial, scene, admin):
             event = scene.send(text, **kw)["event"]
             return event, scene.answer(event)
 
-        if admin:
-            _, denied = submit("add", "forbidden")
-            check(not scene.rows("SELECT id FROM memory_facts") and "無法使用" in denied, "unprivileged write")
-            scene.host.op("person", "set-admin", scene.actor, "true")
+        # Yuki 4.2.1 lets everyone manage their own memory under either prefix (commands/admin.py `_memory`).
+        check(scene.rows("SELECT admin FROM persons WHERE id=?", scene.actor) == [(0,)], "actor is an administrator")
         source = key()
         event, answer = submit("add", "fixture tea", source=source)
         added = json.loads(answer)
@@ -243,7 +250,12 @@ def memory(trial, scene, admin):
         check(evidence["fact"] == fact and evidence["evidence"] and evidence["readable_evidence"] == 1,
               "missing source")
         check("無法使用" in submit("show", fact, other=True)[1], "foreign read disclosed a private fact")
-        trial.observe(prefix + " show", "Rust ingress", foreign_read_refused=True)
+        for action, body in (("correct", " stolen"), ("invalidate", ""), ("delete", "")):
+            check("無法使用" in submit(action, fact + body, other=True)[1], "foreign write accepted")
+        check(scene.rows("SELECT revision,status FROM memory_facts WHERE id=?", fact) == [(1, "active")],
+              "foreign write changed a private fact")
+        check("fixture tea" not in submit("show", fact, group="700")[1], "private fact shown in a group")
+        trial.observe(prefix + " show", "Rust ingress", foreign_read_refused=True, group_read_refused=True)
         trial.observe(prefix + " evidence", "Rust ingress", visible_sources=1)
         for revision, (command, body, status) in enumerate((
             ("correct", "fixture coffee", "active"), ("update", "fixture water", "active"),
@@ -256,9 +268,6 @@ def memory(trial, scene, admin):
                                  fact, revision)
             check(stored[0] == status and (not body or stored[1] == body), "edit not persisted")
             trial.observe(prefix + " " + command, "Rust ingress", event=event, revision=revision, state=status)
-        if admin:
-            scene.host.op("person", "set-admin", scene.actor, "false")
-            check("無法使用" in submit("add", "denied again")[1], "revocation ignored")
 
 
 def forget(trial, scene):
@@ -287,25 +296,621 @@ def controls(trial, scene):
     from backend_personal_checks import scripted
     from backend_lifecycle import wait
 
-    with scripted(scene.host):
+    with scripted(scene.host) as (driver, marker, _):
         def control(command):
             event = scene.send(command)["event"]
             sql = "SELECT command,generation FROM main_controls WHERE event=?"
             wait(lambda: scene.rows(sql, event), "control not committed")
             row, = scene.rows(sql, event)
             check(row[0] == command, "wrong control")
-            return row[1]
+            return row[1], scene.answer(event)
 
-        before = control("/ai help")
-        after = control("/ai new")
-        check(after == before + 1 and control("/ai help") == after, "wrong window transition")
-        trial.observe("/ai new", "Rust ingress", generation_before=before, generation_after=after)
-        trial.observe("/ai help", "Rust ingress", generation_after=after, response_pending=True)
-        event = scene.send("/ai compact private focus")["event"]
-        wait(lambda: scene.rows("SELECT focus FROM compact_manual WHERE event=?", event), "missing manual request")
-        check(scene.rows("SELECT focus FROM compact_manual WHERE event=?", event) == [("private focus",)],
+        before, helped = control("/ai help")
+        check("/ai compact" in helped and "/ai admin help" in helped, "wrong help")
+        check(scene.answer(scene.send("/ai")["event"]) == helped, "alias differs from help")
+        trial.observe("/ai help", "Rust ingress", generation_after=before, answered=True)
+        trial.observe("/ai", "Rust ingress", matched_explicit=True)
+
+        def finished(text):
+            event = scene.send(text)["event"]
+            wait(lambda: scene.rows("SELECT 1 FROM executions WHERE source=? AND state='completed'", event),
+                 "fixture turn not finished")
+
+        finished("the first fixture turn")
+        finished("the second fixture turn")
+        manual = scene.send("/ai compact private focus")["event"]
+        check(scene.answer(manual) == "已压缩当前会话的公共上下文。", "compaction not answered as published")
+        check(scene.rows("SELECT focus FROM compact_manual WHERE event=?", manual) == [("private focus",)],
               "wrong manual request")
-        trial.observe("/ai compact", "Rust ingress", event=event, focus_bound=True, completion_pending=True)
+        check(scene.rows("""SELECT t.diagnostic,x.state FROM main_turns t JOIN executions x ON x.id=t.execution
+                            WHERE x.source=?""", manual) == [("published", "completed")], "compaction incomplete")
+        check(scene.rows("SELECT count(*) FROM compact_jobs WHERE state='published'") == [(1,)], "missing checkpoint")
+        trial.observe("/ai compact", "Rust ingress", event=manual, focus_bound=True, checkpoints=1)
+        again = scene.send("/ai admin session compact")["event"]
+        check("压缩" in scene.answer(again), "session compact not answered")
+        check(scene.rows("SELECT count(*) FROM compact_manual") == [(2,)], "session compact not dispatched")
+        trial.observe("/ai admin session compact", "Rust ingress", event=again)
+
+        for text in ("/ai new", "/ai compact"):
+            event = scene.send(text, group="700")["event"]
+            check(scene.answer(event) == "权限不足：群聊新会话和公共历史压缩仅限超级管理员。", "group session unprotected")
+            check(not scene.rows("SELECT 1 FROM main_controls WHERE event=?", event), "group window reset")
+        for name in ("/ai new", "/ai admin session new"):
+            old, _ = control("/ai help")
+            event = scene.send(name)["event"]
+            check("新的历史窗口" in scene.answer(event), "window reset not answered")
+            check(scene.rows("SELECT command,generation FROM main_controls WHERE event=?", event)
+                  == [("/ai new", old + 1)], "wrong window transition")
+            trial.observe(name, "Rust ingress", generation_before=old, generation_after=old + 1,
+                          group_member_refused=True)
+
+        for n, name in enumerate(("/ai stop", "/ai admin session stop")):
+            check(scene.answer(scene.send(name)["event"]) == "当前没有正在处理的 AI 请求。", "stopped nothing")
+            turn = scene.send(f"{marker} held turn {n}")["event"]
+            driver.next()
+            check("没有" in scene.answer(scene.send(name, other=True)["event"]), "another person stopped the turn")
+            check(scene.answer(scene.send(name)["event"]) == "已取消当前 AI 请求。", "turn not stopped")
+            check(scene.rows("SELECT cancelled,state FROM executions WHERE source=?", turn) == [(1, "held")],
+                  "turn still runs")
+            driver.release()
+            trial.observe(name, "Rust ingress", turn=turn, foreign_stop_refused=True)
+
+
+class Chat:
+    """Private messages through a OneBot loopback: each answer is read from the wire and confirmed."""
+    LAYER = "Rust OneBot loopback"
+
+    def __init__(self, trial, scene, peer):
+        self.trial, self.scene, self.peer = trial, scene, peer
+        self.number = 8000
+        self.event = None
+
+    def post(self, text, user, mid):
+        self.peer.send(dict(self_id=100, post_type="message", message_type="private", user_id=user, message_id=mid,
+                            time=1700000000 + mid, sender={"nickname": "Alice"},
+                            message=[dict(type="text", data={"text": text})]))
+
+    def ask(self, text, user=200):
+        from backend_lifecycle import wait
+        self.number += 1
+        mid = self.number
+        self.post(text, user, mid)
+        event = wait(lambda: self.scene.rows("""SELECT l.event_id FROM event_locators l JOIN events e ON e.id=l.event_id
+                     WHERE l.native_id=? AND json_extract(e.envelope,'$.kind')='message'""", str(mid)), "message not admitted")
+        self.event = event[0][0]
+        expected = self.scene.answer(self.event)
+        got = ""
+        for _ in range(64):
+            frame = self.peer.receive()
+            check(frame is not None, "OneBot unavailable")
+            data = {}
+            if frame["action"].startswith("send_"):
+                part = "".join(s["data"]["text"] for s in frame["params"]["message"] if s["type"] == "text") \
+                    if isinstance(frame["params"]["message"], list) else frame["params"]["message"]
+                data = {"message_id": 100000 + mid * 64 + _}
+                if frame["params"].get("user_id") is not None and str(frame["params"]["user_id"]) == str(user) \
+                        and expected.startswith(got + part):
+                    got += part
+            self.peer.send(dict(echo=frame["echo"], status="ok", retcode=0, data=data))
+            if got == expected:
+                break
+        else:
+            raise AssertionError("missing command reply")
+        wait(lambda: self.scene.rows("SELECT 1 FROM memory_command_events WHERE event=? AND reply_state='confirmed'",
+                                     self.event), "reply not confirmed")
+        return expected
+
+    def data(self, text, user=200):
+        answer = self.ask(text, user)
+        check(answer[:1] in "{[", "expected a structured answer: " + text.split("/ai ")[1][:24])
+        return json.loads(answer)
+
+    def proved(self, *names, **detail):
+        for name in names:
+            self.trial.observe(name, self.LAYER, event=self.event, delivered=True, **detail)
+
+    def confirm(self, text, user=200):
+        """The two steps of an irreversible command, with the refusals between them."""
+        asked = self.ask(text, user)
+        number = self.event
+        check(asked.endswith(f"请单独回复“确认 {number}”后执行。"), "irreversible command did not ask")
+        check(self.scene.rows("SELECT state FROM chat_commands WHERE event=?", number) == [("asked",)], "not waiting")
+        stranger = 201 if user == 200 else 200
+        check(self.ask(f"确认 {number}", stranger) == "没有等你确认的这一项。", "another person confirmed")
+        check(self.scene.rows("SELECT state FROM chat_commands WHERE event=?", number) == [("asked",)], "consumed")
+        return number
+
+
+FIXTURE = "[fixture] "
+
+
+def management(trial, scene):
+    """Every family the Host answers from its own store, on one Host."""
+    from peer import Peer
+    from backend_lifecycle import wait
+
+    host, actor, other = scene.host, scene.actor, scene.other
+    host.env["CLI_CHAT_QQ"] = key()
+    with host.running():
+        first = scene.send("/ai ping")["event"]
+        scene.answer(first)
+        computer = host.pair(actor, "connector")["device_id"]
+        execution, entry = scene.rows("""SELECT x.id,e.entry_id FROM executions x JOIN events e ON e.id=x.source
+                                         WHERE e.id=?""", first)[0]
+    # Fixture rows, written while the Host is stopped. The model tool and the connector that normally write
+    # them have their own cases; these commands only read and change what is there.
+    folder = host.work / "webui-config"
+    folder.mkdir(exist_ok=True)
+    secret = folder / "command.secrets.json"
+    secret.write_text(json.dumps({actor: {"FIXTURE_KEY": {"value": "fixture-canary"}}}))
+    secret.chmod(0o600)
+    soul = host.data / "SOUL.md"
+    if not soul.exists():
+        soul.write_text("fixture original soul\n")
+    tasks = {}
+    with closing(sqlite3.connect(host.data / "core.sqlite")) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        for name, status in (("own", "active"), ("admin", "active"), ("ended", "completed")):
+            row = db.execute("INSERT INTO schedules(owner,creator_execution,entry,status,next_due) VALUES(?,?,?,?,?)",
+                             (actor, execution, entry, status, None if status == "completed" else 4102444800000))
+            tasks[name] = row.lastrowid
+            db.execute("INSERT INTO schedule_versions VALUES(?,1,?,?,?,'UTC')",
+                       (row.lastrowid, FIXTURE + name, FIXTURE + name, '{"type":"after","seconds":7200}'))
+        db.execute("""INSERT INTO schedule_occurrences(schedule,version,planned_utc,execution,owner,entry,status,profile)
+                      VALUES(?,1,1700000000000,?,?,?,'succeeded','{}')""", (tasks["own"], execution, actor, entry))
+        instance = key()
+        db.execute("INSERT INTO agent_instances(id,device,local_id,catalog,epoch) VALUES(?,?,'fixture',?,1)",
+                   (instance, computer, json.dumps(dict(label="fixture agent", driver="codex"))))
+        db.commit()
+    host.config.write_text(host.base + f"""
+[qq]
+namespace="compact"
+designated_ingress="100"
+[[qq.bots]]
+self_id="100"
+stage={json.dumps(scene.bot)}
+token_env="CLI_CHAT_QQ"
+""")
+    admin = "/ai admin "
+
+    with host.running(), closing(Peer(f"127.0.0.1:{host.port}", "100", host.env["CLI_CHAT_QQ"])) as peer:
+        wait(lambda: host.op("qq", "status", "100")["online"], "OneBot offline")
+        chat = Chat(trial, scene, peer)
+
+        def person(field, who):
+            return scene.rows(f"SELECT {field} FROM persons WHERE id=?", who)[0][0]
+
+        with trial.run("member"):
+            check(chat.ask("/ai ping").startswith("pong ("), "wrong ping")
+            chat.proved("/ai ping")
+            check("数据库：正常" in chat.ask("/ai status"), "wrong status")
+            chat.proved("/ai status")
+            check(chat.ask(admin + "status").startswith("Yuki "), "wrong admin status")
+            chat.proved(admin + "status")
+            check("chat_commands：运行中" in chat.ask(admin + "status features"), "missing worker")
+            chat.proved(admin + "status features")
+            who = chat.ask("/ai whoami")
+            check(actor in who and "账号：200" in who and other not in who, "wrong person")
+            chat.proved("/ai whoami")
+            directory = chat.ask(admin + "help")
+            check("memory：" in directory and "person：" in directory, "wrong directory")
+            chat.proved(admin + "help")
+            check(chat.ask("/ai admin") == directory, "alias differs")
+            chat.proved("/ai admin")
+            check("person merge" in chat.ask(admin + "search 合并"), "search missed a command")
+            chat.proved(admin + "search")
+            check(chat.ask("/ai nonsense") == "未知命令，请使用 /ai help 查看帮助。", "unknown command accepted")
+            people = scene.rows("SELECT count(*) FROM persons")
+            for text in ("person create stolen", f"person grant {actor}", "character name stolen",
+                         "presence list", "binding attach x qq 1"):
+                check("只限超级管理员" in chat.ask(admin + text), "member ran an administrator's command")
+            check(scene.rows("SELECT count(*) FROM persons") == people and not person("admin", actor),
+                  "refused command had an effect")
+            check("forbidden" in chat.ask(admin + "person show " + other), "another person's profile disclosed")
+            check("只限超级管理员" in chat.ask(admin + "binding list all"), "every binding disclosed")
+
+        with trial.run("link"):
+            answer = chat.ask("/ai link")
+            code = answer.split("绑定码：")[1].split("（")[0]
+            paired = host.http("/client/v1/pair", body=dict(code=code, device_label="fixture client"))
+            check(scene.rows("SELECT original_person FROM device_origins WHERE device_id=?", paired["device_id"])
+                  == [(actor,)], "code paired another person")
+            chat.proved("/ai link", paired=True)
+            listed = chat.data(admin + "device list")["items"]
+            check({d["id"] for d in listed} == {computer, paired["device_id"]}, "wrong devices")
+            check(paired["token"] not in json.dumps(listed), "device token disclosed")
+            chat.proved(admin + "device list", admin + "device")
+
+        with trial.run("own memory"):
+            fact = json.loads(chat.ask("/ai memory add fixture green tea"))["fact"]
+            number, = scene.rows("SELECT number FROM memory_facts WHERE id=?", fact)[0]
+            for prefix in ("/ai ", admin):
+                items = chat.data(prefix + f"memory list before {number + 1}")["items"]
+                check([i["fact"] for i in items] == [fact], "wrong filtered list")
+                check(chat.data(prefix + f"memory history {number}")["versions"][0]["body"] == "fixture green tea",
+                      "wrong versions")
+                chat.proved(prefix + "memory history")
+                check(chat.data(prefix + f"memory explain {number}")["memory"]["fact"] == fact, "wrong explanation")
+                chat.proved(prefix + "memory explain")
+                check(chat.data(prefix + "memory conflicts") == {"items": []}, "invented conflict")
+                chat.proved(prefix + "memory conflicts", conflicts=0)
+                check("not_found" in chat.ask(prefix + f"memory history {number}", 201), "foreign fact disclosed")
+            check("forbidden" in chat.ask(admin + "memory list all"), "every memory disclosed")
+            chat.data(admin + "memory index status")
+            chat.proved(admin + "memory index status")
+            check(chat.data(admin + "memory doctor")["healthy"] is True, "unhealthy fixture memory")
+            chat.proved(admin + "memory doctor")
+            check(chat.data(admin + "memory embedding status")["mode"] == "lexical-only", "wrong index mode")
+            chat.proved(admin + "memory embedding status")
+
+        with trial.run("own profile"):
+            sql = "SELECT locked FROM memory_profiles WHERE person=? AND audience='private'"
+            for prefix in ("/ai ", admin):
+                check(chat.data(prefix + "memory profile show private")["person_id"] == actor, "wrong profile")
+                chat.proved(prefix + "memory profile show")
+                chat.data(prefix + "memory profile history private")
+                chat.proved(prefix + "memory profile history")
+                chat.data(prefix + "memory profile lock private")
+                check(scene.rows(sql, actor) == [(1,)], "profile not locked")
+                chat.proved(prefix + "memory profile lock")
+                chat.data(prefix + "memory profile unlock private")
+                check(scene.rows(sql, actor) == [(0,)], "profile not unlocked")
+                chat.proved(prefix + "memory profile unlock")
+            check("只限超级管理员" in chat.ask(f"/ai memory profile lock user {other} private"), "foreign profile locked")
+            check(scene.rows(sql, other) in ([], [(0,)]), "refused lock had an effect")
+
+        with trial.run("automation"):
+            for prefix, task in (("/ai automation ", tasks["own"]), (admin + "automation ", tasks["admin"])):
+                base = prefix.strip()
+                shown = chat.ask(base)
+                check(f"[ID {task}]" in shown and FIXTURE + "ended" not in shown, "wrong current tasks")
+                chat.proved(base)
+                check(chat.ask(prefix + "list") == shown, "list differs")
+                chat.proved(prefix + "list")
+                ended = chat.ask(prefix + "completed")
+                check(f"[ID {tasks['ended']}]" in ended, "wrong ended tasks")
+                chat.proved(prefix + "completed")
+                check(chat.data(prefix + f"show {task}")["id"] == task, "wrong task")
+                chat.proved(prefix + "show")
+                for name in ("show", "history", "pause", "cancel", "run"):
+                    check("not_found" in chat.ask(prefix + f"{name} {task}", 201), "foreign task reached")
+                state = "SELECT status FROM schedules WHERE id=?"
+                for name, reply, now in (("pause", "任务已暂停。", "paused"), ("resume", "任务已恢复。", "active"),
+                                         ("run", "任务已进入待执行队列。", "active"),
+                                         ("cancel", "任务已取消。", "cancelled")):
+                    check(chat.ask(prefix + f"{name} {task}") == reply, "wrong task answer")
+                    check(scene.rows(state, task) == [(now,)], "task state unchanged")
+                    chat.proved(prefix + name, state=now, foreign_refused=True)
+            check(chat.ask("/ai automation archive") == chat.ask("/ai automation completed"), "archive differs")
+            chat.proved("/ai automation archive")
+            runs = chat.data(f"/ai automation history {tasks['own']}")["runs"]
+            check([r["status"] for r in runs] == ["succeeded"], "wrong run history")
+            chat.proved("/ai automation history")
+            chat.data(admin + f"automation history {tasks['own']}")
+            chat.proved(admin + "automation history")
+
+        with trial.run("sharing"):
+            check(chat.data(admin + "computer list")["computers"][0]["id"] == computer, "wrong computers")
+            chat.proved(admin + "computer list", admin + "computer")
+            check(chat.data(admin + "agent")["own"][0]["instance_id"] == instance, "wrong agents")
+            chat.proved(admin + "agent")
+            check(chat.data(admin + "share list")["instances"][0]["instance_id"] == instance, "wrong shares")
+            chat.proved(admin + "share list", admin + "share")
+            check(not chat.data(admin + "share list", 201)["instances"], "foreign instance disclosed")
+            host.op("person", "set-admin", other, "true")
+            check("not_found" in chat.ask(admin + f"computer grant {computer} {actor} stolen", 201), "foreign grant")
+            check("not_found" in chat.ask(admin + f"share grant {instance} {actor} stolen", 201), "foreign share")
+            host.op("person", "set-admin", other, "false")
+            check(not scene.rows("SELECT 1 FROM personal_computer_grants UNION SELECT 1 FROM agent_shares"), "stolen")
+
+        host.op("person", "set-admin", actor, "true")
+
+        with trial.run("grants"):
+            grant = chat.data(admin + f"computer grant {computer} {other} fixture files")["id"]
+            check(scene.rows("SELECT grantee,revoked FROM personal_computer_grants WHERE id=?", grant)
+                  == [(other, None)], "computer not granted")
+            chat.proved(admin + "computer grant")
+            chat.data(admin + "computer revoke " + grant)
+            check(scene.rows("SELECT revoked IS NOT NULL FROM personal_computer_grants WHERE id=?", grant) == [(1,)],
+                  "computer grant kept")
+            chat.proved(admin + "computer revoke")
+            share = chat.data(admin + f"share grant {instance} {other} fixture agent")["id"]
+            check(scene.rows("SELECT grantee,revoked FROM agent_shares WHERE id=?", share) == [(other, None)],
+                  "agent not shared")
+            chat.proved(admin + "share grant")
+            chat.data(admin + "share revoke " + share)
+            check(scene.rows("SELECT revoked IS NOT NULL FROM agent_shares WHERE id=?", share) == [(1,)], "share kept")
+            chat.proved(admin + "share revoke")
+            check(chat.data(admin + "device revoke " + computer)["revoked"] is True, "device not revoked")
+            check(scene.rows("SELECT revoked IS NOT NULL FROM personal_devices WHERE id=?", computer) == [(1,)],
+                  "device still active")
+            chat.proved(admin + "device revoke")
+
+        with trial.run("memory management"):
+            fact, = scene.rows("SELECT id FROM memory_facts WHERE person=?", actor)[0]
+            found = chat.data(admin + f"memory search person {actor} green")["items"]
+            check([i["fact"] for i in found] == [fact], "wrong memory search")
+            check(not chat.data(admin + f"memory search person {other} green")["items"], "search left its person")
+            chat.proved(admin + "memory search")
+            chat.data(admin + "memory embedding doctor")
+            chat.proved(admin + "memory embedding doctor")
+            check(chat.data(admin + "memory dream list")["run_count"] == 0, "invented Dream run")
+            chat.proved(admin + "memory dream list", runs=0)
+            check(chat.data(admin + "memory self-reflection status")["name"] == "memory_self_reflection", "wrong row")
+            chat.proved(admin + "memory self-reflection status")
+
+        with trial.run("route"):
+            stage, = scene.rows("SELECT id FROM assignments WHERE original_person=? AND kind='person'", actor)[0]
+            check(chat.data(admin + "route set " + stage)["binding_id"] == stage, "route not set")
+            check(scene.rows("SELECT entry,enabled FROM proactive_routes WHERE person=?", actor) == [(entry, 1)],
+                  "wrong route")
+            chat.proved(admin + "route set")
+            check(chat.data(admin + "route show")["binding_id"] == stage, "wrong route answer")
+            chat.proved(admin + "route show")
+
+        with trial.run("person"):
+            made = chat.data(admin + "person create fixture one")
+            one = made["result"].get("resource_id") or made["result"]["id"]
+            check(person("name", one) == "fixture one", "person not created")
+            chat.proved(admin + "person create")
+            count = scene.rows("SELECT count(*) FROM persons")
+            chat.post(admin + "person create fixture one", 200, chat.number)
+            check(chat.ask("/ai ping").startswith("pong"), "redelivery blocked the conversation")
+            check(scene.rows("SELECT count(*) FROM persons") == count, "redelivery created a second person")
+            check(one in [p["id"] for p in chat.data(admin + "person list")["items"]], "person not listed")
+            chat.proved(admin + "person list", admin + "person")
+            check(chat.data(admin + "person show " + one)["id"] == one, "wrong person")
+            chat.proved(admin + "person show")
+            for text, field, value in (("rename {} fixture two", "name", "fixture two"), ("disable {}", "enabled", 0),
+                                       ("enable {}", "enabled", 1)):
+                chat.data(admin + "person " + text.format(one))
+                check(person(field, one) == value, "person unchanged")
+                chat.proved(admin + "person " + text.split()[0])
+            for text, after in ((f"grant {one}", lambda: person("admin", one) == 1),
+                                (f"revoke {one}", lambda: person("admin", one) == 0)):
+                if text.startswith("grant"):
+                    number = chat.confirm(admin + "person " + text)
+                    check(person("admin", one) == 0, "granted before confirmation")
+                    check(chat.ask(f"确认 {number}").startswith("已执行 person grant。"), "grant not confirmed")
+                    chat.proved("/ai confirm", confirmed=number)
+                else:
+                    chat.data(admin + "person " + text)
+                check(after(), "administration unchanged")
+                chat.proved(admin + "person " + text.split()[0])
+            two = chat.data(admin + "person create fixture three")["result"]
+            two = two.get("resource_id") or two["id"]
+            number = chat.confirm(admin + f"person merge {two} {one}")
+            check(chat.ask(f"确认 {number}").startswith("已执行 person merge。"), "merge not confirmed")
+            check(person("current_root", two) == one, "not merged")
+            chat.proved(admin + "person merge", confirmed=number)
+            number = chat.confirm(admin + "person forget " + one)
+            check(chat.ask(f"确认 {number}").startswith("已执行 person forget。"), "forget not confirmed")
+            check(scene.rows("SELECT 1 FROM forgotten_people WHERE person=?", one), "not forgotten")
+            chat.proved(admin + "person forget", confirmed=number)
+
+        with trial.run("binding"):
+            def bound(field, binding):
+                return scene.rows(f"SELECT {field} FROM assignments WHERE id=?", binding)[0][0]
+            made = chat.data(admin + f"binding attach {other} qq 900 fixture account")["result"]["resource_id"]
+            check(bound("original_person", made) == other, "wrong binding owner")
+            chat.proved(admin + "binding attach")
+            check(made in json.dumps(chat.data(admin + "binding list " + other)), "binding not listed")
+            chat.proved(admin + "binding list", admin + "binding")
+            check(chat.data(admin + "binding show " + made)["external_account_id"] == "900", "wrong binding")
+            chat.proved(admin + "binding show")
+            for name in ("disable", "enable"):
+                chat.data(admin + f"binding {name} {made}")
+                check((bound("status", made) == "active") == (name == "enable"), "binding state unchanged")
+                chat.proved(admin + "binding " + name)
+            number = chat.confirm(admin + f"binding transfer {made} {actor}")
+            check(chat.ask(f"确认 {number}").startswith("已执行 binding transfer。"), "transfer not confirmed")
+            moved, = scene.rows("""SELECT a.id FROM assignments a JOIN accounts c ON c.id=a.account_id
+                                   WHERE c.native='900' AND a.original_person=? AND a.status='active'""", actor)[0]
+            chat.proved(admin + "binding transfer", confirmed=number)
+            chat.data(admin + "binding unbind " + moved)
+            check(bound("status", moved) == "ended", "binding kept")
+            chat.proved(admin + "binding unbind")
+
+        with trial.run("presence"):
+            def current(native):
+                return scene.rows("""SELECT a.id,a.kind FROM assignments a JOIN accounts c ON c.id=a.account_id
+                                     WHERE c.native=? AND a.status!='ended'""", native)
+            made = chat.data(admin + "presence register qq 901")["result"]["resource_id"]
+            check(current("901") == [(made, "self")], "presence not registered")
+            chat.proved(admin + "presence register")
+            check(made in json.dumps(chat.data(admin + "presence list")), "presence not listed")
+            chat.proved(admin + "presence list", admin + "presence")
+            check(chat.data(admin + "presence show " + made)["external_account_id"] == "901", "wrong presence")
+            chat.proved(admin + "presence show")
+            for name, field, value in (("disable", "enabled", False), ("enable", "enabled", True),
+                                       ("ingest-disable", "ingest_eligible", False),
+                                       ("ingest-enable", "ingest_eligible", True)):
+                chat.data(admin + f"presence {name} {made}")
+                check(chat.data(admin + "presence show " + made)[field] is value, "presence unchanged")
+                chat.proved(admin + "presence " + name)
+            number = chat.confirm(admin + f"presence transfer {made} {other}")
+            check(chat.ask(f"确认 {number}").startswith("已执行 presence transfer。"), "transfer not confirmed")
+            check(current("901")[0][1] == "person", "presence not transferred")
+            chat.proved(admin + "presence transfer", confirmed=number)
+            made = chat.data(admin + "presence register qq 902")["result"]["resource_id"]
+            chat.data(admin + "presence unregister " + made)
+            check(not current("902"), "presence kept")
+            chat.proved(admin + "presence unregister")
+
+        with trial.run("character"):
+            for name, text, field in (("name", "fixture Yuki", "display_name"), ("bio", "fixture bio", "bio")):
+                chat.data(admin + f"character {name} {text}")
+                check(chat.data(admin + "character show")[field] == text, "character unchanged")
+                chat.proved(admin + "character show", admin + "character " + name)
+            chat.data(admin + "character soul set fixture soul\nsecond line")
+            chat.proved(admin + "character soul set")
+            check("fixture soul\nsecond line" in chat.ask(admin + "character soul"), "soul not saved")
+            chat.proved(admin + "character soul")
+
+        with trial.run("platform"):
+            before = chat.data(admin + "platform list")
+            check("qq_official" in before and "settings" not in before["qq_official"], "wrong platforms")
+            chat.proved(admin + "platform list", admin + "platform")
+            chat.data(admin + "platform set qq_official app_id fixture-app")
+            check(chat.data(admin + "platform show qq_official")["settings"]["app_id"] == "fixture-app", "not saved")
+            chat.proved(admin + "platform set", admin + "platform show")
+
+        with trial.run("records"):
+            check("person." in chat.ask(admin + "changes"), "missing change records")
+            chat.proved(admin + "changes")
+            request = chat.ask(admin + "changes person").split(" · ")[0]
+            check(request in json.dumps(chat.data(admin + "operation " + request)), "wrong operation")
+            chat.proved(admin + "operation <id>")
+            chat.data(admin + "operation show " + request)
+            chat.proved(admin + "operation show")
+            newest = chat.event
+            check(f"{newest} · " in chat.ask(admin + "trace list"), "wrong turn list")
+            chat.proved(admin + "trace list")
+            check(f"编号 {first} · completed" in chat.ask(admin + f"trace {first}"), "wrong trace")
+            chat.proved(admin + "trace")
+            chat.data(admin + "usage all")
+            chat.proved(admin + "usage")
+            names = chat.ask(admin + "secret list")
+            check(names == "FIXTURE_KEY", "wrong secret names")
+            chat.proved(admin + "secret list", admin + "secret")
+
+        stored = "".join(r[0] for r in scene.rows("SELECT payload FROM operations WHERE operation_id LIKE 'memory-reply:%'"))
+        check("fixture-canary" not in stored and host.env["CLI_CHAT_QQ"] not in stored, "secret in an answer")
+
+
+@contextmanager
+def loopback_models():
+    """A model endpoint on loopback: a fixed answer and a fixed model list."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    seen = []
+
+    class Peer(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def reply(self, value):
+            raw = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            seen.append(self.path)
+            self.reply(dict(object="list", data=[dict(id="fixture-listed", object="model")]))
+
+        def do_POST(self):
+            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"])
+            self.reply(dict(choices=[dict(message=dict(role="assistant", content="OK"), finish_reason="stop")],
+                            usage=dict(prompt_tokens=1, completion_tokens=1)))
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/v1", seen
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def models(trial, scene):
+    import tomllib
+    host = scene.host
+    document = host.data / "model_profiles.toml"
+    admin = "/ai admin model"
+
+    def ask(text, **kw):
+        return scene.answer(scene.send(f"{admin} {text}".strip(), **kw)["event"])
+
+    def saved():
+        return tomllib.loads(document.read_text())
+
+    def proved(*names, **detail):
+        for name in names:
+            trial.observe(f"{admin} {name}".strip(), "Rust ingress", **detail)
+
+    def change(text, read, value):
+        body = ask(text)
+        check(body[:1] == "{" and json.loads(body)["change"]["effective"] == "已立即生效", "model change refused")
+        check(read(saved()) == value, "model file unchanged")
+        proved(text.split()[0], file_changed=True)
+
+    with loopback_models() as (url, seen):
+        lines = ["schema_version = 3"]
+        for name in ("head", "backup"):
+            lines.append(f"""[profiles.{name}]
+provider = "fixture"
+protocol = "chat_completions"
+base_url = "{url}"
+api_key_env = "MODEL_FIXTURE_KEY"
+model = "{name}-model"
+timeout_seconds = 10.0
+max_retries = 0
+default_temperature = 0.4
+default_max_output_tokens = 128
+thinking_mode = "disabled"
+capabilities = ["tools"]""")
+        lines.append("[routes]")
+        lines += [f'{task} = "head"' for task in ("chat_agent", "memory_extraction", "memory_self_reflection",
+                                                  "memory_dream", "plugin_agent_session", "utility_structured")]
+        document.write_text("\n".join(lines) + "\n")
+        secret = host.data / "model_profiles.secrets.json"
+        secret.write_text(json.dumps(dict(version=1, keys=dict(MODEL_FIXTURE_KEY="fixture-canary"))))
+        secret.chmod(0o600)
+        host.config.write_text('model_profiles_file="model_profiles.toml"\n' + host.base + f"""
+[main]
+endpoint="{url}/chat/completions"
+model="head-model"
+name="Yuki"
+max_output=128
+root_slots=8
+max_input_units=4000000
+merge_ms=2
+""")
+        with host.running():
+            with trial.run("model reads"):
+                listed = json.loads(ask("list"))
+                check(set(listed["profiles"]) == {"head", "backup"} and url not in json.dumps(listed), "wrong list")
+                check(json.loads(ask("")) == listed, "default list differs")
+                proved("list", "")
+                check(json.loads(ask("show"))["routes"]["chat_agent"] == "head", "wrong routes")
+                proved("show")
+                json.loads(ask("stats all"))
+                proved("stats")
+                before = document.read_bytes()
+                for text in ("use backup", "inspect head", "test head", "delete backup"):
+                    check("只限超级管理员" in ask(text), "member managed models")
+                check(document.read_bytes() == before and not seen, "refused command had an effect")
+            host.op("person", "set-admin", scene.actor, "true")
+            with trial.run("model probes"):
+                check(json.loads(ask("inspect head"))["model"] == "head-model", "wrong profile")
+                proved("inspect")
+                check(json.loads(ask("test head"))["ok"] is True and seen == ["head-model"], "wrong probe")
+                proved("test", requests=1)
+                check("fixture-listed" in ask("discover head") and seen[-1] == "/v1/models", "wrong discovery")
+                proved("discover", requests=1)
+            with trial.run("model routes"):
+                change("use backup", lambda d: d["routes"]["chat_agent"], "backup")
+                change("route memory_dream backup", lambda d: d["routes"]["memory_dream"], "backup")
+                change("add extra head extra-model", lambda d: d["profiles"]["extra"]["model"], "extra-model")
+                change("edit extra timeout_seconds 12.5", lambda d: d["profiles"]["extra"]["timeout_seconds"], 12.5)
+                asked = scene.send(admin + " delete extra")["event"]
+                check("确认" in scene.answer(asked) and "extra" in saved()["profiles"], "deleted without confirmation")
+                scene.send(f"确认 {asked}", other=True)
+                check("extra" in saved()["profiles"], "another person confirmed")
+                check(scene.answer(scene.send(f"确认 {asked}")["event"]).startswith("已执行 model delete。"),
+                      "delete not confirmed")
+                check("extra" not in saved()["profiles"], "profile kept")
+                proved("delete", confirmed=asked)
+            with trial.run("model options"):
+                change("thinking head off", lambda d: d["profiles"]["head"]["thinking_enabled"], False)
+                change("unset head thinking_enabled", lambda d: d["profiles"]["head"].get("thinking_enabled"), None)
+                change("effort head high", lambda d: d["profiles"]["head"]["reasoning_effort"], "high")
+        stored = "".join(r[0] for r in scene.rows("SELECT payload FROM operations WHERE operation_id LIKE 'memory-reply:%'"))
+        check("fixture-canary" not in stored, "model key in an answer")
 
 
 def groups(trial, scene):
@@ -459,7 +1064,7 @@ def scenarios(root, source, lease):
         base = Path(tmp)
         with trial.run("skills"):
             skills(trial, binary, root / "ext", base / "skills")
-        for name, case in (("controls", controls), ("groups", groups), ("forget", forget),
+        for name, case in (("controls", controls), ("management", management), ("models", models), ("groups", groups), ("forget", forget),
                            ("memory", lambda t, s: memory(t, s, False)),
                            ("admin-memory", lambda t, s: memory(t, s, True))):
             with trial.run(name):
@@ -482,12 +1087,6 @@ def scenarios(root, source, lease):
             reason = "no verified command effect or response on this candidate"
         elif any(a.get("wire_pending") for a in actions):
             reason = "adapter verified, chat routing pending"
-        elif target == "/ai help":
-            reason = "control dispatched, help response pending"
-        elif target == "/ai compact":
-            reason = "manual focus persisted, public compression completion pending"
-        elif target.startswith("/ai admin memory ") and commands[target].get("who") == "self":
-            reason = "Host requires administrator, upstream allows self"
         elif policy["gaps"]:
             reason = "authority contract differs"
         path = f"chat/{n+1:03}.json"

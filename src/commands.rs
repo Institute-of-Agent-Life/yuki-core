@@ -358,6 +358,10 @@ fn plan(line: &str, who: &Caller) -> Plan {
         }
         return managed(rest, who, ADMIN);
     }
+    if starts(line, &["automation", "archive"]) {
+        let page = word(rest).1;
+        return managed(&format!("automation completed {page}"), who, "/ai ");
+    }
     if first.eq_ignore_ascii_case("memory") || first.eq_ignore_ascii_case("automation") {
         return match catalog::parse(line) {
             Err(text) => Plan::Say(text),
