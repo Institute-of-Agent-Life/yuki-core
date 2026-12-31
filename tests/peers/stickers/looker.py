@@ -1,12 +1,16 @@
-"""A stand-in for a plugin that looks at pictures: its one tool passes a question on to the Host's `vision.analyze`.
+"""A stand-in for a plugin that looks at pictures: one tool passes a question on to the Host's `vision.analyze`, the
+other clicks and answers with a picture of what it clicked, the file the tool's arguments name.
 
-It asks about the message it was called for, or about the event named in the tool's arguments."""
+The first asks about the message it was called for, or about the event named in the tool's arguments."""
 
+import base64
+import hashlib
 import json
 import os
 import queue
 import sys
 import threading
+from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
 from yuki_plugin_sdk.connection import Binding, Peer, encode, read_frame  # noqa: E402
@@ -46,12 +50,23 @@ def look(params):
     return {"ok": True, "data": {"answers": answers}}
 
 
+def click(params):
+    args = params["arguments"]
+    data = Path(args["screen"]).read_bytes()
+    shot = ask("media.publish", {
+        "handle": params["handle"], "key": "screen", "filename": "screen.png", "kind": "image", "mime": "image/png",
+        "digest": hashlib.sha256(data).hexdigest(), "size": len(data), "offset": 0,
+        "bytes": base64.b64encode(data).decode()})["result"]
+    return {"ok": True, "data": {"action": "click", "x": args["x"], "images": [
+        {"artifact_id": shot["artifact_id"], "version": shot["version"]}]}}
+
+
 def serve(frame):
     params = frame["params"]
     if frame["method"] == "forget.request":
         result = {"key": params["key"], "watermark": params["watermark"], "proof": "looker-keeps-nothing"}
     else:
-        result = look(params)
+        result = {"look_closer": look, "click": click}[params["name"]](params)
     send({"jsonrpc": "2.0", "id": frame["id"], "result": result})
 
 

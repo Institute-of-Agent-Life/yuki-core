@@ -18,6 +18,7 @@ from tests.peers.chat.recorder import Recorder
 EDITS = "tests/integration/test_plugin_vision_source_edits.py::"
 SHARED = "tests/unit/test_shared_inbound_media.py::"
 FAILS = "tests/unit/test_vision_retry_configuration.py::test_vision_failure_makes_one_http_request"
+LONG = "tests/integration/test_tool_media_long_loop_e2e.py::"
 PER_SENDER = 6
 
 
@@ -52,8 +53,10 @@ class Looker:
             settings.write('\n[[plugins]]\nid="looker"\nnamespace="looker"\nprogram=' + json.dumps(sys.executable)
                            + "\nargs=" + json.dumps([str(stage.ctx.root / "tests/peers/stickers/looker.py"),
                                                      str(stage.ctx.root / "sdk/python")])
-                           + '\ngrants=["tool.call","observe.metadata","vision.analyze","forget.owner"]\n'
+                           + '\ngrants=["tool.call","media.publish","observe.metadata","vision.analyze","forget.owner"]\n'
                            '[[plugins.tools]]\nname="look_closer"\ndescription="Look at the picture."\n'
+                           'parallel_read=false\ncacheable=false\nschema={type="object"}\n'
+                           '[[plugins.tools]]\nname="click"\ndescription="Click on the screen."\n'
                            'parallel_read=false\ncacheable=false\nschema={type="object"}\n')
 
     def online(self):
@@ -134,6 +137,25 @@ def sources(ctx, looker):
     ctx.witness(EDITS + "test_distinct_native_events_reuse_the_same_content_hash_observation", twins)
     ctx.witness(SHARED + "test_same_locator_in_new_message_does_not_share_original", twins)
     return event, (once, replaced)
+
+
+def unread(ctx, looker):
+    """A tool that did something and shows it to a model that reads no pictures."""
+    screen, studio = ctx.working / "clicked-screen.png", looker.stage.studio
+    screen.write_bytes(picture((40, 40, 90)))
+    looker.open()
+    bodies, told = [studio.body], []
+    for _ in range(2):
+        told.append(studio.call("click", {"x": 10, "screen": str(screen)}))
+        bodies.append(studio.body)
+    looker.stage.close()
+    stands = "a click stays in its receipt when the model cannot read its picture, and the receipt says so"
+    ctx.equal(stands, [(one["data"]["action"], one["data"]["x"], one["media_read"], one["media_error"]) for one in told],
+              [("click", 10, False, "image_capability_unavailable")] * 2)
+    nothing = "no picture and no observation reaches a model that reads no pictures"
+    ctx.equal(nothing, [(inline(body), "[Host 工具媒体观察：call_id=" in json.dumps(body, ensure_ascii=False))
+                        for body in bodies], [([], False)] * 3)
+    ctx.witness(LONG + "test_model_without_image_input_keeps_click_effect", stands, nothing)
 
 
 def withdrawn(ctx, looker):
@@ -294,6 +316,7 @@ def scenes(ctx):
             looker.online()
             photo, photos = sources(ctx, looker)
             withdrawn(ctx, looker)
+            unread(ctx, looker)
             bounds(ctx, looker, photo, vision)
         looks = len(eyes.asked)
         stage.sees(connection)

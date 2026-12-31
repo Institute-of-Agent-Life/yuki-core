@@ -23,8 +23,8 @@ use std::{
 };
 use streamed::{Arrived, Arriving};
 pub(crate) use tools::{
-    View, append_image, changed_files, native_image as append_native_image, perform, recheck,
-    withhold,
+    UNSEEN, View, append_image, changed_files, native_image as append_native_image, perform,
+    recheck, withhold,
 };
 
 #[derive(Default, Deserialize, Serialize, Clone)]

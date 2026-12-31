@@ -11,6 +11,11 @@ use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::collections::HashMap;
 
+/// What a model that takes no pictures is told of one (upstream services/agent_runner.py:484-486).
+fn unseen() -> Value {
+    json!({"ok":false,"error":UNSEEN,"read":false})
+}
+pub(crate) const UNSEEN: &str = "image_capability_unavailable";
 pub(crate) fn material(data: &Snapshot, content_type: &str, vision: bool) -> Value {
     if content_type == "text/plain" {
         let text = std::str::from_utf8(&data.data).expect("verified text");
@@ -20,7 +25,7 @@ pub(crate) fn material(data: &Snapshot, content_type: &str, vision: bool) -> Val
     } else if content_type.starts_with("image/") && vision {
         json!({"state":"native_image"})
     } else {
-        json!({"state":"unread","reason":if content_type.starts_with("image/"){"profile_has_no_vision"}else{"codec_unavailable"}})
+        json!({"state":"unread","reason":"codec_unavailable"})
     }
 }
 /// An animation is told by what it is, and by its still picture or that there is none.
@@ -67,11 +72,14 @@ async fn inspect(
             slot,
         )
         .await?;
-        if original["state"] == "expired" || (original["kind"] == "image" && !cfg.vision_input) {
+        if original["state"] == "expired" {
             return Ok(Some((
-                json!({"event_id":event,"attachment_index":slot,"state":"unread","reason":if original["state"]=="expired"{"expired"}else{"profile_has_no_vision"}}),
+                json!({"event_id":event,"attachment_index":slot,"state":"unread","reason":"expired"}),
                 None,
             )));
+        }
+        if original["kind"] == "image" && !cfg.vision_input {
+            return Ok(Some((unseen(), None)));
         }
         let mut proof = acquire(store, hub, exec, actor, event, slot, None).await?;
         if crate::host::selected_processor::configured(&mut *store.readers().acquire().await?, exec)
@@ -106,6 +114,9 @@ async fn inspect(
             .as_str()
             .ok_or("missing media type")?
             .to_owned();
+        if kind.starts_with("image/") && !cfg.vision_input {
+            return Ok(Some((unseen(), None)));
+        }
         let mut out = material(&data, &kind, cfg.vision_input);
         let animation = super::stickers::lottie(&data.data);
         // An animated sticker is no picture a model reads: the platform's still one is shown, and said to be one.
@@ -183,6 +194,9 @@ async fn inspect(
     };
     let row=sqlx::query("SELECT v.digest,v.mime,v.filename,b.bytes FROM media_versions v JOIN media_objects b ON b.digest=v.digest JOIN media_version_readers r ON r.version=v.id WHERE v.id=? AND r.reader=?").bind(&id).bind(exec).fetch_one(store.readers()).await?;
     let data = Snapshot::new(row.get("bytes"))?;
+    if row.get::<&str, _>("mime").starts_with("image/") && !cfg.vision_input {
+        return Ok(Some((unseen(), None)));
+    }
     let mut out = material(&data, row.get("mime"), cfg.vision_input);
     if let Some(facts) = super::stickers::lottie(&data.data) {
         animated(&mut out, facts);
