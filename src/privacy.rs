@@ -2,6 +2,7 @@ pub(crate) mod confirmation;
 pub(crate) mod forget;
 pub(crate) mod mentions;
 mod owner_erasure;
+pub(crate) mod secrets;
 pub mod source;
 use crate::{
     Result,
@@ -37,6 +38,8 @@ pub enum Action {
     ForgetStatus {
         key: String,
     },
+    /// Clear forgotten people's command secrets now, and say where the file is.
+    CommandSecrets,
     Erase {
         key: String,
         person: String,
@@ -71,6 +74,17 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
             let mut tx = store.readers().begin().await?;
             owner_erasure::pending(&mut tx, &owner).await
         }
+        Action::CommandSecrets => secrets::check(store).await,
+        Action::Forget { key, person } => {
+            let asked = key.clone();
+            store
+                .write(Mutation::Privacy(Action::Forget { key, person }))
+                .await?;
+            // Until this succeeds the status says so, and the Host keeps trying.
+            let _ = secrets::clear(store).await;
+            let mut tx = store.readers().begin().await?;
+            forget::status(&mut tx, &asked).await
+        }
         update => store.write(Mutation::Privacy(update)).await,
     }
 }
@@ -99,8 +113,9 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
             watermark,
             proof,
         } => owner_erasure::ack(conn, owner, key, *watermark, proof).await,
-        Action::Read { .. } | Action::Pending { .. } | Action::ForgetStatus { .. } => {
-            Err("read command belongs on snapshot reader".into())
-        }
+        Action::Read { .. }
+        | Action::Pending { .. }
+        | Action::ForgetStatus { .. }
+        | Action::CommandSecrets => Err("read command belongs on snapshot reader".into()),
     }
 }

@@ -11,7 +11,7 @@ def run(ctx, wire):
     cfg = owner.svc.data / 'yuki.toml'
     cfg.write_text('operator_registry_file="operators.toml"\n' + cfg.read_text())
     (owner.svc.data / 'operators.toml').write_text('[[operators]]\nprincipal_id="' + str(uuid.uuid4()) + '"\ntoken_env="CONTROL_IDENTITY"\ncapabilities=' + json.dumps([v for v in json.loads((ctx.root / 'protocol/admin/capabilities.json').read_text())['capabilities'] if v.startswith('identity.') or v=='control.operation.read']) + '\n')
-    env = {**os.environ, 'CONTROL_IDENTITY': token}
+    env = {**os.environ, 'CONTROL_IDENTITY': token, 'MODEL_PROFILES_FILE': str(owner.svc.data / 'model_profiles.toml')}
     receipts = []
     def request(**values): return {'request_id':str(uuid.uuid4()), **values}
     def api(path, body=None, expected=200, selected=token):
@@ -103,7 +103,24 @@ def run(ctx, wire):
         ctx.equal('actual original device revoke result',revoked,{'device_id':device['device_id'],'revoked':True,'replay':False})
         ctx.equal('revoke receipt survives retry',api('devices/'+device['device_id']+'/revoke',revoke)['replay'],True)
         ctx.equal('revocation blocks existing browser token',wire(owner.svc.address,'/client/v1/character',bearer)[0],401)
-        forgotten=api('persons/'+target+'/forget',request())
+        # Command credentials lie in a file outside the database: here one nobody can read.
+        secrets=owner.svc.data/'command.secrets.json'
+        secrets.write_text('{"'+target+'":'); secrets.chmod(0o600)
+        forget=request()
+        api('persons/'+target+'/forget',forget,503)
+        ctx.equal('a forget is pending while command secrets remain',api('operations/'+forget['request_id'])['status'],'pending')
+        report=owner.op('privacy','command-secrets')
+        ctx.equal('the Host names the file and says it is not clear',[report['file'],report['cleared'],report['pending']],[str(secrets.absolute()),False,2])
+        kept={'KEPT':{'value':'another person'}}
+        secrets.write_text(json.dumps({target:{'KEY':{'value':'root'}},person:{'KEY':{'value':'merged'}},'other':kept}))
+        owner.until(lambda: owner.rows('SELECT count(*) FROM pending_secret_erasures')==[(0,)])
+        ctx.equal('the forget is complete once they are gone',api('operations/'+forget['request_id'])['status'],'succeeded')
+        ctx.equal('the Host itself retries and clears the whole merged family, and no one else',json.loads(secrets.read_text()),{'other':kept})
+        ctx.equal('the rewritten file stays private',secrets.stat().st_mode & 0o777,0o600)
+        secrets.write_text(json.dumps({target:{'KEY':{'value':'stored late'}},'other':kept}))
+        ctx.equal('a secret stored after its owner was forgotten is taken out on request',
+                  [owner.op('privacy','command-secrets')['cleared'],json.loads(secrets.read_text())],[True,{'other':kept}])
+        forgotten=api('persons/'+target+'/forget',forget)
         ctx.check('forget invokes actual closure',forgotten['deleted'] and 'managed_storage' in forgotten)
         ctx.equal('erase scrubs private identity receipt',api('operations/'+rename['request_id'])['status'],'succeeded')
         values=owner.rows("SELECT value FROM core_meta WHERE key LIKE 'control-receipt:%'")

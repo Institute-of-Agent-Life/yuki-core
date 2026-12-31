@@ -109,6 +109,8 @@ pub enum Mutation {
     RecoverGroup(Box<crate::ingress::group_recovery::Recovery>),
     DisableGroup(Box<crate::ingress::group_recovery::Disable>),
     Privacy(crate::privacy::Action),
+    /// These people have no command secrets left.
+    SecretsErased(Vec<String>),
     Search(Box<crate::model::search::Change>),
     Model(Box<crate::model::attempt::Action>),
     Effect(crate::runtime::effects::Action),
@@ -331,6 +333,13 @@ impl Driver for SqliteDriver {
             Mutation::Privacy(action) => {
                 return crate::privacy::apply(self.connection(), action).await;
             }
+            Mutation::SecretsErased(people) => {
+                sqlx::query("DELETE FROM pending_secret_erasures WHERE person IN(SELECT value FROM json_each(?))")
+                    .bind(serde_json::to_string(people)?)
+                    .execute(self.connection())
+                    .await?;
+                return Ok(Value::Null);
+            }
             Mutation::Search(c) => return crate::model::search::apply(self.connection(), c).await,
             Mutation::Model(action) => {
                 return crate::model::attempt::apply(self.connection(), action).await;
@@ -424,6 +433,8 @@ pub struct Store {
     pub vectors: Option<Arc<crate::memory::embedding::Engine>>,
     pub search: Option<Arc<crate::model::search::Engine>>,
     pub main: Option<Arc<crate::runtime::main::Config>>,
+    /// The people's command credentials: a file the `yuki` command and the sandbox Manager write.
+    pub(crate) command_secrets: Option<Arc<Path>>,
     commands: mpsc::Sender<Command>,
     readers: SqlitePool,
     // A long pair of authorized reports can occupy both ordinary readers.
@@ -562,6 +573,7 @@ impl Store {
             media: None,
             search: None,
             main: None,
+            command_secrets: None,
             host: None,
             commands,
             readers,

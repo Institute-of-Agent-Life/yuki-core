@@ -278,6 +278,10 @@ async fn execute(args: Args) -> Result<()> {
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
             let mut store = store::Store::open(&owner).await?;
             store.main = config.main.clone().map(Arc::new);
+            store.command_secrets = Some(
+                privacy::secrets::location(&owner.data, config.model_profiles_file.as_deref())?
+                    .into(),
+            );
             store.reflection_budget = config.reflection_budget.take();
             store.control = Some(operator::domain::Service::open(
                 &owner.data,
@@ -358,6 +362,7 @@ async fn execute(args: Args) -> Result<()> {
             let memory = memory::start(store.clone(), qq.clone());
             let runner = runtime::main::start(store.clone(), owner.data.clone(), qq.clone())?;
             let history = history::start(store.clone());
+            let secrets = privacy::secrets::start(store.clone());
             if let Some(domain) = &store.control {
                 for name in ["work", "automation", "subagents"] {
                     domain.worker(name, store.main.is_some(), runner.as_ref());
@@ -399,6 +404,8 @@ async fn execute(args: Args) -> Result<()> {
             let _ = memory.await;
             history.abort();
             let _ = history.await;
+            secrets.abort();
+            let _ = secrets.await;
             if let Some(runner) = runner {
                 runner.abort();
                 let _ = runner.await;

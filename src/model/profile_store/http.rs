@@ -37,6 +37,7 @@ pub(crate) fn reply(result: Result<Value>) -> Response {
                 "binding_ambiguous" => (StatusCode::CONFLICT, "binding_ambiguous"),
                 "configuration_unavailable"
                 | "operator_configuration_unavailable"
+                | "command_secrets_unavailable"
                 | "original_configuration_operation_unavailable" => {
                     (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
                 }
