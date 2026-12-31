@@ -13,7 +13,7 @@ IDENTITY = "tests/unit/test_message_transport_identity.py::"
 GROUPS = {name: str(840 + n) for n, name in enumerate(
     ("unknown", "time", "same", "explicit", "target", "invoking", "moved", "split", "wait", "partial", "files", "moving",
      "keys", "longest", "nested", "none", "arrived", "outsider", "physical", "silent", "all", "acks", "twice", "slow", "calm",
-     "both", "again"))}
+     "both", "again", "paced"))}
 QUERIES = "tests/unit/test_social_content_queries.py::"
 PLATFORMS = "tests/integration/test_social_mention_platforms.py::"
 LONG = "tests/integration/test_long_text_split_delivery.py::"
@@ -184,7 +184,37 @@ def scenes(ctx):
                                         " JOIN events q ON q.id=l.event JOIN events o ON o.id=? WHERE l.event=?", original,
                                         reply), [("linked", original, 0)])
             ctx.witness(IDENTITY + "test_native_reply_survives_a_new_assignment_of_the_same_receiving_account", name)
+        settings.write_text(settings.read_text(encoding="utf-8").replace("hard_max_messages=2\n", "hard_max_messages=20\n"),
+                            encoding="utf-8")
+        pause = {"DAILY_CHAT_MESSAGE_DELAY_MIN_SECONDS": "1.5", "DAILY_CHAT_MESSAGE_DELAY_MAX_SECONDS": "1.5"}
+        with talk.o.svc.running(environment={**talk.environment, **pause}), ExitStack() as stack:
+            stack.callback(talk.close)
+            talk.connect("102")
+            paced(ctx, talk)
     return {"sends": talk.o.rows("SELECT operation_id,state,result FROM operations WHERE target='send' ORDER BY rowid")}
+
+
+def paced(ctx, talk):
+    """The pause that the settings ask for between the parts of one send."""
+    talk.pin(GROUPS["paced"], "102")
+    execution, _ = talk.turn("paced", bot="102")
+    talk.intend(execution, "paced", {"text": "first\nsecond\nthird"})
+    peer, words, early = talk.peers["102"], [], []
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(talk.deliver, execution, "paced")
+        for _ in range(3):
+            frame = peer.receive()
+            words.append(frame["params"]["message"])
+            talk.sent += 1
+            peer.send({"echo": frame["echo"], "status": "ok", "retcode": 0, "data": {"message_id": 880000 + talk.sent}})
+            if len(words) < 3:
+                early.append(not peer.idle(1.2))
+        receipt = pending.result(timeout=15)
+    name = "each further part of a send waits for the pause that is set, after the one before has arrived"
+    ctx.equal(name, (words, early, states(receipt)),
+              ([[text("first")], [text("second")], [text("third")]], [False, False], ["confirmed"] * 3))
+    ctx.witness("tests/unit/test_social_prepared_delivery.py::"
+                "test_sequence_keeps_configured_delay_between_confirmed_parts", name)
 
 
 def names(ctx, talk):
@@ -348,6 +378,23 @@ def files(ctx, talk):
                          [path.name for path in transfer.iterdir()]),
                   (["upload_group_file"], [locator], ["confirmed"], [b"original"], []))
         ctx.witness(IDENTITY + "test_qq_file_ack_never_fabricates_a_message_reference[ack%d-%s]" % (number, locator), name)
+
+    execution, _, file = turn("doc-full")
+    relative, = talk.o.rows("SELECT relative FROM media_transfer_files WHERE version='doc-full' AND state='ready'")[0]
+    # Something that is no file lies where the copy for the gateway has to go.
+    (transfer / relative).unlink(missing_ok=True)
+    (transfer / relative).mkdir()
+    talk.intend(execution, "full", file)
+    talk.o.svc.command("operator", "social", "deliver", execution, "full", talk.o.actor, accepted=False,
+                       name="refuse the send full")
+    lost = talk.o.rows("SELECT state FROM social_parts WHERE namespace=? AND operation_id='full'", execution)
+    silent = talk.peers["100"].idle(0.3)
+    (transfer / relative).rmdir()
+    frames, receipt = talk.send(execution, "full", file, uploaded)
+    name = "a file that cannot be laid down for the gateway is known to be unsent: nothing leaves, and it still can be sent"
+    ctx.equal(name, (lost, silent, sent(frames), states(receipt)),
+              ([("prepared",)], True, ["upload_group_file"], ["confirmed"]))
+    ctx.witness(IDENTITY + "test_qq_actual_handoff_write_failure_is_known_unsent", name)
 
     execution, _, file = turn("doc-preflight")
     group = GROUPS["files"]

@@ -19,7 +19,7 @@ from tests.harness import CaseFailure, sticker_previews
 from tests.harness.compact import call, reply
 from tests.harness.drawing import BLUE, GREEN, RED, answer_of, inline, picture
 from tests.harness.sticker_recovery import quiet
-from tests.harness.stickers import PLATFORMS, QUIET, RECOVERY, SOCIAL, Chat, Stage, sticker, wire
+from tests.harness.stickers import CHAT, PLATFORMS, QUIET, RECOVERY, SOCIAL, Chat, Stage, sticker, wire
 from tests.peers.chat.recorder import Recorder
 
 APP = "tests/unit/test_app_stickers.py::"
@@ -269,6 +269,21 @@ def aimed(ctx, stage, telegram, device):
                   else (("failed", "emoji_no_candidate", "qq"), []))
         ctx.witness(SOCIAL + "test_illustration_uses_actual_target_platform_instead_of_actor_entry"
                     f"[{matching}-qq]", name)
+    for kind, where in (("person", {"user_id": 200}), ("space", {"group_id": int(CHAT)})):
+        # The person's send is asked for in the group, which makes the group known for the next one.
+        chosen = o.actor if kind == "person" else o.rows(
+            "SELECT id FROM contact_spaces WHERE json_extract(space_key,'$[0]')='qq'"
+            " AND json_extract(space_key,'$[2]')=?", CHAT)[0][0]
+        sent = len(gateway.sent)
+        execution, said = stage.once("发一张到 " + kind, {"text": "sent", "sticker": {"goal": "同款"},
+                                                       "target": {kind + "_id": chosen}}, group=kind == "person")
+        name = f"a sticker that follows its text goes to the {kind} the send was for, not to where it was asked for"
+        ctx.equal(name, (outcome(execution), said["sticker"]["status"],
+                         [{key: params[key] for key in where} for _, params in gateway.sent[sent:]],
+                         gateway.sent[-1][1]),
+                  (("confirmed", None, "qq"), "accepted", [where, where], wire(picture(GREEN), **where)))
+        ctx.witness("tests/unit/test_social_delivery_integrity.py::test_deferred_illustration_keeps_selected_target"
+                    f"[{kind}]", name)
     for matching, goal in ((True, "同款"), (False, "委屈")):
         execution = stage.ask("做件事，结果发到 Telegram")
         started = f"start-{goal}"

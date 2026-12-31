@@ -36,7 +36,7 @@ def run(ctx):
         ) as db:
             return db.execute(sql, vals).fetchall()
 
-    a, b, c, silent = (str(uuid.uuid4()) for _ in range(4))
+    a, b, c, silent, crowd, lone = (str(uuid.uuid4()) for _ in range(6))
     with svc.running():
         for person, name in [(a, "same"), (b, "same"), (c, "private stranger")]:
             op("person", "create", person, "--name", name)
@@ -80,6 +80,12 @@ def run(ctx):
         record(bb, "b-group", "700")
         record(cc, "c-private")
         record(bb, "b-private")
+        for person in (crowd, lone):
+            op("person", "create", person, "--name", "twin")
+        accounts = [op("account", "open", "qq", "contact", 918200000 + index, 1, "--person", crowd if index else lone,
+                       "--start", 1) for index in range(34)]
+        for account, key in zip(accounts, ("lone-group", "crowd-group")):
+            record(account, key, "700")
     with Recorder() as model:
         with (svc.data / "yuki.toml").open("a") as f:
             f.write(
@@ -173,6 +179,13 @@ def run(ctx):
                 # The model payload drops null fields, so the last page carries no cursor.
                 and second.get("next_cursor") is None,
             )
+            twins, = invoke_many("find_contacts", [{"type": "person", "name": "twin"}])
+            together = "two people of one name stay two, each with every account of theirs once"
+            ctx.equal(together, {item["id"]: len({x["binding_id"] for x in item["entries"]}) for item in twins["items"]}
+                      | {"listed": sum(len(item["entries"]) for item in twins["items"])},
+                      {crowd: 33, lone: 1, "listed": 34})
+            ctx.witness("tests/unit/test_social_source_keys.py::"
+                        "test_contacts_page_people_instead_of_accounts_and_keep_exact_ambiguity", together)
             private_chats = rows("SELECT d.id,a.original_person FROM entries d JOIN assignments a ON a.id=d.actor_stage"
                                  " WHERE d.scope='private' ORDER BY d.id")
             # Each continuation reserves the full serialized context again. Group independent
