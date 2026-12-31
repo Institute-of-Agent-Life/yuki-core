@@ -106,6 +106,24 @@ async fn fixture() -> (Temp, SqliteDriver, SqlitePool) {
     (temp, driver, pool)
 }
 
+/// A new store with one private message and what memory was made of it, for tests that need more than this module sees.
+pub(crate) struct Tea {
+    driver: SqliteDriver,
+    _temp: Temp,
+}
+impl Tea {
+    pub(crate) async fn new() -> Self {
+        let (_temp, mut driver, readers) = fixture().await;
+        readers.close().await;
+        seed_history_event(driver.connection()).await;
+        seed_tea(driver.connection()).await;
+        Self { driver, _temp }
+    }
+    pub(crate) fn conn(&mut self) -> &mut SqliteConnection {
+        self.driver.connection()
+    }
+}
+
 #[tokio::test]
 async fn public_health_does_not_require_history_tables_or_provider_access() {
     use axum::extract::State;
@@ -1434,6 +1452,7 @@ async fn an_import_is_taken_over_without_touching_what_was_here() {
         "UPDATE events SET envelope='{\"source\":\"new\",\"account\":\"a\",\"bot_stage\":\"self\",\"observed\":1,\"kind\":\"message\",\"segments\":[{\"type\":\"text\",\"text\":\"canary\"}]}';
          INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
           SELECT 2,source_scope,'old',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,replace(envelope,'canary','brought'),mentions FROM events WHERE id=1;
+         INSERT INTO accepted_sources VALUES(2);
          INSERT INTO executions(id,source,original_actor,state) VALUES('run',2,'00000000-0000-4000-8000-000000000088','running');
          INSERT INTO memory_facts(id,kind,person,visibility,fact_key,created_execution,status) VALUES
           ('one','person','00000000-0000-4000-8000-000000000088','subject','drink','run','active'),
@@ -1447,7 +1466,11 @@ async fn an_import_is_taken_over_without_touching_what_was_here() {
     .await
     .unwrap();
     let slots = ["2026-01-01:04".to_owned()];
-    upkeep::taken_over(conn, 1, &slots, &slots).await.unwrap();
+    // At six in the morning of that day, so that the nights and hours since are still to come.
+    let now = 1_767_218_400_000;
+    upkeep::taken_over(conn, 1, &slots, &slots, now)
+        .await
+        .unwrap();
     let used: Vec<(String, String)> = sqlx::query_as(
         "SELECT kind,state FROM memory_upkeep_runs WHERE slot='2026-01-01:04' ORDER BY kind",
     )
@@ -1475,13 +1498,21 @@ async fn an_import_is_taken_over_without_touching_what_was_here() {
         .await
         .unwrap();
     assert!(due.is_empty());
+    // The profile somebody else keeps of them counts as made from what came along.
+    let made: Vec<(String, bool)> =
+        sqlx::query_as("SELECT audience,signature IS NOT NULL FROM memory_profiles")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(made, [("private".to_owned(), true)]);
     readers.close().await;
 }
 
 /// Two memories of one person that say the same, and what the group heard of it.
 async fn seed_tea(conn: &mut sqlx::SqliteConnection) {
     sqlx::raw_sql(
-        "INSERT INTO executions(id,source,original_actor,state) VALUES('run',1,'00000000-0000-4000-8000-000000000088','running');
+        "INSERT INTO accepted_sources VALUES(1);
+         INSERT INTO executions(id,source,original_actor,state) VALUES('run',1,'00000000-0000-4000-8000-000000000088','running');
          INSERT INTO memory_facts(id,kind,person,space,visibility,fact_key,created_execution,status) VALUES
           ('one','person','00000000-0000-4000-8000-000000000088',NULL,'subject','drink','run','active'),
           ('two','person','00000000-0000-4000-8000-000000000088',NULL,'subject','drink','run','active'),
@@ -1604,6 +1635,13 @@ async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
         .await
         .unwrap();
     assert_eq!(undone["operations"][0]["rolled_back"], true);
+    let bases: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT execution) FROM memory_versions WHERE fact='one' AND revision>1",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(bases, 1, "what was taken back rests on the undo alone");
     let facts: Vec<(String, i64, String)> =
         sqlx::query_as(states).fetch_all(&mut *conn).await.unwrap();
     assert_eq!(facts[0], ("one".into(), 3, "active".into()));

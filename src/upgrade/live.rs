@@ -332,7 +332,8 @@ impl Import {
         crate::privacy::scrub_imported(db).await?;
         // What the previous image read, reflected on or dreamt about is not paid for again.
         let reflections = self.reflections().await?;
-        crate::memory::upkeep::taken_over(db, 0, &dreams, &reflections).await?;
+        crate::memory::upkeep::taken_over(db, 0, &dreams, &reflections, crate::skills::now()?)
+            .await?;
         if let Some(enabled) = extraction {
             sqlx::query("UPDATE extraction_policy SET enabled=? WHERE id=1")
                 .bind(enabled)

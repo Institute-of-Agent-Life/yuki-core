@@ -79,10 +79,15 @@ pub(super) struct Distilled {
     #[serde(default)]
     pub evidence: Vec<String>,
     pub updates: Option<String>,
-    #[serde(default)]
-    pub this_group_only: bool,
+    /// Whether it only holds in the group it was said in. Left out it does: a model widens nothing by saying nothing.
+    pub this_group_only: Option<bool>,
     #[serde(default = "middling")]
     pub importance: i64,
+}
+impl Distilled {
+    pub(super) fn here_only(&self) -> bool {
+        self.this_group_only != Some(false)
+    }
 }
 #[derive(Deserialize)]
 struct Memories {
@@ -102,6 +107,17 @@ pub(super) struct Episode {
     pub title: Option<String>,
     pub passages: Vec<Passage>,
     pub importance: i64,
+}
+impl Episode {
+    /// The text the episode is kept as.
+    pub(super) fn content(&self) -> String {
+        let passages: Vec<String> = self
+            .passages
+            .iter()
+            .map(|p| normalize(&p.content))
+            .collect();
+        passages.join("\n")
+    }
 }
 #[derive(Deserialize)]
 struct Episodes {
@@ -125,10 +141,15 @@ fn unique(names: &mut Vec<String>) {
 }
 /// Longer than any memory a model is asked for.
 const LONGEST: usize = 4096;
-/// Whether a text says anything once it is written as a memory is.
+/// Longer than any name one is asked for: it is a line of the directory every prompt shows.
+pub(crate) const NAME: usize = 200;
+/// Whether a text says anything, and no more than a memory may, once it is written as a memory is.
 fn says(text: &str) -> bool {
     let text = normalize(text);
     !text.is_empty() && text.chars().count() <= LONGEST
+}
+fn names(text: Option<&String>) -> bool {
+    text.is_none_or(|text| normalize(text).chars().count() <= NAME)
 }
 fn grade(value: i64) -> bool {
     (1..=5).contains(&value)
@@ -144,7 +165,7 @@ pub(super) fn actions(reply: &Value) -> Result<Vec<Action>, Invalid> {
             part.focus = part
                 .focus
                 .take()
-                .map(|focus| focus.trim().to_owned())
+                .map(|focus| normalize(&focus))
                 .filter(|focus| !focus.is_empty());
         }
         if action.source_refs.is_empty() || action.importance.is_some_and(|v| !grade(v)) {
@@ -162,6 +183,7 @@ pub(super) fn actions(reply: &Value) -> Result<Vec<Action>, Invalid> {
                         !part.source_refs.is_empty()
                             && grade(part.importance)
                             && says(&part.content)
+                            && names(part.focus.as_ref())
                             && part
                                 .source_refs
                                 .iter()
@@ -202,6 +224,8 @@ pub(super) fn episodes(reply: &Value) -> Result<Vec<Episode>, Invalid> {
                 .passages
                 .iter()
                 .any(|p| p.evidence_refs.is_empty() || !says(&p.content))
+            || !says(&item.content())
+            || !names(item.title.as_ref())
     }) {
         return Err(Invalid("episode_shape"));
     }
@@ -226,6 +250,43 @@ mod tests {
         assert!(actions(&json!({"actions":[{"operation":"synthesize","source_refs":["memory_1"],"content":"\u{1}\u{7f}"}]})).is_err());
         assert!(actions(&json!([])).is_err());
         assert!(actions(&json!({})).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_text_is_measured_as_it_is_kept() {
+        let told = |title: &str, passages: Vec<String>| {
+            let passages: Vec<Value> = passages
+                .iter()
+                .map(|text| json!({"evidence_refs":["event_1"],"content":text}))
+                .collect();
+            episodes(&json!({"episodes":[{"title":title,"passages":passages,"importance":3}]}))
+        };
+        assert!(told("walk", vec!["a".repeat(2000), "b".repeat(2000)]).is_ok());
+        // Each part is short enough and the memory they make is not.
+        assert!(told("walk", vec!["a".repeat(3000), "b".repeat(3000)]).is_err());
+        assert!(told(&"t".repeat(NAME), vec!["a".into()]).is_ok());
+        assert!(told(&"t".repeat(NAME + 1), vec!["a".into()]).is_err());
+        let split = |focus: String| {
+            actions(
+                &json!({"actions":[{"operation":"recompose","source_refs":["memory_1"],
+                "outputs":[{"focus":focus,"source_refs":["memory_1"],"content":"a","importance":3}]}]}),
+            )
+        };
+        assert!(split("t".repeat(NAME)).is_ok() && split("t".repeat(NAME + 1)).is_err());
+    }
+
+    #[test]
+    fn a_memory_of_a_person_stays_in_its_group_unless_the_reply_says_otherwise() {
+        let read = |more: Value| {
+            let mut row =
+                json!({"subject":"person_1","kind":"fact","content":"a","evidence":["event_1"]});
+            if !more.is_null() {
+                row["this_group_only"] = more;
+            }
+            let found = distilled(&json!({"memories":[row]})).unwrap();
+            found[0].here_only()
+        };
+        assert!(read(Value::Null) && read(json!(true)) && !read(json!(false)));
     }
 
     #[test]
