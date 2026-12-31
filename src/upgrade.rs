@@ -366,7 +366,8 @@ async fn settle(db: &mut SqliteConnection, expected: i64) -> Result<()> {
         .fetch_one(&mut *db)
         .await
         .map_err(unread)?;
-    if frames < expected {
+    // Minus one is a database that keeps no WAL.
+    if frames.max(0) < expected {
         return Err(crate::refused(
             "data/yuki.db-wal, which holds the last messages of the previous image, is missing or damaged; \
              put it back beside data/yuki.db, or start and stop the previous image once",
@@ -692,6 +693,13 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
         // It can hold erasures that a new one would not know of.
         refused.push(
             "data/handoff.sqlite is there without the store it belongs to; move it away".into(),
+        );
+    }
+    // SQLite would read it into the new store.
+    if fs::metadata(sidecar(&data.join(CORE), "-wal")).is_ok_and(|meta| meta.len() > 0) {
+        refused.push(
+            "data/core.sqlite-wal is there without the store it belongs to; move it to that store"
+                .into(),
         );
     }
     let Python::Stopped(_python) = python(&source)? else {
