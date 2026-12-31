@@ -21,6 +21,7 @@ LIFECYCLE = "tests/unit/test_assignment_admin_lifecycle.py::"
 CLIENT = "tests/integration/test_client_person_identity.py::"
 AUDIT = "tests/integration/test_audit_identity_contracts.py::"
 ENTRIES = "tests/unit/test_personal_entry_contract.py::"
+RUNTIME = "tests/integration/test_person_runtime_merge.py::"
 GROUP = json.dumps(["qq", "compact", "700"], separators=(",", ":"))
 FORMER_SUPERUSER = "unbound-old-admin-account"
 
@@ -544,6 +545,32 @@ def works(ctx, app):
     paused_entry(ctx, app, (a, me_a), (b, me_b), (accepted, first), (paused, given))
 
 
+def warm(ctx, app):
+    """Whoever a person becomes while the model is still answering, the Work it answers for is the one that was begun."""
+    o = app.o
+    for change in ("merge", "rename"):
+        who, other = app.person("Asker by " + change), app.person("Other by " + change)
+        device, _ = app.pair(who)
+        before = app.bought()
+        event = app.says(device, "complete this internal task")[1]["event_id"]
+        reply(o.wire(app.model)[1], calls=[call("original-1", "manage_task", dict(action="start", goal="original internal task"))])
+        _, answer = o.wire(app.model)
+        (work,), = o.rows("SELECT w.id FROM work_nodes w JOIN executions x ON x.id=w.owner_execution WHERE x.source=?", event)
+        source, spent, bought = app.source(work), app.spent(work), app.bought()
+        if change == "merge":
+            app.merge(who, other)
+        else:
+            app.control("write", "person.rename", id=who, display_name="new independent name")
+        reply(answer, calls=[call("original-2", "manage_task", dict(action="finish", result="original internal task"))])
+        o.finished(event)
+        done = "a Work whose person changes while the model answers is finished by that answer, and nothing is asked again: " + change
+        ctx.equal(done, (o.rows("SELECT status,parent FROM work_nodes WHERE id=?", work), bought - before, app.bought()),
+                  ([("completed", None)], 2, bought))
+        kept = "it keeps its person and source, and has paid for no more requests: " + change
+        ctx.equal(kept, (app.source(work), app.source(work)[0][0], app.spent(work)[0]), (source, who, spent[0]))
+        ctx.witness(RUNTIME + "test_warm_work_retains_paid_request_source_and_budget[%s]" % change, done, kept)
+
+
 def paused_entry(ctx, app, first, second, message, task):
     """The first App binding is paused: it takes nothing new, and what it took and the Work itself go on."""
     o, (a, me_a), (b, me_b), (accepted, said), (work, given) = app.o, first, second, message, task
@@ -615,6 +642,7 @@ def together(ctx):
             settings(ctx, app)
             person_claims.run(ctx, app)
             works(ctx, app)
+            warm(ctx, app)
 
 
 def run(ctx):

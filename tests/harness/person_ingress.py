@@ -124,6 +124,29 @@ def names(ctx, i):
     ctx.witness(NAMES + "test_unknown_native_mention_records_account_without_creating_person", seen)
 
 
+def strangers(ctx, i):
+    """What another Bot says in a group names the group, and makes nobody a person or a member."""
+    people, members = i.people(), i.rows("SELECT * FROM memory_group_relations ORDER BY 1,2")
+    space = json.dumps(["qq", "qq", "704"], separators=(",", ":"))
+
+    def said(text, title):
+        return i.heard(i.packet("7777", text, group=704, group_name=title, sender={"nickname": "Another Bot", "is_bot": True}))
+
+    said("first", "Observed title")
+    said("second", "")
+    titled = "another Bot's message gives its group the title, which a message without one leaves alone"
+    ctx.equal(titled, i.rows("SELECT name FROM contact_spaces WHERE space_key=?", space), [("Observed title",)])
+    nobody = "another Bot is nobody: no person, no binding and no membership"
+    ctx.equal(nobody, (i.people(), i.stages("7777"), i.rows("SELECT * FROM memory_group_relations ORDER BY 1,2"),
+                       i.rows("SELECT DISTINCT e.raw_actor FROM events e JOIN accounts a ON a.id=e.account_id WHERE a.native='7777'")),
+              (people, [], members, [(None,)]))
+    aside = i.packet("555", "said to nobody", group=704)
+    i.heard(aside)
+    listens = "the group is open, and Yuki answers there only when she is addressed"
+    ctx.equal(listens, [accepted for _, accepted in i.d.event(aside)], [0])
+    ctx.witness(OBSERVED + "test_external_bot_title_is_local_metadata_without_a_person_or_membership", titled, nobody, listens)
+
+
 def renamed(ctx, i):
     """Yuki's former account becomes a person's; a chosen name outlasts what platforms call them."""
     own = i.account("8001")["assignment"]
@@ -450,14 +473,14 @@ def registered(ctx, i):
 
 
 def run(ctx):
-    d = Deployment(ctx, "person-ingress", ENABLED_GROUPS="700")
+    d = Deployment(ctx, "person-ingress", ENABLED_GROUPS="700,704")
     i = Ingress(ctx, d)
     with d.running():
         with closing(d.connect()) as i.peer:
             prove(i.peer, "100")
             d.until(lambda: d.state()[1]["online"])
             i.heard(i.packet("555", "somebody is here"))
-            for scene in (names, renamed, hands, unproven, ends):
+            for scene in (names, strangers, renamed, hands, unproven, ends):
                 scene(ctx, i)
         places(ctx, i)
         sent, event, back = bot_again(ctx, i)

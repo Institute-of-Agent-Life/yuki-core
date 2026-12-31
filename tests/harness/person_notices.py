@@ -25,6 +25,15 @@ STATE = "SELECT state FROM notification_deliveries WHERE publication=? ORDER BY 
 SAID = "SELECT count(*) FROM social_outbound o JOIN notification_deliveries d ON d.execution=o.namespace AND d.operation=o.child WHERE d.publication=?"
 
 
+def sent(peer):
+    """The next private message on its way to QQ; whatever else is asked of QQ meanwhile is answered with nothing."""
+    while True:
+        frame = peer.receive()
+        if frame["action"] == "send_private_msg":
+            return frame
+        peer.send(dict(echo=frame.get("echo"), status="ok", retcode=0, data={}))
+
+
 class Notices(Plugin):
     """The plugin, and the people it may write to: one in their App, the others in QQ."""
 
@@ -173,11 +182,11 @@ def ended(ctx, n, peer):
 
         picture = n.drawn(asks)
         publication = n.ask("notification.publish", **n.notice(who, entry, media_handles=[picture], text="the text after it"))["notification_id"]
-        first = peer.receive()
+        first = sent(peer)
         change(name)
         peer.send(dict(echo=first["echo"], status="ok", retcode=0, data=dict(message_id="%d" % (9100 + len(name)))))
         if node is None:
-            second = peer.receive()
+            second = sent(peer)
             peer.send(dict(echo=second["echo"], status="ok", retcode=0, data=dict(message_id="9200")))
             o.until(lambda: n.states(publication) == ["confirmed"] * 2)
             ctx.equal("a person who was paused and merged is still written to, at the account the notification names",
@@ -203,17 +212,17 @@ def forgotten(ctx, n, peer):
         o.user = mine
         entry, = o.rows("SELECT entry_id FROM events WHERE id=?", event)[0]
         reply(o.wire(app.model)[1], calls=[call("late", "send", dict(text=text))])
-        sent = peer.receive()
+        way = sent(peer)
         execution, = o.rows("SELECT id FROM executions WHERE source=?", event)[0]
         o.op("privacy", "forget", key(), who, name="a person is forgotten")
         if confirmed:
-            peer.send(dict(echo=sent["echo"], status="ok", retcode=0, data=dict(message_id="9301")))
+            peer.send(dict(echo=way["echo"], status="ok", retcode=0, data=dict(message_id="9301")))
         else:
             peer.close()
         state, case = "confirmed" if confirmed else "unknown", "it arrived" if confirmed else "nobody knows"
         o.until(lambda: o.rows("SELECT state FROM operations WHERE namespace=? AND target='send'", execution) == [(state,)])
         fact = "of an answer to somebody forgotten meanwhile stays what became of it: " + case
-        ctx.equal(fact, (sent["action"], sent["params"]["user_id"], o.rows(
+        ctx.equal(fact, (way["action"], way["params"]["user_id"], o.rows(
             "SELECT count(*) FROM social_parts WHERE namespace=?", execution)), ("send_private_msg", 76200 + number, [(1,)]))
         gone = "nothing of it is said anywhere, and its conversation is over: " + case
         ctx.equal(gone, (o.rows("SELECT count(*) FROM personal_live_deliveries WHERE entry=?", entry),
