@@ -35,16 +35,11 @@ pub(super) async fn run(
     generation: &str,
     handle: &str,
 ) -> Result<Value> {
-    let perform = perform(store, request, generation, handle);
+    let perform = perform(store, request, handle);
     device_link::carry(store, request, generation, handle, perform).await
 }
 
-async fn perform(
-    store: &Store,
-    request: &calls::Request,
-    generation: &str,
-    handle: &str,
-) -> Result<Outcome> {
+async fn perform(store: &Store, request: &calls::Request, handle: &str) -> Result<Outcome> {
     let names: Option<BTreeSet<String>> = request.args["secrets"].as_array().and_then(|names| {
         names
             .iter()
@@ -116,17 +111,15 @@ async fn perform(
     };
     let run = answer["run_id"].as_str().map(str::to_owned);
     if let Some(run) = &run {
-        write(
-            store,
-            Change::Callback(
-                request.plugin.clone(),
-                generation.into(),
-                "terminal.bind".into(),
-                json!({"handle":handle,"request_id":handle,"run_id":run}),
-                None,
-            ),
-        )
-        .await?;
+        // The Host handed it over itself, so its record does not depend on the plugin that names it.
+        let (handle, run) = (handle.to_owned(), run.clone());
+        let manager = answer["manager"].as_str().map(str::to_owned);
+        let runs = super::terminal_work::Found::Runs {
+            handle,
+            run,
+            manager,
+        };
+        write(store, Change::CommandFound(runs)).await?;
     }
     let error = answer["error"]
         .as_str()
