@@ -38,12 +38,18 @@ pub(super) fn tick() -> Result<i64> {
             .as_millis(),
     )?)
 }
+/// The Work is not there, or not this source's to use: the two are not told apart.
+pub(super) const DENIED: &str = "work_not_found_or_not_authorized";
 pub async fn authorize(conn: &mut SqliteConnection, s: &Scope, target: &str) -> Result<()> {
     let found:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_nodes w JOIN executions owner ON owner.id=w.owner_execution WHERE w.id=? AND w.entry=? AND w.principal=? AND w.goal IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=owner.source OR i.source IN(SELECT event FROM main_dependencies WHERE execution=owner.id)))")
         .bind(target).bind(&s.entry).bind(&s.principal).fetch_one(&mut *conn).await?;
     if !found {
-        return Err("Work not accessible from this original source".into());
+        return Err(crate::tools::contract::Refusal::new(
+            DENIED,
+            "id 对应的任务不存在或无权操作；先用 get_tasks 查看。",
+        )
+        .into());
     }
     if s.child {
         let subtree:bool=sqlx::query_scalar("WITH RECURSIVE tree(id) AS(SELECT ? UNION SELECT w.id FROM work_nodes w JOIN tree t ON w.parent=t.id) SELECT EXISTS(SELECT 1 FROM tree WHERE id=?)")
@@ -62,10 +68,18 @@ pub(super) async fn provenance(
     sqlx::query("INSERT OR IGNORE INTO work_sources(work,event) SELECT ?1,id FROM events WHERE id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)").bind(work).bind(source).execute(conn).await?;
     Ok(())
 }
+/// The state of a row of `work_nodes` as a reader is told it. What an error stopped has failed: nothing goes on
+/// by itself, and it can be resumed or given up, whether its request ended for good or its run was cut off.
+pub(super) fn shown() -> String {
+    format!(
+        "CASE WHEN status IN('active','need_input','queued') AND EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=work_nodes.id) THEN 'suspended'
+          WHEN {} THEN 'failed' ELSE status END",
+        crate::runtime::main::watchdog::stopped_work("work_nodes.id")
+    )
+}
 pub async fn detail(conn: &mut SqliteConnection, s: &Scope, id: &str) -> Result<Value> {
     authorize(conn, s, id).await?;
-    let r =
-        sqlx::query("SELECT id,root,parent,goal,CASE WHEN status IN('active','need_input','queued') AND EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=work_nodes.id) THEN 'suspended' ELSE status END AS status,note,summary,revision FROM work_nodes JOIN personal_work_revisions r ON r.work=id WHERE id=?")
+    let r = sqlx::query(&format!("SELECT id,root,parent,goal,{} AS status,note,summary,revision FROM work_nodes JOIN personal_work_revisions r ON r.work=id WHERE id=?",shown()))
             .bind(id)
             .fetch_one(&mut *conn)
             .await?;
@@ -224,6 +238,14 @@ pub async fn terminal(
     .bind(id)
     .execute(&mut *conn)
     .await?;
+    if status == "cancelled" {
+        // Why it was given up, not why it had stopped before.
+        sqlx::query("UPDATE work_admin_metadata SET reason=? WHERE work=?")
+            .bind(summary)
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
     sqlx::query("DELETE FROM work_deferred_completions WHERE work=?")
         .bind(id)
         .execute(&mut *conn)

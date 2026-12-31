@@ -277,8 +277,16 @@ struct Record {
     state: String,
     parent: Option<String>,
 }
+/// Not the caller's record: who asks learns nothing else of it.
+pub(super) fn foreign(error: crate::Error) -> crate::Error {
+    if error.to_string() == tree::DENIED {
+        Refused::new("subtask_not_owned", "id 不是当前任务的子任务。").into()
+    } else {
+        error
+    }
+}
 async fn record(conn: &mut SqliteConnection, s: &Scope, id: &str) -> Result<Record> {
-    tree::authorize(conn, s, id).await?;
+    tree::authorize(conn, s, id).await.map_err(foreign)?;
     let row = sqlx::query("SELECT d.relationship,d.state,w.status,w.parent FROM work_delegations d JOIN work_nodes w ON w.id=d.work WHERE d.work=?")
         .bind(id)
         .fetch_one(conn)
@@ -857,7 +865,14 @@ pub async fn stop(
     status: &str,
     reason: &str,
 ) -> Result<Value> {
-    record(conn, s, id).await?;
+    let r = record(conn, s, id).await?;
+    if r.status == "failed" && r.relationship != "observe" {
+        return Err(Refused::new(
+            "failed_record_release",
+            "已失败的委派先用 cancel 放弃恢复；需要交还会话的话，之后再 release",
+        )
+        .into());
+    }
     close(
         conn,
         s.work.as_deref(),
@@ -917,7 +932,9 @@ pub(crate) async fn close(
             .await?,
         )
     };
-    if CLOSED.contains(&current.as_str()) && (current != "failed" || closing != "cancelled") {
+    if CLOSED.contains(&current.as_str())
+        && (current != "failed" || release || closing != "cancelled")
+    {
         return Ok(json!({"work_id":id,"status":current,"delegation":state,"control":control}));
     }
     tree::terminal(conn, id, exec, key, closing, reason).await?;

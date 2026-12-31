@@ -33,7 +33,8 @@ async fn list(
         .status
         .unwrap_or(if children_only { "all" } else { "active" });
     let limit = a.limit.unwrap_or(8).clamp(1, 50);
-    let rows:Vec<String>=sqlx::query_scalar("WITH RECURSIVE mine(id) AS(SELECT ?1 UNION SELECT w.id FROM work_nodes w JOIN mine m ON w.parent=m.id) SELECT w.id FROM work_nodes w JOIN executions owner ON owner.id=w.owner_execution WHERE w.principal=?2 AND w.entry=?3 AND w.goal IS NOT NULL AND (NOT ?4 OR w.id IN mine) AND (?5 IS NULL OR w.parent=?5) AND (NOT ?6 OR w.parent IS NOT NULL) AND w.id>?7 AND (?8='all' OR (?8='terminal')=(w.status IN('completed','failed','cancelled'))) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=owner.source OR i.source IN (SELECT event FROM main_dependencies WHERE execution=owner.id)) ORDER BY w.id LIMIT ?9")
+    let stopped = crate::runtime::main::watchdog::stopped_work("w.id");
+    let rows:Vec<String>=sqlx::query_scalar(&format!("WITH RECURSIVE mine(id) AS(SELECT ?1 UNION SELECT w.id FROM work_nodes w JOIN mine m ON w.parent=m.id) SELECT w.id FROM work_nodes w JOIN executions owner ON owner.id=w.owner_execution WHERE w.principal=?2 AND w.entry=?3 AND w.goal IS NOT NULL AND (NOT ?4 OR w.id IN mine) AND (?5 IS NULL OR w.parent=?5) AND (NOT ?6 OR w.parent IS NOT NULL) AND w.id>?7 AND (?8='all' OR (?8='terminal')=(w.status IN('completed','failed','cancelled') OR {stopped})) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=owner.source OR i.source IN (SELECT event FROM main_dependencies WHERE execution=owner.id)) ORDER BY w.id LIMIT ?9"))
         .bind(&s.work).bind(&s.principal).bind(&s.entry).bind(s.child).bind(parent).bind(children_only).bind(a.cursor.unwrap_or("")).bind(status).bind(limit+1).fetch_all(&mut *conn).await?;
     let mut items = Vec::new();
     for id in rows.iter().take(limit as usize) {
@@ -53,7 +54,27 @@ pub(super) async fn stop(
     status: &str,
     reason: &str,
 ) -> Result<Value> {
-    tree::authorize(conn, s, id).await?;
+    let record = super::delegation::is_record(conn, id).await?;
+    if let Err(denied) = tree::authorize(conn, s, id).await {
+        return Err(if record {
+            super::delegation::foreign(denied)
+        } else {
+            denied
+        });
+    }
+    // An ended Work is ended. Only a failed one can still be given up.
+    if !record && s.work.as_deref() != Some(id) {
+        let over: bool = sqlx::query_scalar(
+            "SELECT status IN('completed','cancelled') OR (status='failed' AND ?2!='cancelled') FROM work_nodes WHERE id=?1",
+        )
+        .bind(id)
+        .bind(status)
+        .fetch_one(&mut *conn)
+        .await?;
+        if over {
+            return Err("precondition_failed".into());
+        }
+    }
     halt(conn, s.work.as_deref(), exec, op, id, status, reason, false).await
 }
 /// The one cancel of a Work and everything under it, for the model, the Client and the Operator.
@@ -531,7 +552,9 @@ async fn resume(
     if !resumable(conn, id).await? {
         return Err("resume_work_not_authorized".into());
     }
-    tree::authorize(conn, s, id).await?;
+    tree::authorize(conn, s, id)
+        .await
+        .map_err(|_| "resume_work_not_authorized")?;
     // Only a wake: what the person said goes over by its event_id.
     let run = take_up(conn, id, exec, op).await?;
     Ok(json!({"id":id,"work_id":id,"execution":run,"status":"queued","input_delivered":false}))
@@ -687,6 +710,11 @@ pub async fn run(
             limit,
             cursor,
         } => {
+            if let Err(denied) = tree::authorize(conn, s, id).await {
+                return super::abandon::overview(conn, exec, id)
+                    .await?
+                    .ok_or(denied);
+            }
             if *timeline {
                 let mut detail = tree::detail(conn, s, id).await?;
                 if !record {

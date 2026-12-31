@@ -132,7 +132,8 @@ async fn view(
     let reason = row
         .try_get::<Option<&str>, _>("suspension")?
         .or(
-            if row.try_get::<Option<&str>, _>("run_state")? == Some("held") {
+            if status != "cancelled" && row.try_get::<Option<&str>, _>("run_state")? == Some("held")
+            {
                 row.try_get::<Option<&str>, _>("diagnostic")?
             } else {
                 None
