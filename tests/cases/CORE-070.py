@@ -9,7 +9,7 @@ import time
 import uuid
 from collections import Counter
 from contextlib import closing
-from tests.harness.compact import Owner
+from tests.harness.compact import Owner, call, reply
 from tests.harness.memory_recall import Embeddings, World, group, names, space_id, vectors
 from tests.peers.chat.recorder import Recorder
 
@@ -477,6 +477,48 @@ def retrieval(ctx, w, model, facts, execution, home):
     ctx.witness(RETRIEVAL + "test_superseded_fact_is_physically_indexed_but_not_retrieved",
                 "a fact is found before it is corrected", "a corrected fact is no longer found by its old text",
                 "a corrected fact is found by its new text")
+    grounded(ctx, w, model, ex)
+
+
+def grounded(ctx, w, model, ex):
+    """A memory read by its number: the row a search shows, with the evidence this chat may see."""
+    o, who = w.o, w.id("student")
+    content = ("observatory history " * 45).strip()
+    event = w.say("student", content)
+    fact = o.op("memory", "edit", ex, who, "observatory", json.dumps({
+        "action": "add", "subject": {"kind": "person", "person": who}, "fact_key": "history:observatory", "body": content,
+        "evidence": [{"kind": "event", "id": event, "quote": "observatory history"}]}))["fact"]
+    ((number,),) = o.rows("SELECT number FROM memory_facts WHERE id=?", fact)
+    calls = {"search": {"query": "observatory"}, "single": {"fact_id": number}, "mixed": {"fact_id": number, "query": "x"}}
+    turn = w.say("student", "observatory", accept=True)
+    first, q = o.wire(model)
+    reply(q, calls=[call(key, "search_memory", args) for key, args in calls.items()])
+    second, q = o.wire(model)
+    r = {m["tool_call_id"]: json.loads(m["content"]) for m in second["messages"] if m.get("tool_call_id") in calls}
+    reply(q, "")
+    o.finished(turn)
+    ctx.write("grounded-read.json", {"event": event, "replies": r})
+    (memory,) = r["search"]["memories"]
+    ctx.equal("a searched memory keeps its whole content and its number", (memory["content"], memory["fact_id"]), (content, number))
+    ctx.check("a searched memory holds no alias, internal or null field, nor a rule about how to read it",
+              not {"ok", "memory_ref", "evidence_state", "memory_grounding_policy", "proof", "revision"} & {*r["search"], *memory}
+              and None not in memory.values())
+    ctx.equal("a memory read by its number is the row a search shows, with the evidence this chat may see", r["single"],
+              {"memories": [{**memory, "evidence": [{"event_id": event, "excerpt": "observatory history"}]}]})
+    ctx.equal("a number given with a query is refused as invalid arguments", r["mixed"].get("error"), "invalid_arguments")
+    rule = (ctx.root / "src/context/memory-program.txt").read_text(encoding="utf-8").strip()
+    system = "\n".join(m["content"] for m in first["messages"] if m["role"] == "system")
+    ctx.equal("the rule for reading memories stands once, in the system prompt", system.count(rule), 1)
+    ctx.witness("tests/unit/test_memory_result_grounding.py::test_memory_read_result_keeps_complete_fact_and_evidence_without_policy",
+                "a searched memory keeps its whole content and its number",
+                "a searched memory holds no alias, internal or null field, nor a rule about how to read it",
+                "a memory read by its number is the row a search shows, with the evidence this chat may see",
+                "a number given with a query is refused as invalid arguments",
+                "the rule for reading memories stands once, in the system prompt")
+
+    w.withdraw(ex, "student", fact)
+    r = w.searches(model, w.say("student", "还记得吗", accept=True), {"gone": {"fact_id": number}})
+    ctx.equal("a withdrawn memory is not readable by its number", r["gone"].get("error"), "memory_not_found")
 
 
 def long_queries(ctx, w, model, facts, execution):

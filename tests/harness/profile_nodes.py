@@ -208,19 +208,23 @@ class Cast:
         return t
 
     def lookup(self, who, number, group=None):
-        """One real turn whose scripted model calls search_memory(fact_id), and what it reads back."""
+        """One real turn whose scripted model calls search_memory(fact_id): the one memory it reads back, or the
+        refusal."""
         t = self.s.turn("按编号回查 %d" % number, group, who)
         found = self.s.tool(t, "lookup-%d" % self.o.seq, "search_memory", {"fact_id": number})
         self.s.done(t)
-        return found
+        if "error" in found:
+            return found
+        (memory,) = found["memories"]
+        return memory
 
     def receipt(self, who, target, group=None):
         """A tool result of a turn this person's message triggered, as evidence."""
         t = self.s.turn("帮我查一下。", group, who)
-        found = self.s.tool(t, "receipt-%d" % self.o.seq, "search_memory", {"fact_id": target})
+        (found,) = self.s.tool(t, "receipt-%d" % self.o.seq, "search_memory", {"fact_id": target})["memories"]
         self.s.done(t)
         operation = outcome.effect(self.o, t["execution"], "receipt-%d" % self.o.seq)
-        return {"kind": "tool", "execution": t["execution"], "operation": operation, "quote": found["body"]}
+        return {"kind": "tool", "execution": t["execution"], "operation": operation, "quote": found["content"]}
 
 
 # ------------------------------------------------------------------ search_memory(fact_id)
@@ -251,7 +255,7 @@ def no_evidence(ctx, c):
     c.s.sql(("DELETE FROM memory_evidence WHERE fact=?", (c.id(n),)))
     shown = [c.lookup(a, n, g), c.lookup(b, n)]
     ctx.equal("nodes: an explicit fact without evidence rows reads with an empty list and no hidden count",
-              [[x.get("body"), x.get("evidence"), "evidence_hidden" in x] for x in shown], [["生日在三月", [], False]] * 2)
+              [[x.get("content"), x.get("evidence"), "evidence_hidden" in x] for x in shown], [["生日在三月", [], False]] * 2)
     ctx.witness(LOOKUP + "test_h25_fact_without_evidence_rows",
                 "nodes: an explicit fact without evidence rows reads with an empty list and no hidden count")
 

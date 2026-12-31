@@ -96,6 +96,12 @@ class World:
                                   "recall-%d" % self.serial, text, *map(str, flags),
                                   name="memory retrieve %d answers" % self.serial)
 
+    def withdraw(self, execution, label, fact):
+        """The person withdraws one of their own facts, through the operator's edit."""
+        row = self.o.op("memory", "read", execution, self.id(label), "--fact", fact)["items"][0]
+        self.o.op("memory", "edit", execution, self.id(label), "withdraw-" + fact, json.dumps({
+            "action": "retract", "fact": fact, "revision": row["revision"], "proof": row["proof"]}))
+
     def searches(self, model, event, calls):
         """One turn of the message `event` that makes every call at once; each result as the model reads it."""
         seen = self.answers(model, calls)

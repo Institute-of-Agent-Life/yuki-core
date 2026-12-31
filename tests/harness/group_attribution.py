@@ -6,6 +6,13 @@ from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
 
+def provenance(owner, call_id, number):
+    """A fact as the operator reads it under the execution whose latest call has this ID."""
+    execution = owner.rows("SELECT execution FROM model_tool_intents WHERE call_id=? ORDER BY rowid DESC LIMIT 1", call_id)[0][0]
+    fact = owner.rows("SELECT id FROM memory_facts WHERE number=?", number)[0][0]
+    return owner.op("memory", "read", execution, owner.actor, "--fact", fact)["items"][0]
+
+
 def run(ctx):
     o = Owner(ctx, "group-attr", 53)
     path = ctx.root / "fixtures/memory/v4-group-attribution.json"
@@ -55,7 +62,10 @@ def run(ctx):
         )["event"]
 
     def read(n, tag):
-        return invoke("search_memory", {"fact_id": n}, tag)["result"]
+        """The model reads fact n. Its row leaves the provenance out, as upstream's does, so that comes from the
+        operator's read under the same execution."""
+        (shown,) = invoke("search_memory", {"fact_id": n}, tag)["result"]["memories"]
+        return provenance(o, tag, shown["fact_id"])
 
     def state():
         return [
