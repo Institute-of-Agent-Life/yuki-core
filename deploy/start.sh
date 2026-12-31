@@ -57,6 +57,9 @@ if [ -n "$asked" ]; then
 fi
 # The upgrade's own model file. The one the previous image reads stays as it is.
 if [ -f "$app/webui-config/yuki-core/model_profiles.toml" ]; then
+    # The credentials of commands stay beside the operator's own model file, where the previous image saved them.
+    YUKI_COMMAND_SECRETS_BESIDE=$models
+    export YUKI_COMMAND_SECRETS_BESIDE
     MODEL_PROFILES_FILE="$app/webui-config/yuki-core/model_profiles.toml"
     export MODEL_PROFILES_FILE
 fi
@@ -226,8 +229,8 @@ if [ -n "$character" ]; then
 fi
 # The admin API writes platform settings here, and model settings too. After an upgrade the Host has its own model
 # file, and the one beside the platforms is the previous image's.
-# The credentials of commands are beside whichever model file the environment or yuki.toml names, and in both of
-# these; src/privacy/secrets.rs looks for them in the same places.
+# The credentials of commands are beside whichever model file the environment, yuki.toml or the operator before an
+# upgrade names, and in both of these; src/privacy/secrets.rs looks for them in the same places.
 configured=
 if [ -f "$data/yuki.toml" ]; then
     configured=$(sed -n '/^\[/q; s/^model_profiles_file *= *"\(.*\)" *$/\1/p' "$data/yuki.toml")
@@ -256,6 +259,10 @@ folder=$(folder_of "$models")
 if [ -n "$folder" ]; then
     share "$folder" "${models##*/}" model_profiles.secrets.json \
         command.secrets.json .command.secrets.lock .command.secrets.staged
+fi
+folder=$(folder_of "${YUKI_COMMAND_SECRETS_BESIDE:-}")
+if [ -n "$folder" ]; then
+    share "$folder" command.secrets.json .command.secrets.lock .command.secrets.staged
 fi
 folder=$(folder_of "$configured")
 if [ -n "$folder" ]; then

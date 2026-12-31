@@ -318,6 +318,7 @@ STAND_INS = {
 for last; do :; done
 if [ "$last" = run ]; then
     printf "%s\\n" "${HTTP_PROXY-unset}|${NO_PROXY-unset}|${PRIVATE_WORD-unset}|${SNOWLUMA_CONFIG_OUTPUT-unset}" > "$INHERITED"
+    printf "%s" "${YUKI_COMMAND_SECRETS_BESIDE-unset}|${MODEL_PROFILES_FILE-unset}" > "$INHERITED.models"
     exit 0
 fi
 exec "$REAL_CORE" "$@\"""",
@@ -616,6 +617,15 @@ def reaches(ctx):
     (named.app / "data/yuki.toml").write_text('format_version = 1\nmodel_profiles_file = "../mine/models.toml"\n')
     ctx.equal("command credentials beside the model file yuki.toml names become the Host's",
               changed(named.start()[1], "mine"),
+              ["chown 10001 ROOT/app/mine", "chown 10001 ROOT/app/mine/command.secrets.json"])
+
+    taken = deployment("start-custom-models", {"mine/models.toml": 0o600, "mine/command.secrets.json": 0o600,
+                                               "webui-config/yuki-core/model_profiles.toml": 0o600}, {"mine": 0o700})
+    code, calls, errors = taken.start(MODEL_PROFILES_FILE="mine/models.toml")
+    ctx.equal("after an upgrade from a custom model folder the Host is told where the command credentials stayed",
+              (code, errors, taken.inherited.with_name("inherited.models").read_text()),
+              (0, "", f"mine/models.toml|{taken.app}/webui-config/yuki-core/model_profiles.toml"))
+    ctx.equal("and can write them there, and no other file of that folder", changed(calls, "mine"),
               ["chown 10001 ROOT/app/mine", "chown 10001 ROOT/app/mine/command.secrets.json"])
 
     for status, stops in (("complete", False), ("data_directory_busy", True), ("waiting_for_the_python_bot_to_stop", True)):
