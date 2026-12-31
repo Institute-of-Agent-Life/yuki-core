@@ -52,6 +52,7 @@ pub enum Request {
         note: Option<Value>,
     },
     Finish {
+        id: Option<String>,
         result: String,
     },
     /// fail, or cancel when `cancel` is set.
@@ -64,9 +65,11 @@ pub enum Request {
     Pause {
         id: Option<String>,
     },
+    /// With `event_id`, that message of this turn, or the part of it in `text`, is handed to the task.
     Resume {
         id: Option<String>,
         text: Option<String>,
+        event_id: Option<i64>,
     },
     Wait(wait::Proposal),
     Subtask {

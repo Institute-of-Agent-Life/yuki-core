@@ -215,6 +215,18 @@ def scenes(Bench, http, http_json, phone, key, results, texts):
         t.s.equal(ended, t.o.rows("SELECT status,summary FROM work_nodes WHERE id=?", child), [("completed", text)])
         t.witness("worker_result_after_the_ending_is_read_once", waits, ended, *read)
 
+    def worker_reports(t):
+        """A worker's word on its progress is no result: the parent that ends beside it still ends."""
+        tag = "progress"
+        parent, child, q, cq = worker(t, tag, "检查 A")
+        _, cq, _ = t.b.ask(cq, call("w-note", "message_task", {"text": "进度过半 " + tag}))
+        paid, text = t.paid(), t.text(tag, "A")
+        reply(q, calls=[finish("finish")])
+        t.deferred(tag, parent)
+        t.quiet(tag, parent, "active", paid)
+        reply(cq, calls=[finish("w-finish", text)])
+        t.reads_once(tag, parent, ["进度过半 " + tag, text], paid)
+
     def worker_failed(t):
         tag = "failed worker"
         parent, child, q, cq = worker(t, tag, "检查 A")
@@ -375,5 +387,5 @@ def scenes(Bench, http, http_json, phone, key, results, texts):
             ("unread-waits", staged("unread-b", one_after_another, all_wait, wait_over_unread)),
             ("unread-stopped", staged("unread-c", cancelled_by_parent, worker_cancelled_under_the_ending, failing_parent,
                                       cancelled_parent, worker_delegates)),
-            ("unread-workers", staged("unread-d", worker_after_the_ending, worker_failed, worker_paused)),
+            ("unread-workers", staged("unread-d", worker_after_the_ending, worker_failed, worker_paused, worker_reports)),
             ("unread-together", staged("unread-e", together, large, released_elsewhere))]

@@ -23,7 +23,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 
-from tests.harness import CaseFailure, delegation_owners, delegation_results, worker_questions
+from tests.harness import CaseFailure, delegation_owners, delegation_results, handoffs, worker_questions
 from tests.harness.cargo_target import cargo_binary
 from tests.harness.compact import Owner, call, reply
 from tests.harness.crash import kill_writer
@@ -2635,6 +2635,7 @@ ROUND_E = [("E-B1", resumer_finished), ("E-B2", cancelled_during_resume), ("E-B3
 UNREAD = delegation_results.scenes(Bench, http, http_json, phone, key, results, texts)
 OWNERS = delegation_owners.scenes(Bench, key, request, results, texts, ARMED)
 WORKERS = worker_questions.scenes(Bench, results, texts, ARMED)
+HANDOFFS = handoffs.scenes(Bench, results, texts, ARMED)
 
 
 def client_delegation_routes(ctx, s):
@@ -2835,7 +2836,7 @@ def run(ctx):
     found, outcomes, kept = {}, {}, {}
     for name, scenario in [("review", review), ("contract", contract)] + K00 + REVIEWED + ROUND2 + ROUND3 + ROUND_E + [
             ("client-delegations", client_delegation_routes), ("client-acp-cancel", acp_cancel_route),
-            ("client-share-revocation", client_share_revocation), ("client-acp-batch", acp_batch_cancel)] + UNREAD + OWNERS + WORKERS:
+            ("client-share-revocation", client_share_revocation), ("client-acp-batch", acp_batch_cancel)] + UNREAD + OWNERS + WORKERS + HANDOFFS:
         s = Scenario(ctx, name)
         try:
             found[name] = scenario(ctx, s)
