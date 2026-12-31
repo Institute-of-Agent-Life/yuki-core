@@ -512,6 +512,14 @@ def run(ctx):
                     self_exec,
                 )
             )
+            ctx.equal(
+                "a proposal's turn has its Work from the start, named by the proposal, and ends it",
+                s.rows(
+                    "SELECT w.goal,w.status FROM work_nodes w JOIN executions x ON x.work_id=w.id WHERE x.id=?",
+                    self_exec,
+                ),
+                [("start from the original SELF scene", "completed")],
+            )
             actual = p.call("participation.feedback", {"key": proposal["key"]})
             ctx.equal(
                 "feedback reports a confirmed physical part",

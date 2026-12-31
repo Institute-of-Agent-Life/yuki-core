@@ -3,15 +3,22 @@ the person whose chat it is, one in a group for nobody.
 
 Upstream's probe is a plugin tool only an administrator may use. A plugin's tool has no such level here, so the
 administrator's action is the whole computer's snapshot, carried by the same plugin. A notice's turn and a wake have
-their Work from the start; a schedule's run, and a turn an operator triggers, start one by their first call.
+their Work from the start, and so has a turn the plugin proposes in the group; a schedule's run, and a turn an
+operator triggers, start one by their first call.
 """
+import base64
+import hashlib
 import json
 import runpy
 import select
 import socket
+import sqlite3
 import threading
 import time
+import urllib.request
+from contextlib import closing
 
+from tests.harness.device_link import Computer
 from tests.harness.json_file import read_json
 from tests.harness.person_claims import key
 from tests.harness.person_plugin import Plugin
@@ -26,6 +33,7 @@ SPACE = json.dumps(["qq", "schedule", "700"], separators=(",", ":"))
 SNAPSHOT = ("computer", {"action": "snapshot"})
 AGENTS = ("get_tasks", {"agents": {}})
 FAR = {"type": "after", "seconds": 86400}
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
 OWN = ("tasks", "sent", "note", "tasks-again")
 NAMES = ("tasks", "agents", "admin", "memory", "command", "schedule", "history", "contacts", "sent")
 
@@ -120,7 +128,10 @@ class Room:
                           for who, person in (("owner", s.b), ("member", s.a))}
             self.entry["group"] = s.op("entry", "group", SPACE)["entry"]
         tool = dict(cacheable=False, parallel_read=False, code_direct=False, schema=dict(type="object"))
-        self.p.declare(grants=["notification.publish", "forget.owner", "tool.call", "terminal.work"],
+        # The plugin that proposes a turn of Yuki's own in the group has a route to it; an operator's trigger has none.
+        self.p.declare(grants=["notification.publish", "forget.owner", "tool.call", "terminal.work", "media.publish",
+                               "participation.self_propose"],
+                       participation=dict(entries=[self.entry["group"]], self_scenes={self.entry["group"]: stage}),
                        tools=[dict(name=name, description="Fixture " + name, **tool) for name in
                               ("subscriptions", "computer_action", "terminal_exec", "terminal_read")],
                        notifications=dict(agent=True, targets={}))
@@ -171,8 +182,8 @@ class Room:
         return dict(target_type="group" if to == "group" else "private",
                     target_id=SPACE if to == "group" else getattr(self, to), conversation_id=self.entry[to])
 
-    def subscribe(self, method, *targets):
-        """The owner, an administrator, changes in a turn of their own whom the plugin may tell."""
+    def lends(self, use):
+        """The owner, an administrator, calls the plugin in a turn of their own; `use` does what it does with the call."""
         s = self.s
         s.number += 2
         text, call = f"改一下订阅 {s.number}.", f"node-call-{s.number}"
@@ -182,20 +193,39 @@ class Room:
         self.answer(q, calls=[(call, "subscriptions", {})])
         s.until(lambda: "subscriptions" in self.p.open)
         handle = self.p.open["subscriptions"]
-        out = [self.p.ask(method, handle=handle, key=key(), target=self.target(to)) for to in targets]
+        out = use(handle)
         self.p.finish(handle)
         _, q = s.take(lambda body: any(m.get("tool_call_id") == call for m in body["messages"]))
         self.answer(q)
         s.finished(event)
+        return event, out
+
+    def subscribe(self, method, *targets):
+        """The owner changes whom the plugin may tell."""
+        _, out = self.lends(lambda handle: [
+            self.p.ask(method, handle=handle, key=key(), target=self.target(to)) for to in targets])
         self.ctx.check("the plugin's change of whom it may tell is taken", "denied" not in out)
 
-    def notify(self, to, summary="工单有新评论"):
+    def drawn(self):
+        """The owner's message, and the picture the plugin made for it."""
+        event, made = self.lends(lambda handle: self.p.ask(
+            "media.publish", handle=handle, key="picture", filename="red.png", kind="image", mime="image/png",
+            digest=hashlib.sha256(PNG).hexdigest(), size=len(PNG), offset=0, bytes=base64.b64encode(PNG).decode()))
+        return event, made["artifact_id"]
+
+    def edit(self, query, *args):
+        """What a later moment would find, without waiting for it."""
+        with closing(sqlite3.connect(self.s.svc.data / "core.sqlite", timeout=10)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(query, args)
+
+    def notify(self, to, summary="工单有新评论", **more):
         """A notice's turn, at its first request."""
         self.notices += 1
         summary = f"{summary} {self.notices}."
         notice = dict(event_key=f"ticket-{self.notices}", event_type="comment", external_source="tickets",
                       target=self.target(to), occurred_at="2026-11-05T09:00:00Z", summary=summary, text="",
-                      ask_agent=True, agent_intent="看看这条工单评论")
+                      ask_agent=True, agent_intent="看看这条工单评论", **more)
         made = self.p.ask("notification.publish", **notice)
         self.ctx.check("the notice is taken and wakes a turn", made != "denied" and bool(made.get("agent_execution")))
         self.last, self.run = (notice, made), made["agent_execution"]
@@ -219,6 +249,15 @@ class Room:
         text = f"自己看看 {s.number}."
         s.op("main", "trigger", SELF, text, json.dumps({"text": text}, ensure_ascii=False))
         self.run = None
+        return self.said(text)[1]
+
+    def proposed(self):
+        """A turn of Yuki's own in the group, that the plugin proposes."""
+        self.s.number += 1
+        text = f"群里看看 {self.s.number}."
+        made = self.p.ask("participation.self_propose", entry=self.entry["group"], key=key(), text=text)
+        self.ctx.check("the proposal is taken", made != "denied" and made["newly_accepted"])
+        self.run = made["execution"]
         return self.said(text)[1]
 
     # What a turn does.
@@ -331,12 +370,75 @@ def nobody(ctx, r):
                      facts["memories"]), ([], 0, None, []))
     ctx.witness(FILE + "test_group_notification_manages_only_its_own_work", own, none)
 
-    # The trigger an operator gives has no route to the group, so what upstream's wake says there is not asked here.
-    facts = probe(r, r.group_self(), says=False)
-    ctx.equal("Yuki's own turn in a group acts for nobody, and what it makes is hers",
-              ([name for name in ("admin", "admin-again", "agents", "agents-again") if facts["actions"][name] == "ok"],
+    facts = probe(r, r.proposed())
+    hers = "Yuki's own turn in a group acts for nobody, and what it makes is hers"
+    ctx.equal(hers, ([name for name in ("admin", "admin-again", "agents", "agents-again") if facts["actions"][name] == "ok"],
                facts["actions"]["tasks"], facts["actions"]["tasks-again"], facts["shots"], facts["schedule_of"],
                facts["memories"], facts["state"]), ([], "ok", "ok", 0, "self", [], "completed"))
+    said = "Yuki's own turn in a group says what it has to say there once, and notes it"
+    ctx.equal(said, ({name: facts["actions"][name] for name in OWN}, facts["deliveries"]), (dict.fromkeys(OWN, "ok"), 1))
+    unread = "a command of Yuki's own turn in a group is no person's to read"
+    ctx.equal(unread, [reads(r, person, facts["run"] or "none") for person in (r.owner, r.member)], [False, False])
+    ctx.witness(FILE + "test_group_self_corresponds_to_nobody", hers, said, unread)
+
+
+def device(ctx, r):
+    """A file on the owner's computer, sent by the turn of a notice to them, and refused to a member's."""
+    s = r.s
+
+    def post(path, body):
+        request = urllib.request.Request("http://" + s.svc.address + path, data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=8) as answer:
+            value = json.load(answer)
+        return value.get("data", value)
+
+    code_ = s.op("personal", "issue", r.owner, key(), "connector")["code"]
+    paired = post("/agents/v1/pair", {"code": code_, "device_label": "owner's computer"})
+    path = "/Users/owner/list.png"
+    computer = Computer(s.svc.address, paired, {path: PNG})
+    ctx.check("the owner's computer is connected beside the plugin", computer.ready)
+    computer.start()
+    file = {"path": path, "device": paired["device_id"]}
+    shown = "base64://" + base64.b64encode(PNG).decode()
+    try:
+        before, seen = len(r.bot.sent), []
+        for to in ("owner", "member"):
+            (found,), _, q = s.step(r.notify(to), ("send", {"file": file}))
+            r.answer(q)
+            seen.append((code(found), sum(shown in text for text in r.bot.sent[before:]),
+                         [command["action"] for command in computer.commands]))
+        name = "a notice's turn sends a file from its recipient's own computer, and from nobody else's"
+        ctx.equal(name, (seen, computer.failure), ([("ok", 1, ["stat", "read", "release"]),
+                                                    ("not_supported", 1, ["stat", "read", "release"])], None))
+        ctx.witness(FILE + "test_notification_round_sends_from_the_recipients_device", name)
+        computer.wire.socket.shutdown(socket.SHUT_RDWR)
+    finally:
+        computer.join(6)
+
+
+def erased(ctx, r):
+    """A notice that carries a picture made for a message goes when that message is erased, and its Work stops."""
+    s = r.s
+    source, picture = r.drawn()
+    work, q = r.works(r.notify("owner", media_handles=[picture]))
+    notice = r.last[1]["notification_id"]
+    r.rests(q, work, on={"seconds": 86000})
+    s.until(lambda: s.rows("SELECT 1 FROM notification_deliveries WHERE publication=? AND state='confirmed'", notice))
+    runs = "SELECT count(*) FROM work_runs WHERE work=?"
+    before = s.rows(runs, work)
+    s.op("privacy", "erase", "notice-source", r.owner, json.dumps([source]))
+    r.edit("UPDATE work_wait_terms SET due=? WHERE wait IN(SELECT id FROM work_waits WHERE work=?)",
+           int(time.time() * 1000), work)
+    # A later notice's Work that waits a moment is woken: by then the first one's time had come too.
+    other, q = r.works(r.notify("owner"))
+    r.rests(q, other)
+    ended = r.ends(s.woken(other), other)
+    (seen,), = r.asks(r.owner, [("get_tasks", {"id": work})])
+    ctx.equal("the Work of a notice whose event is erased is not woken again, and nobody finds it",
+              (s.rows("SELECT count(*) FROM invalidated_sources i JOIN notification_publications p ON p.event=i.source"
+                      " WHERE p.id=?", notice), r.goal(work), s.rows(runs, work), before, ended, code(seen)),
+              ([(1,)], None, [(1,)], [(1,)], "completed", "work_not_found_or_not_authorized"))
 
 
 def cites(ctx, r):
@@ -483,6 +585,8 @@ def notices(ctx, r):
     s.op("main", "proactive-route", r.owner, r.entry["owner"])
     private_notices(ctx, r)
     nobody(ctx, r)
+    device(ctx, r)
+    erased(ctx, r)
     cites(ctx, r)
     counterpart(ctx, r, "notification", r.notify("owner"))
     answered(ctx, r, "notification", r.notify("owner"))
@@ -558,7 +662,7 @@ def outlives(ctx, r):
     work, q = r.works(r.said(text)[1])
     r.rests(q, work, on=[{"plugin_event": {"plugin_id": "tickets.fixture", "event_type": "closed"}}, {"seconds": 600}])
     s.finished(event)
-    (made,), _, q = s.step(r.notify("owner"), schedule("create", goal=goal, trigger={"type": "after", "seconds": 8}))
+    (made,), _, q = s.step(r.notify("owner"), schedule("create", goal=goal, trigger=FAR))
     r.answer(q)
     r.subscribe("notification.revoke_target", "owner")
     waits = s.rows("SELECT state,wake_execution FROM work_waits WHERE work=?", work)
@@ -568,6 +672,7 @@ def outlives(ctx, r):
               (waits, open_still, code(given), r.state(work)), ([("cancelled", None)], "active", "ok", "cancelled"))
     line = f"按计划来看一眼 {s.number}"
     sent = len(r.bot.sent)
+    r.edit("UPDATE schedules SET next_due=? WHERE id=?", int(time.time() * 1000), made["id"])
     _, q = r.due(goal)
     (shot, told), _, q = s.step(q, SNAPSHOT, ("send", {"text": line}))
     r.answer(q)

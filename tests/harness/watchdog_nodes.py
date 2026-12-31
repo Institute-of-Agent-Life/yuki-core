@@ -15,6 +15,13 @@ INCIDENT = "tests/integration/test_watchdog_capacity_incident_e2e.py::"
 FAILED = "tests/integration/test_watchdog_failed_work_e2e.py::"
 OWN = "tests/integration/test_watchdog_own_task_e2e.py::"
 REFUSED = ({"error": {"message": "SECRET peer closed", "type": "invalid_request_error"}}, 0, 400)
+SPACE = json.dumps(["qq", "schedule", "700"], separators=(",", ":"))
+# What upstream's notice reads in one batch.
+READS = (("read_chat", {"limit": 20}), ("search_memory", {"query": "看门狗"}), ("web_search", {"query": "x"}),
+         ("read_webpage", {"url": "https://source.example/a"}), ("find_contacts", {"name": "本人"}), ("get_members", {}),
+         ("get_schedules", {}), ("view_file", {"path": "/tmp/nothing"}), ("get_environment", {}),
+         ("read_command", {"id": "nothing"}), ("read_result", {"handle": "0" * 32}), ("browser", {"action": "screenshot"}),
+         ("computer", {"action": "screenshot"}))
 FACTS = {"work_id", "revision", "origin", "owner", "conversation_id", "stage", "code", "failed_at", "model_requests",
          "resume_blocker"}
 
@@ -50,8 +57,8 @@ class Watch:
             for query, *args in changes:
                 db.execute(query, args)
 
-    def says(self, actor, text):
-        event = self.s.human(text, actor)
+    def says(self, actor, text, group=None):
+        event = self.s.human(text, actor, group)
         _, q = self.s.take(lambda body: text in json.dumps(body["messages"], ensure_ascii=False))
         return event, q
 
@@ -60,9 +67,9 @@ class Watch:
         q.put(REFUSED)
         self.s.until(lambda: self.s.rows("SELECT 1 FROM executions WHERE id=? AND state='held'", run))
 
-    def failed(self, actor, text, goal=None):
-        """A private Work of actor's that an error stops after one step; its id and key."""
-        event, q = self.says(actor, text)
+    def failed(self, actor, text, goal=None, group=None):
+        """A Work of actor's, private or in the group, that an error stops after one step; its id and key."""
+        event, q = self.says(actor, text, group)
         _, _, q = self.s.step(q, task("start", goal=goal) if goal else ("read_chat", {"limit": 1}))
         (run, work), = self.s.rows("SELECT x.id,r.work FROM executions x JOIN work_runs r ON r.execution=x.id "
                                    "WHERE x.source=?", event)
@@ -85,11 +92,11 @@ class Watch:
             self.s.held.append((json.loads(raw), q))
         return not any(told(body, kind) for body, _ in self.s.held for kind in ("watchdog", "stopped_tasks"))
 
-    def tell(self, q, text, peer):
+    def tell(self, q, text, peer, **more):
         """The notice sends its one message, and ends."""
         self.s.number += 1
         call = f"node-call-{self.s.number}"
-        self.answer(q, calls=[(call, "send", {"text": text})])
+        self.answer(q, calls=[(call, "send", {"text": text, **more})])
         self.locator += 1
         params = self.s.deliver(peer, "send_private_msg", self.locator)
         self.sent.append((str(params["user_id"]), text))
@@ -135,7 +142,7 @@ def prepare(w):
         w.entries[actor] = s.rows("SELECT entry_id FROM events WHERE id=?", event)[0][0]
     for actor in (s.a, s.b, s.d):
         w.route(actor)
-    made, = s.turn(s.b, [schedule("create", goal=f"占位安排 {at}", trigger=FAR) for at in range(19)])
+    made, = s.turn(s.b, [schedule("create", goal=f"占位安排 {at}", trigger=FAR) for at in range(20)])
     w.schedules = [item["id"] for item in made]
     w.first = w.failed(s.a, "帮我整理资料甲", "把资料甲整理成一页")
     w.mine = w.failed(s.b, "SECRET-GOAL 机主的事", "机主自己的任务")
@@ -212,12 +219,22 @@ def once_more(ctx, w, peer):
                 "neither the goal nor the error's own words are in what is stored or told",
                 "the owner's next notice holds the new failure alone", "nothing is told a third time")
 
-    _, q = w.says(s.a, "继续第一件")
+    event = s.human("继续第一件", s.a)
+    body, q = s.take(lambda body: "继续第一件" in json.dumps(body["messages"], ensure_ascii=False))
+    chat = json.dumps(body["messages"], ensure_ascii=False)
     (resumed,), _, q = s.step(q, task("resume", id=w.first[0]))
     w.answer(q, "好")
     s.finish(s.woken(w.first[0]))
     s.until(lambda: s.rows("SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", w.first[0]))
     ctx.equal("a person who says so goes on with the task that stopped", resumed["work_id"], w.first[0])
+    s.finished(event)
+    shown = "the person's next turn shows what the notice said and the task it was about"
+    ctx.equal(shown, ["停了：把资料甲整理成一页" in chat, w.first[0] in chat], [True, True])
+    ended = "the task they go on with is queued by their word, and ends completed"
+    ctx.equal(ended, [resumed["status"], s.rows("SELECT status FROM work_nodes WHERE id=?", w.first[0])],
+              ["queued", [("completed",)]])
+    ctx.witness(OWN + "test_continue_after_the_notice_goes_on_with_the_task",
+                "a person who says so goes on with the task that stopped", shown, ended)
 
 
 def unreachable(w):
@@ -326,6 +343,29 @@ def reports(ctx, w, peer):
     w.tell(q, "提醒 " + key, peer)
     ctx.witness(INCIDENT + "test_busy_conversation_keeps_the_turn_pending",
                 "a notice does not interrupt a chat that is under way", "the notice comes once the chat is free")
+
+
+def reading(ctx, w, peer):
+    """One batch of every read, and a send that asks for a sticker too, in the notice's own turn."""
+    s = w.s
+    for at in range(3):
+        event, q = w.says(s.b, "很长的消息" * 600 + str(at))
+        w.answer(q, "好")
+        s.finished(event)
+    count = len(w.sent)
+    w.fault(19)
+    _, _, q = w.notice()
+    results, _, q = s.step(q, *READS)
+    w.tell(q, "看门狗提醒：runtime_work 停了", peer, sticker={"goal": "担心"})
+    every = "a notice may make every read in one batch, and each has its result"
+    ctx.equal(every, [len(results), [name for (name, _), found in zip(READS, results)
+                                     if found.get("error") in ("report_only_source", "work_control_unavailable")]],
+              [len(READS), []])
+    once = "its message that asks for a sticker is sent once, and the notice is told"
+    ctx.equal(once, [w.turns(s.b)[-1], len(w.sent) - count, s.rows(
+        "SELECT count(*) FROM social_outbound WHERE namespace=(SELECT execution FROM proactive_turns WHERE person=? "
+        "ORDER BY rowid DESC LIMIT 1)", s.b)], [("finished", None, 1), 1, [(1,)]])
+    ctx.witness(INCIDENT + "test_every_read_tool_and_a_sticker_send_work_in_a_proactive_turn", every, once)
 
 
 def retries(ctx, w, peer):
@@ -460,6 +500,44 @@ def superuser(ctx, w, peer):
     w.tell(q, "都告诉过了", peer)
 
 
+def places(ctx, w, peer):
+    """Where a stopped task can go on, and whether, are read when the notice starts. The least time between two notices
+    is long here, and is over once what the last one started at is moved back."""
+    s = w.s
+
+    def later():
+        w.edit(("UPDATE proactive_turns SET started=0 WHERE started IS NOT NULL AND state!='running'",))
+
+    # The owner hears of all of it at the end.
+    w.route(s.b, False)
+    later()
+    w.failed(s.a, "先停的")
+    _, _, q = w.notice("stopped_tasks")
+    w.tell(q, "停了：先停的", peer)
+    keys = [w.failed(s.a, "群里的事，帮我看看", "群里的事", SPACE)[1]]
+    lost, key = w.failed(s.a, "续不了的", "续不了的事")
+    going, last = w.failed(s.a, "已经继续的", "已经继续的事")
+    s.until(lambda: {"own_" + one for one in (*keys, key, last)} <= w.keys(s.a))
+    waiting = sorted(state for state, _, _ in w.turns(s.a, "own_tasks"))
+    _, q = w.says(s.a, "那件继续吧")
+    _, _, q = s.step(q, task("resume", id=going))
+    w.answer(q, "好")
+    s.finish(s.woken(going))
+    s.until(lambda: s.rows("SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", going))
+    # A Work whose original run can no longer be proven refuses to go on.
+    w.edit(("UPDATE work_admin_metadata SET generation=99 WHERE work=?", lost))
+    later()
+    block, _, q = w.notice("stopped_tasks")
+    name = "a notice says where each task can go on and whether it can, and leaves out one that went on meanwhile"
+    ctx.equal(name, [waiting, sorted([item["task"], item["where"], item["can_continue"]] for item in block["stopped_tasks"])],
+              [["finished", "pending"], sorted([["群里的事", "原来的群聊", True], ["续不了的事", "这个私聊", False]])])
+    w.tell(q, "两件停了", peer)
+    ctx.witness(OWN + "test_the_notice_says_where_and_whether_to_continue", name)
+    w.route(s.b)
+    _, _, q = w.notice()
+    w.tell(q, "这几件也停了", peer)
+
+
 def merged(ctx, w, peer):
     """Problems that come inside the least interval are told together, and only while they last."""
     s = w.s
@@ -550,10 +628,13 @@ def run(ctx, helpers, model):
     with w.boot(1), w.peer() as peer:
         recipients(ctx, w, peer, *stock)
         reports(ctx, w, peer)
+        reading(ctx, w, peer)
         retries(ctx, w, peer)
         split(ctx, w, peer)
         again(ctx, w, peer)
         superuser(ctx, w, peer)
+    with w.boot(1, pause=600), w.peer() as peer:
+        places(ctx, w, peer)
     with w.boot(1, window=30, pause=8), w.peer() as peer:
         merged(ctx, w, peer)
     watchdog_review.run(ctx, w)
