@@ -2018,6 +2018,14 @@ async fn dream_finish(
             .execute(&mut *conn)
             .await?;
         }
+        // An episode that quotes no person's own words has nothing to distil: this run has read it.
+        sqlx::query(
+            "DELETE FROM memory_distill_unread WHERE NOT EXISTS(SELECT 1 FROM memory_evidence v
+             JOIN events e ON e.id=v.event WHERE v.fact=memory_distill_unread.fact AND v.quote IS NOT NULL
+             AND e.raw_actor IS NOT NULL)",
+        )
+        .execute(&mut *conn)
+        .await?;
     }
     sqlx::query("DELETE FROM memory_dream_sets WHERE run=?")
         .bind(run)
