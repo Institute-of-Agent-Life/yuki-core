@@ -9,11 +9,13 @@ import uuid
 from contextlib import closing
 
 from tests.harness.compact import call, reply
-from tests.harness.group_names import OTHER, OTHER_KEY, Groups, space
+from tests.harness.group_names import KEY, OTHER, OTHER_KEY, Groups, space
 from tests.harness.history_ledger import ids
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
+DIRECTORY = "tests/integration/test_history_directory.py::"
+INGRESS = "tests/integration/test_canonical_ingress.py::"
 SCOPE = "tests/integration/test_permanent_history_scope.py::"
 GROUP, NAME, WORD = "801", "雷达讨论", "雷达站"
 ONCE = "a group message another of her Bots hears too is kept once"
@@ -31,7 +33,9 @@ def exercise(ctx):
             everywhere(ctx, ask, kept)
             filters(ctx, ask, kept)
             owners(ctx, ask, kept)
+            directory(ctx, g, ask)
             ask.end()
+    presences(ctx)
     return {"entries": len(kept)}
 
 
@@ -77,7 +81,7 @@ def entries(ctx, g):
         accounts[platform] = o.op("account", "open", platform, "compact", native, 1, "--person", person, "--start", 1)
     bots = {"qq": o.bot, **{platform: o.op("account", "open", platform, "compact", "9300", 1, "--start", 1)
                             for platform in ("telegram", "feishu")}}
-    kept = []
+    g.bots, kept = bots, []
     for n, platform in enumerate(("qq", "telegram", "feishu")):
         event = o.op("ingress", "record", json.dumps({
             "source": "permanent-%d" % n, "account": accounts[platform]["account"], "bot_stage": bots[platform]["assignment"],
@@ -184,3 +188,99 @@ def owners(ctx, ask, kept):
     ctx.witness(SCOPE + "test_source_and_target_intersect_without_scope_fallback",
                 "a chat and a platform or message it does not have give nothing, never a wider reading",
                 "an empty request reads this chat", ONCE)
+
+
+def directory(ctx, g, ask):
+    o, name, serial = g.o, "分页对象", 0
+
+    def said(platform, native, person, **fields):
+        """One message from a person's new account on this platform. Returns its conversation."""
+        nonlocal serial
+        serial += 1
+        account = o.op("account", "open", platform, "compact", native, 1, "--person", person, "--start", 1)
+        event = o.op("ingress", "record", json.dumps({
+            "source": "directory-%d" % serial, "account": account["account"], "bot_stage": g.bots[platform]["assignment"],
+            "kind": "message", "occurred": 5000 + serial, "observed": 5000 + serial,
+            "segments": [{"type": "text", "text": "observed person"}], **fields}, ensure_ascii=False))["event"]
+        return o.rows("SELECT entry_id FROM events WHERE id=?", event)[0][0]
+
+    people = sorted(str(uuid.uuid4()) for _ in range(5))
+    paging = space("qq", "802")
+    for n, person in enumerate(people):
+        o.op("person", "create", person, "--name", name)
+        said("qq", str(912300000 + n), person, space=paging, group_name=name)
+    group, = o.rows("SELECT id FROM contact_spaces WHERE space_key=?", paging)[0]
+    request, seen, sizes = {"name": name, "limit": 2}, [], []
+    while len(sizes) < 9:
+        page, = ask(request, tool="find_contacts")
+        seen += [(item["type"], item["id"]) for item in page["items"]]
+        sizes.append(len(page["items"]))
+        if not page.get("next_cursor"):
+            break
+        request["cursor"] = page["next_cursor"]
+    title = "people and then groups of one name are listed two at a time with one cursor"
+    ctx.equal(title, (seen, sizes), ([("person", person) for person in people] + [("group", group)], [2, 2, 2]))
+    ctx.witness(DIRECTORY + "test_people_then_groups_share_one_cursor", title)
+
+    former, root = str(uuid.uuid4()), str(uuid.uuid4())
+    for person in (former, root):
+        o.op("person", "create", person)
+    first, second = said("telegram", "9401", former), said("feishu", "9402", root)
+    o.op("person", "merge", former, root)
+    pages = ask({"target": {"person_id": former}}, {"target": {"person_id": root}},
+                {"target": {"person_id": root}, "platform": "telegram"}, tool="find_contacts")
+    title = "either ID of two merged people finds the one they are now, with both chats, and a platform keeps its own"
+    ctx.equal(title, [(page["id"], {row["conversation_id"] for row in page["conversations"]}) for page in pages],
+              [(root, {first, second}), (root, {first, second}), (root, {first})])
+    ctx.witness(DIRECTORY + "test_person_family_keeps_both_entries_and_filters_original_platform", title)
+
+
+def presences(ctx):
+    """One person and one group met by two of Yuki's Bots, of which one takes the group's messages in."""
+    g = Groups(ctx, "two-presences", {GROUP: "mention"}, 0)
+    o = g.o
+
+    def facts(packet):
+        return o.rows("SELECT id,raw_actor,entry_id FROM events WHERE source_key=?", str(packet["message_id"]))
+
+    with g.running(), closing(g.connect()) as peer:
+        private, group = g.packet(None, "hello"), g.packet(GROUP, "hello")
+        for packet in (private, group):
+            g.deliver(peer, packet)
+        with closing(Peer(o.svc.address, OTHER, OTHER_KEY)) as second:
+            o.until(lambda: o.op("qq", "status", OTHER)["online"])
+            copy, other = g.packet(GROUP, "hello", self_id=int(OTHER)), g.packet(None, "hello", self_id=int(OTHER))
+            second.send(copy)
+            g.deliver(second, other)  # packets of one connection are read in order
+        (mine, person, chat), = facts(private)
+        (_, theirs, apart), = facts(other)
+        name = "one person met by two Bots is one person with a conversation for each"
+        ctx.equal(name, (person, theirs, chat != apart, None in (chat, apart)), (o.actor, o.actor, True, False))
+        kept = "a group's message is taken from the Bot that takes that group in, and not from another"
+        ctx.equal(kept, (len(facts(group)), facts(copy), len(o.rows("SELECT id FROM contact_spaces"))), (1, [], 1))
+        peer.send(private)
+        g.passed(peer)
+        once = "a message that comes again is the event it was"
+        ctx.equal(once, [row[0] for row in facts(private)], [mine])
+        ctx.witness(INGRESS + "test_v2_private_and_group_dual_presence_same_person_space", name, kept, once)
+
+        before = {table: o.rows("SELECT * FROM %s ORDER BY rowid" % table) for table in ("persons", "assignments", "entries")}
+        robot = g.packet(None, "beep", user="6666", sender={"nickname": "robot", "is_bot": True})
+        unknown = g.packet("404", "hello")
+        for packet in (robot, unknown):
+            peer.send(packet)
+        g.passed(peer)
+        after = {table: o.rows("SELECT * FROM %s ORDER BY rowid" % table) for table in before}
+        name = "a stranger's bot becomes no person and has no conversation"
+        ctx.equal(name, ([row[1:] for row in facts(robot) if row[1] or row[2]], after == before), ([], True))
+        ctx.witness(INGRESS + "test_external_bot_does_not_create_person", name)
+        name = "a message of a group nobody set up is dropped, and the group stays unknown"
+        ctx.equal(name, (facts(unknown), g.name("404"), after == before), ([], None, True))
+        try:
+            Peer(o.svc.address, "8888", KEY).close()
+            refused = False
+        except (ValueError, OSError):
+            refused = True
+        closed = "an account that is none of Yuki's cannot connect as one of her Bots"
+        ctx.equal(closed, (refused, o.rows("SELECT id FROM accounts WHERE native='8888'")), (True, []))
+        ctx.witness(INGRESS + "test_unknown_group_and_unknown_presence_fail_closed", name, closed)
