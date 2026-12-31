@@ -3,7 +3,7 @@ computers, as the original's own tests have it."""
 import json
 import sys
 
-from tests.harness.compact import Owner
+from tests.harness.compact import Owner, call, reply
 from tests.harness.person_claims import key, typed
 from tests.peers.chat.recorder import Recorder
 
@@ -72,6 +72,42 @@ class Values:
     def refused(self, who, revision, **values):
         return self.app.o.svc.command("operator", "control", "write", "plugin.configuration.save",
                                       json.dumps(self.body(who, revision, values)), accepted=False, name="a stale save is refused")
+
+
+def own(ctx, app):
+    """What Yuki keeps about herself for one person alone, in two private conversations whose people become one."""
+    o, source = app.o, app.person("Confidant paused")
+    target = app.person("Confidant", admin=True)
+    texts = {source: "source independent fact of Yuki's", target: "target independent fact of Yuki's"}
+    accounts = {who: app.account("7310%d" % number, who) for number, who in enumerate(texts)}
+    homes = {}
+    for who, text in texts.items():
+        event = app.hears(accounts[who], o.bot, "remember this about yourself, for me alone")["event"]
+        homes[who] = o.rows("SELECT entry_id FROM events WHERE id=?", event)[0][0]
+        reply(o.wire(app.model)[1], calls=[call("own", "save_memory", {"content": text, "target": {"self": True}})])
+        app.answered(event)
+    current = ("SELECT f.visibility_entry,f.number,f.fact_key,v.body FROM memory_facts f JOIN memory_versions v ON v.fact=f.id"
+               " AND v.revision=f.revision WHERE f.kind='self' AND f.status='active' ORDER BY f.number")
+    stored = o.rows(current)
+    device, _ = app.pair(target)
+    app.enabled(source, False)
+    app.merge(source, target)
+    listed = app.ok("/client/v1/memory/facts?about=self", device)["items"]
+    both = "two private facts of Yuki's under one key both stay, and the person that the two became reads both"
+    ctx.equal(both, (len({name for _, _, name, _ in stored}), {home: text for home, _, _, text in stored},
+                     {item["fact_id"]: item["text"] for item in listed}),
+              (1, {homes[who]: text for who, text in texts.items()}, {number: text for _, number, _, text in stored}))
+    numbers = {home: number for home, number, _, _ in stored}
+    changed = "only source fact explicitly corrected"
+    typed(o, accounts[target], "/ai admin memory correct %d %s" % (numbers[homes[source]], changed))
+    versions = ("SELECT f.visibility_entry,f.status,v.body FROM memory_facts f JOIN memory_versions v ON v.fact=f.id"
+                " WHERE f.number=? ORDER BY v.revision")
+    corrected = "one of them is corrected by its number: its old text stays behind it, and it stays for the one it was kept for"
+    ctx.equal(corrected, o.rows(versions, numbers[homes[source]]),
+              [(homes[source], "active", texts[source]), (homes[source], "active", changed)])
+    other = "the other private fact is as it was"
+    ctx.equal(other, o.rows(versions, numbers[homes[target]]), [(homes[target], "active", texts[target])])
+    ctx.witness(MATERIAL + "test_merge_memory_duplicate_keys_remain_independent_and_fact_id_is_editable[True]", both, corrected, other)
 
 
 def plugin(ctx, app):
@@ -239,5 +275,5 @@ def run(ctx, make):
         o.config(model, binding=False)
         app = make(ctx, o, model)
         with o.svc.running():
-            for scene in (facts, plugin, settings, updates):
+            for scene in (facts, own, plugin, settings, updates):
                 scene(ctx, app)
