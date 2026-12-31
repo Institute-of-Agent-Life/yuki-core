@@ -355,6 +355,15 @@ pub async fn consider(
     // A message may hold several rows: `ends` says how many are behind each message's end.
     let (items, ends): (Vec<Value>, Vec<usize>) =
         history::shown(rows.iter().copied())?.into_iter().unzip();
+    let first = history::own(conn, exec).await?.first().copied();
+    let mut foldable = 0;
+    for end in &ends {
+        let item: i64 = rows[end - 1].try_get("item")?;
+        if first.is_some_and(|first| item > first) {
+            break;
+        }
+        foldable += 1;
+    }
     let p = shape.protocol;
     let mut opaque = wire::opaque(p, body);
     // What only its provider can read back never moves behind another prefix: as with a private compaction, the
@@ -420,20 +429,26 @@ pub async fn consider(
         _ if opaque => None,
         _ => Some(body.clone()),
     };
-    let chosen = if usable && next.is_some() && !bought && !structured {
+    let chosen = if usable && foldable > 0 && next.is_some() && !bought && !structured {
         let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
         let mut frame = chat::frame(None, manifest.declarations());
         frame["stream"] = json!(false);
         if crate::model::chain::chained(cfg) {
-            public_request(cfg, &frame, &leading, &items, focus)?
+            public_request(cfg, &frame, &leading, &items[..foldable], focus)?
         } else {
-            scan(&wire::base(shape, body), &leading, &items, focus, limit)?
-                .map(|cut| -> Result<_> {
-                    let ask = public_ask(cfg, &frame, &leading, &items[..cut], focus);
-                    let body = ask.encode(&ask.hop(cfg))?;
-                    Ok((cut, ask, body))
-                })
-                .transpose()?
+            scan(
+                &wire::base(shape, body),
+                &leading,
+                &items[..foldable],
+                focus,
+                limit,
+            )?
+            .map(|cut| -> Result<_> {
+                let ask = public_ask(cfg, &frame, &leading, &items[..cut], focus);
+                let body = ask.encode(&ask.hop(cfg))?;
+                Ok((cut, ask, body))
+            })
+            .transpose()?
         }
     } else {
         None

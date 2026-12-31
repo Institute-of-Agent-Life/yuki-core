@@ -311,7 +311,7 @@ pub(crate) async fn mutate(
                 .await?;
             // This authenticates the retained execution; operator capabilities never
             // become an actor on a model/effect request. Failure rolls this writer back.
-            crate::runtime::execution::eligible(db, &run)
+            crate::runtime::effects::authorize_resume(db, &run)
                 .await
                 .map_err(|_| "precondition_failed")?;
             sqlx::query("UPDATE work_waits SET state='cancelled' WHERE work=? AND state IN('proposed','armed')").bind(id).execute(&mut *db).await?;
