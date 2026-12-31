@@ -24,7 +24,7 @@ impl Family for Settings {
             }
             host.trim_matches(['[', ']'])
                 .parse()
-                .map_err(|_| "APP_HOST must be an IP address or localhost")
+                .map_err(|_| crate::refused("APP_HOST must be an IP address or localhost"))
         });
         let database = env.text("DATABASE_URL")?.map(|url| {
             let (kind, path) = url.split_once(":///")?;
@@ -41,7 +41,9 @@ impl Family for Settings {
                 .iter()
                 .any(|name| database.file_name() == Some(OsStr::new(name)))
         {
-            return Err("DATABASE_URL must name yuki.db or core.sqlite".into());
+            return Err(crate::refused(
+                "DATABASE_URL must name yuki.db or core.sqlite",
+            ));
         }
         Ok(Self {
             host: host.transpose()?,
@@ -50,7 +52,7 @@ impl Family for Settings {
                 .map(u16::try_from)
                 .transpose()?,
             database: match database {
-                Some(None) => return Err("DATABASE_URL must name a SQLite file".into()),
+                Some(None) => return Err(crate::refused("DATABASE_URL must name a SQLite file")),
                 other => other.flatten(),
             },
             character_name: env.text("YUKI_CHARACTER_NAME")?,
@@ -74,7 +76,9 @@ impl Family for Settings {
                 .parent()
                 .and_then(|parent| parent.canonicalize().ok());
             if directory != Some(data.canonicalize()?) {
-                return Err("DATABASE_URL must name a file in the data directory".into());
+                return Err(crate::refused(
+                    "DATABASE_URL must name a file in the data directory",
+                ));
             }
         }
         Ok(())

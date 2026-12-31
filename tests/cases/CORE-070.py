@@ -402,8 +402,9 @@ def lexical(ctx):
         with o.svc.running():
             retrieval(ctx, w, model, facts, execution, home)
             long_queries(ctx, w, model, facts, execution)
-        w.write(("DROP TABLE memory_retrieval_fts", ()))
         with o.svc.running():
+            # Lost while the service runs: a start without the table is refused as a whole.
+            w.write(("DROP TABLE memory_retrieval_fts", ()))
             refused = o.svc.command("operator", "memory", "retrieve", execution["fan"], w.id("fan"), "no-index", "任意查询",
                                     accepted=False)
             ctx.check("a search without its index is refused by a stable code, and does not scan instead",

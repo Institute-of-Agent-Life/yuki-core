@@ -6,7 +6,14 @@ use crate::{
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-fn connection(service: &Service, input: &Value, discover: bool) -> Result<Config> {
+/// `trial` is a request shaped like a chat turn: the profile keeps its own parameters, with the given
+/// ones laid over it.
+fn connection(
+    service: &Service,
+    input: &Value,
+    discover: bool,
+    trial: Option<&Value>,
+) -> Result<Config> {
     let saved = input.get("profile_id").is_some();
     catalog::validate(
         if saved {
@@ -57,9 +64,16 @@ fn connection(service: &Service, input: &Value, discover: bool) -> Result<Config
     };
     // Probe policy applies only to this ephemeral copy, including a saved profile.
     let fields = profile.as_object_mut().ok_or("validation_error")?;
-    fields.remove("thinking_mode");
-    fields.remove("reasoning_effort_env");
-    fields.insert("thinking_enabled".into(), json!(false));
+    if let Some(changes) = trial.and_then(Value::as_object) {
+        for (field, value) in changes {
+            fields.remove(&format!("{field}_env"));
+            fields.insert(field.clone(), value.clone());
+        }
+    } else {
+        fields.remove("thinking_mode");
+        fields.remove("reasoning_effort_env");
+        fields.insert("thinking_enabled".into(), json!(false));
+    }
     fields.insert("search_mode".into(), Value::Null);
     fields.insert("max_retries".into(), json!(0));
     fields
@@ -67,9 +81,12 @@ fn connection(service: &Service, input: &Value, discover: bool) -> Result<Config
         .or_insert(json!("chat_completions"));
     let limit = profile["default_max_output_tokens"]
         .as_i64()
-        .ok_or("validation_error")?
-        .min(16);
-    profile["default_max_output_tokens"] = json!(limit);
+        .ok_or("validation_error")?;
+    profile["default_max_output_tokens"] = json!(if trial.is_some() {
+        limit
+    } else {
+        limit.min(16)
+    });
     let mut keys = bundle.keys;
     if let Some(secret) = input["api_key"].as_str() {
         if secret.trim().is_empty() || secret.len() > 8192 || secret.contains(['\r', '\n']) {
@@ -188,15 +205,20 @@ async fn discover(
     }
     Ok(json!({"models":models,"error_category":null}))
 }
-async fn test(client: &reqwest::Client, cfg: &Config) -> std::result::Result<Value, &'static str> {
+async fn test(
+    client: &reqwest::Client,
+    cfg: &Config,
+    tools: bool,
+) -> std::result::Result<Value, &'static str> {
+    let mut layout = json!({"model":cfg.model,"max_tokens":cfg.max_output,
+        "messages":[{"role":"user","content":"Reply OK."}],"stream":false});
+    if tools {
+        let tools = crate::tools::registry::Manifest::core(cfg.bridge_search).declarations();
+        crate::model::chat::configure(&mut layout, None, tools);
+    }
     let body = cfg
         .protocol
-        .request(
-            json!({"model":cfg.model,"max_tokens":cfg.max_output,
-        "messages":[{"role":"user","content":"Reply OK."}],"stream":false}),
-            cfg,
-            None,
-        )
+        .request(layout, cfg, None)
         .map_err(|_| "unsupported")?;
     let (status, bytes, complete) = match chain::send(client, cfg, &body.to_string()).await {
         crate::model::chain::Exchange::Answer {
@@ -232,6 +254,27 @@ pub(crate) async fn run(
     method: &str,
     input: &Value,
 ) -> Result<Value> {
+    ask(store, authority, method, input, None).await
+}
+
+/// One real request with every tool, as a chat turn on this saved profile would make it.
+pub(crate) async fn trial(
+    store: &Store,
+    authority: Authority,
+    profile: &str,
+    changes: &Value,
+) -> Result<Value> {
+    let input = json!({"profile_id":profile});
+    ask(store, authority, "model.test", &input, Some(changes)).await
+}
+
+async fn ask(
+    store: &Store,
+    authority: Authority,
+    method: &str,
+    input: &Value,
+    trial: Option<&Value>,
+) -> Result<Value> {
     let discover_models = method == "model.discover";
     invoke(store, Request::ProbeAuth(authority.clone())).await?;
     let service = store
@@ -239,7 +282,7 @@ pub(crate) async fn run(
         .as_ref()
         .ok_or("configuration_unavailable")?;
     let started = Instant::now();
-    let cfg = connection(service, input, discover_models)?;
+    let cfg = connection(service, input, discover_models, trial)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
@@ -249,7 +292,7 @@ pub(crate) async fn run(
     let result = if discover_models {
         discover(&client, &cfg).await
     } else {
-        test(&client, &cfg).await
+        test(&client, &cfg, trial.is_some()).await
     };
     invoke(store, Request::ProbeAuth(authority)).await?;
     let mut result = result.unwrap_or_else(|category| {

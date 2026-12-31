@@ -82,7 +82,9 @@ impl Family for Settings {
                 .as_ref()
                 .is_some_and(|path| path.file_name() != Some(file.as_ref()))
             {
-                return Err(format!("{name} must name a file called {file}").into());
+                return Err(crate::refused(format!(
+                    "{name} must name a file called {file}"
+                )));
             }
             Ok(path)
         };

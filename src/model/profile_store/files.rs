@@ -115,8 +115,31 @@ impl Bundle {
                 text.into_bytes()
             }
         };
+        self.staged(configuration, &referenced_keys(document), request)
+    }
+
+    pub(super) fn edit(&self, request: &Value) -> Result<Prepared> {
+        if request["expected_revision"].as_u64() != Some(self.revision) {
+            return Err("version_conflict".into());
+        }
+        let original = self
+            .configuration
+            .as_ref()
+            .ok_or("configuration_unavailable")?;
+        let edits = request["edits"].as_array().ok_or("validation_error")?;
+        let text = std::str::from_utf8(&original.data).map_err(|_| "validation_error")?;
+        let text = Catalog::parse(text)?.edit(edits)?;
+        let references = referenced_keys(&Catalog::parse(&text)?.public);
+        self.staged(text.into_bytes(), &references, request)
+    }
+
+    fn staged(
+        &self,
+        configuration: Vec<u8>,
+        references: &BTreeSet<String>,
+        request: &Value,
+    ) -> Result<Prepared> {
         let mut keys = self.keys.clone();
-        let references = referenced_keys(document);
         if let Some(updates) = request["api_keys"].as_object() {
             for (name, value) in updates {
                 if !references.contains(name) {

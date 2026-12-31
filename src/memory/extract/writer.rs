@@ -268,14 +268,20 @@ async fn commit(conn: &mut SqliteConnection, id: &str, zone: &str, result: &Valu
     let exec: String = row.try_get("execution")?;
     let mut primary = std::collections::BTreeMap::new();
     let rows = sqlx::query(
-        "SELECT event,role,version FROM extraction_sources WHERE batch=? ORDER BY event",
+        "SELECT event,role,version,subjects FROM extraction_sources WHERE batch=? ORDER BY event",
     )
     .bind(id)
     .fetch_all(&mut *conn)
     .await?;
     for r in rows {
         let e = source::load(conn, r.get("event"), zone).await?;
-        let Some(e) = e.filter(|e| e.version == r.get::<String, _>("version")) else {
+        let names = r
+            .get::<Option<&str>, _>("subjects")
+            .and_then(|raw| serde_json::from_str(raw).ok());
+        let Some(e) = e
+            .zip(names)
+            .and_then(|(e, names)| e.as_sent(names, r.get("version")))
+        else {
             hold(conn, id, "source_version_changed").await?;
             return Ok(());
         };

@@ -29,6 +29,7 @@ async fn command(
     admin: bool,
 ) -> Result<Value> {
     let (op, args) = words(raw);
+    let managing = admin;
     // Anyone uses the management form for their own memory, as in Yuki 4.2.1; it reaches further only
     // for an administrator.
     let admin = admin
@@ -37,6 +38,22 @@ async fn command(
             .fetch_one(&mut *conn)
             .await?;
     let reader = Reader::at(conn, exec, actor, admin, true).await?;
+    // `user <Person ID>` before the rest names whose memory it is, as upstream's scoped_target.
+    let (named, rest) = words(args);
+    let (target, args) = if named.eq_ignore_ascii_case("user") && !words(rest).0.is_empty() {
+        if !managing {
+            return Err("forbidden".into());
+        }
+        let (person, rest) = words(rest);
+        let person = person.to_ascii_lowercase();
+        crate::host::personal::credentials::uuid(&person)?;
+        (
+            Some(subject(conn, &reader.root, admin, Some(&person)).await?),
+            rest,
+        )
+    } else {
+        (None, args)
+    };
     // A listing names a fact by its number as well as its ID.
     let (first, following) = words(args);
     let numbered = if op != "add" && first.bytes().all(|b| b.is_ascii_digit()) {
@@ -49,6 +66,19 @@ async fn command(
         None
     };
     let args = numbered.as_deref().unwrap_or(args).trim();
+    if let Some(target) = target.as_deref().filter(|_| op != "add") {
+        let theirs: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM memory_facts f JOIN persons p ON p.id=f.person
+             WHERE f.id=? AND coalesce(p.current_root,p.id)=?)",
+        )
+        .bind(words(args).0)
+        .bind(target)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !theirs {
+            return Err("not_found".into());
+        }
+    }
     if matches!(op, "" | "list" | "show" | "evidence") {
         let id = if matches!(op, "show" | "evidence") {
             if args.is_empty() {
@@ -69,7 +99,7 @@ async fn command(
                 metadata: None,
                 subject: Subject {
                     kind: "person".into(),
-                    person: Some(reader.base.subject.clone()),
+                    person: Some(target.unwrap_or_else(|| reader.base.subject.clone())),
                     space: None,
                     visibility: None,
                     entry: None,

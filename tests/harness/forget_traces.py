@@ -7,10 +7,12 @@ the service is stopped. The messages, facts, vectors and the forget itself go th
 import json
 import re
 import sqlite3
+import threading
 import uuid
 from contextlib import closing
 
 from tests.harness.memory_recall import Embeddings, World, vectors
+from tests.harness.compact import reply
 from tests.peers.chat.recorder import Recorder
 
 BOB = "00000000-0000-4000-8000-000000007611"
@@ -168,6 +170,13 @@ def exercise(ctx):
             ctx.equal("each of them delivered again is the same event, whoever holds the number by then",
                       (again, o.rows("SELECT id,envelope,mentions FROM events ORDER BY id")), ([arrived, about, undated], kept))
 
+            other = json.loads(json.dumps(frames["about"]))
+            other["segments"][0].update(account=o.user["account"], native=None)
+            o.svc.command("operator", "ingress", "record", json.dumps(other, ensure_ascii=False), accepted=False,
+                          name="the same key with somebody else in the forgotten person's place is another message")
+            ctx.equal("the refused message leaves the stored one as it was",
+                      o.rows("SELECT id,envelope,mentions FROM events ORDER BY id"), kept)
+
             ctx.equal("Yuki's own message loses a number split over two text segments",
                       json.loads(o.rows("SELECT body FROM social_outbound WHERE child='sent-fixture'")[0][0])["message"],
                       [{"type": "at", "data": {"qq": MARKER}}, {"type": "text", "data": {"text": f" {MARKER}"}},
@@ -211,4 +220,96 @@ def exercise(ctx):
             ctx.equal("a start repairs them: the worker sends what was never sent and what changed, once, and not the unknown one",
                       (sent(provider), items("unsent"), items("unknown")),
                       (sorted([bodies["named"], bodies["unsent"]]), ["released", "stored"], ["unknown"]))
-    return {"cleaned": [about, undated, arrived], "kept": [plain, newer]}
+    return {"cleaned": [about, undated, arrived], "kept": [plain, newer], "late": [late_vector(ctx), late_extraction(ctx)]}
+
+
+def late_vector(ctx):
+    """One request carries the texts of two facts, and its answer comes after a forget changed one of them."""
+    w = World(ctx, "forget-late-vector")
+    o = w.o
+    with o.svc.running():
+        o.op("person", "create", BOB)
+        o.op("person", "set-admin", o.actor, "true")
+        bob = o.op("account", "open", "qq", "compact", "1001", 1, "--person", BOB, "--start", 1)
+        about = o.op("ingress", "record", json.dumps({
+            "source": "late", "account": o.user["account"], "bot_stage": o.bot["assignment"], "reply_bot": "100", "kind": "message",
+            "space": GROUP, "occurred": 1000, "observed": 1000, "sender": {"nickname": "Alice"}, "segments": [
+                {"type": "mention", "account": bob["account"], "native": "1001", "label": "Bob"},
+                {"type": "text", "text": " 好吗"}]}, ensure_ascii=False), "--accept")["event"]
+        told = o.op("ingress", "claim", about)["execution"]
+        o.op("model", "root", told, 20, 100000)
+        facts = {key: o.op("memory", "edit", told, o.actor, key, json.dumps({
+            "action": "add", "subject": {"kind": "person", "person": o.actor}, "fact_key": key, "body": body,
+            "metadata": {"kind": "fact"}, "evidence": [{"kind": "event", "id": about, "quote": "好吗"}]}, ensure_ascii=False),
+            "--admin")["fact"] for key, body in (("named", "常和 1001 一起玩"), ("same", "爱提问"))}
+    release = threading.Event()
+
+    def answer(inputs):
+        release.wait(20)
+        return vectors([(1.0, 0.0)] * len(inputs))
+
+    def items(key):
+        return [state for state, in o.rows("SELECT state FROM embedding_items WHERE fact=? ORDER BY rowid", facts[key])]
+    with Recorder("/v1/embeddings") as peer, Embeddings(peer, answer) as provider:
+        w.hybrid(peer, 2)
+        try:
+            with o.svc.running():
+                o.until(lambda: provider.requests)
+                o.op("privacy", "forget", "forget-bob-late", BOB)
+                ctx.equal("a forget withdraws the request in flight and drops only the text it changed",
+                          (o.rows("SELECT state FROM embedding_requests"), items("named"), items("same")),
+                          ([("erased",)], ["stale"], ["unknown"]))
+                release.set()
+                o.until(lambda: o.rows("SELECT count(*) FROM fact_vectors") == [(2,)])
+                ctx.equal("the late answer gives the unchanged fact its vector, so only the changed one is asked for again",
+                          ([sorted(text.rpartition("Fact: ")[2] for text in inputs) for _, inputs in provider.requests],
+                           items("named"), items("same")),
+                          ([sorted(["常和 1001 一起玩", "爱提问"]), [f"常和 {MARKER} 一起玩"]], ["stale", "stored"], ["stored"]))
+        finally:
+            release.set()
+    return facts
+
+
+def late_extraction(ctx):
+    """Two members go by one name when an extraction is sent, and one of them is forgotten before it is answered."""
+    w = World(ctx, "forget-late-extraction")
+    o = w.o
+
+    def say(key, at, words, account, name):
+        return o.op("ingress", "record", json.dumps({
+            "source": key, "account": account, "bot_stage": o.bot["assignment"], "reply_bot": "100", "kind": "message",
+            "space": GROUP, "occurred": at, "observed": at, "sender": name, "segments": [{"type": "text", "text": words}]},
+            ensure_ascii=False))["event"]
+    alice = o.user["account"], {"nickname": "Alice"}
+    with o.svc.running():
+        for person, number, card in ((BOB, "1001", "Bobby"), (ERIN, "1003", "Erin")):
+            o.op("person", "create", person)
+            account = o.op("account", "open", "qq", "compact", number, 1, "--person", person, "--start", 1)["account"]
+            say("hello-" + number, 100, "大家好", account, {"nickname": "Bob", "card": card})
+        # More messages than an extraction is shown as context, so that it read nothing of the two.
+        for n in range(9):
+            say("between-%d" % n, 200 + n, "路过", *alice)
+    with Recorder() as model:
+        with (o.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
+            cfg.write('\n[extraction]\nmode="json_schema"\ntrigger_count=2\nmax_wait_seconds=3600\nmax_characters=8000\n'
+                      '[extraction.profile]\nendpoint="%s"\nmodel="extract-fixture"\nname="Yuki"\nmerge_ms=0\nroot_slots=1\n'
+                      'max_input_units=300000\nmax_output=4096\n' % model.url)
+        with o.svc.running():
+            said = [say("said-%d" % n, 1000 + n, "Bob 喜欢猫", *alice) for n in range(2)]
+            _, q = o.wire(model)
+            before, = {raw for raw, in o.rows("SELECT subjects FROM extraction_sources WHERE role='primary'")}
+            o.op("privacy", "forget", "forget-bob-extraction", BOB)
+            names = {"speaker": o.actor, "name:Alice": o.actor, "name:Erin": ERIN}
+            ctx.equal("a sent extraction loses the forgotten person's own name and gains none for the one who shared the other",
+                      (json.loads(before), [json.loads(raw) for raw, in
+                                            o.rows("SELECT subjects FROM extraction_sources WHERE role='primary'")]),
+                      ({**names, "name:Bobby": BOB}, [names] * 2))
+            reply(q, json.dumps({"claims": [{"source_event_id": said[0], "claim": {
+                "subject_ref": reference, "scope_type": "person_group", "memory_key": reference, "category": "preference",
+                "content": "喜欢猫", "evidence_quote": "Bob 喜欢猫", **more}}
+                for reference, more in (("speaker", {}), ("named_member", {"subject_name": "Bob"}))]}, ensure_ascii=False))
+            o.until(lambda: o.rows("SELECT 1 FROM extraction_batches WHERE state='committed'"))
+            ctx.equal("its paid answer is saved, and what it says of the shared name is not put down to the other member",
+                      (o.rows("SELECT reason FROM extraction_results ORDER BY ordinal"), o.rows("SELECT person FROM memory_facts")),
+                      ([("created",), ("subject_not_in_original_scope",)], [(o.actor,)]))
+    return said

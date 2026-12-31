@@ -207,8 +207,20 @@ impl Dispatch {
                 return effect.provide(PAGE_READER, original).await;
             }
             Request::Search(q) if cfg.bridge_search => {
-                crate::model::search::tool(store, exec, actor, id, q, cfg.bridge_search_limit)
-                    .await?
+                crate::model::search::tool(
+                    store,
+                    exec,
+                    actor,
+                    id,
+                    q,
+                    cfg.bridge_search_limit.map(|limit| {
+                        crate::settings::get()
+                            .context
+                            .search_results
+                            .unwrap_or(limit)
+                    }),
+                )
+                .await?
             }
             Request::Chat(q) => {
                 if let Err(error) =
@@ -222,6 +234,7 @@ impl Dispatch {
             | Request::Contacts(_)
             | Request::Conversations(_)
             | Request::Status
+            | Request::Manage(_)
             | Request::ShortNote(_)
             | Request::ReadResult(_)) => {
                 crate::tools::perform(store, exec, actor, id, request).await?;

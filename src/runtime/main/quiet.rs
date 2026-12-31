@@ -8,7 +8,11 @@ pub(super) const CROSSED: &str = "(EXISTS(SELECT 1 FROM operations WHERE namespa
 
 /// A new message of this conversation: end her own turns there that have not acted yet.
 pub(crate) async fn interrupt(conn: &mut SqliteConnection, entry: &str) -> Result<()> {
-    if !crate::settings::get().conversation.interrupts {
+    if !crate::settings::stored::of_entry(conn, entry)
+        .await?
+        .conversation
+        .interrupts
+    {
         return Ok(());
     }
     let ended = format!(

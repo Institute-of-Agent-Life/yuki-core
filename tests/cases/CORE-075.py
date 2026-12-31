@@ -102,6 +102,8 @@ def provenance(ctx):
         called = mentioned(o, "--accept")
         typed = w.say("me", "[提及Agent] 叫我宝宝", group(720))
         ex = o.op("ingress", "claim", called)["execution"]
+        # With its own root this run stays the operator's: Main would take one without for a message to answer.
+        o.op("model", "root", ex, 20, 100000)
 
         def quoted(key, event, quote, ok=True):
             return o.svc.command("operator", "memory", "edit", ex, o.actor, key, json.dumps({
@@ -244,6 +246,13 @@ def unspoken(ctx, o, model, ex, shown, called):
     ctx.equal("the same quote is accepted as that person's words, and the episode leaves the queue",
               (o.rows("SELECT author,event,quote FROM memory_evidence WHERE fact=?", applied["result"]["fact"]), pending()),
               ([(o.actor, called, "@Agent 叫我宝宝")], [spoken]))
+    kept, = o.rows("SELECT id FROM memory_facts WHERE number=?", spoken)[0]
+    row = o.op("memory", "read", ex, o.actor, "--fact", kept)["items"][0]
+    o.op("memory", "edit", ex, o.actor, "named-as-fact", json.dumps({
+        "action": "metadata", "fact": kept, "revision": row["revision"], "proof": row["proof"], "fields": {"kind": "fact"},
+        "evidence": [{"kind": "event", "id": called, "quote": "叫我宝宝"}]}, ensure_ascii=False), "--admin")
+    ctx.equal("an episode turned into a fact no longer waits to be distilled",
+              (pending(), o.rows("SELECT count(*) FROM memory_distill_unread WHERE fact=?", kept)), ([], [(0,)]))
     ctx.witness("tests/integration/test_memory_distill_e2e.py::test_d11_episodes_without_a_persons_words_close_without_a_request",
                 "an episode without a person's words is settled by a finished night, without a model request",
                 "an episode citing a person's own words waits to be distilled")

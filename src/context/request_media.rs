@@ -113,7 +113,11 @@ impl Window {
         self.fit(
             cfg.protocol,
             body,
-            cfg.vision_max_frames_per_turn.unwrap_or(32),
+            crate::settings::get()
+                .context
+                .frames
+                .or(cfg.vision_max_frames_per_turn)
+                .unwrap_or(32),
             cfg.media_max_bytes.unwrap_or(16_777_216),
         )
     }

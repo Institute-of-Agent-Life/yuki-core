@@ -20,8 +20,17 @@ pub(crate) struct Settings {
     /// How many words one full-text expression carries. Every word is searched whatever it is.
     pub(crate) query_terms: usize,
     pub(crate) fusion: Fusion,
+    /// How many skills each directory of the prompt lists after a Dream. A pinned one always stays.
+    pub(crate) skill_seats: usize,
     /// How many group sets, episode indexes and profiles one Dream compares.
     pub(crate) selections: i64,
+}
+
+impl Settings {
+    /// Whether a search asks the vector index too, where there is one.
+    pub(crate) fn semantic(&self) -> bool {
+        self.semantic != Some(false)
+    }
 }
 
 fn count(env: &Env, name: &str, most: i64, unset: usize) -> Result<usize> {
@@ -47,7 +56,6 @@ impl Family for Settings {
         Unsupported("MEMORY_MAINTENANCE_ENABLED", &["true"]),
         Unsupported("MEMORY_MAINTENANCE_INTERVAL_SECONDS", &["300"]),
         Unsupported("MEMORY_MAINTENANCE_BATCH_LIMIT", &["100"]),
-        Unsupported("MEMORY_SKILL_DIRECTORY_SEATS", &["30"]),
     ];
     fn read(env: &Env) -> Result<Self> {
         Ok(Self {
@@ -57,6 +65,7 @@ impl Family for Settings {
             // One search_memory call may ask for 100 at most.
             context_limit: count(env, "MEMORY_CONTEXT_LIMIT_PER_ENTITY", 100, 4)?,
             query_terms: count(env, "MEMORY_QUERY_TERM_LIMIT", i64::MAX, 12)?.min(QUERY_TERMS),
+            skill_seats: count(env, "MEMORY_SKILL_DIRECTORY_SEATS", 1_000_000, 30)?,
             selections: env
                 .integer(
                     "MEMORY_RESIDENT_MAX_SELECTIONS_PER_RUN",

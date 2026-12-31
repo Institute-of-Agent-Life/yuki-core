@@ -78,6 +78,27 @@ pub(super) async fn callback(
     )
     .await
 }
+/// The settings of the group a proposal is for.
+async fn settings(
+    db: &mut SqliteConnection,
+    params: &Value,
+) -> Result<&'static crate::settings::Settings> {
+    let entry: Option<String> = match (params["entry"].as_str(), params["event"].as_i64()) {
+        (Some(entry), _) => Some(entry.into()),
+        (None, Some(event)) => {
+            sqlx::query_scalar::<_, Option<String>>("SELECT entry_id FROM events WHERE id=?")
+                .bind(event)
+                .fetch_optional(&mut *db)
+                .await?
+                .flatten()
+        }
+        _ => None,
+    };
+    match entry {
+        Some(entry) => crate::settings::stored::of_entry(db, &entry).await,
+        None => Ok(crate::settings::get()),
+    }
+}
 pub(super) async fn apply(db: &mut SqliteConnection, change: &Change) -> Result<Value> {
     let definition = super::grants::schema(&change.method, "plugin_to_host", &change.params)?;
     super::domain::active(
@@ -88,8 +109,8 @@ pub(super) async fn apply(db: &mut SqliteConnection, change: &Change) -> Result<
     )
     .await?;
     let (revision, policy) = policy(db, &change.plugin).await?;
-    let admits = crate::settings::get().participation.admits;
-    let chat = &crate::settings::get().conversation;
+    let settings = settings(db, &change.params).await?;
+    let (admits, chat) = (settings.participation.admits, &settings.conversation);
     let refused = match change.method.as_str() {
         "participation.promote" => !admits || !chat.auto_reply,
         "participation.self_propose" => {

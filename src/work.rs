@@ -38,6 +38,10 @@ pub enum Request {
         limit: Option<i64>,
         cursor: Option<String>,
     },
+    /// The person's own computers and the agents on them, or one of the computers.
+    Agents {
+        device: Option<String>,
+    },
     Start {
         goal: String,
         event_id: Option<i64>,
@@ -180,21 +184,21 @@ pub async fn has_mail(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_runs r JOIN work_mail m ON m.work=r.work WHERE r.execution=? AND m.body IS NOT NULL AND m.kind!='sandbox_completion' AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=r.work),0))").bind(exec).fetch_one(conn).await?)
 }
 /// A command launched in `work` ended. A completion that waited for it commits as accepted; a Work that
-/// goes on gets the one notice, unless it read the exit itself.
+/// goes on gets the one notice of its kind, unless it read the exit itself.
 pub(crate) async fn command_ended(
     conn: &mut SqliteConnection,
     work: &str,
     exec: &str,
     launch: &str,
-    notice: Option<&str>,
+    notice: Option<(&str, &str)>,
 ) -> Result<()> {
     delegation::release(conn, work).await?;
     let live: bool = sqlx::query_scalar("SELECT status IN('active','need_input','queued') AND goal IS NOT NULL FROM work_nodes WHERE id=?")
         .bind(work)
         .fetch_one(&mut *conn)
         .await?;
-    if let Some(notice) = notice.filter(|_| live) {
-        let key = format!("completion:{launch}");
+    if let Some((kind, notice)) = notice.filter(|_| live) {
+        let key = format!("{kind}:{launch}");
         mailbox::put(conn, work, exec, &key, "sandbox_completion", notice, None).await?;
     }
     Ok(())

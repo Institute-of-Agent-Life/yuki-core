@@ -141,6 +141,10 @@ pub async fn perform(
         None
     };
     let mut artifact_version = None;
+    let managed = match &request {
+        lower::Request::Manage(line) => Some(line.clone()),
+        _ => None,
+    };
     let result = if let Some(original) = cached {
         Ok(serde_json::from_str(&original)?)
     } else {
@@ -154,6 +158,13 @@ pub async fn perform(
             }
             lower::Request::Conversations(q) => {
                 history::query::contacts::find_conversations(&mut tx, exec, actor, q).await
+            }
+            lower::Request::Manage(line) => {
+                // A fetch or the secret file must not hold a reader's snapshot.
+                drop(tx);
+                crate::commands::model::prepare(store, (exec, actor, op), &line)
+                    .await
+                    .map_err(crate::commands::model::shown)
             }
             lower::Request::ReadResult(read) => {
                 // Release the SQLite reader before CPU-heavy JSON decoding. Publication
@@ -187,6 +198,9 @@ pub async fn perform(
             artifact_version,
         })))
         .await?;
+    if let Some(line) = managed {
+        crate::commands::model::settled(store, &line).await?;
+    }
     Ok(())
 }
 
@@ -251,6 +265,23 @@ pub(crate) async fn finish_guarded(
                 .await?;
                 output = Ok(json!({"ready":true,"running_plugins":running}));
             }
+            lower::Request::Manage(line) => {
+                sqlx::query("SAVEPOINT management")
+                    .execute(&mut *conn)
+                    .await?;
+                let done =
+                    crate::commands::model::execute(conn, (exec, actor, op), &line, &read).await;
+                if done.is_err() {
+                    // A refused command leaves nothing behind.
+                    sqlx::query("ROLLBACK TO management")
+                        .execute(&mut *conn)
+                        .await?;
+                }
+                sqlx::query("RELEASE management")
+                    .execute(&mut *conn)
+                    .await?;
+                output = done.map_err(|e| failure(&*crate::commands::model::shown(e)));
+            }
             lower::Request::ShortNote(note) => {
                 output = Ok(transient::update(conn, exec, &note, transient::now()?).await?);
             }
@@ -297,6 +328,16 @@ pub(crate) async fn finish_guarded(
             }
             _ => return Err("not a core read tool".into()),
         }
+    }
+    if output.is_err() && target == "yuki" {
+        // A refused command may be refused for what its text holds.
+        let kept = crate::commands::model::refused_call(row.try_get("payload")?);
+        sqlx::query("UPDATE operations SET payload=? WHERE namespace=? AND operation_id=?")
+            .bind(kept.to_string())
+            .bind(exec)
+            .bind(op)
+            .execute(&mut *conn)
+            .await?;
     }
     let (state, result) = match output {
         Ok(v) => ("confirmed", v),

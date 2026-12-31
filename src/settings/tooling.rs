@@ -25,6 +25,19 @@ pub(crate) struct Settings {
     pub(crate) subagent_runs: Option<usize>,
 }
 
+fn page(characters: usize) -> usize {
+    characters.clamp(*PAGE.start(), *PAGE.end())
+}
+
+impl super::Settings {
+    /// Characters one tool result shows, when a setting says so.
+    pub(crate) fn result_page(&self) -> Option<usize> {
+        self.context
+            .result_page
+            .or(self.tooling.characters.map(page))
+    }
+}
+
 impl Family for Settings {
     const WITHOUT_EFFECT: &'static [Unsupported] = &[
         // Every turn with an effect is a Work here; there is no other way to run one.
@@ -57,7 +70,7 @@ impl Family for Settings {
     }
     fn apply(&self, config: &mut Config, _data: &Path) -> Result<()> {
         if let (Some(main), Some(characters)) = (&mut config.main, self.characters) {
-            main.result_page_budget = Some(characters.clamp(*PAGE.start(), *PAGE.end()));
+            main.result_page_budget = Some(page(characters));
         }
         Ok(())
     }

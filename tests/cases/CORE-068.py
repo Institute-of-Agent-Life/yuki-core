@@ -12,7 +12,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
-from tests.harness import layer_nodes
+from tests.harness import layer_nodes, skills
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -61,6 +61,9 @@ def run(ctx):
     # Upstream's own resident and episode-index scenes, on a store of their own.
     with Recorder() as model:
         layer_nodes.run(ctx, model)
+    # Skills share the prompt's cached part and the night that rewrites it (EXT-048).
+    with Recorder() as model:
+        skills.run(ctx, model)
     ctx.write("resident-prefix-by-audience.json", prefix)
     ctx.write("memory-migration-counts.json", counts)
     ctx.write("domain-source-review.json", review)
@@ -718,7 +721,8 @@ def group_index(ctx, s):
     s.done(g)
     months = o.rows("SELECT months FROM memory_episode_indexes WHERE owner_kind='space' AND owner_id=?", s.space)[0][0]
     s.stop()
-    # A row the index reader cannot decode: the P2.1 read fails, the P1 read does not.
+    # A row the index reader cannot decode: the P2.1 read fails, the P1 read does not. The program text names
+    # the index too, so what is looked for is the index's own heading.
     s.sql(("UPDATE memory_episode_indexes SET months='{\"2026-11\":\"unreadable\"}' WHERE owner_kind='space'"
            " AND owner_id=?", (s.space,)))
     s.start()
@@ -726,7 +730,7 @@ def group_index(ctx, s):
     head, tail = system(g["wire"]), runtime(g["wire"])
     ctx.check("a failed episode index keeps the group's resident segment as rendered", head.endswith(resident))
     ctx.check("a failed episode index puts no index and no new episodes in the turn",
-              "经历目录" not in head and "今天新记下的经历" not in tail)
+              "经历目录（" not in head and "今天新记下的经历" not in tail)
     s.done(g)
     s.stop()
     s.sql(("UPDATE memory_episode_indexes SET months=? WHERE owner_kind='space' AND owner_id=?", (months, s.space)),

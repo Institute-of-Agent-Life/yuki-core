@@ -1,5 +1,5 @@
 //! The current display name of a group, kept once on its directory row.
-use super::group_recovery::{Group, received_only_by, spellings};
+use super::group_recovery::{self, Group, received_only_by, spellings};
 use crate::Result;
 use sqlx::SqliteConnection;
 
@@ -13,10 +13,29 @@ pub fn clean(raw: &str) -> String {
     line.chars().take(128).collect()
 }
 
-/// The name a message just admitted to `entry` carried. An unchanged or empty name writes nothing.
-pub(super) async fn observe(conn: &mut SqliteConnection, entry: &str, raw: &str) -> Result<()> {
+/// The name a message just admitted to `entry` through the Bot `stage` carried. An unchanged or empty name writes
+/// nothing, and neither does one for a spelling that may be another account space's group, as for a rename notice.
+pub(super) async fn observe(
+    conn: &mut SqliteConnection,
+    entry: &str,
+    stage: &str,
+    raw: &str,
+) -> Result<()> {
     let name = clean(raw);
     if name.is_empty() {
+        return Ok(());
+    }
+    let space: Option<String> =
+        sqlx::query_scalar("SELECT space FROM entries WHERE id=? AND scope='group'")
+            .bind(entry)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some(space) = space else {
+        return Ok(());
+    };
+    if let Some(group) = group_recovery::group(conn, &space, stage).await?
+        && !received_only_by(conn, &space, &group).await?
+    {
         return Ok(());
     }
     sqlx::query(
