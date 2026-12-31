@@ -27,6 +27,13 @@ pub(crate) fn configure(cfg: &Config, body: &mut Value) -> Result<()> {
     {
         object.insert("max_completion_tokens".into(), limit);
     }
+    // A Chat model that searches takes no functions beside it (oracle openai_compatible.py).
+    if cfg.native_web_search
+        && options["native_web_search"] == true
+        && !object.contains_key("tools")
+    {
+        object.insert("web_search_options".into(), json!({}));
+    }
     if options["send_temperature"] == true {
         object.insert("temperature".into(), profile["default_temperature"].clone());
     }

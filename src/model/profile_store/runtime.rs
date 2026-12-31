@@ -678,10 +678,12 @@ pub(crate) async fn search(
             .ok_or("search_profile_unavailable")?;
         // What can search is told by vendor and protocol, not by what the profile declares
         // (oracle vendor_policy.supports_native_search).
-        if matches!(
-            selected.protocol,
-            Protocol::Chat | Protocol::DeepseekResponses | Protocol::DeepseekResponsesLegacy
-        ) {
+        let searches = match selected.protocol {
+            Protocol::Chat => binding.profile["wire_options"]["native_web_search"] == true,
+            Protocol::DeepseekResponses | Protocol::DeepseekResponsesLegacy => false,
+            _ => true,
+        };
+        if !searches {
             return Err("search_profile_capability_unavailable".into());
         }
         // The oracle does not cut what a search may write down to the limit: it makes no such search

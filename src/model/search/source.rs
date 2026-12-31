@@ -142,6 +142,47 @@ impl Proof {
             self.add(action, "url", "")
         }
     }
+    fn chat(&mut self, v: &Value) {
+        let choice = &v["choices"][0];
+        let cut = choice["finish_reason"] == "length";
+        self.partial |= cut;
+        for cited in choice["message"]["annotations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let nested = &cited["url_citation"];
+            if nested.is_object() {
+                self.add(
+                    nested,
+                    if nested["url"].is_string() {
+                        "url"
+                    } else {
+                        "source_url"
+                    },
+                    "",
+                )
+            } else if cited["type"] == "url_citation" {
+                self.add(
+                    cited,
+                    if cited["url"].is_string() {
+                        "url"
+                    } else {
+                        "source_url"
+                    },
+                    "",
+                )
+            }
+        }
+        // Chat tells of its search only by what it cites.
+        if !self.sources.is_empty() && !cut {
+            self.events += 1;
+            self.searched = true;
+        }
+        self.invalid |= choice["message"]["tool_calls"]
+            .as_array()
+            .is_some_and(|calls| !calls.is_empty());
+    }
     fn messages(&mut self, v: &Value) {
         self.partial |= v["stop_reason"] != "end_turn";
         let mut active = BTreeSet::new();
@@ -235,6 +276,8 @@ fn answer_text(p: Protocol, raw: &Value) -> String {
         {
             out.extend(part["text"].as_str());
         }
+    } else if p.is_chat() {
+        out.extend(raw["choices"][0]["message"]["content"].as_str());
     } else {
         for item in raw["output"].as_array().into_iter().flatten() {
             for part in item["content"].as_array().into_iter().flatten() {
@@ -260,6 +303,8 @@ pub fn collect(p: Protocol, raw: &Value, request: &super::Query) -> Value {
         proof.messages(raw)
     } else if p.is_gemini() {
         proof.gemini(raw)
+    } else if p.is_chat() {
+        proof.chat(raw)
     } else {
         proof.responses(raw)
     }
@@ -374,6 +419,25 @@ mod tests {
 
     fn asked(topics: Value) -> super::super::Query {
         serde_json::from_value(topics).unwrap()
+    }
+
+    #[test]
+    fn a_chat_model_searched_where_it_cites() {
+        let answer = |finish: &str, annotations: Value| json!({"choices":[{"finish_reason":finish,"message":{"role":"assistant","content":"found","annotations":annotations}}]});
+        let cited = json!([
+            {"type":"url_citation","url_citation":{"url":"https://example.com/a","title":"A"}},
+            {"type":"url_citation","source_url":"https://example.com/b"},
+            {"type":"file_citation","url":"https://example.com/c"}]);
+        let query = asked(json!({"query":"q"}));
+        for (raw, status, sources) in [
+            (answer("stop", cited.clone()), "complete", 2),
+            (answer("length", cited), "partial", 2),
+            (answer("stop", json!([])), "no_search_evidence", 0),
+        ] {
+            let found = collect(Protocol::Chat, &raw, &query);
+            assert_eq!(found["status"], status);
+            assert_eq!(found["sources"].as_array().unwrap().len(), sources);
+        }
     }
 
     #[test]
