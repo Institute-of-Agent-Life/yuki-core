@@ -1445,7 +1445,7 @@ def approved_install(ctx):
             peer.answer(frame, {"tea": "乌龙"})
             wire, answer = owner.wire(model)
             seen, _ = results(wire, {"tea"})
-            ctx.equal("the upgraded install's tool returns the plugin's result", seen["tea"], {"ok": True, "data": {"tea": "乌龙"}})
+            ctx.equal("the upgraded install's tool returns the plugin's result", seen["tea"], {"tea": "乌龙"})
             reply(answer, "done")
             owner.finished(event)
     ctx.equal("after two owner starts the install still holds its v63 approval", installed(), [(revision, grants, 1)])
