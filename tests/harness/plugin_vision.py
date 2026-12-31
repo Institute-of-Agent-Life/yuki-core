@@ -7,7 +7,7 @@ import json
 import queue
 import sys
 
-from tests.harness import sticker_previews
+from tests.harness import media_inputs, sticker_previews
 from tests.harness.drawing import base, inline, picture
 from tests.harness.sticker_platforms import Telegram
 from tests.harness.sticker_previews import change, digest
@@ -25,11 +25,13 @@ class Eyes(queue.Queue):
 
     def __init__(self):
         super().__init__()
-        self.asked, self.lose, self.refuse = [], False, 0
+        self.asked, self.lose, self.refuse, self.stalled = [], False, 0, None
 
     def put(self, item, *args, **kwargs):
         body = json.loads(item[1])
         self.asked.append(body)
+        if self.stalled is not None:
+            return self.stalled.append(item[2])
         if self.lose:
             return item[2].put(None)
         if self.refuse:
@@ -131,7 +133,7 @@ def sources(ctx, looker):
     return event, (once, replaced)
 
 
-def bounds(ctx, looker, photo):
+def bounds(ctx, looker, photo, vision):
     """Who may ask, of what, how often, and what forgetting takes."""
     o, telegram, asked = looker.o, looker.telegram, looker.eyes.asked
     looker.rested()
@@ -187,6 +189,15 @@ def bounds(ctx, looker, photo):
         ctx.equal(once, (answer["ok"], answer["observation"], len(asked) - known), (False, None, 1))
         ctx.witness(f"{FAILS}[{status}]", once)
     looker.eyes.refuse = 0
+    looker.rested()
+    looker.eyes.stalled, known = [], len(asked)
+    answer, = looker.look(question="没有回音")
+    for waiting in looker.eyes.stalled:
+        waiting.put(None)
+    looker.eyes.stalled = None
+    once = "a look the vision model does not answer in time is one request and no observation"
+    ctx.equal(once, (answer["ok"], answer["observation"], len(asked) - known), (False, None, 1))
+    ctx.witness(f"{FAILS}[timeout]", once)
     looker.stage.close()
     ctx.equal("every look stands in the usage records as one paid request, without the picture",
               o.rows("SELECT count(*),sum(r.route_task='vision'),max(instr(r.request_json,'/9j/')) FROM model_attempts t "
@@ -201,30 +212,53 @@ def bounds(ctx, looker, photo):
                   "SELECT count(*) FROM media_sources WHERE state!='erased' AND (event=?1 OR event IN("
                   "SELECT event FROM media_edits WHERE original=?1))", photo)[0][0]), (2, 0, 0))
 
+    # From here on nobody listens where the vision model was.
+    vision.server.shutdown()
+    vision.server.server_close()
+    looker.rested()
+    looker.open(looker.photo("unheard-photo", (90, 10, 10)))
+    tries = "SELECT count(*),count(DISTINCT logical) FROM model_attempts WHERE logical LIKE 'plugin-aux:vision:%'"
+    known, = o.rows(tries)
+    answer, = looker.look(question="没有人听")
+    now, = o.rows(tries)
+    once = "a look that cannot reach the vision model is tried once and brings no observation"
+    ctx.equal(once, (answer["ok"], answer["observation"], (now[0] - known[0], now[1] - known[1])), (False, None, (1, 1)))
+    ctx.witness(f"{FAILS}[connect]", once)
+    looker.stage.close()
+
 
 def scenes(ctx):
     with Recorder() as http, Recorder() as vision:
         eyes = vision.wires = Eyes()
         stage = Stage(ctx, http, "plugin-vision")
         telegram = Telegram(stage, "plugin-vision-telegram")
+        other = Telegram(stage, "plugin-vision-other", "80003", "telegram-other", "stand-in-two")
         looker = Looker(stage, telegram, eyes)
         connection = ["[vision]", "enabled = true", 'protocol = "chat_completions"',
                       f"base_url = {json.dumps(base(vision))}", 'model = "fixture-vision"',
-                      'api_key_env = "DRAW_FIXTURE_KEY"', "timeout_seconds = 20.0"]
+                      'api_key_env = "DRAW_FIXTURE_KEY"', "timeout_seconds = 4.0"]
         stage.studio.profiles({"main": stage.blind()}, extra=connection)
         stage.env.update(VISION_PER_USER_REQUESTS_PER_MINUTE=str(PER_SENDER))
         with stage.running():
             telegram.online()
             looker.online()
             photo, photos = sources(ctx, looker)
-            bounds(ctx, looker, photo)
+            bounds(ctx, looker, photo, vision)
         looks = len(eyes.asked)
         stage.sees(connection)
         http.wires = Chat()
+        stage.env.update(VISION_MAX_FRAMES_PER_TURN=str(media_inputs.FRAMES))
         with stage.running():
             telegram.online()
+            other.online()
             captioned = sticker_previews.edited(ctx, stage, telegram)
             sticker_previews.edited_photo(ctx, stage, telegram)
+            media_inputs.files(ctx, stage, telegram)
+            media_inputs.rounds(ctx, stage, telegram)
+            media_inputs.stickers(ctx, stage, telegram, eyes.asked)
+            media_inputs.moving(ctx, stage, telegram, eyes.asked)
+            media_inputs.together(ctx, stage, telegram)
+            media_inputs.receivers(ctx, stage, telegram, other)
         ctx.witness("tests/unit/test_emoji_chain_repairs.py::test_attachment_origin_ignores_caption_and_segment_text",
                     *photos, *captioned)
         ctx.equal("a chat model that sees leaves the separate vision connection alone", len(eyes.asked), looks)
