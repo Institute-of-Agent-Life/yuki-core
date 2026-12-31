@@ -748,9 +748,9 @@ mod tests {
             };
             layer.at(&scope).context.compact_trigger
         };
-        assert_eq!(trigger(None), 70000);
-        assert_eq!(trigger(Some("g")), 1);
-        assert_eq!(trigger(Some("other")), 2_097_153);
+        assert_eq!(trigger(None), Some(70000));
+        assert_eq!(trigger(Some("g")), Some(1));
+        assert_eq!(trigger(Some("other")), Some(2_097_153));
     }
 
     #[test]
