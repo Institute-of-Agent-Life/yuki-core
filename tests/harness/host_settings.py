@@ -82,7 +82,8 @@ def decided_plugins(ctx, owner, clean):
         with closing(sqlite3.connect(f"file:{owner.data / 'core.sqlite'}?mode=ro", uri=True)) as db:
             kept = db.execute("SELECT enabled FROM host_installations WHERE plugin='added'").fetchall()
         ctx.equal("the start keeps the decision", kept, [(0,)])
-        ctx.equal("a Host that runs added plugins says so", fetch(owner.address, "/healthz")[1]["plugin_system_enabled"], True)
+        ctx.equal("a Host that runs added plugins says so",
+                  fetch(owner.address, "/healthz")[1]["plugin_system_enabled"], True)
 
     def enabled(switch):
         """Whether the next start with this switch has the plugin on, and what the Host says of the switch."""
