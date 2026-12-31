@@ -94,6 +94,22 @@ def scenes(ctx, talk, site):
         ctx.equal(name, shelf.read("file", {**HASHED, **direct}), ([], paths, digest(PDF)))
         ctx.witness(FILES + "test_readable_original_skips_file_lookup[direct%d-paths%d]" % (number, number), name)
 
+    said = b"RIFF admitted inline audio original"
+    for locator in ("file", "url"):
+        event = shelf.message({"type": "record", "data": {
+            locator: "data:audio/wav;base64," + base64.b64encode(said).decode()}})
+        execution = talk.o.op("ingress", "claim", event, name="claim the message")["execution"]
+        reads = []
+        for _ in range(2):
+            shelf.count += 1
+            reads.append(shelf.fetch(execution, event, 0))
+        name = "a recording that came in its message is read from there, whole and as often as it is wanted: its " + locator
+        ctx.equal(name, (reads, talk.o.rows("SELECT s.state,b.bytes FROM media_sources s JOIN media_objects b ON b.digest=s.digest "
+                                            "WHERE s.event=?", event)),
+                  ([([], [], hashlib.sha256(said).hexdigest())] * 2, [("cached", said)]))
+        ctx.witness("tests/integration/test_media_cache_owner_regressions.py::"
+                    "test_onebot_inline_audio_remains_shared_original_media[%s]" % locator, name)
+
     name = "the name of a file is never taken for its ID"
     asked, paths, why = shelf.read("file", {"file": "example.pdf", "name": "example.pdf", "url": ""}, later=True, accepted=False)
     ctx.equal(name, (asked, paths, "resource_unavailable" in why), ([], [], True))

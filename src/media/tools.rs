@@ -370,13 +370,44 @@ pub async fn append_image(
     }
     request_media::append(cfg.protocol, body, &title, images)
 }
+/// The pictures of the last calls a Work made before this run, which no request has carried yet: they follow the
+/// evidence of those calls once (upstream `turn_transcript.py` on a root's wake). What each is known by.
+pub(crate) async fn append_unobserved(
+    conn: &mut SqliteConnection,
+    cfg: &Profile,
+    exec: &str,
+    round: &Value,
+    body: &mut Value,
+) -> Result<Vec<String>> {
+    let mut known = Vec::new();
+    for call in round["calls"].as_array().into_iter().flatten() {
+        let (Some(op), Some(id)) = (call["effect_key"].as_str(), call["call_id"].as_str()) else {
+            continue;
+        };
+        let earlier: Option<String> = sqlx::query_scalar(&format!(
+            "SELECT o.namespace FROM operations o WHERE o.operation_id=?2 AND o.namespace!=?1
+              AND o.namespace IN({RUNS}) ORDER BY o.rowid DESC LIMIT 1"
+        ))
+        .bind(exec)
+        .bind(op)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some(earlier) = earlier {
+            append_image(conn, cfg, &earlier, op, id, body).await?;
+            known.push(crate::context::request_media::identity(id, op));
+        }
+    }
+    Ok(known)
+}
+/// SQL: this execution and the other runs of its Work, whose last pictures it may carry.
+const RUNS: &str = "SELECT ?1 UNION SELECT b.execution FROM work_runs a JOIN work_runs b ON b.work=a.work WHERE a.execution=?1";
 /// Whether an edit has replaced what this operation looked at.
 async fn replaced(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM media_reads r WHERE r.execution=? AND r.operation=? AND r.digest IS NOT NULL
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM media_reads r WHERE r.execution IN({RUNS}) AND r.operation=?2 AND r.digest IS NOT NULL
          AND NOT EXISTS(SELECT 1 FROM media_handles h WHERE h.source=r.source AND h.source_slot=r.slot
-          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=r.source),r.source)))",
-    )
+          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=r.source),r.source)))"
+    ))
     .bind(exec)
     .bind(op)
     .fetch_one(conn)
@@ -472,12 +503,12 @@ async fn version_now(store: &Store, path: &str) -> std::result::Result<String, S
 
 /// Yuki's own files this turn looked at by path and that are gone, changed or out of reach now: operation and reason.
 pub(crate) async fn changed_files(store: &Store, exec: &str) -> Result<HashMap<String, String>> {
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(&format!(
         "SELECT r.operation,o.target,o.payload,v.digest FROM media_version_reads r
          JOIN operations o ON o.namespace=r.execution AND o.operation_id=r.operation
          JOIN media_versions v ON v.id=r.version
-         WHERE r.execution=? AND o.action='external' AND v.digest IS NOT NULL",
-    )
+         WHERE r.execution IN({RUNS}) AND o.action='external' AND v.digest IS NOT NULL"
+    ))
     .bind(exec)
     .fetch_all(store.readers())
     .await?;

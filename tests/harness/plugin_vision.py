@@ -337,6 +337,7 @@ def scenes(ctx):
             media_inputs.unindexed(ctx, stage, telegram)
             media_inputs.together(ctx, stage, telegram)
             media_inputs.outlasting(ctx, stage, telegram)
+            media_inputs.stopped(ctx, stage, telegram, other)
             media_inputs.receivers(ctx, stage, telegram, other, told)
         ctx.witness("tests/unit/test_emoji_chain_repairs.py::test_attachment_origin_ignores_caption_and_segment_text",
                     *photos, *captioned)

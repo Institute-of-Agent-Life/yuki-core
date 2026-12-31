@@ -402,6 +402,7 @@ pub async fn prepare(
         if let Some(first) = crate::work::original_request(conn, exec).await? {
             work["original_request"] = first;
         }
+        let unobserved = work["unobserved_tool_round"].clone();
         material.context.push(work);
         // Child agents, plugin and extraction turns carry no layers. A layer that fails to render
         // costs this turn that layer, an audience that cannot be resolved both, never the turn.
@@ -443,6 +444,9 @@ pub async fn prepare(
         body = cfg
             .protocol
             .request(layout, cfg, material.structured.as_ref())?;
+        media.fresh.extend(
+            crate::media::append_unobserved(conn, cfg, exec, &unobserved, &mut body).await?,
+        );
     }
     if original_logical.is_some() && crate::tools::registry::under_v63(conn, exec).await? {
         // A turn paid under v63 goes on under contract 41: its old tool table is never offered
