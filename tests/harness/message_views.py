@@ -62,6 +62,7 @@ def scenes(ctx):
             first_reply(ctx, view)
             named = mentions(ctx, view)
             seen_names(ctx, view)
+            own_quote(ctx, view)
             own_words(ctx, view)
         settings.write_text(settings.read_text(encoding="utf-8").replace('name="Yuki"', 'name="ゆき"'), encoding="utf-8")
         with g.running(), closing(g.connect()) as view.peer:
@@ -295,6 +296,27 @@ def seen_names(ctx, view):
     ctx.witness(SNAPSHOTS + "test_captured_quote_without_keeper_keeps_its_native_name", captured)
 
 
+def own_quote(ctx, view):
+    """A reply to words of the Bot that only the platform still has is said to her, on arrival and in its turn."""
+    g, o = view.g, view.g.o
+    works = []
+    for native, author, *mention in ((999999911, BOT), (999999912, "202", at(BOT)), (999999913, "202")):
+        view.peer.quotes = True
+        packet = view.packet(CHAT if author == BOT or mention else VIEWS, quoted(native), *mention, text("查一下这句"))
+        view.peer.send(packet)
+        asked = asked_for(view.peer)
+        view.peer.send({"echo": asked["echo"], "status": "ok", "retcode": 0, "data": {
+            "message_id": native, "sender": {"user_id": int(author)}, "message": [text("之前的话")]}})
+        event = o.until(lambda: g.stored(packet))[0][0]
+        view.peer.quotes = False
+        reply(view.request()[2], calls=[call("look-%d" % native, "read_chat", {"limit": 1})])
+        reply(view.request()[2], "NO_REPLY")
+        o.finished(event)
+        works.append(o.rows("SELECT count(*) FROM work_accept_sources WHERE event=?", event)[0][0])
+    ctx.equal("a turn asked by a reply to the Bot's own words, or by a mention, becomes a Work when it looks something"
+              " up, and one of open talk does not", works, [1, 1, 0])
+
+
 def own_words(ctx, view):
     """Yuki's own message that looks like a note about a picture or a voice is still her words."""
     g, o = view.g, view.g.o
@@ -425,6 +447,7 @@ def normalized(ctx, g, peer):
     ctx.equal("a quote of what the Bot itself once said is said to her, and one of a member's words is not",
               [quoting(999999904, BOT, "我说过"), quoting(999999905, "202", "丙说过")], [("我说过", True), ("丙说过", False)])
 
+    kept, = o.rows("SELECT id FROM events WHERE instr(envelope,'丙说过')")[0]
     leaver = g.packet(KEPT, "", user="202", message=[{"type": "json", "data": {"data": json.dumps(card, ensure_ascii=False)}}])
     event = g.deliver(peer, leaver)[0]
     (before, person), = o.rows("SELECT envelope,raw_actor FROM events WHERE id=?", event)
@@ -432,6 +455,10 @@ def normalized(ctx, g, peer):
     o.until(lambda: o.rows("SELECT source FROM invalidated_sources WHERE source=?", event))
     ctx.equal("a share card's words are erased with the message that brought it",
               ("中国有弹舌" in before, o.rows("SELECT envelope FROM events WHERE id=?", event)), (True, [("{}",)]))
+    left = json.loads(o.rows("SELECT envelope FROM events WHERE id=?", kept)[0][0])
+    ctx.equal("what somebody forgotten said leaves the message that quoted it, which was never stored itself, and that message stays",
+              (left["segments"][0].get("snapshot"), "这句" in json.dumps(left, ensure_ascii=False), "202" in json.dumps(left["segments"][0])),
+              (None, True, False))
     ctx.equal("a quote brings back nothing that somebody forgotten said", quoting(999999906, "202", "忘掉的话"), (None, False))
     again = g.packet(KEPT, "", message=[quoted(leaver["message_id"]), text("这句呢")])
     peer.send(again)

@@ -373,7 +373,7 @@ pub enum Change {
     Prepare(
         String,
         String,
-        Option<std::collections::BTreeSet<i64>>,
+        Option<audio::Unheard>,
         std::collections::HashMap<String, String>,
     ),
     Hold(String, String),

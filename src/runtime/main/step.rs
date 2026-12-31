@@ -17,7 +17,7 @@ pub async fn prepare(
     cfg: &Config,
     exec: &str,
     soul: &str,
-    audio: Option<&std::collections::BTreeSet<i64>>,
+    audio: Option<&super::audio::Unheard>,
     changed: &std::collections::HashMap<String, String>,
 ) -> Result<Value> {
     crate::model::profile_store::runtime::pin(conn, exec, cfg).await?;
@@ -37,7 +37,7 @@ pub async fn prepare(
             .bind(exec)
             .fetch_all(&mut *conn)
             .await?;
-        if missing.iter().any(|id| !prepared.contains(id)) {
+        if missing.iter().any(|id| !prepared.contains_key(id)) {
             return Ok(json!({"audio_input_changed":true}));
         }
     }
@@ -126,6 +126,7 @@ pub async fn prepare(
                     .await?;
                 crate::tools::registry::refreeze(conn, exec, cfg).await?;
             }
+            crate::media::recheck(conn, cfg, exec, &logical, changed).await?;
             return Ok(json!({"logical":logical,"actor":actor,"task":material.structured}));
         }
         let ended = matches!(
@@ -162,6 +163,7 @@ pub async fn prepare(
                     // Words that came with a refused request are not read yet, and are said once more.
                     let again = format!("{exec}:logical:{}", row.try_get::<i64, _>("ordinal")? + 1);
                     if crate::model::retry::reserve(conn, &logical, &again).await? {
+                        crate::media::recheck(conn, cfg, exec, &again, changed).await?;
                         sqlx::query("UPDATE main_turns SET diagnostic=NULL WHERE execution=?")
                             .bind(exec)
                             .execute(conn)

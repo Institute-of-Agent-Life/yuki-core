@@ -117,6 +117,11 @@ enum Action {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Describe what this server asks of a QQ gateway.
+    Gateway {
+        #[command(subcommand)]
+        command: gateway::snowluma::Gateway,
+    },
     /// Resolve gateway paths and ports without opening an external session.
     SnowlumaRuntime,
     Init {
@@ -150,6 +155,9 @@ enum Action {
     CheckInstall,
     /// Send one HTTPS request, given as one JSON object on standard input.
     HttpsRequest,
+    /// Approve, enable and disable the plugins of a stopped Host as one JSON object on standard input decides.
+    /// Answers `running` and changes nothing while the Host runs.
+    ApplyPlugins,
     Doctor,
     Run,
     Operator {
@@ -303,6 +311,12 @@ async fn execute(args: Args) -> Result<()> {
         Action::RenderSnowlumaRuntime { output } => {
             return gateway::snowluma::write_scripts(output);
         }
+        Action::Gateway {
+            command: gateway::snowluma::Gateway::Doctor { provider },
+        } => {
+            println!("{}", gateway::snowluma::contract(*provider));
+            return Ok(());
+        }
         Action::SnowlumaRuntime => {
             println!("{}", gateway::snowluma::runtime()?);
             return Ok(());
@@ -337,12 +351,16 @@ async fn execute(args: Args) -> Result<()> {
         args.command,
         Action::Run
             | Action::Doctor
+            | Action::ApplyPlugins
             | Action::Migrate { .. }
             | Action::Cutover { .. }
             | Action::ImportModels(_)
     ) {
         settings::load()?;
-        if matches!(args.command, Action::Run | Action::Doctor) {
+        if matches!(
+            args.command,
+            Action::Run | Action::Doctor | Action::ApplyPlugins
+        ) {
             for notice in settings::stored::start(&data).await? {
                 eprintln!("{}", json!({"notice":notice}));
             }
@@ -394,6 +412,24 @@ async fn execute(args: Args) -> Result<()> {
                 report["character"] = store::name_character(&owner.data, &name).await?;
             }
             println!("{report}");
+        }
+        Action::ApplyPlugins => {
+            let body: Value = serde_json::from_str(&https::input()?)
+                .map_err(|_| refused("the plugin decisions cannot be read"))?;
+            if config::Owner::vacant(&data)?.is_none() {
+                println!("{}", json!({"running":true}));
+                return Ok(());
+            }
+            let owner = config::Owner::acquire(&data)?;
+            let declared = config::Config::declared_plugins(&owner.data)?;
+            let config = config::Config::read(&owner.data)?;
+            let mut installs = config.plugins;
+            installs.extend(config.plugins_off);
+            store::bootstrap(&owner.data).await?;
+            println!(
+                "{}",
+                store::decide_plugins(&owner.data, &installs, &declared, &body).await?
+            );
         }
         Action::Doctor => {
             let config = config::Config::read(&data)?;

@@ -120,6 +120,10 @@ pub(super) fn segment(index: usize, item: &Value) -> Result<Option<Named>> {
                     text: text.into(),
                     segments: vec![],
                     attachments: vec![],
+                    author: id(&data["author"]),
+                    // What `quote` read with the text.
+                    media: serde_json::from_value(data["media"].clone()).unwrap_or_default(),
+                    ours: data["ours"] == true,
                 }
             }),
         },
@@ -455,7 +459,12 @@ pub(super) async fn receive(
         )
         .await?;
     }
-    match admit::record_scoped(&inner.store, frame, accept, shared.map(|s| s.image.clone())).await {
+    // Another Bot may have taken the group over since its route was read.
+    let heard = group_id
+        .filter(|_| shared.is_none())
+        .map(|group| (inner.namespace.clone(), group));
+    let image = shared.map(|s| s.image.clone());
+    match admit::record_scoped(&inner.store, frame, accept, image, heard).await {
         Err(error) if error.is::<crate::ingress::group_recovery::Closed>() => Ok(None),
         recorded => recorded.map(Some),
     }

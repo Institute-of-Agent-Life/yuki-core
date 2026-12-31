@@ -154,7 +154,7 @@ pub struct Frame {
     pub group_name: Option<String>,
 }
 
-/// The wire snapshot is display-only. It cannot mint media handles or account identifiers.
+/// What a quote says of a message that is not stored. It names no accounts.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ReplySnapshot {
@@ -164,6 +164,26 @@ pub struct ReplySnapshot {
     pub segments: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// The number of whoever wrote what is quoted, by which their being forgotten finds these words. Never shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// The attachments of a quoted message that this Host never stored. They are the reply's to read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<QuotedMedia>,
+    /// The platform said that one of this deployment's Bots wrote it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ours: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QuotedMedia {
+    /// Which attachment of the quoted message it is.
+    pub slot: usize,
+    pub kind: String,
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onebot: Option<Box<OneBotFile>>,
 }
 
 impl Frame {
@@ -267,11 +287,13 @@ impl Frame {
         if let Some((native, Some(snapshot))) = replies.next() {
             if snapshot.segments.len() > 256
                 || snapshot.attachments.len() > 256
+                || snapshot.media.len() > 256
                 || serde_json::to_vec(snapshot)?.len() > 65536
             {
                 return Err("reply snapshot exceeds display limit".into());
             }
-            let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM event_locators l JOIN events t ON t.id=l.event_id WHERE l.receiver=? AND l.native_id=? AND t.entry_id=?)")
+            let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM event_locators l JOIN events t ON t.id=l.event_id JOIN assignments heard ON heard.id=l.receiver
+                  JOIN assignments now ON now.account_id=heard.account_id WHERE now.id=? AND l.native_id=? AND t.entry_id=?)")
                 .bind(&self.bot_stage).bind(native).bind(entry).fetch_one(conn).await?;
             if linked || replies.next().is_some() || entry.is_none() {
                 return Ok(serde_json::to_string(&self.without_reply_snapshot())?);
@@ -450,13 +472,14 @@ pub(crate) async fn from_gateway(
             accept,
             prepared,
             shared_image: None,
+            heard: None,
             typed,
         },
     )
     .await
 }
 pub async fn record(store: &Store, frame: Frame, accept: bool) -> Result<Value> {
-    record_scoped(store, frame, accept, None).await
+    record_scoped(store, frame, accept, None, None).await
 }
 
 pub(crate) async fn record_scoped(
@@ -464,6 +487,7 @@ pub(crate) async fn record_scoped(
     frame: Frame,
     accept: bool,
     shared_image: Option<String>,
+    heard: Option<(String, String)>,
 ) -> Result<Value> {
     let (frame, group_name, typed, prepared) = {
         let mut conn = store.readers().acquire().await?;
@@ -478,6 +502,7 @@ pub(crate) async fn record_scoped(
             accept,
             prepared,
             shared_image,
+            heard,
             typed,
         })))
         .await
@@ -507,6 +532,8 @@ pub struct Admission {
     accept: bool,
     prepared: Facts,
     shared_image: Option<String>,
+    /// The namespace and number of a QQ group that this Bot was the one to hear.
+    heard: Option<(String, String)>,
     /// A credential taken out of the message, for this process's memory alone.
     typed: Option<String>,
 }
@@ -735,6 +762,11 @@ async fn spell_accounts(conn: &mut SqliteConnection, frame: &mut Frame) -> Resul
 
 pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(Value, bool)> {
     let f = &request.frame;
+    if let Some((namespace, group)) = &request.heard
+        && !super::takeover::hears(conn, namespace, group, &f.bot_stage).await?
+    {
+        return Err(group_recovery::Closed.into());
+    }
     let verified = facts(conn, f).await?;
     if let Some(known) = taken_over(conn, f).await? {
         return Ok((known, false));

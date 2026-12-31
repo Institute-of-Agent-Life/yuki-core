@@ -39,6 +39,7 @@ def exercise(ctx):
             commands(reach)
             threads(reach)
             once(reach)
+            forgotten(reach)
             turn_material.exercise(reach)
     return {"sent": reach.sent}
 
@@ -313,3 +314,68 @@ def once(reach):
     rows = reach.o.rows("SELECT item,revision,source_key,source_hash,message FROM compact_view_items")
     reach.ctx.equal("a message that several turns showed alike is stored once",
                     (reach.o.rows("SELECT count(*) FROM compact_view_texts"), len(rows) > 3 * len(set(rows))), ([(len(set(rows)),)], True))
+
+
+def forgotten(reach):
+    """What stays of Yuki's words when the person who had her write them is forgotten (upstream
+    `people_repository.py:1349-1361`): what she said to others, without its cause and without the reply."""
+    ctx, o = reach.ctx, reach.o
+    secret, rin_native = "只告诉Yuki的那句话", "71010"
+    _, (rin,) = reach.person(rin_native)
+    who, = o.rows("SELECT original_person FROM assignments WHERE id=?", rin["assignment"])[0]
+    mika, (hers,) = reach.person("71011")
+    reach.hears(hers, "以前说过一句")
+
+    def heard(account, text, **fields):
+        event = reach.hears(account, text, "--accept", **fields)
+        wire, q = o.wire(reach.model)
+        return event, wire, q
+
+    def yuki(wire):
+        return [(event, fields, text) for role, event, fields, text in reach.history(wire) if role == "assistant"]
+
+    asked, _, q = heard(rin, secret)
+    relay, _, q = reach.goes(q, "有人让我转告你", {"person_id": mika})
+    (private,), q = reach.send(q, "好，我去说")
+    reach.end(q, asked)
+    spoken, _, q = heard(rin, "群里问一句", space=GROUPS["701"], native_id="88010")
+    (answer,), q = reach.send(q, "群里答一句", reply_to_event_id=spoken)
+    reach.end(q, spoken)
+    event, wire, q = heard(hers, "知道了")
+    reach.end(q, event)
+    named = "a relay to another person names the message that asked for it, and carries nothing of it"
+    ctx.equal(named, (yuki(wire), secret in json.dumps(wire, ensure_ascii=False)),
+              ([(relay, "|转达:#%d" % asked, "有人让我转告你")], False))
+
+    def stored(event):
+        """The sent message and its planned part: their segments, or none."""
+        (body, params), = o.rows("SELECT s.body,p.params FROM personal_deliveries d JOIN social_outbound s ON s.id=d.outbound"
+                                 " JOIN social_parts p ON p.namespace=s.namespace AND p.child=s.child WHERE d.event=?", event)
+        return [[part["type"] for part in json.loads(one).get("message", [])] for one in (body, params)]
+
+    before = stored(answer)
+    o.op("privacy", "forget", "reach-relay", who)
+    ctx.equal("her answer in the group stays without the reply it was, and what she told the person in private is gone",
+              (before, stored(answer), stored(private), stored(relay)),
+              ([["reply", "text"]] * 2, [["text"]] * 2, [[], []], [["text"]] * 2))
+    event, wire, q = heard(hers, "后来呢")
+    kept = "once the asker is forgotten the relay is still there, and names nothing"
+    ctx.equal(kept, (yuki(wire), o.rows("SELECT count(*) FROM events WHERE id=? AND envelope='{}'", asked)),
+              ([(relay, "", "有人让我转告你")], [(1,)]))
+    ctx.witness(RELAY + "test_r4_r8_private_to_another_private_and_forget", named, kept)
+    reply(q, calls=[call("take-back", "recall_message", {"event_id": relay})])
+    packet = reach.qq.receive()
+    reach.qq.send({"status": "ok", "retcode": 0, "data": {}, "echo": packet["echo"]})
+    wire, q = o.wire(reach.model)
+    reach.end(q, event)
+    ctx.equal("and it can still be taken back", packet["action"], "delete_msg")
+
+    event, wire, q = heard(hers, "群里说了什么", space=GROUPS["701"])
+    reply(q, calls=[call("kept-answer", "read_chat", {"limit": 30})])
+    shown = yuki(wire)
+    wire, q = o.wire(reach.model)
+    reach.end(q, event)
+    page = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "kept-answer"))
+    ctx.equal("in the group, whose window upstream starts anew, only read_chat still finds her answer",
+              (answer in [event for event, _, _ in shown], [row["content"] for row in page["events"] if row["event_id"] == answer]),
+              (False, ["群里答一句"]))

@@ -30,7 +30,7 @@ async fn context(
                 values.push(json!({"speaker_role":"member","sender_label":item.label,"content":item.content}));
             }
         } else if let Some(id) = row.try_get::<Option<i64>, _>("outbound")? {
-            let Some(out)=sqlx::query("SELECT namespace,body FROM social_outbound WHERE id=? AND NOT recalled AND body!='{}'").bind(id).fetch_optional(&mut *conn).await? else{continue};
+            let Some(out)=sqlx::query("SELECT namespace,body FROM social_outbound WHERE id=? AND NOT recalled AND body!='{}' AND NOT EXISTS(SELECT 1 FROM kept_after_forget k WHERE k.outbound=social_outbound.id AND NOT k.shown)").bind(id).fetch_optional(&mut *conn).await? else{continue};
             let raw: &str = out.try_get("body")?;
             let text = crate::history::outbound_text(raw)?;
             if text.trim().is_empty() {
@@ -43,7 +43,7 @@ async fn context(
                 .bind(version)
                 .execute(&mut *conn)
                 .await?;
-            sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT (SELECT execution FROM extraction_batches WHERE id=?1),e.id FROM events e WHERE e.id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)").bind(batch).bind(out.get::<String,_>("namespace")).execute(&mut *conn).await?;
+            sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT (SELECT execution FROM extraction_batches WHERE id=?1),e.id FROM events e WHERE e.id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)").bind(batch).bind(out.get::<String,_>("namespace")).execute(&mut *conn).await?;
             values.push(json!({"speaker_role":"bot","sender_label":"Yuki","content":text}));
         }
     }
