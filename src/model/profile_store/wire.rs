@@ -1,6 +1,30 @@
 use crate::{Result, runtime::main::Config};
 use serde_json::{Value, json};
 
+/// Marks a picture a tool gave as the profile asks (upstream vendor_policy.py `tool_image_detail` and
+/// `tool_image_media_resolution`). A picture of the conversation is not marked.
+pub(crate) fn tool_image(cfg: &Config, image: &mut Value) {
+    if let Some(binding) = &cfg.profile_binding {
+        hint(cfg.protocol, &binding.profile["wire_options"], image);
+    }
+}
+
+fn hint(p: crate::model::wire::Protocol, options: &Value, image: &mut Value) {
+    if p.is_gemini() {
+        if let Some(level) = options["tool_image_media_resolution"].as_str() {
+            image["mediaResolution"] =
+                json!({"level":format!("MEDIA_RESOLUTION_{}", level.to_ascii_uppercase())});
+        }
+    } else if !p.is_messages() && !options["tool_image_detail"].is_null() {
+        let part = if p.is_chat() {
+            &mut image["image_url"]
+        } else {
+            image
+        };
+        part["detail"] = options["tool_image_detail"].clone();
+    }
+}
+
 pub(crate) fn configure(cfg: &Config, body: &mut Value) -> Result<()> {
     let Some(binding) = &cfg.profile_binding else {
         return Ok(());
@@ -83,33 +107,6 @@ pub(crate) fn configure(cfg: &Config, body: &mut Value) -> Result<()> {
     Ok(())
 }
 
-/// Tells the provider of a picture a tool made (a screenshot, say) at what resolution it is read, where the profile or
-/// its vendor's defaults say so. Pictures people sent carry no such hint, and Messages has none.
-pub(crate) fn tool_image(cfg: &Config, image: &mut Value) {
-    let hint = |name: &str| {
-        cfg.profile_binding
-            .as_ref()?
-            .profile
-            .get("wire_options")?
-            .get(name)?
-            .as_str()
-    };
-    if cfg.protocol.is_gemini() {
-        if let Some(level) = hint("tool_image_media_resolution") {
-            image["mediaResolution"] =
-                json!({"level":format!("MEDIA_RESOLUTION_{}",level.to_uppercase())});
-        }
-    } else if !cfg.protocol.is_messages()
-        && let Some(detail) = hint("tool_image_detail")
-    {
-        if cfg.protocol.is_chat() {
-            image["image_url"]["detail"] = json!(detail);
-        } else {
-            image["detail"] = json!(detail);
-        }
-    }
-}
-
 pub(crate) fn replay(cfg: &Config, response: &Value) -> Value {
     let mut response = response.clone();
     if cfg.protocol.is_chat()
@@ -123,4 +120,59 @@ pub(crate) fn replay(cfg: &Config, response: &Value) -> Value {
         message.remove("reasoning_details");
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    #[test]
+    fn tool_pictures_are_marked_as_the_profile_asks() {
+        use crate::model::wire::Protocol;
+        let marked = |p: Protocol, profile: Value| {
+            let options = crate::model::profile_store::options(&profile).unwrap();
+            let mut image = if p.is_chat() {
+                json!({"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}})
+            } else if p.is_messages() {
+                json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}})
+            } else if p.is_gemini() {
+                json!({"inlineData":{"mimeType":"image/png","data":"AAAA"}})
+            } else {
+                json!({"type":"input_image","image_url":"data:image/png;base64,AAAA"})
+            };
+            super::hint(p, &options, &mut image);
+            image
+        };
+        let vendor = |name: &str| json!({"provider":name});
+        for name in ["openai", "azure_openai"] {
+            assert_eq!(
+                marked(Protocol::Chat, vendor(name))["image_url"]["detail"],
+                "original"
+            );
+        }
+        for name in ["openai_compatible", "qwen", "zhipu", "openrouter"] {
+            assert!(marked(Protocol::Chat, vendor(name))["image_url"]["detail"].is_null());
+        }
+        let asked = json!({"provider":"qwen","wire_options":{"tool_image_detail":"high"}});
+        assert_eq!(marked(Protocol::Chat, asked)["image_url"]["detail"], "high");
+        let quiet = json!({"provider":"openai","wire_options":{"tool_image_detail":null}});
+        let part = marked(Protocol::OpenaiResponses, quiet);
+        assert!(part.get("detail").is_none());
+        assert_eq!(
+            marked(Protocol::OpenaiResponses, vendor("openai"))["detail"],
+            "original"
+        );
+        assert!(
+            marked(Protocol::Gemini, vendor("gemini"))
+                .get("mediaResolution")
+                .is_none()
+        );
+        let sharp = json!({"provider":"gemini","wire_options":{"tool_image_media_resolution":"ultra_high"}});
+        assert_eq!(
+            marked(Protocol::Gemini, sharp)["mediaResolution"],
+            json!({"level":"MEDIA_RESOLUTION_ULTRA_HIGH"})
+        );
+        let plain = marked(Protocol::AnthropicMessages, vendor("anthropic"));
+        assert_eq!(plain.as_object().unwrap().len(), 2);
+    }
 }

@@ -80,6 +80,26 @@ pub async fn execution_erased(
         OR EXISTS(SELECT 1 FROM memory_read_redactions WHERE execution=?1)")
       .bind(exec).fetch_one(conn).await?)
 }
+
+/// Whether what this execution made is erased with it: a drawing, a version of a file, a message it sent. Of a turn
+/// that only read an erased message among what its group said, it is not.
+pub(crate) async fn product_erased(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    source: Option<i64>,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=?2 OR i.source IN(
+               SELECT event FROM main_dependencies WHERE execution=?1))
+              OR EXISTS(SELECT 1 FROM plugin_session_redactions WHERE execution=?1)
+              OR EXISTS(SELECT 1 FROM participation_mention_redactions WHERE execution=?1)
+              OR EXISTS(SELECT 1 FROM memory_read_redactions WHERE execution=?1 AND NOT talk)",
+    )
+    .bind(exec)
+    .bind(source)
+    .fetch_one(conn)
+    .await?)
+}
 /// Whether an owner may have a source. A person who was paused and then merged is who they became.
 async fn check(conn: &mut SqliteConnection, owner: &str, source: i64) -> Result<()> {
     let allowed: bool = sqlx::query_scalar(
@@ -349,11 +369,13 @@ pub(super) async fn scrub_participation_mentions(
 /// Clean each execution that showed a fact now erased, however the erasure reached the fact: its source, its
 /// person forgotten, or an event its writer came to depend on after the read. Reads are recorded by fact and
 /// version (`memory_reads`), not by the events behind the fact when it was read. An execution started from a
-/// cleaned one is cleaned with it, and each stays recorded so a late reply to it is held.
-/// So is each execution whose history, whose summary of it, or whose talk read on the way showed an erased message
-/// it did not depend on.
+/// cleaned one is cleaned with it, as is a later run of its Work, which began from its private summary
+/// (`compact_exec::restore_work`), and each stays recorded so a late reply to it is held.
+/// So is each execution whose history, whose summary of it, whose talk read on the way or whose look at a Work showed
+/// an erased message it did not depend on (`talk`). Upstream drops what such a turn asked, was told and did
+/// (`purge_scope`) and leaves what it made, so its drawings stay.
 pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()> {
-    let shown: Vec<String> = sqlx::query_scalar(
+    let shown: Vec<(String, bool)> = sqlx::query_as(
         "WITH RECURSIVE gone(item,event) AS (
            SELECT h.id,h.source_event FROM invalidated_sources i JOIN history_items h ON h.source_event=i.source
          ), folded(job,event) AS (
@@ -364,15 +386,21 @@ pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()>
            UNION SELECT j.execution,p.event FROM folded p JOIN compact_jobs j ON j.id=p.job
            UNION SELECT v.execution,p.event FROM folded p JOIN compact_views v ON v.checkpoint=p.job
            UNION SELECT t.execution,i.source FROM invalidated_sources i JOIN exec_public_tails t ON t.first_event=i.source AND t.last_event=i.source
-         ), shown(execution) AS (
-           SELECT r.execution FROM memory_reads r JOIN memory_facts f ON f.id=r.fact WHERE f.status='erased'
+           UNION SELECT q.execution,i.source FROM invalidated_sources i JOIN quoted_requests q ON q.event=i.source
+         ), shown(execution,talk) AS (
+           SELECT r.execution,0 FROM memory_reads r JOIN memory_facts f ON f.id=r.fact WHERE f.status='erased'
            UNION
-           SELECT v.execution FROM viewed v WHERE NOT EXISTS(
+           SELECT v.execution,1 FROM viewed v WHERE NOT EXISTS(
              SELECT 1 FROM main_dependencies d WHERE d.execution=v.execution AND d.event=v.event)
            UNION
-           SELECT child.id FROM shown s JOIN main_origins o ON o.parent=s.execution JOIN executions child ON child.origin=o.ref
+           SELECT child.id,s.talk FROM shown s JOIN main_origins o ON o.parent=s.execution JOIN executions child ON child.origin=o.ref
+           UNION
+           SELECT later.id,s.talk FROM shown s JOIN exec_compacts j ON j.execution=s.execution AND j.state='published'
+             JOIN executions here ON here.id=j.execution JOIN executions later ON later.work_id=j.work AND later.rowid>here.rowid
          )
-         SELECT execution FROM shown WHERE execution NOT IN(SELECT execution FROM memory_read_redactions) ORDER BY execution",
+         SELECT execution,min(talk) FROM shown s WHERE NOT EXISTS(
+           SELECT 1 FROM memory_read_redactions r WHERE r.execution=s.execution AND r.talk<=s.talk)
+         GROUP BY execution ORDER BY execution",
     )
     .fetch_all(&mut *db)
     .await?;
@@ -382,14 +410,16 @@ pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()>
     .execute(&mut *db)
     .await?;
     if !shown.is_empty() {
-        let list = serde_json::to_string(&shown)?;
         sqlx::query(
-            "INSERT INTO memory_read_redactions(execution) SELECT value FROM json_each(?1)",
+            "INSERT INTO memory_read_redactions(execution,talk)
+              SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?1) WHERE true
+             ON CONFLICT(execution) DO UPDATE SET talk=excluded.talk",
         )
-        .bind(&list)
+        .bind(serde_json::to_string(&shown)?)
         .execute(&mut *db)
         .await?;
-        redact_executions(db, &list).await?;
+        let shown: Vec<&String> = shown.iter().map(|(execution, _)| execution).collect();
+        redact_executions(db, &serde_json::to_string(&shown)?).await?;
     }
     // Both kinds of erasure end here, when each execution they fenced is recorded.
     crate::memory::embedding::withdraw(db).await
@@ -410,6 +440,8 @@ pub(super) async fn redact_executions(db: &mut SqliteConnection, list: &str) -> 
         "UPDATE operations SET payload='{}',target='erased',result=CASE WHEN result IS NULL THEN NULL ELSE '{\"erased\":true}' END
           WHERE namespace IN(SELECT value FROM json_each(?1))",
         "DELETE FROM local_effect_values WHERE source_execution IN(SELECT value FROM json_each(?1))",
+        "UPDATE exec_compacts SET base=NULL,selected=NULL,retained=NULL,summary=NULL,state='invalid',diagnostic='source_erased'
+          WHERE execution IN(SELECT value FROM json_each(?1))",
     ] {
         sqlx::query(statement).bind(list).execute(&mut *db).await?;
     }
@@ -433,9 +465,9 @@ pub(super) async fn redact_executions(db: &mut SqliteConnection, list: &str) -> 
     Ok(())
 }
 
-pub async fn scrub(conn: &mut SqliteConnection, event: i64) -> Result<()> {
+pub async fn scrub(conn: &mut SqliteConnection, event: i64, family: Option<&str>) -> Result<()> {
     crate::host::plugin_sessions::scrub_inactive(conn).await?;
-    crate::social::send::erase(conn, event).await?;
+    crate::social::send::erase(conn, event, family).await?;
     crate::history::query::scrub(conn, event).await?;
     sqlx::query("UPDATE events SET envelope='{}',mentions='[]' WHERE id=?")
         .bind(event)

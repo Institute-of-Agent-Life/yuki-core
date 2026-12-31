@@ -7,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 
-from tests.harness.group_recovery import Room
+from tests.harness.group_recovery import ENABLE, Room
 
 UPSTREAM = "tests/unit/test_presence_routing.py::"
 UNKNOWN = "tests/integration/test_route_membership_unknown.py::"
@@ -231,6 +231,16 @@ def unanswered(ctx, post, b):
     post.connect("101")
     post.answer(post.ask("101"))
     post.answer(post.ask("100", LAST))
+    post.leave("101")
+    probe = post.ask("100")
+    post.connect("101")
+    post.answer(probe)
+    # What was asked while it was away is asked again, and once more for its coming back.
+    for _ in range(2):
+        post.answer(post.ask("101"))
+        post.answer(post.ask("100", LAST))
+    ctx.equal("a group whose Bot is back before the other one's answer is not taken from it",
+              (post.group(), post.heard("101")), (before, True))
 
 
 def refused(ctx, post):
@@ -257,6 +267,17 @@ def refused(ctx, post):
     post.answer(post.ask("100", LAST))
     ctx.equal("a group two other Bots are in waits for a person, and none of them hears it",
               (post.group(), [post.heard(bot) for bot in post.stages]), ((None, 1, revision + 2, 1), [False] * 3))
+    post.leave("100")
+    for probe in [post.ask(bot, LAST) for bot in ("101", "102")]:
+        post.answer(probe, False)
+    command = post.send(GROUP, "/ai status", via="101")
+    told = ENABLE in post.said("101")
+    # Each Bot has a group's message under a number of its own.
+    post.send(GROUP, via="102", repeat={**command, "self_id": 102, "message_id": command["message_id"] + 500000})
+    ctx.equal("a command two Bots hear in a group that waits is answered by one of them",
+              (told, post.quiet(0.5)), (True, True))
+    post.connect("100")
+    post.answer(post.ask("100", LAST))
     post.leave("102")
     post.answer(post.ask("100", LAST))
     post.open(GROUP)
@@ -297,3 +318,33 @@ def changed(ctx, post, b, c):
                 "a group's route written during a takeover is kept", later)
     ctx.witness(UPSTREAM + "test_ingest_provision_cas_does_not_overwrite_concurrent_write",
                 "a message that came during it is not heard, and neither is a later one", later)
+
+    def chosen(bot, revision):
+        return ("UPDATE proactive_routes SET enabled=1,revision=?,entry=(SELECT id FROM entries WHERE scope='private' "
+                "AND actor_stage=? AND bot_stage=?) WHERE person=?", (revision, post.o.user["assignment"], bot, post.o.actor))
+
+    post.connect("101")
+    post.answer(post.ask("100", LAST))
+    post.edit(chosen(b, "before"))
+    database = post.o.svc.data / "core.sqlite"
+    with closing(sqlite3.connect(database, timeout=5, isolation_level=None)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        post.peers.pop("101").close()
+        time.sleep(0.5)  # as above
+        db.execute(*chosen(c, "chosen-between"))
+        db.execute("COMMIT")
+    post.answer(post.ask("100", LAST))
+    ctx.equal("a person's contact chosen during a takeover is kept, though its Bot is away too",
+              post.person(), (c, 1, "chosen-between"))
+    stored = post.stored(LAST)
+    with closing(sqlite3.connect(database, timeout=5, isolation_level=None)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        post.send(LAST, "a line of a group that changes hands", via="100", user="201")
+        time.sleep(0.5)  # the message has read its group's route by now and waits to be written
+        db.execute("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision,paused,switched) "
+                   "VALUES('compact',?,?,1,1,0,0)", (LAST, c))
+        db.execute("COMMIT")
+    post.answer(post.ask("100", LAST), False)
+    post.write("100", user="201")
+    ctx.equal("a message whose group went to another Bot before it was written is not taken in",
+              (post.stored(LAST) - stored, post.group(LAST)), (0, (c, 1, 1, 0)))

@@ -11,6 +11,11 @@ use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::collections::HashMap;
 
+/// What a model that takes no pictures is told of one (upstream services/agent_runner.py:484-486).
+fn unseen() -> Value {
+    json!({"ok":false,"error":UNSEEN,"read":false})
+}
+pub(crate) const UNSEEN: &str = "image_capability_unavailable";
 pub(crate) fn material(data: &Snapshot, content_type: &str, vision: bool) -> Value {
     if content_type == "text/plain" {
         let text = std::str::from_utf8(&data.data).expect("verified text");
@@ -20,7 +25,7 @@ pub(crate) fn material(data: &Snapshot, content_type: &str, vision: bool) -> Val
     } else if content_type.starts_with("image/") && vision {
         json!({"state":"native_image"})
     } else {
-        json!({"state":"unread","reason":if content_type.starts_with("image/"){"profile_has_no_vision"}else{"codec_unavailable"}})
+        json!({"state":"unread","reason":"codec_unavailable"})
     }
 }
 /// An animation is told by what it is, and by its still picture or that there is none.
@@ -67,11 +72,14 @@ async fn inspect(
             slot,
         )
         .await?;
-        if original["state"] == "expired" || (original["kind"] == "image" && !cfg.vision_input) {
+        if original["state"] == "expired" {
             return Ok(Some((
-                json!({"event_id":event,"attachment_index":slot,"state":"unread","reason":if original["state"]=="expired"{"expired"}else{"profile_has_no_vision"}}),
+                json!({"event_id":event,"attachment_index":slot,"state":"unread","reason":"expired"}),
                 None,
             )));
+        }
+        if original["kind"] == "image" && !cfg.vision_input {
+            return Ok(Some((unseen(), None)));
         }
         let mut proof = acquire(store, hub, exec, actor, event, slot, None).await?;
         if crate::host::selected_processor::configured(&mut *store.readers().acquire().await?, exec)
@@ -106,6 +114,9 @@ async fn inspect(
             .as_str()
             .ok_or("missing media type")?
             .to_owned();
+        if kind.starts_with("image/") && !cfg.vision_input {
+            return Ok(Some((unseen(), None)));
+        }
         let mut out = material(&data, &kind, cfg.vision_input);
         let animation = super::stickers::lottie(&data.data);
         // An animated sticker is no picture a model reads: the platform's still one is shown, and said to be one.
@@ -183,6 +194,9 @@ async fn inspect(
     };
     let row=sqlx::query("SELECT v.digest,v.mime,v.filename,b.bytes FROM media_versions v JOIN media_objects b ON b.digest=v.digest JOIN media_version_readers r ON r.version=v.id WHERE v.id=? AND r.reader=?").bind(&id).bind(exec).fetch_one(store.readers()).await?;
     let data = Snapshot::new(row.get("bytes"))?;
+    if row.get::<&str, _>("mime").starts_with("image/") && !cfg.vision_input {
+        return Ok(Some((unseen(), None)));
+    }
     let mut out = material(&data, row.get("mime"), cfg.vision_input);
     if let Some(facts) = super::stickers::lottie(&data.data) {
         animated(&mut out, facts);
@@ -321,16 +335,16 @@ pub async fn append_image(
     }
     // A picture an edit has replaced since it was looked at is no longer shown (upstream `attachment_source_changed`).
     // One whose original has expired since is (upstream test_archived_work_pixels_survive_raw_cache_expiry).
-    // `named` is what the picture is read again by, and `made` whether a tool made it: an attachment and a file of
-    // hers were there before.
+    // `named` is what the picture is read again by; `tool` is a picture a tool gave, not one of the conversation or of
+    // Yuki's own files.
     let rows=sqlx::query("SELECT r.mime,b.bytes,0 AS n,
          (SELECT 'event_id='||h.event||'，attachment='||h.slot FROM media_handles h WHERE h.source=s.event AND h.source_slot=s.slot
-          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=s.event),s.event) ORDER BY h.slot LIMIT 1) AS named,0 AS made
+          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=s.event),s.event) ORDER BY h.slot LIMIT 1) AS named,0 AS tool
         FROM media_reads r JOIN media_sources s ON s.event=r.source AND s.slot=r.slot JOIN media_objects b ON b.digest=r.digest WHERE r.execution=?1 AND r.operation=?2 AND s.state IN('cached','expired')
         AND EXISTS(SELECT 1 FROM media_handles h WHERE h.source=s.event AND h.source_slot=s.slot
          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=s.event),s.event))
        UNION ALL SELECT v.mime,b.bytes,0,CASE WHEN json_valid(o.payload) AND json_type(o.payload,'$.path')='text'
-         THEN 'path='||json_extract(o.payload,'$.path') ELSE 'artifact_id='||v.id END,0
+         THEN 'path='||json_extract(o.payload,'$.path') ELSE 'artifact_id='||v.id END,json_valid(o.payload) AND json_type(o.payload,'$.device') IS 'text'
         FROM media_version_reads r JOIN operations o ON o.namespace=r.execution AND o.operation_id=r.operation JOIN media_versions v ON v.id=r.version JOIN media_objects b ON b.digest=v.digest WHERE r.execution=?1 AND r.operation=?2
        UNION ALL SELECT v.mime,b.bytes,p.ordinal,(SELECT 'media_artifact_handle='||a.handle FROM tool_artifacts a
          WHERE a.execution=h.execution AND a.operation=h.operation AND a.body IS NOT NULL),1 FROM host_calls h JOIN host_media_presentations p ON p.handle=h.handle AND p.status='ready' JOIN media_versions v ON v.id=p.version JOIN media_objects b ON b.digest=v.digest WHERE h.execution=?1 AND h.operation=?2
@@ -344,8 +358,8 @@ pub async fn append_image(
         let content_type: String = row.try_get("mime")?;
         let encoded = STANDARD.encode(row.try_get::<Vec<u8>, _>("bytes")?);
         let mut image = image_block(cfg.protocol, &content_type, &encoded);
-        if row.try_get("made")? {
-            crate::model::profile_store::tool_image(cfg, &mut image);
+        if row.try_get::<bool, _>("tool")? {
+            crate::model::profile_store::wire::tool_image(cfg, &mut image);
         }
         images.push(image);
         if let Some(named) = row.try_get::<Option<String>, _>("named")?
@@ -377,13 +391,14 @@ const REPLACED: &str = "attachment_source_changed";
 
 /// What a request still carries of files and attachments that are no longer what was looked at leaves it, with the
 /// reason in its place (upstream turn_execution.py `_withheld_observations`). `files` are those of `changed_files`.
+/// Whether anything left.
 pub(crate) async fn withhold(
     conn: &mut SqliteConnection,
     exec: &str,
     p: Protocol,
     body: &mut Value,
     files: &HashMap<String, String>,
-) -> Result<()> {
+) -> Result<bool> {
     use crate::context::request_media;
     let mut reasons = HashMap::new();
     for op in request_media::carried(p, body) {
@@ -395,6 +410,44 @@ pub(crate) async fn withhold(
     }
     if !reasons.is_empty() {
         request_media::withhold(p, body, &reasons);
+    }
+    Ok(!reasons.is_empty())
+}
+
+/// The same for a request made before and not sent yet: one a restart left, or one made again after a wait. What was
+/// reserved for it stays.
+pub(crate) async fn recheck(
+    conn: &mut SqliteConnection,
+    cfg: &Profile,
+    exec: &str,
+    logical: &str,
+    files: &HashMap<String, String>,
+) -> Result<()> {
+    let (request, ask, hop): (String, Option<String>, Option<i64>) =
+        sqlx::query_as("SELECT request_json,ask_json,continuation FROM model_requests WHERE id=?")
+            .bind(logical)
+            .fetch_one(&mut *conn)
+            .await?;
+    let hop = usize::try_from(hop.unwrap_or_default())?;
+    let protocol = crate::model::chain::carried(cfg, hop)?.protocol;
+    let mut body: Value = serde_json::from_str(&request)?;
+    if withhold(conn, exec, protocol, &mut body, files).await? {
+        sqlx::query("UPDATE model_requests SET request_json=? WHERE id=?")
+            .bind(body.to_string())
+            .bind(logical)
+            .execute(&mut *conn)
+            .await?;
+    }
+    // What another hop of its route would be sent is made from this.
+    if let Some(ask) = ask {
+        let mut ask: Value = serde_json::from_str(&ask)?;
+        if withhold(conn, exec, Protocol::Chat, &mut ask["layout"], files).await? {
+            sqlx::query("UPDATE model_requests SET ask_json=? WHERE id=?")
+                .bind(ask.to_string())
+                .bind(logical)
+                .execute(conn)
+                .await?;
+        }
     }
     Ok(())
 }

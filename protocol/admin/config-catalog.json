@@ -14,7 +14,8 @@
   "settings_fields": [
    "work_protocol_total_max_bytes"
   ],
-  "category": "storage"
+  "category": "storage",
+  "default": "2147483648"
  },
  {
   "key": "storage.protocol_object_max_bytes",
@@ -31,7 +32,8 @@
   "settings_fields": [
    "work_protocol_object_max_bytes"
   ],
-  "category": "storage"
+  "category": "storage",
+  "default": "67108864"
  },
  {
   "key": "storage.protocol_disk_reserve_bytes",
@@ -48,7 +50,8 @@
   "settings_fields": [
    "work_protocol_disk_reserve_bytes"
   ],
-  "category": "storage"
+  "category": "storage",
+  "default": "67108864"
  },
  {
   "key": "watchdog.check_interval_seconds",
@@ -65,7 +68,8 @@
   "settings_fields": [
    "watchdog_check_interval_seconds"
   ],
-  "category": "watchdog"
+  "category": "watchdog",
+  "default": "300.0"
  },
  {
   "key": "watchdog.no_progress_seconds",
@@ -82,7 +86,8 @@
   "settings_fields": [
    "watchdog_no_progress_seconds"
   ],
-  "category": "watchdog"
+  "category": "watchdog",
+  "default": "900.0"
  },
  {
   "key": "watchdog.notify_min_interval_seconds",
@@ -99,7 +104,8 @@
   "settings_fields": [
    "watchdog_notify_min_interval_seconds"
   ],
-  "category": "watchdog"
+  "category": "watchdog",
+  "default": "1800.0"
  },
  {
   "key": "watchdog.protocol_storage_warn_ratio",
@@ -116,7 +122,8 @@
   "settings_fields": [
    "watchdog_protocol_storage_warn_ratio"
   ],
-  "category": "watchdog"
+  "category": "watchdog",
+  "default": "0.8"
  },
  {
   "key": "context.compact_trigger_tokens",
@@ -160,7 +167,8 @@
   "settings_fields": [
    "memory_retrieval_enabled"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "true"
  },
  {
   "key": "memory.lexical_candidate_limit",
@@ -219,7 +227,8 @@
   "settings_fields": [
    "memory_overview_limit_per_entity"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "10"
  },
  {
   "key": "memory.query_term_limit",
@@ -258,7 +267,8 @@
   "settings_fields": [
    "memory_semantic_enabled"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "true"
  },
  {
   "key": "memory.semantic_candidate_limit",
@@ -297,7 +307,8 @@
   "settings_fields": [
    "memory_hybrid_lexical_weight"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "1.0"
  },
  {
   "key": "memory.hybrid_semantic_weight",
@@ -316,7 +327,8 @@
   "settings_fields": [
    "memory_hybrid_semantic_weight"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "1.0"
  },
  {
   "key": "memory.hybrid_rrf_k",
@@ -355,7 +367,8 @@
   "settings_fields": [
    "memory_maintenance_enabled"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "true"
  },
  {
   "key": "memory.maintenance_interval_seconds",
@@ -374,7 +387,8 @@
   "settings_fields": [
    "memory_maintenance_interval_seconds"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "300.0"
  },
  {
   "key": "memory.maintenance_batch_limit",
@@ -393,7 +407,8 @@
   "settings_fields": [
    "memory_maintenance_batch_limit"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "100"
  },
  {
   "key": "memory.skill_directory_seats",
@@ -413,7 +428,8 @@
   "settings_fields": [
    "memory_skill_directory_seats"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "30"
  },
  {
   "key": "context.local_event_limit",
@@ -435,7 +451,8 @@
   "settings_fields": [
    "local_context_event_limit"
   ],
-  "category": "context"
+  "category": "context",
+  "default": "2048"
  },
  {
   "key": "reply.delay_min_seconds",
@@ -456,7 +473,8 @@
   "settings_fields": [
    "daily_chat_message_delay_min_seconds"
   ],
-  "category": "reply"
+  "category": "reply",
+  "default": "1.0"
  },
  {
   "key": "reply.delay_max_seconds",
@@ -477,7 +495,8 @@
   "settings_fields": [
    "daily_chat_message_delay_max_seconds"
   ],
-  "category": "reply"
+  "category": "reply",
+  "default": "2.0"
  },
  {
   "key": "reply.max_qq_message_chars",
@@ -498,7 +517,8 @@
   "settings_fields": [
    "max_qq_message_chars"
   ],
-  "category": "reply"
+  "category": "reply",
+  "default": "1800"
  },
  {
   "key": "agent.tool_result_max_characters",
@@ -519,7 +539,8 @@
   "settings_fields": [
    "agent_tool_result_max_characters"
   ],
-  "category": "agent"
+  "category": "agent",
+  "default": "64000"
  },
  {
   "key": "web.search_max_results",
@@ -540,7 +561,8 @@
   "settings_fields": [
    "web_search_max_results"
   ],
-  "category": "web"
+  "category": "web",
+  "default": "5"
  },
  {
   "key": "vision.max_images_per_turn",
@@ -562,7 +584,8 @@
   "settings_fields": [
    "vision_max_images_per_turn"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "5"
  },
  {
   "key": "vision.max_frames_per_turn",
@@ -583,7 +606,8 @@
   "settings_fields": [
    "vision_max_frames_per_turn"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "32"
  },
  {
   "key": "vision.video_max_download_bytes",
@@ -602,7 +626,8 @@
   "settings_fields": [
    "vision_video_max_download_bytes"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "209715200"
  },
  {
   "key": "vision.video_max_duration_seconds",
@@ -621,7 +646,8 @@
   "settings_fields": [
    "vision_video_max_duration_seconds"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "600"
  },
  {
   "key": "vision.video_sample_interval_seconds",
@@ -640,7 +666,8 @@
   "settings_fields": [
    "vision_video_sample_interval_seconds"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "5"
  },
  {
   "key": "vision.video_max_frames",
@@ -659,7 +686,8 @@
   "settings_fields": [
    "vision_video_max_frames"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "16"
  },
  {
   "key": "vision.gif_max_frames",
@@ -681,7 +709,8 @@
   "settings_fields": [
    "vision_gif_max_frames"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "8"
  },
  {
   "key": "vision.thinking_enabled",
@@ -703,7 +732,8 @@
   "settings_fields": [
    "vision_thinking_enabled"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "true"
  },
  {
   "key": "vision.thinking_budget",
@@ -724,7 +754,8 @@
   "settings_fields": [
    "vision_thinking_budget"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "6144"
  },
  {
   "key": "vision.per_user_requests_per_minute",
@@ -790,7 +821,8 @@
   "settings_fields": [
    "reply_hard_max_messages"
   ],
-  "category": "reply"
+  "category": "reply",
+  "default": "10"
  },
  {
   "key": "conversation.auto_reply_enabled",
@@ -845,7 +877,8 @@
   "settings_fields": [
    "conversation_self_wakeup_interval_seconds"
   ],
-  "category": "conversation"
+  "category": "conversation",
+  "default": "0.0"
  },
  {
   "key": "conversation.autonomous_enabled",
@@ -882,7 +915,8 @@
   "settings_fields": [
    "conversation_semantic_participation_enabled"
   ],
-  "category": "conversation"
+  "category": "conversation",
+  "default": "false"
  },
  {
   "key": "conversation.autonomous_debounce_seconds",
@@ -900,7 +934,8 @@
   "settings_fields": [
    "conversation_autonomous_debounce_seconds"
   ],
-  "category": "conversation"
+  "category": "conversation",
+  "default": "3.0"
  },
  {
   "key": "conversation.interrupt_autonomous_on_new_message",
@@ -918,7 +953,8 @@
   "settings_fields": [
    "conversation_interrupt_autonomous_on_new_message"
   ],
-  "category": "conversation"
+  "category": "conversation",
+  "default": "true"
  },
  {
   "key": "plugins.hook_timeout_seconds",
@@ -935,7 +971,8 @@
   "settings_fields": [
    "plugin_hook_timeout_seconds"
   ],
-  "category": "plugins"
+  "category": "plugins",
+  "default": "3.0"
  },
  {
   "key": "plugins.enabled",
@@ -952,7 +989,8 @@
   "settings_fields": [
    "plugin_system_enabled"
   ],
-  "category": "plugins"
+  "category": "plugins",
+  "default": "false"
  },
  {
   "key": "plugins.directory",
@@ -969,7 +1007,8 @@
   "settings_fields": [
    "plugin_directory"
   ],
-  "category": "plugins"
+  "category": "plugins",
+  "default": "plugins"
  },
  {
   "key": "web.source_retention_days",
@@ -988,7 +1027,8 @@
   "settings_fields": [
    "web_source_retention_days"
   ],
-  "category": "web"
+  "category": "web",
+  "default": "7"
  },
  {
   "key": "vision.analysis_retention_days",
@@ -1007,7 +1047,8 @@
   "settings_fields": [
    "vision_analysis_retention_days"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "7"
  },
  {
   "key": "memory.embedding_enabled",
@@ -1024,7 +1065,8 @@
   "settings_fields": [
    "memory_embedding_enabled"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "true"
  },
  {
   "key": "execution_trace.retention_days",
@@ -1041,7 +1083,8 @@
   "settings_fields": [
    "execution_trace_retention_days"
   ],
-  "category": "diagnostics"
+  "category": "diagnostics",
+  "default": "14"
  },
  {
   "key": "execution_trace.max_payload_bytes",
@@ -1058,7 +1101,8 @@
   "settings_fields": [
    "execution_trace_max_payload_bytes"
   ],
-  "category": "diagnostics"
+  "category": "diagnostics",
+  "default": "16777216"
  },
  {
   "key": "global.llm_concurrency",
@@ -1077,7 +1121,8 @@
   "settings_fields": [
    "global_llm_concurrency"
   ],
-  "category": "global"
+  "category": "global",
+  "default": "4"
  },
  {
   "key": "web.global_concurrency",
@@ -1096,7 +1141,8 @@
   "settings_fields": [
    "web_global_concurrency"
   ],
-  "category": "web"
+  "category": "web",
+  "default": "4"
  },
  {
   "key": "rate_limit.per_user_per_minute",
@@ -1115,7 +1161,8 @@
   "settings_fields": [
    "per_user_requests_per_minute"
   ],
-  "category": "rate_limit"
+  "category": "rate_limit",
+  "default": "10"
  },
  {
   "key": "rate_limit.per_group_per_minute",
@@ -1134,7 +1181,8 @@
   "settings_fields": [
    "per_group_requests_per_minute"
   ],
-  "category": "rate_limit"
+  "category": "rate_limit",
+  "default": "30"
  },
  {
   "key": "vision.enabled",
@@ -1154,7 +1202,8 @@
   "settings_fields": [
    "vision_enabled"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "false"
  },
  {
   "key": "vision.base_url",
@@ -1192,7 +1241,8 @@
   "settings_fields": [
    "vision_model"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "qwen3.7-plus"
  },
  {
   "key": "vision.global_concurrency",
@@ -1211,7 +1261,8 @@
   "settings_fields": [
    "vision_global_concurrency"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "4"
  },
  {
   "key": "vision.queue_max_pending",
@@ -1252,7 +1303,8 @@
   "settings_fields": [
    "vision_queue_timeout_seconds"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "120.0"
  },
  {
   "key": "vision.media_download_timeout_seconds",
@@ -1272,7 +1324,8 @@
   "settings_fields": [
    "vision_media_download_timeout_seconds"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "120.0"
  },
  {
   "key": "vision.timeout_seconds",
@@ -1291,7 +1344,8 @@
   "settings_fields": [
    "vision_timeout_seconds"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "120.0"
  },
  {
   "key": "vision.max_output_tokens",
@@ -1310,7 +1364,8 @@
   "settings_fields": [
    "vision_max_output_tokens"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "8192"
  },
  {
   "key": "automation.enabled",
@@ -1348,7 +1403,8 @@
   "settings_fields": [
    "automation_poll_seconds"
   ],
-  "category": "automation"
+  "category": "automation",
+  "default": "2.0"
  },
  {
   "key": "automation.lease_seconds",
@@ -1365,7 +1421,8 @@
   "settings_fields": [
    "automation_lease_seconds"
   ],
-  "category": "automation"
+  "category": "automation",
+  "default": "120"
  },
  {
   "key": "memory.self_reflection_enabled",
@@ -1440,7 +1497,8 @@
   "settings_fields": [
    "subagent_concurrency"
   ],
-  "category": "agent"
+  "category": "agent",
+  "default": "2"
  },
  {
   "key": "agent.recent_history_tool_limit",
@@ -1457,7 +1515,8 @@
   "settings_fields": [
    "recent_history_tool_limit"
   ],
-  "category": "agent"
+  "category": "agent",
+  "default": "20"
  },
  {
   "key": "conversation.history_around_context",
@@ -1474,7 +1533,8 @@
   "settings_fields": [
    "conversation_history_around_context"
   ],
-  "category": "conversation"
+  "category": "conversation",
+  "default": "6"
  },
  {
   "key": "diagnostics.model_stats_recent_error_limit",
@@ -1491,7 +1551,8 @@
   "settings_fields": [
    "model_stats_recent_error_limit"
   ],
-  "category": "diagnostics"
+  "category": "diagnostics",
+  "default": "5"
  },
  {
   "key": "plugins.ai_session_max_history_messages",
@@ -1508,7 +1569,8 @@
   "settings_fields": [
    "plugin_ai_session_max_history_messages"
   ],
-  "category": "plugins"
+  "category": "plugins",
+  "default": "200"
  },
  {
   "key": "web.search_depth",
@@ -1528,7 +1590,8 @@
   "settings_fields": [
    "web_search_depth"
   ],
-  "category": "web"
+  "category": "web",
+  "default": "advanced"
  },
  {
   "key": "web.timeout_seconds",
@@ -1545,7 +1608,8 @@
   "settings_fields": [
    "web_timeout_seconds"
   ],
-  "category": "web"
+  "category": "web",
+  "default": "180.0"
  },
  {
   "key": "web.max_retries",
@@ -1562,7 +1626,8 @@
   "settings_fields": [
    "web_max_retries"
   ],
-  "category": "web"
+  "category": "web",
+  "default": "1"
  },
  {
   "key": "vision.max_download_bytes",
@@ -1579,7 +1644,8 @@
   "settings_fields": [
    "vision_max_download_bytes"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "16777216"
  },
  {
   "key": "vision.max_prepared_bytes",
@@ -1596,7 +1662,8 @@
   "settings_fields": [
    "vision_max_prepared_bytes"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "16777216"
  },
  {
   "key": "vision.max_dimension",
@@ -1613,7 +1680,8 @@
   "settings_fields": [
    "vision_max_dimension"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "4096"
  },
  {
   "key": "vision.max_pixels",
@@ -1630,7 +1698,8 @@
   "settings_fields": [
    "vision_max_pixels"
   ],
-  "category": "vision"
+  "category": "vision",
+  "default": "16777216"
  },
  {
   "key": "memory.self_reflection_schedule_hours",
@@ -1647,7 +1716,8 @@
   "settings_fields": [
    "memory_self_reflection_schedule_hours"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "4,12,20"
  },
  {
   "key": "memory.self_reflection_timezone",
@@ -1664,7 +1734,8 @@
   "settings_fields": [
    "memory_self_reflection_timezone"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "Asia/Shanghai"
  },
  {
   "key": "memory.self_reflection_poll_seconds",
@@ -1681,7 +1752,8 @@
   "settings_fields": [
    "memory_self_reflection_poll_seconds"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "60.0"
  },
  {
   "key": "memory.self_reflection_quiet_seconds",
@@ -1698,7 +1770,8 @@
   "settings_fields": [
    "memory_self_reflection_quiet_seconds"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "300.0"
  },
  {
   "key": "memory.self_reflection_max_batches_per_run",
@@ -1715,7 +1788,8 @@
   "settings_fields": [
    "memory_self_reflection_max_batches_per_run"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "32"
  },
  {
   "key": "memory.self_reflection_max_daily_calls",
@@ -1732,7 +1806,8 @@
   "settings_fields": [
    "memory_self_reflection_max_daily_calls"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "96"
  },
  {
   "key": "memory.self_reflection_event_threshold",
@@ -1839,7 +1914,8 @@
   "settings_fields": [
    "memory_self_reflection_max_output_tokens"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "32768"
  },
  {
   "key": "memory.self_reflection_timeout_seconds",
@@ -1856,7 +1932,8 @@
   "settings_fields": [
    "memory_self_reflection_timeout_seconds"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "180.0"
  },
  {
   "key": "memory.self_reflection_tool_receipt_characters",
@@ -1873,7 +1950,8 @@
   "settings_fields": [
    "memory_self_reflection_tool_receipt_characters"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "2000"
  },
  {
   "key": "memory.self_reflection_tool_receipt_retention_days",
@@ -1890,7 +1968,8 @@
   "settings_fields": [
    "memory_self_reflection_tool_receipt_retention_days"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "7"
  },
  {
   "key": "memory.dream_schedule_hour",
@@ -1925,7 +2004,8 @@
   "settings_fields": [
    "memory_dream_timezone"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "Asia/Shanghai"
  },
  {
   "key": "memory.dream_poll_seconds",
@@ -1942,7 +2022,8 @@
   "settings_fields": [
    "memory_dream_poll_seconds"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "60.0"
  },
  {
   "key": "memory.dream_max_clusters_per_run",
@@ -2121,7 +2202,8 @@
   "settings_fields": [
    "memory_embedding_request_timeout_seconds"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "20.0"
  },
  {
   "key": "memory.embedding_max_text_characters",
@@ -2138,7 +2220,8 @@
   "settings_fields": [
    "memory_embedding_max_text_characters"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "4000"
  },
  {
   "key": "memory.embedding_worker_enabled",
@@ -2173,7 +2256,8 @@
   "settings_fields": [
    "memory_embedding_worker_interval_seconds"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "5.0"
  },
  {
   "key": "memory.embedding_worker_claim_limit",
@@ -2190,7 +2274,8 @@
   "settings_fields": [
    "memory_embedding_worker_claim_limit"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "100"
  },
  {
   "key": "memory.embedding_retry_initial_seconds",
@@ -2207,7 +2292,8 @@
   "settings_fields": [
    "memory_embedding_retry_initial_seconds"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "30.0"
  },
  {
   "key": "memory.embedding_http_concurrency",
@@ -2224,7 +2310,8 @@
   "settings_fields": [
    "memory_embedding_http_concurrency"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "2"
  },
  {
   "key": "memory.embedding_query_cache_ttl_seconds",
@@ -2241,7 +2328,8 @@
   "settings_fields": [
    "memory_embedding_query_cache_ttl_seconds"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "600.0"
  },
  {
   "key": "memory.embedding_query_cache_max_entries",
@@ -2258,7 +2346,8 @@
   "settings_fields": [
    "memory_embedding_query_cache_max_entries"
   ],
-  "category": "memory"
+  "category": "memory",
+  "default": "512"
  },
  {
   "key": "asr.protocol",
@@ -2282,7 +2371,8 @@
   "settings_fields": [
    "asr_protocol"
   ],
-  "category": "asr"
+  "category": "asr",
+  "default": "chat_completions"
  },
  {
   "key": "asr.enabled",
@@ -2299,7 +2389,8 @@
   "settings_fields": [
    "asr_enabled"
   ],
-  "category": "asr"
+  "category": "asr",
+  "default": "true"
  },
  {
   "key": "asr.base_url",
@@ -2333,7 +2424,8 @@
   "settings_fields": [
    "asr_model"
   ],
-  "category": "asr"
+  "category": "asr",
+  "default": "qwen3-asr-flash"
  },
  {
   "key": "asr.timeout_seconds",
@@ -2350,7 +2442,8 @@
   "settings_fields": [
    "asr_timeout_seconds"
   ],
-  "category": "asr"
+  "category": "asr",
+  "default": "60"
  },
  {
   "key": "asr.max_download_bytes",
@@ -2367,7 +2460,8 @@
   "settings_fields": [
    "asr_max_download_bytes"
   ],
-  "category": "asr"
+  "category": "asr",
+  "default": "10485760"
  },
  {
   "key": "asr.max_duration_seconds",
@@ -2384,7 +2478,8 @@
   "settings_fields": [
    "asr_max_duration_seconds"
   ],
-  "category": "asr"
+  "category": "asr",
+  "default": "180"
  },
  {
   "key": "asr.global_concurrency",
@@ -2419,7 +2514,8 @@
   "settings_fields": [
    "asr_queue_max_pending"
   ],
-  "category": "asr"
+  "category": "asr",
+  "default": "8"
  },
  {
   "key": "asr.api_key",
@@ -2521,7 +2617,8 @@
   "settings_fields": [
    "tooling_result_artifact_retention_seconds"
   ],
-  "category": "tooling"
+  "category": "tooling",
+  "default": "86400"
  },
  {
   "key": "computer.screenshot_max_dimension",
@@ -2540,7 +2637,8 @@
   "settings_fields": [
    "computer_screenshot_max_dimension"
   ],
-  "category": "tooling"
+  "category": "tooling",
+  "default": "1568"
  },
  {
   "key": "computer.screenshot_max_pixels",
@@ -2559,7 +2657,8 @@
   "settings_fields": [
    "computer_screenshot_max_pixels"
   ],
-  "category": "tooling"
+  "category": "tooling",
+  "default": "1150000"
  },
  {
   "key": "app.host",

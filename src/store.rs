@@ -72,6 +72,27 @@ pub async fn name_character(data: &Path, name: &str) -> Result<serde_json::Value
     result
 }
 
+/// Apply to a stopped, migrated store what a person decided about its plugins, whole or not at all.
+pub(crate) async fn decide_plugins(
+    data: &Path,
+    installs: &[crate::host::Install],
+    declared: &[Value],
+    body: &Value,
+) -> Result<Value> {
+    let mut connection =
+        SqliteConnection::connect_with(&options(data).synchronous(SqliteSynchronous::Full)).await?;
+    let result = async {
+        let mut tx = connection.begin().await?;
+        let done =
+            crate::operator::domain::plugins::decide(&mut tx, installs, declared, body).await?;
+        tx.commit().await?;
+        Ok(done)
+    }
+    .await;
+    connection.close().await?;
+    result
+}
+
 /// Fill a new, bootstrapped store with what a Python Yuki knew, whole or not at all, and check it. The
 /// caller owns the directory it is in.
 pub(crate) async fn take_over(
@@ -133,7 +154,8 @@ pub enum Mutation {
     ParticipationQq(Vec<String>, Vec<(String, String, String, bool)>),
     /// The QQ accounts of Yuki's that are connected now.
     QqConnections(Vec<String>),
-    ToolBudget(String, String, String),
+    /// The execution, its actor, the operation, and whether the call changes nothing.
+    ToolBudget(String, String, String, bool),
     Personal(Box<crate::host::personal::Request>),
     Host(Box<crate::host::Change>),
     Tool(Box<crate::tools::Change>),
@@ -155,7 +177,7 @@ pub enum Mutation {
     RecoverGroup(Box<crate::ingress::group_recovery::Recovery>),
     DisableGroup(Box<crate::ingress::group_recovery::Disable>),
     /// The stages, as a JSON list, of the Bots online.
-    TakeContacts(String),
+    TakeContacts(String, Vec<crate::ingress::takeover::Contact>),
     TakeGroup(Box<crate::ingress::takeover::Takeover>),
     LimitSwitch(Box<crate::ingress::limits::Switch>),
     Privacy(crate::privacy::Action),
@@ -309,8 +331,9 @@ impl Driver for SqliteDriver {
                 }
                 return Ok(Value::Null);
             }
-            Mutation::ToolBudget(exec, actor, op) => {
-                return crate::tools::budget::charge(self.connection(), exec, actor, op).await;
+            Mutation::ToolBudget(exec, actor, op, read) => {
+                return crate::tools::budget::charge(self.connection(), exec, actor, op, *read)
+                    .await;
             }
             Mutation::SeedPausedGroup(namespace, group, stage) => {
                 sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision,paused) VALUES(?,?,?,0,1,1)
@@ -368,8 +391,8 @@ impl Driver for SqliteDriver {
             Mutation::RecoverGroup(request) => {
                 return crate::ingress::group_recovery::apply(self.connection(), request).await;
             }
-            Mutation::TakeContacts(online) => {
-                return crate::ingress::takeover::contact(self.connection(), online).await;
+            Mutation::TakeContacts(online, asked) => {
+                return crate::ingress::takeover::contact(self.connection(), online, asked).await;
             }
             Mutation::TakeGroup(request) => {
                 return crate::ingress::takeover::group(self.connection(), request).await;

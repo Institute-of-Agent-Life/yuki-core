@@ -467,11 +467,10 @@ async fn parts(store: &Store, hub: &crate::gateway::qq::Hub) -> Result<Vec<(Stri
         ));
     }
     if crate::host::maintenance_state(store).await?["dream"]["enabled"] == true {
-        let last: Option<String> = sqlx::query_scalar(
-            "SELECT status FROM (SELECT status,coalesce(completed_at,started_at) AS stamp,rowid AS number FROM memory_dream_runs
-              UNION ALL SELECT status,finished_at,rowid FROM maintenance_dream_runs)
-             WHERE status!='running' ORDER BY julianday(stamp) DESC,number DESC LIMIT 1",
-        )
+        let last: Option<String> = sqlx::query_scalar(&format!(
+            "SELECT status FROM({}) WHERE status!='running' ORDER BY julianday(stamp) DESC,ordinal DESC LIMIT 1",
+            crate::operator::domain::health::DREAM_RUNS
+        ))
         .fetch_optional(store.readers())
         .await?;
         parts.push((

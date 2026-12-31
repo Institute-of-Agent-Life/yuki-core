@@ -23,6 +23,15 @@ pub(super) fn project(params: &mut Value) -> Result<()> {
     Ok(())
 }
 
+/// Whether a plan sends the text itself, each name as it is written, and binds nobody.
+pub(super) fn written(parts: &[Value]) -> bool {
+    !parts.iter().any(|part| {
+        ["text_range", "mentions", "mentions_source"]
+            .iter()
+            .any(|field| part.get(field).is_some())
+    })
+}
+
 pub(super) fn validate(parts: &[Value], mentions: &[Mention]) -> Result<()> {
     if parts
         .iter()
@@ -143,6 +152,10 @@ mod tests {
             );
         }
         assert!(validate(&[json!({"text":"雪@小雪"})], &mentions).is_err());
+        assert!(written(&[json!({"text":"雪@小雪"})]));
+        for field in ["text_range", "mentions", "mentions_source"] {
+            assert!(!written(&[json!({"text":"雪"}), json!({ field: [] })]));
+        }
         assert!(
             validate(
                 &[json!({"text_range":{"start":0,"length":10},"mentions":[]})],

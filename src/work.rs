@@ -3,6 +3,7 @@ mod control;
 pub mod delegation;
 mod evidence;
 pub(crate) mod failed;
+mod handling;
 pub mod legacy;
 mod mailbox;
 pub(crate) mod management;
@@ -164,7 +165,7 @@ pub async fn apply(conn: &mut SqliteConnection, call: &Call) -> Result<Value> {
     effects::receipt(conn, exec, op).await
 }
 
-pub(crate) use control::admit;
+pub(crate) use control::{admit, open};
 pub async fn bound(conn: &mut SqliteConnection, exec: &str) -> Result<Option<String>> {
     Ok(
         sqlx::query_scalar("SELECT work FROM work_runs WHERE execution=?")

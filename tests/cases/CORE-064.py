@@ -606,6 +606,13 @@ def k00_refs(ctx, s):
         s.equal("a late event after close is accepted", late["result"]["accepted"], True)
         late_object = o.rows("SELECT object FROM work_delegation_events WHERE work=? AND event_key='p-late'", record)[0][0]
         s.equal("a closed Work takes no new ref", o.rows("SELECT count(*) FROM work_protocol_refs WHERE owner=?", record), [(0,)])
+        # An object nobody owns is kept for a day after it was written (upstream protocol_store.py:42, :528).
+        early = o.op("media", "gc")
+        s.equal("within a day the collector leaves the owner-less objects",
+                (early["protocol_objects_removed"], {row[0] for row in o.rows("SELECT digest FROM work_protocol_objects")}
+                 >= {objects["p-unread"], late_object}), (0, True))
+        with closing(sqlite3.connect(o.svc.data / "core.sqlite", timeout=10)) as db, db:
+            db.execute("UPDATE work_protocol_objects SET prepared=prepared-2*86400000")
         collected = o.op("media", "gc")
         present = {row[0] for row in o.rows("SELECT digest FROM work_protocol_objects")}
         s.check("the collector freed the owner-less objects", collected.get("protocol_objects_removed", 0) >= 2)
@@ -1300,7 +1307,7 @@ def legacy_results(ctx, s):
         reply(q, calls=[call("big", "probe", {})])
         c.answer(c.take("the probe is called", name="probe"), {"report": "a long report line. " * 1500})
         body, q = s.wire("the long result reaches the model", o, b.model)
-        handle = (results(body, {"big"})["big"].get("read_more") or {}).get("handle")
+        handle = results(body, {"big"})["big"].get("artifact_handle")
         s.check("the long result is stored behind read_more", handle is not None)
         reply(q, "拿到了")
         s.until("the first request finishes", o, lambda: o.rows(
@@ -1317,6 +1324,37 @@ def legacy_results(ctx, s):
 
 
 # B13 -----------------------------------------------------------------------------------------------------------
+def quoted_request(ctx, s):
+    """A Work nobody named is shown by the words of its request, and those leave with the message."""
+    with Bench(ctx, s, "b13b") as b, b.running():
+        o = b.o
+        secret = "帮我查一下青瓷展的门票"
+        asked = o.human(secret)
+        _, q = s.wire("the model is asked for the private request", o, b.model)
+        _, q, _ = b.ask(q, call("quiet-look", "get_schedules", {}))
+        reply(q, "查好了")
+        s.until("the private request finishes", o, lambda: o.rows(
+            "SELECT 1 FROM executions WHERE source=? AND state='completed'", asked))
+        work, = o.rows("SELECT work FROM work_accept_sources WHERE event=?", asked)[0]
+        reset = o.human("/ai new")
+        s.until("a new session begins", o, lambda: o.rows("SELECT 1 FROM main_controls WHERE event=?", reset))
+        reader = o.human("看看之前那件事")
+        first_wire, q = s.wire("the model is asked in the new session", o, b.model)
+        s.behaviour()
+        _, q, seen = b.ask(q, call("lookup", "get_tasks", {"id": work}))
+        reply(q, "看过了")
+        s.until("the look is over", o, lambda: o.rows(
+            "SELECT 1 FROM executions WHERE source=? AND state='completed'", reader))
+        kept = """SELECT count(*) FROM model_requests r JOIN activations a ON a.id=r.activation JOIN executions x ON x.id=a.execution
+                  WHERE x.source=? AND instr(r.request_json,?)>0"""
+        before = o.rows(kept, reader, secret)[0][0]
+        o.op("privacy", "erase", "quoted-request", o.actor, json.dumps([asked]))
+        s.equal("forgetting a message clears the turn that was shown it as the request of a Work",
+                (secret in texts(first_wire), seen["lookup"].get("request"), before > 0, o.rows(kept, reader, secret)[0][0],
+                 o.rows("SELECT count(*) FROM model_tool_intents i JOIN executions x ON x.id=i.execution WHERE x.source=?"
+                        " AND instr(i.paired_receipt,?)>0", reader, secret)[0][0]), (False, secret, True, 0, 0))
+
+
 def independent_input(ctx, s):
     """After the Host admits a request, the model's start names that Work once, and one for a new request is queued."""
     with Bench(ctx, s, "b13") as b, b.running():
@@ -2618,7 +2656,7 @@ REVIEWED = [("B1-crash", write_out_crash), ("B1-refused", write_out_refused), ("
             ("B3", wait_ownership), ("B4", wait_window), ("B5-receipt", completion_blocked), ("B5-deferred", completion_deferred),
             ("B6", turns), ("B7-new", new_session), ("B7-fork", fork), ("B8", observed_turn_end), ("B9-cascade", cascade_cancel),
             ("B9-refused", refused_cancel), ("B10", resumable_history), ("B11", legacy), ("B12-admission", legacy_work_id),
-            ("B12-results", legacy_results), ("B13", independent_input), ("S2", inspect_without_data)]
+            ("B12-results", legacy_results), ("B13", independent_input), ("B13-quoted", quoted_request), ("S2", inspect_without_data)]
 ROUND2 = [("R2-B1-unknown", write_out_unknown), ("R2-B2-paused", dispatch_paused), ("R2-B3-plugin-gone", cleanup_without_plugin),
           ("R2-B4-withdrawn", client_input_withdrawn), ("R2-B5-refused-start", completion_refused_start),
           ("R2-B5-owned-session", completion_owned_session), ("R2-B5-grandchild", completion_grandchild),

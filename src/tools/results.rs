@@ -1,11 +1,17 @@
 mod legacy;
 mod ordered;
+mod preview;
 use crate::{Result, identity::new_id, runtime::effects};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
 
-pub const DEFAULT_PAGE: usize = 8000;
+use legacy::json_size;
+use ordered::Node;
+
+pub const DEFAULT_PAGE: usize = 64000;
+/// Characters or items of one page an operator reads by version and pointer.
+const POINTER_PAGE: usize = 8000;
 pub const DEFAULT_QUOTA: i64 = 64 * 1024 * 1024;
 fn size(v: &Value) -> usize {
     v.to_string().chars().count()
@@ -66,147 +72,131 @@ pub(crate) async fn retain(
     Ok(Some((handle, hash)))
 }
 
-/// The entries of the longest list anywhere in a value.
-fn longest(value: &Value) -> usize {
-    match value {
-        Value::Array(items) => items
-            .iter()
-            .map(longest)
-            .max()
-            .unwrap_or(0)
-            .max(items.len()),
-        Value::Object(fields) => fields.values().map(longest).max().unwrap_or(0),
-        _ => 0,
+/// What a result asks its reader to do, which a cut of its text cannot say: the file to send, the number to
+/// confirm. They stay beside the cut result; hints give way first, then the middle of the text to send, whose
+/// last line says what they agree to and how. That line is never cut: the room it needs may be more than the page.
+fn carry(out: &mut Value, payload: &Value, limit: usize) {
+    if !payload["action"]["send"].is_object() && payload["status"] != "confirmation_required" {
+        return;
     }
-}
-/// The same value with no list longer than `most`.
-fn shortened(value: &Value, most: usize) -> Value {
-    match value {
-        Value::Array(items) => items
-            .iter()
-            .take(most)
-            .map(|v| shortened(v, most))
-            .collect(),
-        Value::Object(fields) => Value::Object(
-            fields
-                .iter()
-                .map(|(name, v)| (name.clone(), shortened(v, most)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
-/// What a result asks its reader to do, which a preview of its text cannot say: the file to send, the
-/// number to confirm. They move from `shown` into the cut result; hints give way first, then the middle of
-/// the text to send, whose last line says what they agree to and how. That line is never cut: the room it
-/// needs, returned here, may be more than the page.
-fn carry(out: &mut Value, shown: &mut Value, limit: usize) -> usize {
-    if !shown["action"]["send"].is_object() && shown["status"] != "confirmation_required" {
-        return limit;
-    }
-    let Some(fields) = shown.as_object_mut() else {
-        return limit;
-    };
     for name in ["action", "status", "confirm", "command", "undo", "next"] {
-        if let Some(field) = fields.remove(name) {
-            out["result"][name] = field;
+        if let Some(field) = payload.get(name) {
+            out[name] = field.clone();
         }
     }
     for hint in ["undo", "command", "next"] {
-        if size(out) > limit
-            && let Some(cut) = out["result"].as_object_mut()
+        if json_size(out) > limit
+            && let Some(cut) = out.as_object_mut()
         {
             cut.remove(hint);
         }
     }
-    let over = size(out).saturating_sub(limit);
+    let over = json_size(out).saturating_sub(limit);
     if over > 0
-        && let Some(text) = out["result"]["action"]["send"]["text"].as_str()
+        && let Some(text) = out["action"]["send"]["text"].as_str()
     {
         let (head, last) = text.rsplit_once('\n').unwrap_or(("", text));
         let most = head.chars().count().saturating_sub(over + 1);
         let short = format!("{}…\n{last}", head.chars().take(most).collect::<String>());
-        out["result"]["action"]["send"]["text"] = json!(short);
-    }
-    if out["result"]["status"] == "confirmation_required" {
-        limit.max(size(out))
-    } else {
-        limit
+        out["action"]["send"]["text"] = json!(short);
     }
 }
 
-// The limit includes the complete JSON model receipt. A stored array length describes only
-// that artifact; an original query's total and next_cursor have independent meanings.
+/// What `carry` leaves for the one read_more a cut result always has.
+const MORE: usize = 160;
+/// The call a result answers, and what one result may show and all may keep.
+pub struct Call<'a> {
+    pub exec: &'a str,
+    pub op: &'a str,
+    pub tool: &'a str,
+    pub page: usize,
+    pub quota: i64,
+}
+/// Whether the call answered with pictures of its own, which only its stored result can bring back.
+async fn pictures(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM host_calls h JOIN host_media_presentations p ON p.handle=h.handle AND p.status='ready'
+          WHERE h.execution=? AND h.operation=?)",
+    )
+    .bind(exec)
+    .bind(op)
+    .fetch_one(conn)
+    .await?)
+}
+/// What the model reads of a result (upstream `ToolResultBudgeter.render`): the result itself where it fits, else
+/// {truncated, original_characters, artifact_handle, data, preview, read_more} with its execution facts. `data`
+/// holds whole entries only, `preview` the beginning of the first one that did not fit, and each `read_more`
+/// item is a read_result call. The stored body is the result as it would have been shown.
 pub async fn present(
     conn: &mut SqliteConnection,
-    exec: &str,
-    op: &str,
-    original: Value,
-    limit: usize,
-    quota: i64,
+    call: Call<'_>,
+    mut payload: Value,
 ) -> Result<Value> {
     let set = &crate::settings::get().tooling;
-    let mut most = set.items.filter(|most| longest(&original) > *most);
-    if most.is_some() {
-        // A page of a stored result is what the model asked for; it is not stored again.
-        let page: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM operations WHERE namespace=? AND operation_id=? AND target='read_result')",
-        )
-        .bind(exec)
-        .bind(op)
-        .fetch_one(&mut *conn)
-        .await?;
-        most = most.filter(|_| !page);
+    // A page of a stored result is what the model asked for; it is not stored again.
+    let page = call.tool == "read_result";
+    let raw = payload.to_string();
+    let root: Node = serde_json::from_str(&raw)?;
+    let items = set.items.filter(|_| !page);
+    let fits = root.size(call.page).is_some();
+    let crowded = items.is_some_and(|most| preview::largest(&root) > most);
+    // What was found on the web is kept as a source, also when it is shown whole.
+    let research = matches!(call.tool, "web_search" | "read_webpage") && payload["ok"] != false;
+    let pictured = !page && payload["ok"] != false && pictures(conn, call.exec, call.op).await?;
+    let whole = fits && !crowded;
+    if whole && !research && !pictured {
+        return Ok(payload);
     }
-    let fits = size(&original) <= limit;
-    if fits && most.is_none() {
-        return Ok(original);
-    }
-    let raw = original.to_string();
-    let artifact = if set.stores {
-        retain(conn, exec, op, &raw, quota).await?
-    } else {
-        None
-    };
-    let reason = match (&artifact, fits) {
-        (None, _) if set.stores => "storage_full",
-        (_, true) => "items",
-        _ => "size",
-    };
-    let cursor = original["result"].get("next_cursor").cloned();
-    let mut out = json!({"id":op,"state":original["state"],"result":{"truncated":true,"reason":reason,"total":original["result"].get("total")}});
-    if let Some(cursor) = cursor {
-        out["result"]["next_cursor"] = cursor;
-    }
-    if let Some((h, _)) = artifact {
-        // read_more holds read_result's own parameters, so the model passes it back unchanged.
-        out["result"]["read_more"] = json!({"handle":h});
-    }
-    let mut shown = original.get("result").unwrap_or(&original).clone();
-    out["result"]["preview"] = json!("");
-    let limit = carry(&mut out, &mut shown, limit);
-    let text = match most {
-        Some(most) => shortened(&shown, most).to_string(),
-        None => shown.to_string(),
-    };
-    let chars: Vec<_> = text.chars().take(limit).collect();
-    let mut low = 0;
-    let mut high = chars.len();
-    while low < high {
-        let mid = (low + high).div_ceil(2);
-        out["result"]["preview"] = json!(chars[..mid].iter().collect::<String>());
-        if size(&out) <= limit {
-            low = mid
-        } else {
-            high = mid - 1;
+    let mut handle = None;
+    if !page && set.stores {
+        match retain(conn, call.exec, call.op, &raw, call.quota).await? {
+            Some((stored, _)) => {
+                sqlx::query("INSERT INTO projected_results VALUES(?) ON CONFLICT DO NOTHING")
+                    .bind(&stored)
+                    .execute(&mut *conn)
+                    .await?;
+                handle = Some(stored);
+            }
+            None if whole && !research => {}
+            None => payload["artifact_error"] = json!("tool_artifact_capacity"),
         }
     }
-    out["result"]["preview"] = json!(chars[..low].iter().collect::<String>());
-    if size(&out) > limit {
-        return Err("tool result budget cannot hold continuation metadata".into());
+    if pictured {
+        // Pictures no stored result can bring back are not shown either; what the call did stands.
+        if let Some(handle) = &handle {
+            payload["media_artifact_handle"] = json!(handle);
+        } else {
+            payload["media_read"] = json!(false);
+            payload["media_error"] = json!("media_artifact_unavailable");
+            sqlx::query("UPDATE host_media_presentations SET status='unavailable' WHERE handle IN(SELECT handle FROM host_calls WHERE execution=? AND operation=?)")
+                .bind(call.exec)
+                .bind(call.op)
+                .execute(&mut *conn)
+                .await?;
+        }
     }
-    Ok(out)
+    if whole && json_size(&payload) <= call.page {
+        return Ok(payload);
+    }
+    let mut out = preview::envelope(call.tool, &payload);
+    out["truncated"] = json!(true);
+    out["original_characters"] = json!(root.size(usize::MAX));
+    if let Some(handle) = &handle {
+        out["artifact_handle"] = json!(handle);
+    }
+    for key in ["media_artifact_handle", "artifact_error"] {
+        if let Some(value) = payload.get(key) {
+            out[key] = value.clone();
+        }
+    }
+    carry(&mut out, &payload, call.page.saturating_sub(MORE));
+    Ok(preview::show(
+        &root,
+        out,
+        call.page,
+        items,
+        handle.as_deref(),
+    ))
 }
 pub async fn authorize(
     conn: &mut SqliteConnection,
@@ -284,11 +274,14 @@ pub struct Snapshot {
     pub raw: String,
     pub hash: String,
     pub tool: String,
+    /// The body is what the model reads of the result, not a whole receipt.
+    projected: bool,
 }
 impl Snapshot {
     pub fn page(&self, args: &Value, budget: usize) -> Result<Value> {
         let mut args = args.clone();
         args["_tool_name"] = json!(self.tool);
+        args["_projected"] = json!(self.projected);
         page(&self.raw, &args, budget)
     }
 }
@@ -301,7 +294,7 @@ pub async fn load(
     let handle = args["handle"].as_str().ok_or("missing handle")?;
     // Resolve once in the same read transaction; the final writer checks this
     // exact version again after decoding, even when the original API omits it.
-    let row = sqlx::query("SELECT a.body,a.version,o.target FROM tool_artifacts a JOIN operations o ON o.namespace=a.execution AND o.operation_id=a.operation WHERE a.handle=? AND a.body IS NOT NULL")
+    let row = sqlx::query("SELECT a.body,a.version,o.target,EXISTS(SELECT 1 FROM projected_results p WHERE p.handle=a.handle) AS projected FROM tool_artifacts a JOIN operations o ON o.namespace=a.execution AND o.operation_id=a.operation WHERE a.handle=? AND a.body IS NOT NULL")
         .bind(handle).fetch_optional(&mut *conn).await?.ok_or("artifact unavailable")?;
     let hash: String = row.try_get("version")?;
     if args
@@ -319,6 +312,7 @@ pub async fn load(
         raw,
         hash,
         tool: row.try_get("target")?,
+        projected: row.try_get("projected")?,
     })
 }
 pub fn page(raw: &str, args: &Value, budget: usize) -> Result<Value> {
@@ -326,11 +320,16 @@ pub fn page(raw: &str, args: &Value, budget: usize) -> Result<Value> {
         return legacy::page(raw, args, budget);
     }
     let root: Value = serde_json::from_str(raw)?;
-    let path = args["path"].as_str().unwrap_or("/result");
+    let whole = if args["_projected"] == true {
+        ""
+    } else {
+        "/result"
+    };
+    let path = args["path"].as_str().unwrap_or(whole);
     let value = root.pointer(path).ok_or("artifact path does not exist")?;
     let offset = usize::try_from(args["offset"].as_u64().unwrap_or(0))?;
-    let limit = usize::try_from(args["limit"].as_u64().unwrap_or(DEFAULT_PAGE as u64))?
-        .clamp(1, DEFAULT_PAGE);
+    let limit = usize::try_from(args["limit"].as_u64().unwrap_or(POINTER_PAGE as u64))?
+        .clamp(1, POINTER_PAGE);
     let (total, unit) = match value {
         Value::String(s) => (s.chars().count(), "characters"),
         Value::Array(a) => (a.len(), "items"),
@@ -382,39 +381,31 @@ mod tests {
             "undo":"no","confirm":"7","next":"n".repeat(200),
             "action":{"send":{"file":{"artifact_id":"f"},"text":format!("{}\nconfirm 7","t".repeat(600))}}});
         for limit in [2000, 500, 300] {
-            let mut out =
-                json!({"id":"1","state":"applied","result":{"truncated":true,"preview":""}});
-            let mut shown = whole.clone();
-            carry(&mut out, &mut shown, limit);
-            let kept = &out["result"];
-            assert!(size(&out) <= limit, "{limit}");
+            let mut out = json!({"truncated":true});
+            carry(&mut out, &whole, limit);
+            assert!(json_size(&out) <= limit, "{limit}");
             assert_eq!(
                 (
-                    &kept["confirm"],
-                    &kept["status"],
-                    &kept["action"]["send"]["file"]["artifact_id"]
+                    &out["confirm"],
+                    &out["status"],
+                    &out["action"]["send"]["file"]["artifact_id"]
                 ),
                 (&json!("7"), &whole["status"], &json!("f"))
             );
-            let text = kept["action"]["send"]["text"].as_str().unwrap();
+            let text = out["action"]["send"]["text"].as_str().unwrap();
             assert!(text.ends_with("\nconfirm 7"));
-            assert_eq!(kept.get("next").is_some(), limit == 2000);
-            assert_eq!(shown, json!({"affects":whole["affects"]}));
+            assert_eq!(out.get("next").is_some(), limit == 2000);
+            assert!(out.get("affects").is_none());
         }
         // What they agree to is the last line, whole on the smallest page as well.
         let mut long = whole.clone();
         let last = format!("purpose {} confirm 7", "p".repeat(1024));
         long["action"]["send"]["text"] = json!(format!("{}\n{last}", "t".repeat(600)));
-        let mut out = json!({"id":"1","state":"applied","result":{"truncated":true,"preview":""}});
-        let room = carry(&mut out, &mut long, 512);
-        let text = out["result"]["action"]["send"]["text"].as_str().unwrap();
-        assert_eq!((text, room), (&*format!("…\n{last}"), size(&out)));
-        let mut plain = json!({"status":"ok","next":"x"});
-        let mut out = json!({"result":{}});
-        carry(&mut out, &mut plain, 10);
-        assert_eq!(
-            (out, plain),
-            (json!({"result":{}}), json!({"status":"ok","next":"x"}))
-        );
+        let mut out = json!({"truncated":true});
+        carry(&mut out, &long, 512);
+        assert_eq!(out["action"]["send"]["text"], json!(format!("…\n{last}")));
+        let mut out = json!({});
+        carry(&mut out, &json!({"status":"ok","next":"x"}), 10);
+        assert_eq!(out, json!({}));
     }
 }

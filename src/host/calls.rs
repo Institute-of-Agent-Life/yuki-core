@@ -230,7 +230,19 @@ async fn identity(conn: &mut SqliteConnection, r: &Request) -> Result<(String, S
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
         Change::Open(r) => {
-            let install=sqlx::query("SELECT revision,generation FROM host_installations WHERE plugin=? AND enabled AND online").bind(&r.plugin).fetch_optional(&mut *conn).await?.ok_or("original plugin instance unavailable")?;
+            let install=sqlx::query("SELECT revision,generation FROM host_installations WHERE plugin=? AND enabled AND online").bind(&r.plugin).fetch_optional(&mut *conn).await?;
+            let Some(install) = install else {
+                // Disabled or away since the turn began (upstream capability_adapter.py:158-159); nothing was sent.
+                return Err(if r.method == "tool.call" {
+                    crate::tools::contract::Refusal::new(
+                        "plugin_tool_denied",
+                        "当前真实事件不能调用该插件工具",
+                    )
+                    .into()
+                } else {
+                    "original plugin instance unavailable".into()
+                });
+            };
             let revision: String = install.try_get("revision")?;
             let generation: String = install.try_get("generation")?;
             if revision != r.revision {
@@ -604,14 +616,15 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .bind(row.get::<&str, _>("operation"))
                 .fetch_one(&mut *conn)
                 .await?;
-                let body_kept = super::stickers::labelled(
+                let mut body_kept = super::stickers::labelled(
                     conn,
                     &exec,
                     parent.as_deref().unwrap_or_default(),
                     &args["part"].to_string(),
                 )
-                .await?
-                .to_string();
+                .await?;
+                crate::commands::secrets::kept(&mut body_kept);
+                let body_kept = body_kept.to_string();
                 let (kept, stage, sender) = accepted.ok_or("original delivery route unrecorded")?;
                 if kept != entry {
                     return Err("original delivery scene changed".into());

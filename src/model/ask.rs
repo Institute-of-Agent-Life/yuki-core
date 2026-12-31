@@ -266,7 +266,7 @@ fn rehint(cfg: &Config, turn: &mut Value) {
             if let Some(image) = part["image_url"].as_object_mut() {
                 image.remove("detail");
             }
-            super::profile_store::tool_image(cfg, part);
+            super::profile_store::wire::tool_image(cfg, part);
         }
     }
 }
@@ -286,7 +286,7 @@ fn user_part(cfg: &Config, body: &mut Value, part: &Value, made: bool) -> Result
                 .ok_or("only an inline image is carried to another protocol")?;
             let mut image = crate::media::image_block(p, mime, data);
             if made {
-                super::profile_store::tool_image(cfg, &mut image);
+                super::profile_store::wire::tool_image(cfg, &mut image);
             }
             crate::media::push_image(p, body, image)
         }

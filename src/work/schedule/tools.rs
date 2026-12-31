@@ -1,7 +1,7 @@
 use super::clock::Trigger;
 use crate::{
     Result,
-    runtime::main::Config,
+    runtime::{acting, main::Config},
     tools::contract::Refusal,
     work::tree::{Scope, tick},
 };
@@ -79,11 +79,13 @@ pub enum Request {
     },
 }
 
-/// The creator, their merged person and a current administrator may read and change a schedule. The refusal
+/// The creator, their merged person and a current administrator may read and change a schedule; a turn has the rights
+/// of the person it acts for. The refusal
 /// says which of the two was asked, and what is still open (upstream #885).
 async fn authorize(
     conn: &mut SqliteConnection,
     caller: &Scope,
+    exec: &str,
     id: i64,
     reading: bool,
 ) -> Result<()> {
@@ -94,10 +96,11 @@ async fn authorize(
     if !known {
         return Err("自动化任务不存在".into());
     }
+    let person = acting::person(conn, exec).await?.map(|person| person.root);
     let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM schedules s LEFT JOIN persons owner ON owner.id=s.owner
-        LEFT JOIN persons p ON p.id=?1 LEFT JOIN persons root ON root.id=coalesce(p.current_root,p.id)
+        LEFT JOIN persons p ON p.id=coalesce(?3,?1) LEFT JOIN persons root ON root.id=coalesce(p.current_root,p.id)
         WHERE s.id=?2 AND (s.owner=?1 OR (p.enabled AND root.enabled AND (root.admin OR root.id=coalesce(owner.current_root,owner.id)))))")
-        .bind(&caller.principal).bind(id).fetch_one(conn).await?;
+        .bind(&caller.principal).bind(id).bind(person).fetch_one(conn).await?;
     if !allowed {
         let rest = if reading {
             "完整定义和运行记录只对创建者或超级管理员开放；不带 id 的 get_schedules 仍可读取摘要"
@@ -400,21 +403,31 @@ async fn perform(
     let now = tick()?;
     match request.clone() {
         Request::List { limit, cursor } => list(conn, limit, cursor.as_deref()).await,
-        Request::Create(task) => create(conn, cfg, scope, exec, task, now).await,
+        Request::Create(task) => {
+            // What a private notice's turn makes is its recipient's; Yuki's own stays hers.
+            let recipient = acting::recipient(conn, exec).await?;
+            let scope = &Scope {
+                principal: recipient.map_or_else(|| scope.principal.clone(), |(person, _)| person),
+                entry: scope.entry.clone(),
+                work: scope.work.clone(),
+                child: scope.child,
+            };
+            create(conn, cfg, scope, exec, task, now).await
+        }
         Request::Get { id } => {
-            authorize(conn, scope, id, true).await?;
+            authorize(conn, scope, exec, id, true).await?;
             definition(conn, id).await
         }
         Request::History { id, limit, cursor } => {
-            authorize(conn, scope, id, true).await?;
+            authorize(conn, scope, exec, id, true).await?;
             history(conn, id, limit, cursor.as_deref()).await
         }
         Request::Update { id, task } => {
-            authorize(conn, scope, id, false).await?;
+            authorize(conn, scope, exec, id, false).await?;
             update(conn, id, exec, task, now).await
         }
         Request::Change { id, action } => {
-            authorize(conn, scope, id, false).await?;
+            authorize(conn, scope, exec, id, false).await?;
             let changed = state_change(conn, id, action, now).await?;
             let mut result = json!({"id":id,"changed":changed});
             if changed && action == Action::RunNow {

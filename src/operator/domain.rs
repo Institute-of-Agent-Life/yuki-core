@@ -1,14 +1,14 @@
 //! Shared management domain. Adapters supply authenticated authority, never roles.
 mod bindings;
 mod character;
-mod health;
+pub(crate) mod health;
 pub(crate) use character::{character_name, name_character, names};
 #[cfg(test)]
 pub(crate) use health::assert_history_isolation;
 pub(crate) mod http;
 mod identity;
 mod platforms;
-mod plugins;
+pub(crate) mod plugins;
 mod presences;
 pub(crate) mod receipts;
 mod soul;
@@ -720,6 +720,9 @@ pub(crate) async fn invoke(store: &Store, request: Request) -> Result<Value> {
             .write(Mutation::Control(service.clone(), Box::new(publication)))
             .await?;
         return Ok(value);
+    }
+    if matches!(&request, Request::Read(_, method, _) if method == "platform.list") {
+        return platforms::connections(store, result).await;
     }
     if let Some(args) = observation {
         let hub = store.host.as_ref().ok_or("observation_unavailable")?;

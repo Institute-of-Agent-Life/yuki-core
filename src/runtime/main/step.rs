@@ -17,7 +17,7 @@ pub async fn prepare(
     cfg: &Config,
     exec: &str,
     soul: &str,
-    audio: Option<&std::collections::BTreeSet<i64>>,
+    audio: Option<&super::audio::Unheard>,
     changed: &std::collections::HashMap<String, String>,
 ) -> Result<Value> {
     crate::model::profile_store::runtime::pin(conn, exec, cfg).await?;
@@ -37,7 +37,7 @@ pub async fn prepare(
             .bind(exec)
             .fetch_all(&mut *conn)
             .await?;
-        if missing.iter().any(|id| !prepared.contains(id)) {
+        if missing.iter().any(|id| !prepared.contains_key(id)) {
             return Ok(json!({"audio_input_changed":true}));
         }
     }
@@ -126,6 +126,7 @@ pub async fn prepare(
                     .await?;
                 crate::tools::registry::refreeze(conn, exec, cfg).await?;
             }
+            crate::media::recheck(conn, cfg, exec, &logical, changed).await?;
             return Ok(json!({"logical":logical,"actor":actor,"task":material.structured}));
         }
         let ended = matches!(
@@ -169,6 +170,7 @@ pub async fn prepare(
                     // Words that came with a refused request are not read yet, and are said once more.
                     let again = format!("{exec}:logical:{}", row.try_get::<i64, _>("ordinal")? + 1);
                     if crate::model::retry::reserve(conn, &logical, &again).await? {
+                        crate::media::recheck(conn, cfg, exec, &again, changed).await?;
                         sqlx::query("UPDATE main_turns SET diagnostic=NULL WHERE execution=?")
                             .bind(exec)
                             .execute(conn)
@@ -222,6 +224,7 @@ pub async fn prepare(
         let result = (!ended).then(|| answering.protocol.decode(&raw, task, &answering, &body));
         let fresh_mail = crate::work::has_mail(conn, exec, true).await?;
         let mut continue_turn = !fresh.is_empty() || fresh_mail;
+        let mut batch = false;
         match result {
             None => {}
             Some(Ok(mut parsed)) => {
@@ -289,6 +292,7 @@ pub async fn prepare(
                         return Ok(Value::Null);
                     }
                     continue_turn = true;
+                    batch = true;
                 }
                 if !continue_turn {
                     // A search is no answer, and nothing says that asking again would not repeat it.
@@ -317,7 +321,10 @@ pub async fn prepare(
                             &mut parsed.result,
                         )
                         .await?;
-                        if let Some(most) = crate::settings::get().limits.output_characters {
+                        // What a worker ends with is its result, and is kept whole (upstream bounds it in `ChatService` only).
+                        if let Some(most) = crate::settings::get().limits.output_characters
+                            && !child(conn, exec).await?
+                        {
                             for field in ["content", "text"] {
                                 if let Some(text) = parsed.result[field].as_str()
                                     && text.chars().count() > most
@@ -356,6 +363,9 @@ pub async fn prepare(
                 p.user(&mut body, &format!("Correct the structured result: {err}"))?;
             }
         }
+        if batch && super::observed::give_way(conn, exec).await? {
+            return Ok(Value::Null);
+        }
         if crate::work::bound(conn, exec).await?.is_some() {
             let mut state = crate::work::context(conn, exec).await?;
             let (inbox, last) = crate::work::private_input(conn, exec).await?;
@@ -369,11 +379,11 @@ pub async fn prepare(
             )?;
         }
         observed = super::observed::read(conn, exec, zone).await?;
-        for (_, line) in &observed {
-            p.user(&mut body, line)?;
-        }
-        if !fresh.is_empty() {
-            p.user(&mut body, &material.text)?;
+        for line in
+            super::observed::merged(conn, exec, &material.text, &fresh, &observed, zone, audio)
+                .await?
+        {
+            p.user(&mut body, &line)?;
         }
         shape = (hop, answering);
     } else {
@@ -434,6 +444,9 @@ pub async fn prepare(
                 .map(|slot| json!({"slot":slot["slot"],"text":slot["text"]}))
                 .collect();
             material.context.push(json!({"short_state":shown}));
+        }
+        if let Some(hint) = super::reply_hint::material(conn, exec, origin_kind.as_deref()).await? {
+            material.context.push(hint);
         }
         let layout = assemble::body(
             cfg,
@@ -657,6 +670,16 @@ fn retool(
         };
     }
     Ok(())
+}
+
+/// Whether the turn is a worker's.
+async fn child(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work WHERE r.execution=? AND w.parent IS NOT NULL)",
+    )
+    .bind(exec)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Whether an ordinary turn belongs to a session that is over. Work ends by its own state.

@@ -1,5 +1,5 @@
 //! How often people may ask, how long a message may be, how many model calls run at once.
-//! Unset, none of them is limited.
+//! Unset, each is as upstream has it.
 use super::{Env, Family};
 use crate::Result;
 
@@ -21,17 +21,24 @@ impl Family for Settings {
             model_calls: env
                 .integer("GLOBAL_LLM_CONCURRENCY", 1..=most)?
                 .map(usize::try_from)
-                .transpose()?,
-            per_user: env.integer("PER_USER_REQUESTS_PER_MINUTE", 1..=i64::MAX)?,
-            per_group: env.integer("PER_GROUP_REQUESTS_PER_MINUTE", 1..=i64::MAX)?,
+                .transpose()?
+                .or(Some(4)),
+            per_user: env
+                .integer("PER_USER_REQUESTS_PER_MINUTE", 1..=i64::MAX)?
+                .or(Some(10)),
+            per_group: env
+                .integer("PER_GROUP_REQUESTS_PER_MINUTE", 1..=i64::MAX)?
+                .or(Some(30)),
             input_characters: env
                 .integer("MAX_INPUT_CHARACTERS", 1..=i64::MAX)?
                 .map(usize::try_from)
-                .transpose()?,
+                .transpose()?
+                .or(Some(4000)),
             output_characters: env
                 .integer("MAX_OUTPUT_CHARACTERS", 1..=i64::MAX)?
                 .map(usize::try_from)
-                .transpose()?,
+                .transpose()?
+                .or(Some(12_000)),
         })
     }
 }

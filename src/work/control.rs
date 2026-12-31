@@ -347,8 +347,8 @@ async fn to_child(
     }
     Ok(json!({"work_id":id,"message_id":key.to_string()}))
 }
-/// Claim only inputs already delivered to this model turn. A transferred
-/// answer is context for another Work and cannot commission a new goal.
+/// Claim only inputs already delivered to this model turn. An answer to what this Work asked is an
+/// input of it as well when the call names it: what else was said there becomes a Work of its own.
 async fn start(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -368,25 +368,32 @@ async fn start(
     .bind(op)
     .fetch_optional(&mut *conn)
     .await?;
+    // What the recipient of a private notice asks for in its turn is theirs.
+    let recipient = crate::runtime::acting::recipient(conn, exec).await?;
+    let person = recipient.map_or_else(|| s.principal.clone(), |(person, _)| person);
     let inputs: Vec<(i64, bool)> = sqlx::query_as(
         "SELECT i.event, NOT EXISTS (
              SELECT 1 FROM work_accept_sources a WHERE a.event=i.event
                  AND (a.response IS NULL OR a.response IS NOT ?1))
-         FROM main_inputs i JOIN events e ON e.id=i.event
+         FROM (SELECT event FROM main_inputs WHERE execution=?3 AND consumed
+             AND NOT EXISTS(SELECT 1 FROM work_wait_routed r WHERE r.event=main_inputs.event)
+             UNION SELECT event FROM work_wait_routed WHERE work=?5 AND event=?6) i
+         JOIN events e ON e.id=i.event
          JOIN accepted_sources ok ON ok.event_id=i.event
          JOIN assignments actor ON actor.id=e.actor_stage AND actor.status='active'
          JOIN persons sender ON sender.id=e.raw_actor AND sender.enabled
          JOIN persons owner ON owner.id=?2 AND owner.enabled
-         WHERE i.execution=?3 AND i.consumed AND e.entry_id=?4
+         WHERE e.entry_id=?4
              AND coalesce(sender.current_root,sender.id)=coalesce(owner.current_root,owner.id)
              AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=i.event)
-             AND NOT EXISTS(SELECT 1 FROM work_wait_routed WHERE event=i.event)
          ORDER BY i.event",
     )
     .bind(&response)
-    .bind(&s.principal)
+    .bind(&person)
     .bind(exec)
     .bind(&s.entry)
+    .bind(&s.work)
+    .bind(requested)
     .fetch_all(&mut *conn)
     .await?;
     if requested.is_some_and(|id| !inputs.iter().any(|(event, _)| id == *event)) {
@@ -422,7 +429,26 @@ async fn start(
         )
         .into());
     }
-    let id = tree::create(conn, cfg, exec, s, nonblank(goal, "goal")?, None, queued).await?;
+    let theirs = Scope {
+        principal: if event.is_some() {
+            person
+        } else {
+            s.principal.clone()
+        },
+        entry: s.entry.clone(),
+        work: s.work.clone(),
+        child: s.child,
+    };
+    let id = tree::create(
+        conn,
+        cfg,
+        exec,
+        &theirs,
+        nonblank(goal, "goal")?,
+        None,
+        queued,
+    )
+    .await?;
     if let Some(event) = event {
         sqlx::query("INSERT INTO work_accept_sources(event,work,response) VALUES(?,?,?)")
             .bind(event)
@@ -449,6 +475,23 @@ async fn unnamed(conn: &mut SqliteConnection, id: &str, requested: Option<i64>) 
     .bind(requested)
     .fetch_one(conn)
     .await?)
+}
+/// A notice's turn and a wake have their Work from the start, named by what began them (upstream
+/// `admit_background_turn_work` and `_dispatch`); the model's own start is refused there.
+pub(crate) async fn open(
+    conn: &mut SqliteConnection,
+    cfg: &Config,
+    exec: &str,
+    goal: &str,
+) -> Result<String> {
+    let actor: String = sqlx::query_scalar("SELECT origin FROM executions WHERE id=?")
+        .bind(exec)
+        .fetch_one(&mut *conn)
+        .await?;
+    let s = tree::scope(conn, exec, &actor, true).await?;
+    let id = tree::create(conn, cfg, exec, &s, goal, None, false).await?;
+    tree::attach(conn, &id, exec, "open", "accept").await?;
+    Ok(id)
 }
 /// #577: the Host admits a private request into a Work before its first batch that does more than
 /// send, in the writer that pairs the batch. The Work, its root and its occurrence stay the
@@ -497,7 +540,12 @@ async fn update(
         .bind(id)
         .execute(&mut *conn)
         .await?;
-    tree::detail(conn, s, id).await
+    let mut told = tree::detail(conn, s, id).await?;
+    if told["status"] == "active" {
+        // The Work this turn is in: it is running, as its start said.
+        told["status"] = json!("running");
+    }
+    Ok(told)
 }
 /// Whether `id` is a worker of Yuki's own that this turn may take up again: one under its Work, or with no
 /// Work of its own any the same person started here.
@@ -791,7 +839,10 @@ pub async fn run(
             event_id: None,
         } if record => super::delegation::resume(conn, s, exec, op, id, text.as_deref()).await,
         Request::Agents { device } => {
-            crate::host::personal::chat::agents(conn, &s.principal, device.as_deref()).await
+            // Whoever the turn acts for sees their own computers.
+            let person = crate::runtime::acting::person(conn, exec).await?;
+            let person = person.map_or_else(|| s.principal.clone(), |person| person.root);
+            crate::host::personal::chat::agents(conn, &person, device.as_deref()).await
         }
         Request::List {
             parent,
@@ -831,21 +882,7 @@ pub async fn run(
         Request::Resume { id, text, .. } => {
             resume(conn, s, exec, op, id.as_deref(), text.as_deref()).await
         }
-        Request::Wait(proposal) => {
-            // A root task waiting only for the next message is waiting for its user, as in A1:
-            // its client can answer it, and a reply in its conversation resumes it.
-            if matches!(proposal.terms.as_slice(), [super::wait::Term::Message])
-                && let Some(work) = s.work.as_deref()
-                && sqlx::query_scalar::<_, bool>("SELECT parent IS NULL FROM work_nodes WHERE id=?")
-                    .bind(work)
-                    .fetch_optional(&mut *conn)
-                    .await?
-                    == Some(true)
-            {
-                return propose(conn, s, exec, op, "need_input", "").await;
-            }
-            super::wait::propose(conn, s, exec, op, proposal).await
-        }
+        Request::Wait(proposal) => super::wait::propose(conn, s, exec, op, proposal).await,
         Request::Subtask {
             goal,
             context,

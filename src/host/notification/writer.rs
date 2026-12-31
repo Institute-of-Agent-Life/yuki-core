@@ -110,14 +110,27 @@ pub(super) async fn publish(db: &mut SqliteConnection, call: &Call) -> Result<Va
     let mut manifest = normalized(&call.params)?;
     manifest["plugin_id"] = json!(call.plugin);
     let target = scope::select(db, &policy, &manifest["target"]).await?;
+    // An event key belongs to the conversation it is published to (upstream `_load_existing_external_event`).
     let key = text(&manifest, "event_key")?;
+    let elsewhere = json!([key, target.entry]).to_string();
     let existing: Option<(String, String)> = sqlx::query_as(
-        "SELECT id,digest FROM notification_publications WHERE plugin=? AND event_key=?",
+        "SELECT id,digest FROM notification_publications WHERE plugin=?1 AND entry=?3 AND event_key IN(?2,?4)",
     )
     .bind(&call.plugin)
     .bind(key)
+    .bind(&target.entry)
+    .bind(&elsewhere)
     .fetch_optional(&mut *db)
     .await?;
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM notification_publications WHERE plugin=? AND event_key=?)",
+    )
+    .bind(&call.plugin)
+    .bind(key)
+    .fetch_one(&mut *db)
+    .await?;
+    // The table keeps one publication a key: the same key in another conversation is stored with that conversation.
+    let stored = if taken { elsewhere } else { key.to_owned() };
     let selected = media(
         db,
         &call.plugin,
@@ -174,13 +187,13 @@ pub(super) async fn publish(db: &mut SqliteConnection, call: &Call) -> Result<Va
     let event: i64 = sqlx::query_scalar(
         "INSERT INTO events(source_scope,source_key,entry_id,account_id,bot_stage,occurred_at,observed_at,envelope,mentions)
          SELECT ?,?,?,account,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),?,'[]' FROM notification_publishers WHERE plugin=? RETURNING id",
-    ).bind(json!(["plugin",call.plugin]).to_string()).bind(text(&manifest,"event_key")?)
+    ).bind(json!(["plugin",call.plugin]).to_string()).bind(&stored)
         .bind(&target.entry).bind(&target.receiver).bind(occurred).bind(envelope.to_string())
         .bind(&call.plugin).fetch_one(&mut *db).await?;
     sqlx::query(
         "INSERT INTO notification_publications(id,plugin,event_key,revision,digest,manifest,event,event_type,entry,receiver,target_person,target_space,window,origin,delivery_execution,resume_waiting_work)
          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    ).bind(&id).bind(&call.plugin).bind(text(&manifest,"event_key")?).bind(revision)
+    ).bind(&id).bind(&call.plugin).bind(&stored).bind(revision)
         .bind(digest).bind(manifest.to_string()).bind(event).bind(text(&manifest,"event_type")?)
         .bind(&target.entry).bind(&target.receiver).bind(&target.person).bind(&target.space)
         .bind(target.window).bind(&origin).bind(&execution).bind(manifest["resume_waiting_work"]==true)
@@ -287,6 +300,16 @@ pub(super) async fn publish(db: &mut SqliteConnection, call: &Call) -> Result<Va
             .await?;
         sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,source FROM notification_sources WHERE publication=?")
             .bind(agent).bind(&id).execute(&mut *db).await?;
+        let goal = match text(&manifest, "agent_intent")? {
+            "" => "处理原插件事件",
+            intent => intent,
+        };
+        let work = crate::work::open(db, config, agent, goal).await?;
+        sqlx::query("INSERT OR IGNORE INTO work_sources(work,event) VALUES(?,?)")
+            .bind(work)
+            .bind(event)
+            .execute(&mut *db)
+            .await?;
     }
     receipt(db, &call.plugin, &id, false).await
 }
@@ -360,7 +383,7 @@ pub(super) async fn delivered(
     ordinal: i64,
     state: &str,
 ) -> Result<Value> {
-    if !matches!(state, "confirmed" | "failed" | "unknown") {
+    if !matches!(state, "confirmed" | "failed" | "unknown" | "cancelled") {
         return Err("notification delivery requires an original terminal receipt".into());
     }
     let changed = sqlx::query("UPDATE notification_deliveries SET state=? WHERE publication=? AND ordinal=? AND state='pending'")
@@ -372,8 +395,7 @@ pub(super) async fn delivered(
     sqlx::query(
         "UPDATE executions SET state=CASE WHEN EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=?1 AND state IN('failed','unknown')) THEN 'held' ELSE 'completed' END
          WHERE id=(SELECT delivery_execution FROM notification_publications WHERE id=?1) AND state='running'
-         AND (NOT EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=?1 AND state='pending')
-           OR EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=?1 AND state IN('failed','unknown')))",
+         AND NOT EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=?1 AND state='pending')",
     ).bind(id).execute(db).await?;
     Ok(json!({"notification_id":id,"ordinal":ordinal,"state":state}))
 }

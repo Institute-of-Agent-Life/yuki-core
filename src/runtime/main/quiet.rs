@@ -15,13 +15,29 @@ pub(crate) async fn interrupt(conn: &mut SqliteConnection, entry: &str) -> Resul
     {
         return Ok(());
     }
+    // Her turn has its Work from the start; one that has not acted ends with it.
     let ended = format!(
-        "UPDATE executions SET cancelled=1,state='held' WHERE id IN(
-          SELECT x.id FROM main_turns t JOIN executions x ON x.id=t.execution
-          WHERE t.conversation=? AND x.state IN('pending','running') AND NOT x.cancelled AND x.work_id IS NULL
-            AND (x.origin LIKE 'participation:%' OR x.origin LIKE 'wakeup:%') AND NOT {CROSSED})"
+        "SELECT x.id FROM main_turns t JOIN executions x ON x.id=t.execution
+          WHERE t.conversation=? AND x.state IN('pending','running') AND NOT x.cancelled
+            AND (x.origin LIKE 'participation:%' OR x.origin LIKE 'wakeup:%') AND NOT {CROSSED}"
     );
-    sqlx::query(&ended).bind(entry).execute(conn).await?;
+    let ended: Vec<String> = sqlx::query_scalar(&ended)
+        .bind(entry)
+        .fetch_all(&mut *conn)
+        .await?;
+    for turn in ended {
+        sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE id=?")
+            .bind(&turn)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "UPDATE work_nodes SET status='cancelled' WHERE owner_execution=?
+              AND status NOT IN('completed','failed','cancelled')",
+        )
+        .bind(&turn)
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(())
 }
 
@@ -36,6 +52,19 @@ pub(super) async fn supersede(conn: &mut SqliteConnection, entry: &str, actor: &
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// Whether a message later than `event` already waits for the group to be quiet.
+pub(super) async fn passed(conn: &mut SqliteConnection, entry: &str, event: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM main_quiet_turns q JOIN main_turns t ON t.execution=q.execution
+          JOIN executions x ON x.id=q.execution JOIN main_inputs i ON i.execution=x.id
+          WHERE t.conversation=? AND x.state='pending' AND NOT x.cancelled AND i.event>?)",
+    )
+    .bind(entry)
+    .bind(event)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Start or restart the turn's wait. `fresh` is a turn this message opened; a message said to the

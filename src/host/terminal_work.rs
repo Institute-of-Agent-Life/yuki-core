@@ -74,8 +74,11 @@ async fn stays(db: &mut SqliteConnection, exec: &str, bound: Option<&str>) -> Re
     }
     Ok(())
 }
-/// Whose turn it is: the person behind it or behind the run that delegated it, or else its registered origin.
+/// Whose turn it is: the person it acts for, or else its registered origin.
 async fn requester(db: &mut SqliteConnection, exec: &str) -> Result<String> {
+    if let Some(person) = crate::runtime::acting::person(db, exec).await? {
+        return Ok(person.root);
+    }
     Ok(sqlx::query_scalar("WITH RECURSIVE lineage(id,n) AS(SELECT ?1,0 UNION ALL SELECT o.parent,l.n+1 FROM lineage l JOIN executions x ON x.id=l.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
         SELECT coalesce(root.id,x.original_actor,x.origin) FROM lineage l JOIN executions x ON x.id=l.id LEFT JOIN persons p ON p.id=x.original_actor LEFT JOIN persons root ON root.id=coalesce(p.current_root,p.id) ORDER BY l.n DESC LIMIT 1")
         .bind(exec)

@@ -7,6 +7,7 @@ import queue
 import sqlite3
 import time
 from contextlib import closing
+from urllib.request import Request, urlopen
 
 from tests.harness.compact import call, reply
 from tests.harness.service import Service
@@ -47,8 +48,8 @@ class Deployment:
         return self.rows("SELECT a.platform,a.namespace,a.native,s.status FROM assignments s "
                          "JOIN accounts a ON a.id=s.account_id WHERE s.kind='self' ORDER BY a.native")
 
-    def until(self, check):
-        deadline = time.monotonic() + 12
+    def until(self, check, limit=12):
+        deadline = time.monotonic() + limit
         while time.monotonic() < deadline:
             found = self.ctx.poll(check)
             if found:
@@ -300,7 +301,82 @@ def scenes(ctx):
     with example.running():
         ctx.rejects("the token of the example file adopts no Bot", ValueError,
                     lambda: example.connect(key="replace-with-a-long-random-token"))
+    healths(ctx)
     return {"bot": d.bots(), "refused": ["wrong token", "mismatch", "unverified", "second Bot", "two Bots", "example"]}
+
+
+def healths(ctx):
+    """How QQ is, for anybody and for an administrator, through the life of one Bot's connection. The states are those of
+    upstream's test_onebot_health_lifecycle_state_and_stale_reaper_e2e, but for the 75 silent seconds."""
+    token, principal = "gateway-health-synthetic-admin-token", "00000000-0000-4000-8000-000000000724"
+    d = Deployment(ctx, "gateway-health", ADMIN_HEALTH=token, COMPOSE_PROFILES="calendar, snowluma",
+                   SNOWLUMA_VNC_HOST="snowluma")
+    config = d.svc.data / "yuki.toml"
+    config.write_text('operator_registry_file="operators.toml"\n' + config.read_text(encoding="utf-8"), encoding="utf-8")
+    (d.svc.data / "operators.toml").write_text(
+        f'[[operators]]\nprincipal_id="{principal}"\ntoken_env="ADMIN_HEALTH"\n'
+        'capabilities=["control.config.file.content.read","control.health.read"]\n', encoding="utf-8")
+
+    def read(path, key=None):
+        headers = {"Authorization": "Bearer " + key} if key else {}
+        with urlopen(Request("http://" + d.svc.address + path, headers=headers), timeout=5) as response:
+            return json.load(response)
+
+    def seen():
+        """What anybody reads, then what an administrator reads on both of their pages."""
+        public, qq = read("/healthz"), read("/admin/v1/platforms", token)["data"]["platforms"]["qq"]["health"]
+        row, = [row for row in read("/admin/v1/health", token)["data"] if row["name"] == "qq"]
+        return ((public["status"], public["onebot_connected"], public["gateways"]["qq"]),
+                (qq["enabled"], qq["running"], qq["healthy"], qq["connected"], qq["last_error_category"]),
+                (row["enabled"], row["running"], row["healthy"], row["last_error_category"]))
+
+    def expected(status, running, healthy, error=None):
+        return ((status, running and healthy is True, {"enabled": True, "running": running, "healthy": healthy}),
+                (True, running, healthy, running, error), (True, running, healthy, error))
+
+    def told(peer, kind, online, good):
+        peer.send({"post_type": "notice", "notice_type": "bot_status", "sub_type": "online" if online else "offline",
+                   "self_id": 100, "user_id": 100, "time": int(time.time())} if kind == "notice" else
+                  {"post_type": "meta_event", "meta_event_type": "heartbeat", "self_id": 100, "interval": 30000,
+                   "status": {"online": online, "good": good}})
+
+    def becomes(name, *state):
+        deadline = time.monotonic() + 5
+        while seen() != expected(*state) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        ctx.equal(name, seen(), expected(*state))
+
+    with d.running():
+        ctx.equal("a deployment with its own SnowLuma is well before anybody signs in", seen(), expected("ok", False, None))
+        ctx.equal("a platform nobody serves has no gateway in the public answer",
+                  read("/healthz")["telegram_gateway"], {"enabled": False, "running": False, "healthy": None})
+        with closing(d.connect()) as peer:
+            prove(peer, "100")
+            d.until(lambda: d.state()[1]["online"])
+            told(peer, "heartbeat", True, True)
+            becomes("a Bot that is signed in and connected is well", "ok", True, True)
+            shown = read("/admin/v1/platforms", token)["data"]["platforms"]["qq"]["health"]
+            ctx.equal("an administrator reads which account is connected, and since when QQ was last well",
+                      ([row["external_account_id"] for row in shown["accounts"]], bool(shown["last_success_at"])),
+                      (["100"], True))
+            told(peer, "heartbeat", True, False)
+            becomes("a Bot that hears nothing is not well", "degraded", True, False, "snowluma_receive_stalled")
+            told(peer, "heartbeat", True, True)
+            becomes("it is well again once it hears", "ok", True, True)
+            told(peer, "notice", False, None)
+            becomes("a Bot that is signed out is offline", "degraded", True, False, "qq_offline")
+            told(peer, "notice", True, None)
+            becomes("a Bot that signs in again is well", "ok", True, True)
+        becomes("a Bot whose connection is gone is disconnected", "degraded", False, False, "disconnected")
+        d.svc.command("operator", "person", "create", CLOSED, name="an operator names a person of another platform")
+        d.svc.command("operator", "account", "open", "persononly", "x", "7", "1", "--person", CLOSED, "--start", "1")
+        d.svc.command("operator", "account", "open", "nogateway", "x", "8", "1", "--start", "1")
+    with d.running(COMPOSE_PROFILES="", SNOWLUMA_VNC_HOST=""):
+        public = read("/healthz")
+        ctx.equal("a Bot of somebody else's gateway is enabled and not connected, which is no fault yet",
+                  (public["status"], public["onebot_connected"], public["gateways"]),
+                  ("ok", False, {name: {"enabled": True, "running": False, "healthy": False}
+                                 for name in ("nogateway", "qq")}))
 
 
 def called(ctx):

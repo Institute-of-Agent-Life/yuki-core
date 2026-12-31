@@ -95,7 +95,46 @@ pub(super) async fn open(
     Ok(Value::Null)
 }
 
+/// Refuses what a subtask would send to the account it was asked from once somebody else holds that account. The
+/// oracle asks nobody and sends (`social/service.py`, `route`); what was asked in private is not for the new holder.
+async fn kept(db: &mut SqliteConnection, exec: &str, binding: Option<&str>) -> Result<()> {
+    if let Some(binding) = binding
+        && let Some(gone) = effects::handed_on(db, exec).await?
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM assignments there JOIN assignments gone ON gone.account_id=there.account_id
+             WHERE there.id=? AND gone.id=?)",
+        )
+        .bind(binding)
+        .bind(&gone)
+        .fetch_one(db)
+        .await?
+    {
+        return Err(Refused("conversation_entry_unavailable").into());
+    }
+    Ok(())
+}
+/// The same for something done in a conversation, such as a recall.
+pub(crate) async fn withheld(db: &mut SqliteConnection, exec: &str, entry: &str) -> Result<()> {
+    let holder: Option<String> = sqlx::query_scalar(
+        "SELECT actor_stage FROM entries WHERE id=? AND actor_stage IS NOT NULL",
+    )
+    .bind(entry)
+    .fetch_optional(&mut *db)
+    .await?;
+    kept(db, exec, holder.as_deref()).await
+}
+
 async fn place(db: &mut SqliteConnection, exec: &str, op: &str) -> Result<Option<Place>> {
+    let found = named(db, exec, op).await?;
+    if let Some(place) = &found {
+        kept(db, exec, place.route.binding.as_deref()).await?;
+    } else if let Some((home, _)) = home(db, exec).await? {
+        withheld(db, exec, &home).await?;
+    }
+    Ok(found)
+}
+
+async fn named(db: &mut SqliteConnection, exec: &str, op: &str) -> Result<Option<Place>> {
     let location: Option<String> = sqlx::query_scalar(
         "SELECT location FROM personal_send_moves WHERE execution=? AND operation=?",
     )

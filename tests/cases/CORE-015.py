@@ -204,9 +204,11 @@ def run(ctx):
                 if mode == "quota":
                     ctx.check(
                         "full store exposes a preview without handle",
+                        # capabilities/results.py:286-296, :355: what fits is `data`, and the failed store is named.
                         "read_more" not in r[-1]
-                        and bool(r[-1].get("preview"))
-                        and r[-1].get("reason") == "storage_full",
+                        and "artifact_handle" not in r[-1]
+                        and bool(r[-1].get("data"))
+                        and r[-1].get("artifact_error") == "tool_artifact_capacity",
                     )
                     ctx.equal(
                         "no artifact was promised",
@@ -217,9 +219,9 @@ def run(ctx):
                     wait(run)
                     evidence.append(r[-1])
                     continue
-                handle = r[-1]["read_more"]["handle"]
+                handle = r[-1]["artifact_handle"]
                 h = {"handle": handle, "version": rows("SELECT version FROM tool_artifacts WHERE handle=?", handle)[0][0]}
-                path = "/result/value/value/text"
+                path = "/value/value/text"
                 parts = []
                 ofs = 0
                 while True:
@@ -238,13 +240,13 @@ def run(ctx):
                     (parts[0]["length"], parts[-1]["length"], parts[-1]["next_offset"]),
                     (32, 32, None),
                 )
-                arr = page(run, h, "/result/value/value/array")
+                arr = page(run, h, "/value/value/array")
                 ctx.equal(
                     "first oversized array item remains whole",
                     [arr["value"], arr["next_offset"], arr["reason"]],
                     [[], 0, "item_exceeds_budget"],
                 )
-                one = page(run, h, "/result/value/value/array/0", limit=10)
+                one = page(run, h, "/value/value/array/0", limit=10)
                 ctx.equal(
                     "nested path resumes the original oversize scalar",
                     one["value"],
@@ -273,8 +275,10 @@ def run(ctx):
                 tail = receipts(w)[-2:]
                 ctx.equal(
                     "original read-more parameters have no internal version dependency",
-                    r[-1]["read_more"],
-                    {"handle":h["handle"]},
+                    # capabilities/results.py:398-402: one read_result call for each place that goes on.
+                    [set(item) == {"handle", "path", "cursor"} and item["handle"] == h["handle"]
+                     and item["cursor"].isdigit() for item in r[-1]["read_more"]],
+                    [True] * len(r[-1]["read_more"]),
                 )
                 def original_page(operation, **extra):
                     return op("tools","read-artifact",run,"origin",json.dumps({"handle":h["handle"],"operation":operation,**extra}))

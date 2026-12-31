@@ -1,5 +1,6 @@
 mod actions;
 pub use actions::NotEnqueued;
+pub(crate) use snowluma::PATH as SNOWLUMA_PATH;
 mod activity;
 mod adopt;
 mod card;
@@ -186,6 +187,10 @@ struct Inner {
     topology: tokio::sync::RwLock<()>,
     /// One change of who answers a group at a time.
     routing: tokio::sync::Mutex<()>,
+    /// Goes up by one when a takeover begins to be written, and by one when it has been.
+    takeovers: AtomicU64,
+    /// The commands that were answered with the way to open their group, for a while.
+    hinted: Mutex<HashMap<String, std::time::Instant>>,
     active: Mutex<HashMap<String, Peer>>,
     /// Connections a verified key switch replaced, by session: each settles only its own
     /// in-flight receipts until it closes or drains, and none of its events is accepted.
@@ -222,6 +227,25 @@ impl Hub {
     /// Whether a Bot of QQ is connected. None where QQ is not started.
     pub(crate) fn healthy(&self) -> Option<bool> {
         self.inner().map(|_| self.connected())
+    }
+    /// The assignments of the connected Bots.
+    pub(crate) fn stages(&self) -> Vec<String> {
+        let Some(inner) = self.inner() else {
+            return Vec::new();
+        };
+        let bots: Vec<String> = inner.active.lock().unwrap().keys().cloned().collect();
+        bots.iter().map(|bot| inner.stage(bot)).collect()
+    }
+    /// How QQ is. None when nothing was connected yet and nothing here says that something will be.
+    pub(crate) fn health(&self) -> Option<super::health::Owner> {
+        self.inner()
+            .and_then(|inner| inner.monitor.health(inner))
+            .or_else(|| {
+                snowluma::configured().then(|| super::health::Owner {
+                    enabled: true,
+                    ..Default::default()
+                })
+            })
     }
     pub(crate) fn connected(&self) -> bool {
         self.inner().is_some_and(|inner| {
@@ -401,6 +425,8 @@ impl Inner {
             adopted,
             topology: tokio::sync::RwLock::new(()),
             routing: tokio::sync::Mutex::new(()),
+            takeovers: AtomicU64::new(0),
+            hinted: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
             retired: Mutex::new(HashMap::new()),
             next: AtomicU64::new(first as u64),
@@ -740,8 +766,22 @@ async fn outbound(
     }
 }
 
+/// Whether a message was not taken in because its number is another message's, which is told without its text.
+fn conflicts(bot: &str, error: &crate::Error) -> bool {
+    let conflict = error.is::<crate::ingress::admit::Conflict>();
+    if conflict {
+        eprintln!(
+            "{}",
+            json!({"notice":"receipt_conflict: another message came under a known number, the first one stays","bot":bot})
+        );
+    }
+    conflict
+}
+
 /// Events while the connection is live, and the receipts of what it sent until it is closed or its
 /// drain deadline passes.
+///
+/// What arrives under another message's number is told of and dropped, and the connection stays.
 async fn inbound(
     inner: &Arc<Inner>,
     bot: &str,
@@ -803,12 +843,14 @@ async fn inbound(
                             controls.spawn(async move { let _=received.await; });
                             continue;
                         }
+                        let before=takeover::count(inner);
                         match frame::receive(inner,bot,&packet,true).await {
+                            Err(error) if conflicts(bot,&error) => {}
                             Err(_) => break,
                             Ok(Some(_)) => {}
                             Ok(None) if frame::ignored(&packet) => {}
                             Ok(None) => {
-                                if controls.len()<32 && takeover::orphan(inner,bot,&packet).await {
+                                if controls.len()<32 && takeover::missed(inner,bot,&packet,before).await {
                                     controls.spawn(takeover::late(inner.clone(),bot.to_owned(),packet));
                                 } else if controls.len()<8 && recovery::commanded(&packet,bot) {
                                     controls.spawn(recovery::hint(inner.clone(),bot.to_owned(),session,packet));

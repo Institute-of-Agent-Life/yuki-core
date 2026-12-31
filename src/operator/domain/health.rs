@@ -39,6 +39,13 @@ pub(super) async fn read(store: &Store, service: &Service) -> Result<Value> {
             rows.push(row);
         }
     }
+    for (name, platform) in crate::gateway::health::platforms(store).await? {
+        let mut row = platform.summary();
+        row["name"] = json!(name);
+        row["last_error_category"] = json!(platform.error());
+        row["checked_at"] = json!(now);
+        rows.push(row);
+    }
     let mut state = crate::host::maintenance_state(store).await?;
     let mut reflection = state["reflection"].take();
     reflection["name"] = json!("memory_self_reflection");
@@ -137,6 +144,10 @@ async fn consistency(db: &mut SqliteConnection) -> Result<Value> {
     )
 }
 
+/// Every Dream, Yuki's own and the plugins', with when it ended: a failed one was never published.
+pub(crate) const DREAM_RUNS: &str = "SELECT id,status,'resident' AS source,0 AS rolled_back,
+   coalesce(completed_at,started_at) AS stamp,rowid AS ordinal FROM memory_dream_runs
+  UNION ALL SELECT run,status,'plugin',rolled_back,finished_at,rowid FROM maintenance_dream_runs";
 async fn dream_history(db: &mut SqliteConnection, result: &mut Value) -> Result<()> {
     let count: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM memory_dream_runs) +
@@ -144,15 +155,10 @@ async fn dream_history(db: &mut SqliteConnection, result: &mut Value) -> Result<
     )
     .fetch_one(&mut *db)
     .await?;
-    let runs = sqlx::query_as::<_, (String, String, String, bool)>(
-        "SELECT id,status,source,rolled_back FROM (
-            SELECT id,status,'resident' AS source,0 AS rolled_back,
-                   coalesce(completed_at,started_at) AS stamp,rowid AS ordinal
-              FROM memory_dream_runs
-            UNION ALL
-            SELECT run,status,'plugin',rolled_back,published_at,rowid FROM maintenance_dream_runs
-         ) ORDER BY (status='running') DESC,julianday(stamp) DESC,ordinal DESC,source LIMIT 20",
-    )
+    let runs = sqlx::query_as::<_, (String, String, String, bool)>(&format!(
+        "SELECT id,status,source,rolled_back FROM({DREAM_RUNS})
+          ORDER BY (status='running') DESC,julianday(stamp) DESC,ordinal DESC,source LIMIT 20"
+    ))
     .fetch_all(db)
     .await?;
     result["name"] = json!("memory_dream_worker");
@@ -233,6 +239,7 @@ pub(crate) async fn assert_history_isolation(store: &Store) {
             let health = timeout(Duration::from_secs(3), crate::health(State(store.clone())))
                 .await
                 .expect("public health waited for history")
+                .unwrap()
                 .0;
             assert_eq!(health["status"], "ok", "{phase}");
             assert_eq!(health["memory_maintenance_last_success_at"], Value::Null);

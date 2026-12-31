@@ -29,6 +29,9 @@ pub async fn route(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Resu
     if let Some(route) = crate::work::schedule::due::self_group_route(conn, exec).await? {
         return Ok(route);
     }
+    if let Some(route) = crate::work::schedule::due::private_route(conn, exec).await? {
+        return Ok(route);
+    }
     let r=sqlx::query("WITH RECURSIVE owners(id) AS(SELECT ? UNION SELECT o.parent FROM owners f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
         SELECT e.id,e.entry_id,e.bot_stage,e.actor_stage,e.envelope,e.raw_actor,entry.scope,entry.space,ac.native AS human,bot.namespace,bot.native AS receiver,
         coalesce(t.window,w.generation,1) AS generation,coalesce(w.generation,1) AS current_window
@@ -421,10 +424,64 @@ pub async fn aggregate(conn: &mut SqliteConnection, exec: &str, id: &str) -> Res
     } else {
         // A later positive ACK resolves only its own original part. Remaining ordinals
         // can be claimed by a fresh authorized caller; no network call occurs here.
-        sqlx::query("UPDATE operations SET state='dispatched',result=NULL WHERE namespace=? AND operation_id=? AND state='unknown'")
-            .bind(exec).bind(id).execute(conn).await?;
+        // One that was stopped stays so.
+        sqlx::query("UPDATE operations SET state='dispatched',result=NULL WHERE namespace=? AND operation_id=? AND state='unknown'
+             AND json_extract(result,'$.error') IS NOT ?")
+            .bind(exec).bind(id).bind(STOPPED).execute(conn).await?;
         return Ok(());
     };
+    conclude(conn, exec, id, &states, state).await
+}
+
+/// What a send says that ended between two of its parts.
+const STOPPED: &str = "delivery_uncertain";
+
+/// Ends a send of which something arrived and the rest may not go any more, as upstream's `stop_sequence`: the parts
+/// that did not leave stay as they were prepared, and the same call never sends them. False when it is not such a send.
+pub(super) async fn stop(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    id: &str,
+    actor: &str,
+) -> Result<Value> {
+    effects::authorize(conn, exec, actor, true).await?;
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT p.state FROM social_parts p JOIN operations o ON o.namespace=p.namespace AND o.operation_id=p.operation_id
+         WHERE p.namespace=? AND p.operation_id=? AND o.state='dispatched' ORDER BY p.ordinal",
+    )
+    .bind(exec)
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let has = |state: &str| states.iter().any(|part| part == state);
+    if !has("confirmed")
+        || !has("prepared")
+        || !states
+            .iter()
+            .all(|part| matches!(part.as_str(), "confirmed" | "prepared"))
+    {
+        return Ok(json!(false));
+    }
+    conclude(conn, exec, id, &states, "unknown").await?;
+    sqlx::query(
+        "UPDATE operations SET result=json_set(result,'$.error',?) WHERE namespace=? AND operation_id=?",
+    )
+    .bind(STOPPED)
+    .bind(exec)
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(json!(true))
+}
+
+/// The send's own result, once none of its parts will change it.
+async fn conclude(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    id: &str,
+    states: &[String],
+    state: &str,
+) -> Result<()> {
     let image: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM social_images WHERE namespace=? AND operation_id=?)",
     )
@@ -527,8 +584,7 @@ pub async fn settle(
     let child: String = row.try_get("child")?;
     let stage: String = row.try_get("stage")?;
     let entry: String = row.try_get("entry")?;
-    let erased =
-        crate::privacy::source::execution_erased(conn, exec, row.try_get("source")?).await?;
+    let erased = crate::privacy::source::product_erased(conn, exec, row.try_get("source")?).await?;
     let echoes:Vec<i64>=sqlx::query_scalar("SELECT e.id FROM event_locators l JOIN events e ON e.id=l.event_id
       WHERE l.receiver=? AND l.native_id=? AND e.entry_id=? AND json_extract(e.envelope,'$.kind')='echo' ORDER BY e.id LIMIT 2")
       .bind(&stage).bind(&locator).bind(&entry).fetch_all(&mut *conn).await?;
@@ -544,9 +600,10 @@ pub async fn settle(
         let body = if erased {
             "{}".to_owned()
         } else {
-            crate::host::stickers::labelled(conn, exec, id, row.try_get("params")?)
-                .await?
-                .to_string()
+            let mut body =
+                crate::host::stickers::labelled(conn, exec, id, row.try_get("params")?).await?;
+            crate::commands::secrets::kept(&mut body);
+            body.to_string()
         };
         sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,echo_event,observed_at,file_id) VALUES(?,?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),?)")
             .bind(&stage).bind(&entry).bind(&locator).bind(exec).bind(&child).bind(row.try_get::<String,_>("actor")?)
@@ -595,30 +652,128 @@ pub async fn recover(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
-pub async fn erase(conn: &mut SqliteConnection, event: i64) -> Result<()> {
+/// Take away what was sent because of this message, with the message itself when Yuki said it. When a person is
+/// forgotten (`family`), what she said in a conversation that is not theirs is hers and stays: upstream deletes only
+/// `_privacy_owned_events`, and clears the cause and the reply of the rest.
+pub async fn erase(conn: &mut SqliteConnection, event: i64, family: Option<&str>) -> Result<()> {
     sqlx::query("DELETE FROM qq_social_names WHERE source=?")
         .bind(event)
         .execute(&mut *conn)
         .await?;
     let affected:Vec<String>=sqlx::query_scalar("SELECT id FROM executions WHERE source=?1 OR id IN(SELECT execution FROM main_dependencies WHERE event=?1)").bind(event).fetch_all(&mut *conn).await?;
     for exec in affected {
-        sqlx::query("UPDATE social_parts SET params='{}' WHERE namespace=?")
+        if let Some(family) = family {
+            sqlx::query(
+                "INSERT OR IGNORE INTO kept_after_forget(outbound)
+                 SELECT o.id FROM social_outbound o JOIN entries d ON d.id=o.entry LEFT JOIN assignments a ON a.id=d.actor_stage
+                 WHERE o.namespace=?1 AND o.body!='{}'
+                  AND NOT (d.scope='private' AND a.original_person IN(SELECT value FROM json_each(?2)))",
+            )
             .bind(&exec)
+            .bind(family)
             .execute(&mut *conn)
             .await?;
-        sqlx::query("UPDATE events SET envelope='{}',mentions='[]' WHERE id IN(SELECT echo_event FROM social_outbound WHERE namespace=?)").bind(&exec).execute(&mut *conn).await?;
-        sqlx::query("UPDATE social_outbound SET body='{}' WHERE namespace=?")
-            .bind(&exec)
+        } else {
+            sqlx::query("DELETE FROM kept_after_forget WHERE outbound IN(SELECT id FROM social_outbound WHERE namespace=?)")
+                .bind(&exec)
+                .execute(&mut *conn)
+                .await?;
+        }
+        for statement in [
+            "UPDATE social_parts SET params='{}' WHERE namespace=?1 AND child NOT IN(
+              SELECT o.child FROM kept_after_forget k JOIN social_outbound o ON o.id=k.outbound WHERE o.namespace=?1)",
+            "UPDATE events SET envelope='{}',mentions='[]' WHERE id IN(SELECT echo_event FROM social_outbound
+              WHERE namespace=?1 AND id NOT IN(SELECT outbound FROM kept_after_forget))",
+            "UPDATE social_outbound SET body='{}' WHERE namespace=?1 AND id NOT IN(SELECT outbound FROM kept_after_forget)",
+            "UPDATE social_images SET goal='',emotion='',state='erased' WHERE namespace=?1",
+            "DELETE FROM social_media_bindings WHERE execution=?1",
+        ] {
+            sqlx::query(statement)
+                .bind(&exec)
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    // Yuki's own message in a conversation that goes, whatever made her write it.
+    let own: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT o.id,o.namespace,o.child FROM personal_deliveries d JOIN social_outbound o ON o.id=d.outbound WHERE d.event=?1",
+    )
+    .bind(event)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (id, exec, child) in own {
+        sqlx::query("DELETE FROM kept_after_forget WHERE outbound=?")
+            .bind(id)
             .execute(&mut *conn)
             .await?;
-        sqlx::query("UPDATE social_images SET goal='',emotion='',state='erased' WHERE namespace=?")
-            .bind(&exec)
+        sqlx::query("UPDATE social_outbound SET body='{}' WHERE id=? AND body!='{}'")
+            .bind(id)
             .execute(&mut *conn)
             .await?;
-        sqlx::query("DELETE FROM social_media_bindings WHERE execution=?")
+        sqlx::query("UPDATE social_parts SET params='{}' WHERE namespace=? AND child=?")
             .bind(exec)
+            .bind(child)
             .execute(&mut *conn)
             .await?;
     }
+    Ok(())
+}
+
+/// What Yuki said in answer to a message this forget erased answers nothing any more: the sent message, its planned
+/// part and its echo alike.
+pub(crate) async fn unanswer(conn: &mut SqliteConnection, watermark: i64) -> Result<()> {
+    let answers: Vec<(i64, String, String, Option<i64>)> = sqlx::query_as(
+        "SELECT o.id,o.namespace,o.child,o.echo_event FROM social_outbound o WHERE instr(o.body,'reply')>0 AND EXISTS(
+           SELECT 1 FROM json_each(o.body,'$.message') part
+           JOIN event_locators l ON l.receiver=o.stage AND l.native_id=CAST(json_extract(part.value,'$.data.id') AS TEXT)
+           JOIN invalidated_sources i ON i.source=l.event_id AND i.watermark=?
+           WHERE json_extract(part.value,'$.type')='reply')",
+    )
+    .bind(watermark)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (id, exec, child, echo) in answers {
+        sqlx::query(
+            "UPDATE social_outbound SET body=json_set(body,'$.message',json((SELECT json_group_array(json(value))
+              FROM json_each(social_outbound.body,'$.message') WHERE json_extract(value,'$.type')!='reply'))) WHERE id=?",
+        )
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            "UPDATE social_parts SET params=json_set(params,'$.message',json((SELECT json_group_array(json(value))
+              FROM json_each(social_parts.params,'$.message') WHERE json_extract(value,'$.type')!='reply')))
+             WHERE namespace=? AND child=? AND json_type(params,'$.message')='array'",
+        )
+        .bind(exec)
+        .bind(child)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query(
+            "UPDATE events SET envelope=json_set(envelope,'$.segments',json((SELECT json_group_array(json(value))
+              FROM json_each(events.envelope,'$.segments') WHERE json_extract(value,'$.type')!='reply')))
+             WHERE id=? AND json_type(envelope,'$.segments')='array'",
+        )
+        .bind(echo)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Upstream starts a conversation anew at a forget when it held a message of the person's or one that names them, or
+/// when a turn of it had read one with a tool. What Yuki said there before is found by read_chat only.
+pub(crate) async fn withdraw_kept(conn: &mut SqliteConnection, watermark: i64) -> Result<()> {
+    sqlx::query(
+        "WITH gone(event) AS (SELECT source FROM invalidated_sources WHERE watermark=?1
+           UNION SELECT event FROM mention_cleanups WHERE watermark=?1),
+          anew(entry) AS (SELECT e.entry_id FROM gone g JOIN events e ON e.id=g.event WHERE e.entry_id IS NOT NULL
+           UNION SELECT t.conversation FROM gone g JOIN history_public_rows r ON r.event=g.event JOIN main_turns t ON t.execution=r.execution)
+         UPDATE kept_after_forget SET shown=0 WHERE shown AND outbound IN(
+          SELECT o.id FROM social_outbound o WHERE o.entry IN(SELECT entry FROM anew))",
+    )
+    .bind(watermark)
+    .execute(conn)
+    .await?;
     Ok(())
 }

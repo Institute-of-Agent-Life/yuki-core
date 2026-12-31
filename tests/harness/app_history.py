@@ -3,12 +3,13 @@
 import json
 import uuid
 
-from tests.harness.compact import Owner, reply
+from tests.harness.compact import Owner, call, reply
 from tests.harness.history_ledger import ids
 from tests.harness.permanent_history import Asked
 from tests.harness.person_nodes import App
 from tests.peers.chat.recorder import Recorder
 
+SOURCES = "tests/integration/test_platform_execution_sources.py::"
 ENTRIES = "tests/unit/test_personal_entry_contract.py::"
 
 
@@ -52,6 +53,7 @@ def exercise(ctx):
             sends = o.rows("SELECT count(*) FROM social_outbound")
             reply(turn.q, "ok")
             o.finished(turn.event)
+            reminded(app, device, me)
     unused = "an App entry where nothing was said yet has neither messages nor a source"
     ctx.equal(unused, (empty["events"], empty["sources"]), ([], []))
     found = "an App turn that names another person's binding reads that person's chat, and nothing else"
@@ -62,3 +64,22 @@ def exercise(ctx):
     ctx.equal(silent, sends, [(0,)])
     ctx.witness(ENTRIES + "test_app_and_qq_sources_select_the_same_stored_binding_history", unused, found, same, silent)
     return {"event": event}
+
+
+def reminded(app, device, me):
+    """A reminder made in the App belongs to its person and to the App's own conversation."""
+    ctx, o = app.ctx, app.o
+    _, sent = app.says(device, "remind me of tea in an hour")
+    _, q = o.wire(app.model)
+    reply(q, calls=[call("app-reminder", "manage_schedule", {
+        "action": "create", "name": "App reminder", "goal": "remind me of tea", "trigger": {"type": "after", "seconds": 3600}})])
+    wire, q = o.wire(app.model)
+    made = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "app-reminder"))
+    reply(q, "ok")
+    o.finished(sent["event_id"])
+    rows = o.rows("SELECT s.owner,s.entry,x.source,a.platform FROM schedules s JOIN executions x ON x.id=s.creator_execution"
+                  " JOIN entries d ON d.id=s.entry JOIN assignments b ON b.id=d.bot_stage JOIN accounts a ON a.id=b.account_id")
+    name = "a reminder made in the App is its person's, in the App's conversation, by the message that asked"
+    ctx.equal(name, (made.get("confirmation"), rows),
+              ("persisted", [(o.actor, me["conversation_id"], sent["event_id"], "app")]))
+    ctx.witness(SOURCES + "test_app_automation_create_keeps_canonical_owner_and_original_scene", name)

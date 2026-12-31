@@ -4,6 +4,8 @@ import base64
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 
+from tests.harness.message_views import asked_for
+from tests.harness.skills import Site
 from tests.harness.social_delivery import GROUPS, text
 
 FILES = "tests/unit/test_onebot_file_download.py::"
@@ -39,11 +41,16 @@ class Shelf:
         execution = talk.o.op("ingress", "claim", turn, name="claim the message")["execution"]
         item, = talk.o.op("media", "metadata", execution, talk.o.actor, event,
                           name="the message has one attachment")["attachments"]
+        return self.fetch(execution, event, item["attachment_index"], answer, accepted=accepted)
+
+    def fetch(self, execution, event, index, answer=None, *, accepted=True):
+        """One attachment of a message, read through the Bot called 100."""
+        talk = self.talk
         del self.site.asked[:]
         peer, asked = talk.peers["100"], []
         with ThreadPoolExecutor(1) as pool:
             pending = pool.submit(talk.o.svc.command, "operator", "media", "pin", execution, talk.o.actor, str(event),
-                                  str(item["attachment_index"]), "read-%d" % self.count, "read.bin", "file",
+                                  str(index), "read-%d" % self.count, "read.bin", "file",
                                   accepted=accepted,
                                   name="attachment %d is %s" % (self.count, "read" if accepted else "refused"))
             while not pending.done():
@@ -100,6 +107,12 @@ def scenes(ctx, talk, site):
         ctx.equal(name, ([action for action, _ in asked], paths, code in why), (["get_private_file_url"], [], True))
         ctx.witness(FILES + "test_onebot_file_lookup_reports_failure_before_downloading[%s]" % failure, name)
 
+    name = "a picture that came with its address is downloaded from it, and its file is not asked for"
+    ctx.equal(name, shelf.read("image", {"file": "original-file", "url": url}), ([], ["/native/fixture"], digest(PDF)))
+    name = "a picture whose address is none is asked for by its file"
+    ctx.equal(name, shelf.read("image", {"file": "original-file", "url": "original-url"},
+                               {"data": {"base64": base64.b64encode(PDF.encode()).decode()}}),
+              ([("get_image", {"file": "original-file"})], [], digest(PDF)))
     encoded = {"data": {"base64": base64.b64encode(b"original bytes").decode()}}
     for kind, segment, action, params in (("image", "image", "get_image", {}),
                                           ("audio", "record", "get_record", {"out_format": "mp3"})):
@@ -112,3 +125,65 @@ def scenes(ctx, talk, site):
     name = "a path on the gateway's machine is not a file here"
     ctx.equal(name, ([action for action, _ in asked], paths, "resource_unavailable" in why), (["get_record"], [], True))
     ctx.witness(GATEWAY + "test_gateway_local_path_never_becomes_a_bot_filesystem_source", name)
+
+    # An address is read wherever it is public, and nowhere else; what this deployment lists is the one exception.
+    with Site() as inside:
+        port = inside.origin.rpartition(":")[2]
+        for address, code in (
+                (inside.origin + "/a", "private_url"), ("http://localhost:%s/a" % port, "private_url"),
+                ("http://2130706433:%s/a" % port, "private_url"), ("http://[::ffff:127.0.0.1]:%s/a" % port, "private_url"),
+                ("http://169.254.169.254/latest/meta-data/", "private_url"), ("http://100.64.0.1/a", "private_url"),
+                ("http://[64:ff9b::7f00:1]/a", "private_url"), ("http://metadata.internal/a", "private_url"),
+                ("http://yuki.docker/a", "private_url"), ("http://owner:word@8.8.8.8/a", "invalid_url")):
+            name = "a file is not read from an address that is not public: " + address.replace(port, "PORT")
+            asked, _, why = shelf.read("file", {**HASHED, "url": address}, accepted=False)
+            ctx.equal(name, (asked, inside.asked, code in why), ([], [], True))
+        name = "nor when it is the platform that answers with it"
+        asked, _, why = shelf.read("file", HASHED, {"data": {"url": inside.origin + "/a"}}, accepted=False)
+        ctx.equal(name, ([action for action, _ in asked], inside.asked, "private_url" in why),
+                  (["get_private_file_url"], [], True))
+    quoted(ctx, shelf, given)
+
+
+def quoted(ctx, shelf, given):
+    """The file of a message that another one quotes, whether this service has that message or not."""
+    talk, group = shelf.talk, GROUPS["time"]
+    own = {"type": "file", "data": {**FILE, "file_id": "current-file-id"}}
+    file = {"type": "file", "data": {**FILE, "file_id": "quoted-file-id"}}
+    asks = [("get_group_file_url", {"file_id": "quoted-file-id", "group_id": int(group)})]
+
+    def read(event):
+        execution = talk.o.op("ingress", "claim", event, name="claim the message")["execution"]
+        items = talk.o.op("media", "metadata", execution, talk.o.actor, event,
+                          name="the message has its own file and the quoted one")["attachments"]
+        shelf.count += 1
+        return [(item["attachment_index"], item["type"]) for item in items], shelf.fetch(
+            execution, event, items[1]["attachment_index"], given)
+
+    peer = talk.peers["100"]
+    peer.quotes = True
+    talk.mid += 1
+    native = talk.mid
+    peer.send({"post_type": "message", "message_type": "group", "sub_type": "normal", "group_id": int(group), "self_id": 100,
+               "user_id": 200, "message_id": native, "time": talk.epoch, "sender": {"nickname": "Owner"},
+               "message": [{"type": "reply", "data": {"id": "999999904"}}, own]})
+    frame = asked_for(peer)
+    peer.send({"echo": frame["echo"], "status": "ok", "retcode": 0, "data": {
+        "message_id": 999999904, "sender": {"user_id": 202, "nickname": "somebody"}, "message": [file]}})
+    event = talk.o.until(lambda: talk.event(native))[0][0]
+    peer.quotes = False
+    found = [(0, "file"), (1, "file")], (asks, ["/native/fixture"], digest(PDF))
+    name = "the file of a quoted message that the service never had is read by its own ID"
+    ctx.equal(name, (frame["action"], frame["params"], read(event)), ("get_msg", {"message_id": 999999904}, found))
+    ctx.witness(FILES + "test_reply_uses_quoted_file_and_original_connection[observed]", name)
+
+    original = talk.say("time", "200", "Owner", file)
+    talk.connect("101")
+    # The other Bot heard the message as well, under its own number, and has the group from now on.
+    talk.edit(("INSERT INTO event_locators(event_id,receiver,native_id) VALUES(?,?,'999999905')", (original, talk.stages["101"])))
+    talk.pin(group, "101")
+    asking = talk.say("time", "200", "Owner", {"type": "reply", "data": {"id": "999999905"}}, own, bot="101")
+    name = "the file of a quoted message is read through the Bot that received it, though another one is asked"
+    ctx.equal(name, (read(asking), talk.peers["101"].idle(0.1)), (found, True))
+    ctx.witness(FILES + "test_reply_uses_quoted_file_and_original_connection[resolved]", name)
+    talk.leave("101")

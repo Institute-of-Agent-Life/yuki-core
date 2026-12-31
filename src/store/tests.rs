@@ -146,7 +146,7 @@ async fn public_health_does_not_require_history_tables_or_provider_access() {
     control.worker("memory_vectors", true, Some(&vectors));
     store.control = Some(control);
     // The probe sees only the singleton operational metadata table. The
-    // detailed vector, Work, Automation and Dream tables are all absent.
+    // detailed vector, Work, Automation and Dream tables are all absent, and stay so.
     let mut probe = store.clone();
     probe.readers = SqlitePool::connect("sqlite::memory:").await.unwrap();
     probe.probes = probe.readers.clone();
@@ -154,8 +154,20 @@ async fn public_health_does_not_require_history_tables_or_provider_access() {
         .execute(probe.probes())
         .await
         .unwrap();
+    // A registration table that cannot be read fails the answer, as upstream's health has it.
+    assert_eq!(
+        crate::health(State(probe.clone())).await.unwrap_err(),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    for table in [
+        "CREATE TABLE accounts(id TEXT,platform TEXT,native TEXT)",
+        "CREATE TABLE assignments(id TEXT,account_id TEXT,kind TEXT,status TEXT,display_name TEXT)",
+        "CREATE TABLE host_installations(platform TEXT,bot_stage TEXT,enabled INTEGER,online INTEGER)",
+    ] {
+        sqlx::query(table).execute(probe.probes()).await.unwrap();
+    }
     assert!(crate::memory::embedding::status(&probe).await.is_err());
-    let public = crate::health(State(probe.clone())).await.0;
+    let public = crate::health(State(probe.clone())).await.unwrap().0;
     assert_eq!(public["status"], "ok");
     assert_eq!(public["memory"], json!({"mode":"hybrid","degraded":false}));
     assert_eq!(
@@ -163,13 +175,13 @@ async fn public_health_does_not_require_history_tables_or_provider_access() {
         json!({"enabled":false,"running":false})
     );
     probe.readers.close().await;
-    let unavailable = crate::health(State(probe)).await.0;
+    let unavailable = crate::health(State(probe)).await.unwrap().0;
     assert_eq!(unavailable["database_read"], "unavailable");
     assert_eq!(unavailable["database_writer"], "accepting");
     assert_eq!(unavailable["status"], "degraded");
     vectors.abort();
     let _ = vectors.await;
-    let stopped = crate::health(State(store.clone())).await.0;
+    let stopped = crate::health(State(store.clone())).await.unwrap().0;
     assert_eq!(stopped["database"], "ok");
     assert_eq!(stopped["status"], "degraded");
     assert_eq!(stopped["memory"]["degraded"], true);
@@ -352,7 +364,10 @@ async fn r01_unknown_close_stops_new_writers_while_reader_works() {
     let health = store.health().await;
     assert!(health.reader_ok);
     assert!(!health.writer_accepting);
-    let public = crate::health(axum::extract::State(store.clone())).await.0;
+    let public = crate::health(axum::extract::State(store.clone()))
+        .await
+        .unwrap()
+        .0;
     assert_eq!(public["database_read"], "ok");
     assert_eq!(public["database_writer"], "stopped");
     assert_eq!(public["status"], "degraded");
@@ -1142,6 +1157,83 @@ async fn plugins_the_switch_keeps_off_come_back_as_they_were() {
         domain::apply(conn, &change).await.unwrap();
     }
     assert_eq!(enabled(conn).await, none);
+}
+
+/// Upstream: _bootstrap_pending_plugins (deployment_setup/service.py:847). A stopped Host takes the decisions as they
+/// were shown, all or none, and the start that follows finds them.
+#[tokio::test]
+async fn the_plugins_of_a_stopped_host_are_as_they_were_decided() {
+    use crate::host::{Change, Install, domain};
+    use crate::operator::domain::plugins::decide;
+    let declaration = |id: &str, grants: &[&str]| json!({"id":id,"namespace":id,"program":std::env::current_exe().unwrap(),"grants":grants});
+    let tables = vec![
+        declaration("new", &["tool.call"]),
+        declaration("old", &[]),
+        declaration("unseen", &["tool.call"]),
+    ];
+    let installs: Vec<Install> = tables
+        .iter()
+        .map(|table| serde_json::from_value(table.clone()).unwrap())
+        .collect();
+    let body = |number: u8, plugins: serde_json::Value| json!({"request_id":format!("00000000-0000-4000-8000-0000000000{number:02}"),"plugins":plugins});
+    let new = json!({"enabled":true,"permissions":["tool.call"],"declaration":tables[0]});
+    let old = json!({"enabled":false,"permissions":[],"declaration":tables[1]});
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    domain::apply(conn, &Change::Configure(vec![installs[1].clone()], vec![]))
+        .await
+        .unwrap();
+    async fn state(conn: &mut SqliteConnection) -> Vec<(String, bool, String)> {
+        sqlx::query_as("SELECT plugin,enabled,grants FROM host_installations ORDER BY plugin")
+            .fetch_all(conn)
+            .await
+            .unwrap()
+    }
+    let row = |id: &str, enabled: bool, grants: &str| (id.to_owned(), enabled, grants.to_owned());
+    let before = vec![row("old", true, "[]")];
+    assert_eq!(state(conn).await, before);
+
+    // Permissions or a declaration that were not shown, and a plugin that is gone, refuse the whole of it.
+    let mut wider = new.clone();
+    wider["permissions"] = json!([]);
+    let mut other = new.clone();
+    other["declaration"]["args"] = json!(["later"]);
+    for (id, decision, reason) in [
+        ("new", wider, "changed"),
+        ("new", other, "changed"),
+        ("gone", new.clone(), "missing"),
+    ] {
+        let asked = body(1, json!({"old":old,id:decision}));
+        let done = decide(conn, &installs, &tables, &asked).await.unwrap();
+        assert_eq!(done["refused"], json!({"plugin":id,"reason":reason}));
+        assert_eq!(state(conn).await, before);
+    }
+
+    let asked = body(2, json!({"new":new,"old":old}));
+    let done = decide(conn, &installs, &tables, &asked).await.unwrap();
+    assert_eq!(done["changed"], 2);
+    let decided = vec![row("new", true, "[\"tool.call\"]"), row("old", false, "[]")];
+    assert_eq!(state(conn).await, decided);
+    // The same request answers from its receipt, and another finds nothing to do.
+    assert_eq!(
+        decide(conn, &installs, &tables, &asked).await.unwrap(),
+        done
+    );
+    let mut again = asked.clone();
+    again["request_id"] = body(3, json!({}))["request_id"].clone();
+    let nothing = decide(conn, &installs, &tables, &again).await.unwrap();
+    assert_eq!(nothing["changed"], 0);
+    let mut conflict = asked;
+    conflict["plugins"]["old"]["enabled"] = json!(true);
+    assert!(decide(conn, &installs, &tables, &conflict).await.is_err());
+
+    // The start: what was decided stays, and the plugin nobody was asked about gets its first approval there.
+    domain::apply(conn, &Change::Configure(installs.clone(), vec![]))
+        .await
+        .unwrap();
+    let mut started = decided;
+    started.push(row("unseen", true, "[\"tool.call\"]"));
+    assert_eq!(state(conn).await, started);
 }
 
 /// Two spellings of one QQ number were two accounts. One of them has the number afterwards: a Bot's before a

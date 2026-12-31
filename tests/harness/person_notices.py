@@ -11,6 +11,7 @@ from contextlib import closing
 from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.harness.crash import kill_writer
+from tests.harness.permanent_history import fixture
 from tests.harness.person_claims import key
 from tests.harness.person_plugin import Plugin
 from tests.peers.chat.recorder import Recorder
@@ -19,6 +20,7 @@ from tests.peers.onebot.peer import Peer
 LOCAL = "tests/unit/test_notification_local_delivery.py::"
 RECEIPTS = "tests/integration/test_person_execution_receipts.py::"
 SOURCES = "tests/unit/test_notification_preparation_sources.py::"
+RECIPIENTS = "tests/unit/test_current_person_recipients.py::"
 SECRET = "fixture-person-notices"
 ROOM = json.dumps(["telegram", "letters.fixture", "-10076"], separators=(",", ":"))
 STATE = "SELECT state FROM notification_deliveries WHERE publication=? ORDER BY ordinal"
@@ -202,6 +204,65 @@ def ended(ctx, n, peer):
         ctx.witness(SOURCES + "test_unprepared_notification_closes_only_its_real_unusable_source[%s]" % node, closed)
 
 
+def renamed(ctx, n, peer):
+    """Somebody the reader has Yuki write to turns out to be the reader, and is paused and merged, between two messages:
+    the second one's receipt says who they are now, and the first can still be taken back."""
+    app, o = n.app, n.o
+    who, _, entry = n.person("Written to", 76011)
+    there = dict(conversation_id=entry)
+
+    def carried(name, answer, text, number):
+        reply(answer, calls=[call(name, "send", dict(target=there, text=text))])
+        frame = sent(peer)
+        peer.send(dict(echo=frame["echo"], status="ok", retcode=0, data=dict(message_id=number)))
+        body, answer = o.wire(app.model)
+        return frame["params"]["user_id"], result(body, name)["data"], answer
+
+    def result(body, name):
+        return json.loads(next(m["content"] for m in body["messages"] if m.get("tool_call_id") == name))
+
+    event = app.says(n.device, "write to them")[1]["event_id"]
+    one, first, answer = carried("before-merge", o.wire(app.model)[1], "original private text", "9401")
+    app.enabled(who, False)
+    app.merge(who, n.reader)
+    two, second, answer = carried("after-merge", answer, "same human", "9402")
+    current = "a private message to somebody merged meanwhile names in its receipt who they are now, and what they were told"
+    ctx.equal(current, (one, two, first["target"]["id"], second["target"]["id"], second["delivered_text_available"], second["delivered_text"]),
+              (76011, 76011, who, n.reader, True, "same human"))
+    reply(answer, calls=[call("take-back", "recall_message", dict(event_id=first["original_event_id"]))])
+    while (frame := peer.receive())["action"] != "delete_msg":
+        peer.send(dict(echo=frame.get("echo"), status="ok", retcode=0, data={}))
+    peer.send(dict(echo=frame["echo"], status="ok", retcode=0, data={}))
+    body, answer = o.wire(app.model)
+    back = "what they were told before the merge can still be taken back"
+    ctx.equal(back, (result(body, "take-back")["status"], frame["params"]["message_id"]), ("succeeded", 9401))
+    app.answered(event, answer)
+    ctx.witness(RECIPIENTS + "test_private_send_receipt_and_recall_preserve_original_entry_after_merge", current, back)
+
+
+def offline(ctx, n):
+    """While QQ is away a notification waits, and that is no attempt."""
+    who, _, entry = n.known["Joining"]
+    publication = n.ask("notification.publish", **n.notice(who, entry, text="said while QQ was away"))["notification_id"]
+    time.sleep(1.5)
+    waits = "a notification waits for the Bot, with no attempt, no reason and nothing prepared"
+    ctx.equal(waits, (n.states(publication), n.refusals(publication), n.o.rows(
+        "SELECT count(*) FROM social_plans p JOIN notification_deliveries d ON d.execution=p.namespace WHERE d.publication=?", publication)),
+              (["pending"], [(None, 0)], [(0,)]))
+    ctx.witness(SOURCES + "test_offline_original_notification_stays_pending_without_a_physical_claim", waits)
+    return publication
+
+
+def back(ctx, n, peer, publication):
+    """Once the Bot is there it is said, once."""
+    first = sent(peer)
+    peer.send(dict(echo=first["echo"], status="ok", retcode=0, data=dict(message_id="9001")))
+    n.o.until(lambda: n.states(publication) == ["confirmed"])
+    ctx.equal("what waited for the Bot is said when it is back, and only once",
+              (first["params"]["message"], [frame for frame in ([] if peer.idle(1.5) else peer.held) if frame["action"] == "send_private_msg"], n.o.rows(SAID, publication), n.refusals(publication)),
+              ([dict(type="text", data=dict(text="said while QQ was away"))], [], [(1,)], [(None, 1)]))
+
+
 def forgotten(ctx, n, peer):
     """Somebody is forgotten while an answer to them is on its way: that it was sent, or may have been, is all that is left."""
     app, o, text = n.app, n.o, "private content of an answer"
@@ -244,12 +305,17 @@ def run(ctx, make):
                  % (json.dumps(str(o.svc.data / "media-transfer")), o.bot["assignment"]), binding=False)
         with o.svc.running(environment={**os.environ, **environment}):
             n = Notices(ctx, make(ctx, o, model), media.png(b"\xff\x00\x00"))
+        with o.svc.running(environment={**os.environ, **environment}):
+            n.ready()
+            publication = offline(ctx, n)
         with o.svc.running(environment={**os.environ, **environment}), closing(Peer(o.svc.address, "100", SECRET)) as peer:
             n.ready()
+            back(ctx, n, peer, publication)
             picture = n.drawn(lambda: n.app.says(n.device, "draw me something")[1]["event_id"])
             told(ctx, n, picture)
             letters(ctx, n)
             ended(ctx, n, peer)
+            renamed(ctx, n, peer)
             forgotten(ctx, n, peer)
 
         def killed(phase, before=None):
@@ -266,6 +332,24 @@ def run(ctx, make):
         publication, = o.rows(publications)[0]
         absent = "a stop before anything is told leaves the notification to be told, and nothing said"
         ctx.equal(absent, (n.states(publication), o.rows(SAID, publication)), (["pending"], [(0,)]))
+
+        def later(publication):
+            """It is due only once Yuki is up and what it needs has changed."""
+            due = int(time.time() * 1000) + 5000
+            fixture(o, ("UPDATE notification_outbox_control SET next_attempt=? WHERE publication=?", (due, publication)))
+            return due
+
+        carrier, = o.rows("SELECT bot_stage FROM entries WHERE id=?", n.home)[0]
+        due = later(publication)
+        with o.svc.running(environment={**os.environ, **environment}):
+            fixture(o, ("UPDATE assignments SET status='disabled' WHERE id=?", (carrier,)))
+            early = time.time() * 1000 < due
+            time.sleep(max(0, due / 1000 - time.time()) + 1.5)
+            unsaid = "a notification whose Bot is put away before it is told in the App waits, with no attempt, and nothing is said"
+            ctx.equal(unsaid, (early, n.states(publication), n.refusals(publication), o.rows(SAID, publication)),
+                      (True, ["pending"], [(None, 0)], [(0,)]))
+        fixture(o, ("UPDATE assignments SET status='active' WHERE id=?", (carrier,)))
+        ctx.witness(LOCAL + "test_local_route_change_after_media_preparation_never_publishes[presence_disabled]", absent, unsaid)
         killed("notification-told-before-recorded")
         ctx.equal("a stop after it is told leaves it said", (o.rows(publications)[0][0], o.rows(SAID, publication)),
                   (publication, [(1,)]))
@@ -277,3 +361,21 @@ def run(ctx, make):
         ctx.witness(LOCAL + "test_cancel_before_local_commit_proves_absence_before_retry", absent, settled)
         ctx.witness(LOCAL + "test_local_commit_loss_reconciles_original_outbox[ack]", settled)
         ctx.witness(LOCAL + "test_local_commit_loss_reconciles_original_outbox[cancel]", settled)
+
+        killed("notification-before-local", lambda: n.submit(
+            "notification.publish", **n.notice(n.reader, n.home, media_handles=[picture], text="nobody may read this now")))
+        publication, = o.rows(publications)[0]
+        waits = "a notification of a picture and its text waits to be told, and nothing of it is said"
+        ctx.equal(waits, (n.states(publication), o.rows(SAID, publication)), (["pending"] * 2, [(0,)]))
+        due = later(publication)
+        with o.svc.running(environment={**os.environ, **environment}):
+            # What `notification.revoke_target` leaves of an installed target, without its sweep of what waits.
+            fixture(o, ("INSERT INTO notification_target_grants(plugin,namespace,entry,receiver,created_by,source_call,enabled)"
+                        " SELECT i.plugin,i.namespace,?,?,?,(SELECT handle FROM host_calls WHERE plugin=i.plugin LIMIT 1),0"
+                        " FROM host_installations i WHERE i.plugin=?", (n.home, carrier, n.reader, n.name)))
+            early = time.time() * 1000 < due
+            o.until(lambda: n.states(publication) == ["cancelled"] * 2)
+            revoked = "once its target is revoked it is cancelled, with why and without an attempt, and nothing of it is ever said"
+            ctx.equal(revoked, (early, n.refusals(publication), o.rows(SAID, publication), n.shown(publication)),
+                      (True, [("target_grant_revoked", 0)] * 2, [(0,)], []))
+        ctx.witness(LOCAL + "test_grant_revoked_after_media_preparation_rolls_back_local_effect", waits, revoked)

@@ -90,12 +90,14 @@ macro_rules! families {
         }
     };
 }
-// `directories` comes first: it may add the [main] section the others then change.
+// `directories` comes first: it may add the [main] section the others then change. So may `web` the
+// [search] section, before `context`.
 families!(
     directories,
     app,
     audio,
     automation,
+    web,
     context,
     conversation,
     dream,
@@ -109,12 +111,44 @@ families!(
     retrieval,
     tooling,
     vision,
-    web,
     work,
 );
 
 static UNSET: LazyLock<Settings> =
-    LazyLock::new(|| Settings::read(&Env::default()).expect("no variable is set"));
+    LazyLock::new(|| Settings::read(&unset()).expect("no variable is set"));
+
+#[cfg(not(test))]
+fn unset() -> Env {
+    Env::default()
+}
+
+/// What tests/harness/unpaced.py sets for every scene: upstream's defaults pace people, not tests.
+#[cfg(test)]
+fn unset() -> Env {
+    let unpaced = [
+        ("DAILY_CHAT_MESSAGE_DELAY_MIN_SECONDS", "0"),
+        ("DAILY_CHAT_MESSAGE_DELAY_MAX_SECONDS", "0"),
+        ("CONVERSATION_AUTONOMOUS_DEBOUNCE_SECONDS", "0"),
+        ("CONVERSATION_INTERRUPT_AUTONOMOUS_ON_NEW_MESSAGE", "false"),
+        ("GLOBAL_LLM_CONCURRENCY", "1024"),
+        ("PER_USER_REQUESTS_PER_MINUTE", "1000000"),
+        ("PER_GROUP_REQUESTS_PER_MINUTE", "1000000"),
+        ("SUBAGENT_CONCURRENCY", "1024"),
+        ("AUTOMATION_POLL_SECONDS", "0.01"),
+        ("MEMORY_EMBEDDING_WORKER_INTERVAL_SECONDS", "0.3"),
+        ("MEMORY_EMBEDDING_HTTP_CONCURRENCY", "1024"),
+        ("ASR_TIMEOUT_SECONDS", "8"),
+        ("MAX_INPUT_CHARACTERS", "1000000"),
+        ("MAX_OUTPUT_CHARACTERS", "1000000"),
+        ("PLUGIN_SYSTEM_ENABLED", "true"),
+        ("CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED", "true"),
+    ];
+    Env::new(
+        unpaced
+            .into_iter()
+            .map(|(name, value)| (name.into(), value.into())),
+    )
+}
 
 /// Read the process environment. Only the first call does; later ones see the same settings.
 pub(crate) fn load() -> Result<&'static Settings> {
