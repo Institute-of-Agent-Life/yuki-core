@@ -845,8 +845,7 @@ fn reversal(line: &str, who: &Caller, prefix: &'static str) -> Result<Found> {
 /// Settings changed in this store are read again once the change is committed.
 async fn reread(store: &Store, found: &'static str) -> Result<()> {
     if matches!(found, "config" | "undo") {
-        let mut reader = store.readers().acquire().await?;
-        crate::settings::stored::refresh(&mut reader).await?;
+        crate::settings::stored::reread(store).await?;
     }
     Ok(())
 }
