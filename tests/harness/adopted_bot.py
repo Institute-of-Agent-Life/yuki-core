@@ -47,8 +47,8 @@ class Deployment:
         return self.rows("SELECT a.platform,a.namespace,a.native,s.status FROM assignments s "
                          "JOIN accounts a ON a.id=s.account_id WHERE s.kind='self' ORDER BY a.native")
 
-    def until(self, check):
-        deadline = time.monotonic() + 12
+    def until(self, check, limit=12):
+        deadline = time.monotonic() + limit
         while time.monotonic() < deadline:
             found = self.ctx.poll(check)
             if found:

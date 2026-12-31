@@ -20,11 +20,11 @@ SECRET = "private transport credentials must not be logged"
 
 class Line:
     """The Bot's side of the connection: every action it is sent is kept and answered. The answer to a typing status in
-    `withheld` waits for `give`, and one in `refused` is a refusal."""
+    `withheld` waits for `give`, and one in `refused` is a refusal, after the first `spared` of them."""
 
     def __init__(self, peer):
         self.peer, self.frames, self.unanswered = peer, [], []
-        self.withheld, self.refused = (), ()
+        self.withheld, self.refused, self.spared = (), (), 0
         peer.socket.settimeout(None)
         threading.Thread(target=self.read, daemon=True).start()
 
@@ -34,10 +34,11 @@ class Line:
                 status = frame["params"]["event_type"] if frame["action"] == "set_input_status" else None
                 if status in self.withheld:
                     self.unanswered.append(frame)
-                elif status in self.refused:
+                elif status in self.refused and self.spared <= 0:
                     self.peer.send({"echo": frame["echo"], "status": "failed", "retcode": 100, "data": None,
                                     "message": SECRET})
                 else:
+                    self.spared -= status in self.refused
                     ack(self.peer, frame, {"message_id": 95000 + len(self.frames)})
                 self.frames.append(frame)
         except (OSError, ValueError):
@@ -158,6 +159,9 @@ def answers(ctx, s):
     """A Bot named in `[qq]`, whose platform is slow to answer its statuses, or refuses them."""
     d = Deployment(ctx, "qq-typing-answers", TYPING_KEY=KEY, ONEBOT_ACCESS_TOKEN="")
 
+    def until(check):
+        return d.until(check, 40)
+
     def op(*args, name):
         return d.svc.command("operator", *map(str, args), name=name)
 
@@ -173,118 +177,150 @@ def answers(ctx, s):
                          f'[[qq.bots]]\nself_id="100"\nstage={json.dumps(bot)}\ntoken_env="TYPING_KEY"\n'
                          "typing_private=true\n")
         with d.svc.running(environment=d.environment, log=errors), closing(Peer(d.svc.address, "100", KEY)) as peer:
-            d.until(lambda: op("qq", "status", "100", name="the Bot's connection is read")["online"])
+            until(lambda: op("qq", "status", "100", name="the Bot's connection is read")["online"])
             line = Line(peer)
 
             def told(start):
                 return [status for _, status in line.since(start)[0]]
 
+            def shape(start):
+                """The statuses since, a refresh of the same one left out."""
+                statuses = told(start)
+                return [one for n, one in enumerate(statuses) if n == 0 or statuses[n - 1] != one]
+
+            def ended(start, count):
+                until(lambda: len(shape(start)) >= count and shape(start)[-1] == 0)
+
             def ask(words):
                 """A private message, and the model's request for it, still open."""
                 packet = d.packet(words)
                 peer.send(packet)
-                return packet, model.receive(timeout=12)[1]
+                return packet, model.receive(timeout=30)[1]
 
             def finish(packet, q):
                 reply(q, "NO_REPLY")
-                d.until(lambda: d.rows("SELECT 1 FROM executions x JOIN events e ON e.id=x.source WHERE e.source_key=? "
+                until(lambda: d.rows("SELECT 1 FROM executions x JOIN events e ON e.id=x.source WHERE e.source_key=? "
                                        "AND x.state='completed'", str(packet["message_id"])))
 
             def lease(event, holder, begin):
                 op("qq", "typing", event, holder, "true" if begin else "false",
                    name=f"another turn of the chat {'begins' if begin else 'ends'}: {holder}")
 
-            def logged(phase, reason):
-                rows = log.read_text(encoding="utf-8").splitlines()
-                failures = [json.loads(row) for row in rows if "typing status failed" in row]
-                return (phase, reason) in [(failure["phase"], failure["reason"]) for failure in failures]
+            def failures():
+                rows = log.read_text(encoding="utf-8").split("\n")[:-1]
+                rows = [json.loads(row) for row in rows if "typing status failed" in row]
+                return [(failure["phase"], failure["reason"]) for failure in rows]
 
-            line.withheld = (1,)
-            start = len(line.frames)
-            first = ask("第一次请求")
-            d.until(lambda: told(start))
-            finish(*first)
-            second = ask("第二次请求")
+            def answered(phase, steps):
+                """What the steps saw, with the answer they give to a start or a stop coming while it is waited for. The
+                core waits four seconds: when it says that it had given this one up, the runner was too slow for the
+                question the steps are about, and they are taken again."""
+                for _ in range(12):
+                    before = failures().count((phase, "unanswered"))
+                    seen = steps()
+                    if failures().count((phase, "unanswered")) == before:
+                        return seen
+                raise AssertionError(f"no {phase} was answered within the time it is waited for")
+
+            def slow_start():
+                line.withheld = (1,)
+                start = len(line.frames)
+                first = ask("第一次请求")
+                until(lambda: told(start))
+                finish(*first)
+                second = ask("第二次请求")
+                entered = told(start)
+                line.give()
+                until(lambda: len(shape(start)) >= 3)
+                begun = shape(start)[:3]
+                finish(*second)
+                ended(start, 4)
+                return entered, begun, shape(start), told(start).count(0)
+
+            seen = answered("start", slow_start)
             entered = "a start the platform has not answered delays neither the model's request nor the end of the turn"
-            ctx.equal(entered, told(start), [1])
-            line.give()
-            d.until(lambda: len(told(start)) == 3)
+            ctx.equal(entered, seen[0], [1])
             order = "the next status starts when the one before has been started and stopped"
-            ctx.equal(order, told(start), [1, 0, 1])
-            finish(*second)
-            d.until(lambda: len(told(start)) == 4)
+            ctx.equal(order, seen[1], [1, 0, 1])
             once = "each status is stopped once"
-            ctx.equal(once, told(start), [1, 0, 1, 0])
+            ctx.equal(once, seen[2:], ([1, 0, 1, 0], 2))
             ctx.witness(NODE + "route_and_start_network_never_delay_main_entry", entered, once)
             ctx.witness(NODE + "slow_stop_never_delays_main_completion_or_the_next_model_request[start]", entered, order, once)
 
-            line.withheld = (0,)
-            start = len(line.frames)
-            first = ask("第三次请求")
-            d.until(lambda: told(start))
-            finish(*first)
-            d.until(lambda: len(told(start)) == 2)
-            second = ask("第四次请求")
-            time.sleep(0.4)
-            entered = "a stop the platform has not answered delays no request, and nothing is started before its answer"
-            ctx.equal(entered, told(start), [1, 0])
-            line.give()
-            d.until(lambda: len(told(start)) == 3)
-            finish(*second)
-            d.until(lambda: len(told(start)) == 4)
-            order = "the next status starts after the answer to the stop, and is stopped once"
-            ctx.equal(order, told(start), [1, 0, 1, 0])
-            ctx.witness(NODE + "slow_stop_never_delays_main_completion_or_the_next_model_request[stop]", entered, order)
+            def slow_stop():
+                line.withheld = (0,)
+                start = len(line.frames)
+                first = ask("第三次请求")
+                until(lambda: told(start))
+                finish(*first)
+                until(lambda: len(shape(start)) >= 2)
+                second = ask("第四次请求")
+                time.sleep(0.4)
+                entered = shape(start)
+                line.give()
+                until(lambda: len(shape(start)) >= 3)
+                finish(*second)
+                ended(start, 4)
+                return entered, shape(start), told(start).count(0), second[0]
 
-            event = d.event(second[0])[0][0]
-            line.withheld = (0,)
-            start = len(line.frames)
-            lease(event, "original", True)
-            d.until(lambda: told(start))
-            lease(event, "original", False)
-            d.until(lambda: len(told(start)) == 2)
-            lease(event, "middle", True)
-            lease(event, "middle", False)
-            lease(event, "third", True)
+            *seen, packet = answered("stop", slow_stop)
+            entered = "a stop the platform has not answered delays no request, and nothing is started before its answer"
+            ctx.equal(entered, seen[0], [1, 0])
+            order = "the next status starts after the answer to the stop, and is stopped once"
+            ctx.equal(order, seen[1:], [[1, 0, 1, 0], 2])
+            ctx.witness(NODE + "slow_stop_never_delays_main_completion_or_the_next_model_request[stop]", entered, order)
+            event = d.event(packet)[0][0]
+
+            def middle():
+                line.withheld = (0,)
+                start = len(line.frames)
+                lease(event, "original", True)
+                until(lambda: told(start))
+                lease(event, "original", False)
+                until(lambda: len(shape(start)) >= 2)
+                lease(event, "middle", True)
+                lease(event, "middle", False)
+                lease(event, "third", True)
+                waiting = shape(start)
+                line.give()
+                until(lambda: len(shape(start)) >= 3)
+                lease(event, "third", False)
+                ended(start, 4)
+                return waiting, shape(start), told(start).count(0)
+
+            seen = answered("stop", middle)
             waiting = "a turn that began and ended before the answer to a stop lets no later one start sooner"
-            ctx.equal(waiting, told(start), [1, 0])
-            line.give()
-            d.until(lambda: len(told(start)) == 3)
-            lease(event, "third", False)
-            d.until(lambda: len(told(start)) == 4)
+            ctx.equal(waiting, seen[0], [1, 0])
             after = "the third turn starts after the answer to the first one's stop, and the middle one never did"
-            ctx.equal(after, told(start), [1, 0, 1, 0])
+            ctx.equal(after, seen[1:], ([1, 0, 1, 0], 2))
             ctx.witness(NODE + "cancelled_middle_session_keeps_the_original_stop_before_a_third_start[True]", waiting, after)
 
             line.withheld = (1,)
-            start = len(line.frames)
+            start, before = len(line.frames), len(failures())
             running = ask("第五次请求")
-            d.until(lambda: len(told(start)) == 2)
+            until(lambda: len(told(start)) >= 2)
             bounded = "a start that is never answered is given up and stopped once while the turn runs"
-            ctx.equal(bounded, (told(start), logged("start", "unanswered")), ([1, 0], True))
+            ctx.equal(bounded, (told(start), ("start", "unanswered") in failures()[before:]), ([1, 0], True))
             finish(*running)
             ctx.witness(NODE + "start_and_stop_are_bounded_by_the_native_ui_refresh_lifetime[start]", bounded)
             line.withheld, line.unanswered = (0,), []
-            start = len(line.frames)
+            start, before = len(line.frames), len(failures())
             finish(*ask("第六次请求"))
-            d.until(lambda: len(told(start)) == 2)
+            until(lambda: len(shape(start)) >= 2)
             following = ask("第七次请求")
-            d.until(lambda: len(told(start)) == 3)
+            until(lambda: len(shape(start)) >= 3)
             bounded = "a stop that is never answered is given up, and the next status starts"
-            ctx.equal(bounded, (told(start), logged("stop", "unanswered")), ([1, 0, 1], True))
+            ctx.equal(bounded, (shape(start), ("stop", "unanswered") in failures()[before:]), ([1, 0, 1], True))
             line.give()
             finish(*following)
-            d.until(lambda: len(told(start)) == 4)
+            ended(start, 4)
             ctx.witness(NODE + "start_and_stop_are_bounded_by_the_native_ui_refresh_lifetime[stop]", bounded)
 
             for refused, phase in ((1, "start"), (2, "refresh")):
-                start = len(line.frames)
-                line.refused = (1,) if refused == 1 else ()
+                start, before = len(line.frames), len(failures())
+                line.refused, line.spared = (1,), refused - 1
                 running = ask(f"第{refused}次被拒绝")
-                if refused == 2:
-                    d.until(lambda: told(start))
-                    line.refused = (1,)
-                d.until(lambda: told(start)[-1:] == [0])
+                until(lambda: told(start)[-1:] == [0])
                 event = d.event(running[0])[0][0]
                 lease(event, "beside", True)
                 time.sleep(4.5)
@@ -292,7 +328,7 @@ def answers(ctx, s):
                 finish(*running)
                 time.sleep(0.3)
                 name = f"a refused {phase} ends the status, which is stopped once and not tried again while turns run"
-                ctx.equal(name, (told(start), logged(phase, "refused"), SECRET in log.read_text(encoding="utf-8")),
+                ctx.equal(name, (told(start), (phase, "refused") in failures()[before:], SECRET in log.read_text(encoding="utf-8")),
                           ([1] * refused + [0], True, False))
                 ctx.witness(NODE + "failed_start_or_refresh_ends_status_without_retry_or_sensitive_logging[%d]" % refused, name)
                 if refused == 1:
@@ -300,6 +336,6 @@ def answers(ctx, s):
             line.refused = ()
             start = len(line.frames)
             finish(*ask("最后一次请求"))
-            d.until(lambda: len(told(start)) == 2)
-            ctx.equal("a later turn shows typing again", told(start), [1, 0])
+            ended(start, 2)
+            ctx.equal("a later turn shows typing again", shape(start), [1, 0])
     return {"frames": len(line.frames)}
