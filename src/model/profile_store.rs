@@ -57,6 +57,8 @@ pub(crate) struct Service {
 pub(crate) enum Request {
     /// End what an earlier process left half done, before the file is read.
     Recover,
+    /// The log no longer has what the recovery took out of the records.
+    Cut,
     /// End the chat edit of this request, which did not come to its end.
     Left(String),
     /// What the chat edit of this request came to, or nothing when it is still to be made.
@@ -514,7 +516,7 @@ fn permission(request: &Request) -> Option<(&Authority, &'static str)> {
         | Request::Commit(authority, _)
         | Request::Resume(authority, _)
         | Request::ProbeAuth(authority) => (authority, config::WRITE_MODELS),
-        Request::Start | Request::Recover | Request::Left(_) => return None,
+        Request::Start | Request::Recover | Request::Cut | Request::Left(_) => return None,
     })
 }
 
@@ -526,6 +528,10 @@ pub(crate) async fn apply(
     let Some((authority, capability)) = permission(request) else {
         return match request {
             Request::Recover => recovery::start(db, service).await,
+            Request::Cut => {
+                recovery::cut(db).await?;
+                Ok(Value::Null)
+            }
             Request::Left(id) => {
                 recovery::left(db, service, id).await?;
                 Ok(Value::Null)
@@ -576,7 +582,7 @@ pub(crate) async fn apply(
                     _ => Value::Null,
                 })
             }
-            Request::Start | Request::Recover | Request::Left(_) => unreachable!(),
+            Request::Start | Request::Recover | Request::Cut | Request::Left(_) => unreachable!(),
         }
     }
     .await;
@@ -836,8 +842,9 @@ pub(crate) async fn resume(store: &Store, authority: Authority, id: String) -> R
 /// Before the file is read at a start: end what the last process left of a chat edit, take the bytes an
 /// earlier version kept in the database out of it, and remove staged files that belong to no save.
 pub(crate) async fn recover(store: &Store, data: &Path) -> Result<()> {
-    if invoke(store, Request::Recover).await?["scrubbed"] == true {
+    if invoke(store, Request::Recover).await?["uncut"] == true {
         recovery::truncate(data).await?;
+        invoke(store, Request::Cut).await?;
     }
     Ok(())
 }

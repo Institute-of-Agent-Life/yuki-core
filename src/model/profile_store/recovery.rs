@@ -10,6 +10,8 @@ use sqlx::{Connection, SqliteConnection};
 use std::path::Path;
 
 const ACTIVE: &str = "SELECT value FROM core_meta WHERE key='model-profile-active-operation'";
+/// Stands from the moment old records are rewritten until the log is cut, whichever start that takes.
+const UNCUT: &str = "model-profile-log-uncut";
 
 /// Marks a chat edit as under way in this process, however it ends.
 pub(super) struct Live<'a>(&'a Service, String);
@@ -110,7 +112,7 @@ pub(super) async fn left(db: &mut SqliteConnection, service: &Service, id: &str)
 }
 
 /// Version 1 kept the bytes of an open save, the secret file among them, in its record.
-async fn scrub(db: &mut SqliteConnection, service: &Service) -> Result<bool> {
+async fn scrub(db: &mut SqliteConnection, service: &Service) -> Result<()> {
     let old: Vec<(String, String)> = sqlx::query_as(
         "SELECT key,value FROM core_meta WHERE CASE WHEN key LIKE 'model-profile-operation:%'
          THEN json_type(value,'$.plan.configuration')='array' ELSE 0 END",
@@ -118,8 +120,12 @@ async fn scrub(db: &mut SqliteConnection, service: &Service) -> Result<bool> {
     .fetch_all(&mut *db)
     .await?;
     if old.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
+    sqlx::query("INSERT INTO core_meta(key,value) VALUES(?,'1') ON CONFLICT(key) DO NOTHING")
+        .bind(UNCUT)
+        .execute(&mut *db)
+        .await?;
     let open: Option<String> = sqlx::query_scalar(ACTIVE).fetch_optional(&mut *db).await?;
     // The pages the old text stood on are overwritten, not only released.
     let secure: i64 = sqlx::query_scalar("PRAGMA secure_delete")
@@ -156,7 +162,7 @@ async fn scrub(db: &mut SqliteConnection, service: &Service) -> Result<bool> {
     })
     .fetch_all(db)
     .await?;
-    Ok(true)
+    Ok(())
 }
 
 /// Remove the staged files of saves that are not open.
@@ -177,14 +183,26 @@ fn sweep(service: &Service, open: Option<&str>) -> Result<()> {
 }
 
 pub(super) async fn start(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
-    if !service.root.writable()? {
-        return Ok(json!({"scrubbed":false}));
+    if service.root.writable()? {
+        scrub(db, service).await?;
+        abandoned(db, service).await?;
+        let open: Option<String> = sqlx::query_scalar(ACTIVE).fetch_optional(&mut *db).await?;
+        sweep(service, open.as_deref())?;
     }
-    let scrubbed = scrub(db, service).await?;
-    abandoned(db, service).await?;
-    let open: Option<String> = sqlx::query_scalar(ACTIVE).fetch_optional(db).await?;
-    sweep(service, open.as_deref())?;
-    Ok(json!({"scrubbed":scrubbed}))
+    let uncut: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM core_meta WHERE key=?)")
+        .bind(UNCUT)
+        .fetch_one(db)
+        .await?;
+    Ok(json!({"uncut":uncut}))
+}
+
+/// The log was cut.
+pub(super) async fn cut(db: &mut SqliteConnection) -> Result<()> {
+    sqlx::query("DELETE FROM core_meta WHERE key=?")
+        .bind(UNCUT)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// The log still has the pages as they were until it is written back and cut.
@@ -365,6 +383,40 @@ mod tests {
         recover(&store, &data).await.unwrap();
         assert!(!stored(&data, new));
         assert!(!stored(&data, "canary-new"));
+        let uncut = async || {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core_meta WHERE key=?")
+                .bind(UNCUT)
+                .fetch_one(store.readers())
+                .await
+                .unwrap()
+        };
+        assert_eq!(uncut().await, 0);
+        // A cut that failed is owed until one succeeds, though the records are rewritten by then.
+        let mut db = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::query("UPDATE core_meta SET value=? WHERE key=?")
+            .bind(record.to_string())
+            .bind(&name)
+            .execute(&mut db)
+            .await
+            .unwrap();
+        invoke(&store, Request::Recover).await.unwrap();
+        assert_eq!(uncut().await, 1);
+        let mut reader = store.readers().begin().await.unwrap();
+        sqlx::query("SELECT count(*) FROM core_meta")
+            .fetch_all(&mut *reader)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO core_meta(key,value) VALUES('fixture-later','1')")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        assert!(recover(&store, &data).await.is_err());
+        assert_eq!(uncut().await, 1);
+        reader.rollback().await.unwrap();
+        recover(&store, &data).await.unwrap();
+        assert_eq!(uncut().await, 0);
+        assert!(!stored(&data, new));
         // An Admin client sends its own request again, so the save waits for it with its bytes beside the file.
         assert_eq!(open_saves(&store).await, 1);
         let names = waiting(&data);
