@@ -572,7 +572,7 @@ mod tests {
             let prepared = bundle.prepare(&request)?;
             let saved = Catalog::parse(std::str::from_utf8(&prepared.configuration)?)?;
             transform::verify_saved(&saved.raw, &imported)?;
-            runtime::validate_profiles(&saved, &bundle.keys)?;
+            runtime::validate_profiles(&saved)?;
             assert_eq!(saved.public["asr"]["protocol"], protocol);
             assert_eq!(saved.public["asr"]["enabled"], false);
             assert_eq!(saved.public["profiles"], original.public["profiles"]);

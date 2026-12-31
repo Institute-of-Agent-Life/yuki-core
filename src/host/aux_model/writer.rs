@@ -476,13 +476,16 @@ pub(super) async fn deferred(
     };
     let head: crate::runtime::main::Config = serde_json::from_str(row.try_get("profile")?)?;
     let last = usize::try_from(row.try_get::<i64, _>("last")?)?;
-    Ok(crate::model::chain::next(
+    let onward = crate::model::chain::next(
         &head,
         last,
         &serde_json::from_str::<Ask>(&ask)?,
         crate::model::chain::finished,
-    )?
-    .map(|(hop, _)| hop))
+    )?;
+    if let Some(record) = onward.record(logical)? {
+        attempt::apply(db, &record).await?;
+    }
+    Ok(onward.hop.map(|(hop, _)| hop))
 }
 
 async fn load(
@@ -639,7 +642,7 @@ async fn dispatch(
         Some(hop) => hop,
         None => crate::model::chain::route(&route.profile, 0)?,
     };
-    let attempt = format!("{logical}:http-{}", hop.index);
+    let attempt = format!("{logical}:http-{}", hop.key());
     // A budget denial rolls back the dispatch and its debit, and between hops ends the walk.
     sqlx::query("SAVEPOINT aux_hop").execute(&mut *db).await?;
     let granted = async {

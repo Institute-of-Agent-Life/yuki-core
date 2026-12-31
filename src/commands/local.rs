@@ -366,13 +366,11 @@ async fn group(
         }));
     };
     match crate::ingress::group_recovery::switch(conn, &space, &stage, enable).await? {
-        Some(true) => Ok(if enable {
-            "群已启用。"
-        } else {
-            "群已停用，之后不再回应。"
-        }
-        .into()),
-        Some(false) => Ok("群的状态没有改变。".into()),
+        Some(changed) => Ok(crate::ingress::group_recovery::switched(
+            &space,
+            changed != enable,
+            enable,
+        )),
         None => Err(said(
             "这个群还没有接收它的机器人账号，请由管理员在群里发 /ai on。",
         )),

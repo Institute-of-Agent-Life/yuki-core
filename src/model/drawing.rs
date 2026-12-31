@@ -443,6 +443,7 @@ impl Job {
             revision: connection.revision()?,
             request: later.then(|| connection.record(&self.ask).to_string()),
             output: later.then_some(0),
+            resend: 0,
         })
     }
 }
@@ -458,7 +459,9 @@ async fn request(store: &Store, job: &Job) -> Result<Drawn> {
     loop {
         let connection = &job.connections[index];
         let attempt = format!("{logical}:{index}");
-        let exchange = match images::credentials(store, connection) {
+        let held = images::credentials(store, connection);
+        let keyless = held.as_ref().is_some_and(|held| held.missing);
+        let exchange = match held.filter(|held| !held.missing) {
             Some(credentials) => wire::send(connection, &credentials, &job.ask).await,
             None => Exchange::NotSent,
         };
@@ -468,14 +471,26 @@ async fn request(store: &Store, job: &Job) -> Result<Drawn> {
                     store,
                     Action::NotSent {
                         attempt,
-                        refusal: "connect_failed".into(),
+                        refusal: if keyless {
+                            "credential_missing"
+                        } else {
+                            "connect_failed"
+                        }
+                        .into(),
                     },
                 )
                 .await?;
                 (Failure::new("provider_unreachable"), true)
             }
             Exchange::Unknown => {
-                attempt::invoke(store, Action::Unknown { attempt }).await?;
+                attempt::invoke(
+                    store,
+                    Action::Unknown {
+                        attempt,
+                        diagnostic: None,
+                    },
+                )
+                .await?;
                 return Ok(Err(Failure::new(UNKNOWN)));
             }
             Exchange::Answer(status, bytes) => {

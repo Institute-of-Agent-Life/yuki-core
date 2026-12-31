@@ -565,7 +565,7 @@ impl Hub {
                 attempt::invoke(
                     store,
                     attempt::Action::Dispatch {
-                        attempt: format!("{logical}:{}", hop.index),
+                        attempt: format!("{logical}:{}", hop.key()),
                         logical: logical.clone(),
                         next: Some(hop),
                     },
@@ -591,6 +591,7 @@ impl Hub {
                             status,
                             bytes,
                             complete: false,
+                            late: false,
                         },
                         exchange => exchange,
                     })

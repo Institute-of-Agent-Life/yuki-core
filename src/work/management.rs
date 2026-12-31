@@ -251,7 +251,7 @@ pub(crate) async fn mutate(
             if matches!(status, "completed" | "cancelled" | "failed") {
                 return Err("precondition_failed".into());
             }
-            // The state the Work took: an observation stops watching and completes.
+            // The state the Work took: an observation only stops watching.
             super::control::halt(
                 db,
                 None,

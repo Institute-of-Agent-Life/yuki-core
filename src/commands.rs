@@ -598,9 +598,9 @@ fn refusal(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
     format!("操作未完成：{code}。{words}")
 }
 
-/// A refusal in words meant for the sender.
+/// A refusal in words meant for the sender, and the code a model reads beside them.
 #[derive(Debug)]
-struct Said(String);
+struct Said(String, &'static str);
 impl std::fmt::Display for Said {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -608,7 +608,10 @@ impl std::fmt::Display for Said {
 }
 impl std::error::Error for Said {}
 fn said(text: impl Into<String>) -> Failure {
-    Box::new(Said(text.into()))
+    coded("not_done", text)
+}
+fn coded(code: &'static str, text: impl Into<String>) -> Failure {
+    Box::new(Said(text.into(), code))
 }
 fn unavailable() -> Failure {
     "operation_unavailable".into()
