@@ -79,6 +79,9 @@ pub enum Segment {
         onebot: Option<Box<OneBotFile>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sticker: Option<Sticker>,
+        /// What the sender's file was called.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     Opaque {
         kind: String,
@@ -169,10 +172,22 @@ impl Frame {
     fn unmark_stickers(&mut self, stored: &Self) -> bool {
         let mut unmarked = false;
         for (mine, theirs) in self.segments.iter_mut().zip(&stored.segments) {
-            if let (Segment::Media { sticker, .. }, Segment::Media { sticker: None, .. }) =
-                (mine, theirs)
+            if let (
+                Segment::Media { sticker, name, .. },
+                Segment::Media {
+                    sticker: marked,
+                    name: named,
+                    ..
+                },
+            ) = (mine, theirs)
             {
-                unmarked |= sticker.take().is_some();
+                if marked.is_none() {
+                    unmarked |= sticker.take().is_some();
+                }
+                // Nor did it store what a file was called.
+                if named.is_none() {
+                    unmarked |= name.take().is_some();
+                }
             }
         }
         unmarked
@@ -840,6 +855,9 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         } else {
             &verified
         };
+        if let Some(known) = from_forgotten(conn, f, &scope, facts).await? {
+            return Ok((known, false));
+        }
         let entry = entry_for(conn, f, facts, &older).await?;
         let named = super::seen::named(conn, entry.as_deref(), f, &facts.mentions).await?;
         let (f, mentions) = named
@@ -936,6 +954,46 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         if state=="preview"{receipt["forgetme"]["number"]=json!(id);}
     }
     Ok((receipt, created))
+}
+
+/// A message somebody sent before they were forgotten, and that arrives after: only its key stays, already erased, so
+/// that the same message again is the same event and nobody reads its words or takes over its names.
+async fn from_forgotten(
+    conn: &mut SqliteConnection,
+    f: &Frame,
+    scope: &str,
+    facts: &Facts,
+) -> Result<Option<Value>> {
+    let Some((person, watermark)) = sqlx::query_as::<_, (String, i64)>(
+        "SELECT person,watermark FROM forgotten_people WHERE person=?",
+    )
+    .bind(&facts.actor)
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO events(source_scope,source_key,account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,envelope,mentions)
+         VALUES(?,?,?,?,?,?,?,?,'{}','[]') RETURNING id",
+    )
+    .bind(scope)
+    .bind(&f.source)
+    .bind(&f.account)
+    .bind(&person)
+    .bind(&facts.stage)
+    .bind(&f.bot_stage)
+    .bind(f.occurred)
+    .bind(f.observed)
+    .fetch_one(&mut *conn)
+    .await?;
+    sqlx::query("INSERT INTO invalidated_sources(source,subject,watermark) VALUES(?,?,?)")
+        .bind(id)
+        .bind(&person)
+        .bind(watermark)
+        .execute(conn)
+        .await?;
+    Ok(Some(json!({"event":id,"accepted":false,"erased":true})))
 }
 
 async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -> Result<bool> {

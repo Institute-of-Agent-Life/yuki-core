@@ -316,8 +316,7 @@ async fn page(
           FROM history_items h LEFT JOIN events e ON e.id=h.source_event LEFT JOIN social_outbound o ON o.id=h.outbound WHERE h.visible AND h.entry IN (SELECT value FROM json_each(");
         sql.push_bind(serde_json::to_string(entries)?)
             .push(")) AND h.id<=")
-            .push_bind(cutoff)
-            .push(" AND NOT EXISTS(SELECT 1 FROM main_controls c WHERE c.event=h.source_event)");
+            .push_bind(cutoff);
         if let Some(cursor) = cursor {
             sql.push(if desc { " AND h.id<" } else { " AND h.id>" })
                 .push_bind(cursor);

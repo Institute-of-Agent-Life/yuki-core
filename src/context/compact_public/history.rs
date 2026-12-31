@@ -288,20 +288,24 @@ pub async fn prepare(
     zone: &str,
 ) -> Result<Vec<Value>> {
     effects::authorize(conn, exec, actor, true).await?;
-    let row=sqlx::query("SELECT t.conversation,t.window,x.source FROM main_turns t JOIN executions x ON x.id=t.execution WHERE t.execution=?").bind(exec).fetch_one(&mut *conn).await?;
+    let row=sqlx::query("SELECT t.conversation,t.window,x.source,o.kind FROM main_turns t JOIN executions x ON x.id=t.execution LEFT JOIN main_origins o ON o.ref=x.origin WHERE t.execution=?").bind(exec).fetch_one(&mut *conn).await?;
     let entry: String = row.try_get("conversation")?;
     let generation: i64 = row.try_get("window")?;
-    // A plugin's notice asks about its conversation, so Main reads that as for a message there
-    // (upstream `ContextAssembler._assemble_external`). Any other registered source has only the
-    // material granted at registration.
+    // Whatever turn of Yuki's it is, a message's, a notice's, a resumed Work's or her own, Main reads the conversation it
+    // is in (upstream `ContextAssembler.assemble`). A child of a Work and a plugin's run have only what they were given.
     let notice: Option<i64> =
         sqlx::query_scalar("SELECT event FROM notification_publications WHERE agent_execution=?")
             .bind(exec)
             .fetch_optional(&mut *conn)
             .await?;
-    let Some(asked) = row.try_get::<Option<i64>, _>("source")?.or(notice) else {
+    let asked = row.try_get::<Option<i64>, _>("source")?.or(notice);
+    let hers = matches!(
+        row.try_get::<Option<&str>, _>("kind")?,
+        Some("self" | "schedule" | "work")
+    );
+    if asked.is_none() && !hers {
         return crate::work::questions::resume_history(conn, exec).await;
-    };
+    }
     let saved: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM compact_views WHERE execution=?)")
             .bind(exec)
@@ -325,22 +329,24 @@ pub async fn prepare(
         let ceiling: i64 = sqlx::query_scalar(
             // A group's turn is shown what was said up to now (upstream `prepare_prompt_snapshot`), but nothing
             // after a stop still to be carried out: that belongs to nobody yet.
-            "SELECT coalesce((SELECT CASE WHEN d.scope='group' AND x.source IS NOT NULL THEN coalesce(
+            "SELECT CASE WHEN ?1 IS NULL THEN coalesce(
+               (SELECT min(p.id) FROM stops_waiting s JOIN history_items p ON p.entry=s.entry AND p.source_event>s.event WHERE s.entry=?3),9223372036854775807)
+              ELSE coalesce((SELECT CASE WHEN d.scope='group' AND x.source IS NOT NULL THEN coalesce(
                (SELECT min(p.id) FROM stops_waiting s JOIN history_items p ON p.entry=s.entry AND p.source_event>s.event WHERE s.entry=d.id AND p.source_event>?1),
                (SELECT max(id)+1 FROM history_items)) ELSE h.id END
-              FROM history_items h JOIN entries d ON d.id=h.entry LEFT JOIN executions x ON x.id=?2 WHERE h.source_event=?1),0)",
+              FROM history_items h JOIN entries d ON d.id=h.entry LEFT JOIN executions x ON x.id=?2 WHERE h.source_event=?1),0) END",
         )
         .bind(asked)
         .bind(exec)
+        .bind(&entry)
         .fetch_one(&mut *conn)
         .await?;
         // Whatever was said here, to Yuki or not (upstream `prepare_prompt_snapshot`). What is only read
         // starts nothing: the sources Main answers stay the accepted ones.
-        let ids:Vec<i64>=sqlx::query_scalar(&format!("SELECT h.id FROM history_items h LEFT JOIN events e ON e.id=h.source_event LEFT JOIN social_outbound o ON o.id=h.outbound LEFT JOIN main_turns t ON t.execution=o.namespace
+        let ids:Vec<i64>=sqlx::query_scalar("SELECT h.id FROM history_items h LEFT JOIN events e ON e.id=h.source_event LEFT JOIN social_outbound o ON o.id=h.outbound LEFT JOIN outbound_windows w ON w.outbound=o.id
           WHERE h.entry=?1 AND h.visible AND h.id>?2 AND h.id<?3 AND (
-           (e.id IS NOT NULL AND e.id>coalesce((SELECT max(c.event) FROM session_starts c JOIN events ctrl ON ctrl.id=c.event WHERE ctrl.entry_id=?1 AND c.generation=?4),0)
-            AND NOT {})
-           OR (o.id IS NOT NULL AND (coalesce((SELECT p.window FROM social_parts s JOIN social_plans p ON p.namespace=s.namespace AND p.operation_id=s.operation_id WHERE s.namespace=o.namespace AND s.child=o.child),t.window)=?4 OR EXISTS(SELECT 1 FROM notification_publications p WHERE p.delivery_execution=o.namespace AND p.window=?4)))) ORDER BY h.id",crate::context::event::command("e.id")))
+           (e.id IS NOT NULL AND e.id>coalesce((SELECT max(c.event) FROM session_starts c JOIN events ctrl ON ctrl.id=c.event WHERE ctrl.entry_id=?1 AND c.generation=?4),0))
+           OR (o.id IS NOT NULL AND (w.window=?4 OR EXISTS(SELECT 1 FROM notification_publications p WHERE p.delivery_execution=o.namespace AND p.window=?4)))) ORDER BY h.id")
             .bind(&entry).bind(since).bind(ceiling).bind(generation).fetch_all(&mut *conn).await?;
         let own = own(conn, exec).await?;
         let earlier = sent(conn, exec, &entry, generation).await?;
@@ -387,7 +393,12 @@ pub async fn prepare(
             }
         }
     }
-    messages(conn, exec).await
+    let mut read = messages(conn, exec).await?;
+    if asked.is_none() {
+        // What a Work asked elsewhere, or before the window it wakes in.
+        read.extend(crate::work::questions::resume_history(conn, exec).await?);
+    }
+    Ok(read)
 }
 pub(super) async fn messages(conn: &mut SqliteConnection, exec: &str) -> Result<Vec<Value>> {
     let prior: Option<String> =
