@@ -1517,6 +1517,8 @@ async fn finish(conn: &mut SqliteConnection, id: &str, end: &Value) -> Result<()
     retire_questions(conn, id).await?;
     let key = end["key"].as_str().ok_or("lost turn end")?;
     let outcome = end["outcome"].as_str().ok_or("lost turn end")?;
+    // A record its Work had already stopped returns nothing: this is only its device letting go.
+    let result = live(conn, id).await?;
     tree::terminal(
         conn,
         id,
@@ -1532,7 +1534,30 @@ async fn finish(conn: &mut SqliteConnection, id: &str, end: &Value) -> Result<()
         .bind(id)
         .execute(&mut *conn)
         .await?;
+    if result && returned(conn, id, key).await? {
+        return Ok(());
+    }
     release_above(conn, id).await
+}
+/// #924: the result of `id` came back under a parent whose accepted completion waits. That parent's
+/// model has not seen it, so the parent is asked once more and its completion is decided again; true
+/// is returned. A parent whose source was forgotten is not asked: what it accepted still commits.
+pub(super) async fn returned(conn: &mut SqliteConnection, id: &str, key: &str) -> Result<bool> {
+    let waited: Option<(String, String)> = sqlx::query_as(
+        "SELECT c.work,c.execution FROM work_deferred_completions c JOIN work_nodes w ON w.id=c.work
+         WHERE c.work=(SELECT parent FROM work_nodes WHERE id=?) AND w.goal IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((parent, exec)) = waited else {
+        return Ok(false);
+    };
+    if crate::host::terminal_work::forgotten(conn, &exec, Some(&parent)).await? {
+        return Ok(false);
+    }
+    ask_deferred(conn, &parent, &format!("result:{id}:{key}")).await?;
+    Ok(true)
 }
 /// The last blocker of a turn that already ended is gone: the end applies now.
 async fn recompute(conn: &mut SqliteConnection, id: &str) -> Result<()> {
@@ -1550,7 +1575,8 @@ async fn recompute(conn: &mut SqliteConnection, id: &str) -> Result<()> {
 }
 
 /// Whether a native run under `work`, at any depth, still holds its session, a delegation record the
-/// device has not let go, or a command in its tree that a finish waits for still runs.
+/// device has not let go, a command in its tree that a finish waits for still runs, or a Work under it
+/// is reading what its own accepted completion had not seen.
 async fn holds(conn: &mut SqliteConnection, work: &str) -> Result<bool> {
     if crate::host::terminal_work::holds(conn, work).await? {
         return Ok(true);
@@ -1558,7 +1584,9 @@ async fn holds(conn: &mut SqliteConnection, work: &str) -> Result<bool> {
     Ok(sqlx::query_scalar("WITH RECURSIVE below(id) AS(SELECT id FROM work_nodes WHERE parent=?1
         UNION SELECT w.id FROM work_nodes w JOIN below b ON w.parent=b.id)
         SELECT EXISTS(SELECT 1 FROM below b JOIN work_delegations d ON d.work=b.id
-        WHERE d.relationship!='observe' AND d.state NOT IN('completed','failed','cancelled','released'))")
+        WHERE d.relationship!='observe' AND d.state NOT IN('completed','failed','cancelled','released'))
+        OR EXISTS(SELECT 1 FROM below b JOIN work_runs r ON r.work=b.id JOIN executions x ON x.id=r.execution
+        WHERE substr(r.occurrence,1,9)='resettle:' AND x.state IN('pending','running'))")
         .bind(work).fetch_one(conn).await?)
 }
 /// #712: `work` finished, and its finish was accepted. While a native run under it still holds its
@@ -2506,7 +2534,8 @@ pub(crate) mod tests {
                 CREATE TABLE events(id INTEGER PRIMARY KEY);
                 CREATE TABLE work_accept_sources(event INTEGER,work TEXT);
                 CREATE TABLE invalidated_sources(source INTEGER PRIMARY KEY);
-                CREATE TABLE executions(id TEXT PRIMARY KEY,state TEXT);",
+                CREATE TABLE executions(id TEXT PRIMARY KEY,state TEXT);
+                CREATE TABLE work_runs(execution TEXT PRIMARY KEY,work TEXT,occurrence TEXT,kind TEXT);",
             )
             .execute(&mut db)
             .await
