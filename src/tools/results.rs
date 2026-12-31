@@ -9,7 +9,9 @@ use sqlx::{Row, SqliteConnection};
 use legacy::json_size;
 use ordered::Node;
 
-pub const DEFAULT_PAGE: usize = 8000;
+pub const DEFAULT_PAGE: usize = 64000;
+/// Characters or items of one page an operator reads by version and pointer.
+const POINTER_PAGE: usize = 8000;
 pub const DEFAULT_QUOTA: i64 = 64 * 1024 * 1024;
 fn size(v: &Value) -> usize {
     v.to_string().chars().count()
@@ -296,8 +298,8 @@ pub fn page(raw: &str, args: &Value, budget: usize) -> Result<Value> {
     let path = args["path"].as_str().unwrap_or(whole);
     let value = root.pointer(path).ok_or("artifact path does not exist")?;
     let offset = usize::try_from(args["offset"].as_u64().unwrap_or(0))?;
-    let limit = usize::try_from(args["limit"].as_u64().unwrap_or(DEFAULT_PAGE as u64))?
-        .clamp(1, DEFAULT_PAGE);
+    let limit = usize::try_from(args["limit"].as_u64().unwrap_or(POINTER_PAGE as u64))?
+        .clamp(1, POINTER_PAGE);
     let (total, unit) = match value {
         Value::String(s) => (s.chars().count(), "characters"),
         Value::Array(a) => (a.len(), "items"),

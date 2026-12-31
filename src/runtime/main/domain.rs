@@ -275,11 +275,11 @@ pub async fn admit_human(
     if !group {
         super::watchdog::supersede(conn, &entry).await?;
     }
-    let waits = crate::settings::stored::of_entry(conn, &entry)
+    let quiet = crate::settings::stored::of_entry(conn, &entry)
         .await?
         .conversation
-        .quiet_ms
-        .filter(|_| group);
+        .quiet_ms;
+    let waits = (group && quiet > 0).then_some(quiet);
     if waits.is_some() {
         quiet::supersede(conn, &entry, &actor).await?;
     }

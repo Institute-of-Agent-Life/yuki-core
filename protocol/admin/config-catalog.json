@@ -519,7 +519,8 @@
   "settings_fields": [
    "agent_tool_result_max_characters"
   ],
-  "category": "agent"
+  "category": "agent",
+  "default": "64000"
  },
  {
   "key": "web.search_max_results",
@@ -900,7 +901,8 @@
   "settings_fields": [
    "conversation_autonomous_debounce_seconds"
   ],
-  "category": "conversation"
+  "category": "conversation",
+  "default": "3.0"
  },
  {
   "key": "conversation.interrupt_autonomous_on_new_message",

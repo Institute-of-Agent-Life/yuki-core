@@ -1,11 +1,8 @@
-//! Tool calls, their stored results, and subagents. Unset, a result shows 8000 characters and its
+//! Tool calls, their stored results, and subagents. Unset, a result shows 64000 characters and its
 //! stored text has no age limit, and subtasks run side by side as the queue allows.
 use super::{Env, Family, Unsupported};
 use crate::{Result, config::Config};
 use std::path::Path;
-
-/// What one tool result may show, the bounds of `Config::validate`.
-const PAGE: std::ops::RangeInclusive<usize> = 512..=32000;
 
 pub(crate) struct Settings {
     /// AGENT_TOOL_RESULT_MAX_CHARACTERS as written, unless a result budget is set as well.
@@ -25,16 +22,10 @@ pub(crate) struct Settings {
     pub(crate) subagent_runs: Option<usize>,
 }
 
-fn page(characters: usize) -> usize {
-    characters.clamp(*PAGE.start(), *PAGE.end())
-}
-
 impl super::Settings {
     /// Characters one tool result shows, when a setting says so.
     pub(crate) fn result_page(&self) -> Option<usize> {
-        self.context
-            .result_page
-            .or(self.tooling.characters.map(page))
+        self.context.result_page.or(self.tooling.characters)
     }
 }
 
@@ -70,25 +61,9 @@ impl Family for Settings {
     }
     fn apply(&self, config: &mut Config, _data: &Path) -> Result<()> {
         if let (Some(main), Some(characters)) = (&mut config.main, self.characters) {
-            main.result_page_budget = Some(page(characters));
+            main.result_page_budget = Some(characters);
         }
         Ok(())
-    }
-    fn notices(&self, _config: &Config, _data: &Path) -> Vec<String> {
-        // Upstream's default is above the bound as well, and copying it is no request for more.
-        let bounded = self
-            .characters
-            .is_some_and(|count| count != 64000 && !PAGE.contains(&count));
-        bounded
-            .then(|| {
-                format!(
-                    "AGENT_TOOL_RESULT_MAX_CHARACTERS is kept between {} and {} here",
-                    PAGE.start(),
-                    PAGE.end()
-                )
-            })
-            .into_iter()
-            .collect()
     }
 }
 
@@ -102,6 +77,15 @@ mod tests {
         assert_eq!(given(&[characters]).unwrap().tooling.characters, Some(900));
         let both = given(&[characters, ("TOOLING_RESULT_TOKEN_BUDGET", "700")]).unwrap();
         assert_eq!(both.tooling.characters, None);
+        // A token stands for four characters (upstream `effective_result_character_budget`).
+        assert_eq!(both.result_page(), Some(2800));
+        for count in [1, 32000, 64001] {
+            let set = given(&[(characters.0, count.to_string().as_str())]).unwrap();
+            assert_eq!(set.result_page(), Some(count));
+        }
+        for name in [characters.0, "TOOLING_RESULT_TOKEN_BUDGET"] {
+            assert!(given(&[(name, "0")]).is_err() && given(&[(name, "-1")]).is_err());
+        }
     }
 
     #[test]

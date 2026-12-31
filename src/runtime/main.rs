@@ -179,11 +179,7 @@ impl Config {
         {
             return Err("Messages manual budget must fit below max tokens and cannot specify adaptive effort".into());
         }
-        if self
-            .result_page_budget
-            .is_some_and(|b| !(512..=32000).contains(&b))
-            || self.result_storage_bytes.is_some_and(|n| n < 0)
-        {
+        if self.result_page_budget == Some(0) || self.result_storage_bytes.is_some_and(|n| n < 0) {
             return Err("invalid tool result storage or page budget".into());
         }
         if let Some(zone) = &self.timezone {

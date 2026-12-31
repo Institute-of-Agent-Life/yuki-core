@@ -161,7 +161,7 @@ fn written(config: &Config) -> HashMap<&'static str, String> {
             "CONTEXT_COMPACT_TRIGGER_TOKENS",
             main.compact_trigger_tokens.map(|value| value.to_string()),
         );
-        put(RESULT_BUDGET, number(main.result_page_budget));
+        put(RESULT_CHARACTERS, number(main.result_page_budget));
         put(
             "VISION_MAX_FRAMES_PER_TURN",
             number(main.vision_max_frames_per_turn),
@@ -248,13 +248,7 @@ impl Layer {
         if let Some(value) = self.base.text(&name).ok().flatten() {
             return Some((value, "env"));
         }
-        // One place of the file is behind both ways to say how long a result is.
-        let place = if name == RESULT_CHARACTERS {
-            RESULT_BUDGET
-        } else {
-            name.as_str()
-        };
-        if let Some(found) = self.file.get(place) {
+        if let Some(found) = self.file.get(name.as_str()) {
             return Some(found.clone());
         }
         spec.default.clone().map(|value| (value, "default"))
