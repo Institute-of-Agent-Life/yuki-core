@@ -347,9 +347,16 @@ impl Import {
         row: &super::Row,
     ) -> Result<()> {
         let id = row.string("id");
-        let person = row
-            .text("person_id")
-            .map(|person| self.persons[person].clone());
+        let person = match row.text("person_id") {
+            Some(person) => {
+                let Some(person) = self.persons.get(person).cloned() else {
+                    self.leave("account_assignments", "left_out_owner_unknown", &id);
+                    return Ok(());
+                };
+                Some(person)
+            }
+            None => None,
+        };
         let seen = row
             .time("first_seen_at")
             .or(row.time("created_at"))

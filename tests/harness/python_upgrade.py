@@ -52,8 +52,17 @@ plugin_agent_session = "primary_agent"
 SECRETS = '{"version": 1, "keys": {"SAVED_KEY": "synthetic-saved-key"}}'
 
 
+# What `Snapshot`'s small database lacks. A database with upstream's own schema has both.
+TABLES = """
+    CREATE TABLE character_profile(id TEXT PRIMARY KEY,display_name TEXT);
+    INSERT INTO character_profile VALUES('character','Mio');
+    CREATE TABLE automation_jobs(id TEXT PRIMARY KEY);
+    INSERT INTO automation_jobs VALUES('daily');
+"""
+
+
 class Deployment(Container):
-    def __init__(self, ctx, name, database):
+    def __init__(self, ctx, name, database, tables=TABLES):
         super().__init__(ctx, name)
         self.data = self.app / "data"
         for directory in ("data", "webui-config", "character"):
@@ -61,12 +70,7 @@ class Deployment(Container):
         self.database = self.data / "yuki.db"
         shutil.copyfile(database, self.database)
         with closing(sqlite3.connect(self.database)) as db:
-            db.executescript("""
-                CREATE TABLE character_profile(id TEXT PRIMARY KEY,display_name TEXT);
-                INSERT INTO character_profile VALUES('character','Mio');
-                CREATE TABLE automation_jobs(id TEXT PRIMARY KEY);
-                INSERT INTO automation_jobs VALUES('daily');
-            """)
+            db.executescript(tables)
         self.models = self.app / "webui-config/model_profiles.toml"
         self.models.write_text(MODELS, encoding="utf-8")
         secrets = self.app / "webui-config/model_profiles.secrets.json"
