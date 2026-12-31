@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 
 from tests.harness.compact import call
 from tests.harness.drawing import base
-from tests.harness.model_fallback import (E2E, HOLD, KEYLESS, NATIVE, Vendor, chat, hop, refused_url, responses, spare,
+from tests.harness.model_fallback import (CUT, E2E, HOLD, KEYLESS, NATIVE, Vendor, chat, hop, refused_url, responses, spare,
                                           spoken)
 from tests.harness.model_wire import BOUNDS, START, WIRE, Wire, claude, gemini, plain, text
 
@@ -461,6 +461,143 @@ def bounds(ctx, live, seen):
     seen["bounds"] = [failure for failure in ("timeout", "authentication", "unavailable_with_usage")]
 
 
+PAID = "tests/integration/test_work_paid_retry_e2e.py::test_"
+TRUNCATED = chat(calls=[{"id": "call-cut", "type": "function", "function": {
+    "name": "yuki", "arguments": '{"command": "hel'}}], prompt_tokens=1, completion_tokens=16, total_tokens=17)
+TRUNCATED["choices"][0]["finish_reason"] = "length"
+MALFORMED = {"candidates": [{"content": {"role": "model", "parts": []}, "finishReason": "MALFORMED_FUNCTION_CALL"}],
+             "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 3, "totalTokenCount": 4}}
+ADDED = "也加一个标题"
+
+
+def accepted(live, vendor, *steps, protocol="chat_completions", added=False):
+    """A Work whose last request takes `steps`: how the Work then stands, why, and that request's attempts. With
+    `added`, words its sender wrote meanwhile ride on that request."""
+    while not vendor.held.empty():
+        vendor.held.get().put(None)
+    if added:
+        vendor.play(BEGIN[protocol], HOLD, *steps)
+    else:
+        vendor.play(BEGIN[protocol], *steps)
+    event = live.o.human("核对资料")
+    if added:
+        answer = vendor.held.get(timeout=12)
+        execution, = live.o.rows("SELECT id FROM executions WHERE source=?", event)[0]
+        live.o.human(ADDED)
+        live.o.until(lambda: live.o.rows("SELECT count(*) FROM main_inputs WHERE execution=?", execution)[0][0] == 2)
+        answer.put((chat(calls=[call("help-1", "yuki", {"command": "help"})]), 0, 200))
+    execution, status = live.o.until(lambda: live.o.rows(
+        "SELECT x.id,n.status FROM executions x JOIN work_runs r ON r.execution=x.id JOIN work_nodes n ON n.id=r.work "
+        "WHERE x.source=? AND n.status IN ('queued','failed','completed')", event))[0]
+    last = live.o.rows("SELECT q.id FROM model_requests q JOIN activations a ON a.id=q.activation WHERE a.execution=? "
+                       "ORDER BY q.rowid DESC LIMIT 1", execution)[0][0]
+    rows = [(state, int(bool(taken)), json.loads(usage or "null") or {}) for state, taken, usage in live.o.rows(
+        "SELECT state,not_accepted,usage_json FROM model_attempts WHERE logical=? ORDER BY ordinal", last)]
+    return execution, status, live.work(execution)[1], rows
+
+
+def paid(ctx, live, seen):
+    """T1970 to T1977: what a provider may have taken or was paid for is not bought again, not after a restart either;
+    what it certainly refused waits out the outage."""
+    witnessed, left = [], []
+    with Vendor(500) as vendor, Vendor(500) as other:
+        with live.o.svc.running(environment=live.environment()):
+            for case, step, fields, reason in (
+                    ("cut_reply", CUT, {}, "LLMUnavailableError"),
+                    ("read_timeout", HOLD, {"timeout_seconds": 2.0}, "LLMTimeoutError"),
+                    ("gateway_504", 504, {}, "LLMUnavailableError")):
+                live.serve((vendor, {"max_retries": 1, **fields}))
+                execution, status, why, rows = accepted(live, vendor, step, DONE["chat_completions"])
+                name = f"a Work whose request may have been taken ({case}) has failed, after one request"
+                ctx.equal(name, (status, why, vendor.requests, len(rows), rows[0][1]), ("failed", reason, 2, 1, 0))
+                left.append(execution)
+                witnessed.append((f"unknown_outcome_is_never_bought_again[{case}]", name))
+            for case, status_code, sends in (("http503", 503, 2), ("http429", 429, 1)):
+                live.serve((vendor, {"max_retries": 1}))
+                execution, status, _, rows = accepted(live, vendor, *[status_code] * sends, DONE["chat_completions"])
+                name = f"a Work whose request was certainly not taken ({case}) is queued to ask again"
+                ctx.equal(name, (status, [row[:2] for row in rows]), ("queued", [("rejected", 1)] * sends))
+                live.o.until(lambda: live.o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", execution))
+                again = f"it asks once more ({case}), and is answered"
+                ctx.equal(again, vendor.requests, 1 + sends + 1)
+                ctx.witness(f"{PAID}never_accepted_request_still_waits_out_the_outage[{case}]", name, again)
+            live.serve((vendor, {"max_retries": 1}), (other, {"max_retries": 0}))
+            for second, step, expected in (("refused", 503, ("queued", None, [1, 1, 1])),
+                                           ("cut", CUT, ("failed", "LLMUnavailableError", [1, 1, 0]))):
+                other.play(step, DONE["chat_completions"])
+                execution, status, why, rows = accepted(live, vendor, 503, 503, DONE["chat_completions"])
+                asked = (vendor.requests - 1, other.requests)
+                name = f"every hop of a chain counts: a second one that {second} leaves the Work {expected[0]}"
+                ctx.equal(name, (asked, status, why if status == "failed" else None, [row[1] for row in rows]),
+                          ((2, 1), *expected))
+                if status == "queued":
+                    live.o.until(lambda: live.o.rows(
+                        "SELECT 1 FROM executions WHERE id=? AND state='completed'", execution))
+                ctx.witness(f"{PAID}fallback_chain_counts_every_hop[{second}]", name)
+            live.serve((vendor, {**spoken("gemini"), "max_retries": 1}))
+            _, status, why, rows = accepted(live, vendor, MALFORMED, DONE["gemini"], protocol="gemini")
+            name = "a paid answer whose call is malformed fails its Work, and is not bought again"
+            ctx.equal(name, (status, why, vendor.requests, rows[0][0], rows[0][2].get("total")),
+                      ("failed", "LLMMalformedFunctionCallError", 2, "response_held", 4))
+            ctx.witness(PAID + "malformed_function_call_is_not_bought_again", name)
+            live.serve((vendor, {"max_retries": 1}))
+            execution, status, why, rows = accepted(live, vendor, TRUNCATED, DONE["chat_completions"])
+            shown = live.inspected(execution)[-1]
+            name = "a paid answer cut inside a call fails its Work: no correction is bought, and it is kept that nothing ran"
+            ctx.equal(name, (status, why, vendor.requests, len(live.receipts(execution)), shown["tools"],
+                             shown["incomplete"]["status"], shown["response"] == TRUNCATED),
+                      ("failed", "LLMIncompleteResponseError", 2, 1, [], "incomplete", True))
+            ctx.witness(PAID + "truncated_tool_call_buys_no_correction_request", name)
+            execution, status, why, rows = accepted(live, vendor, CUT, DONE["chat_completions"], added=True)
+            name = "words that rode on a lost request are read, and do not open its Work again"
+            ctx.equal(name, (status, why, vendor.requests, ADDED in json.dumps(vendor.bodies[2], ensure_ascii=False),
+                             live.o.rows("SELECT consumed FROM main_inputs WHERE execution=?", execution)),
+                      ("failed", "LLMUnavailableError", 3, True, [(1,), (1,)]))
+            left.append(execution)
+            witnessed.append(("unknown_outcome_with_mailbox_input_does_not_reopen", name))
+            billed = (503, {"usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}})
+            zeros = (503, {"usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}})
+            live.serve((vendor, {"max_retries": 2}), (other, {}))
+            for case, prior in (("positive", []), ("refused_first", [503]), ("zeros_first", [zeros])):
+                other.play(chat())
+                execution, status, _, rows = accepted(live, vendor, *prior, billed, DONE["chat_completions"], added=True)
+                name = f"the first refusal that was paid for ends the Work ({case}), whatever came before it"
+                ctx.equal(name, (status, vendor.requests, other.requests, live.reserved(execution),
+                                 [row[1] for row in rows], [row[2].get("total") for row in rows], rows[-1][2].get("output"),
+                                 live.o.rows("SELECT consumed FROM main_inputs WHERE execution=?", execution)),
+                          ("failed", 3 + len(prior), 0, 3 + len(prior), [1] * len(prior) + [0],
+                           {"positive": [], "refused_first": [None], "zeros_first": [0]}[case] + [8], 5, [(1,), (1,)]))
+                left.append(execution)
+                witnessed.append((f"billed_rejection_stops_work_at_first_positive_attempt[{case}]", name))
+            for code, error, reason in ((400, "bad_request", "LLMInvalidRequestError"),
+                                        (401, "invalid_key", "LLMAuthenticationError"),
+                                        (402, "payment_required", "LLMError"), (404, "not_found", "LLMError"),
+                                        (403, "forbidden", "LLMAuthenticationError"),
+                                        (429, "insufficient_quota", "LLMQuotaExhaustedError")):
+                other.play(chat())
+                step = (code, {"error": {"code": error}, "usage": {"prompt_tokens": 3, "completion_tokens": 5}})
+                execution, status, why, rows = accepted(live, vendor, step, DONE["chat_completions"], added=True)
+                name = f"a refusal that was paid for ({code}) is final for its Work, and the words on it are read"
+                ctx.equal(name, (status, why, vendor.requests, other.requests, live.reserved(execution),
+                                 ADDED in json.dumps(vendor.bodies[2], ensure_ascii=False),
+                                 [(row[1], row[2].get("input", 0) + row[2].get("output", 0)) for row in rows],
+                                 live.o.rows("SELECT consumed FROM main_inputs WHERE execution=?", execution)),
+                          ("failed", reason, 3, 0, 3, True, [(0, 8)], [(1,), (1,)]))
+                left.append(execution)
+                witnessed.append((f"reported_usage_with_mailbox_keeps_rejection_terminal[{code}-{error}-{reason}]", name))
+            counted = live.o.rows("SELECT count(*) FROM model_attempts")
+        vendor.play(DONE["chat_completions"])
+        other.play(DONE["chat_completions"])
+        with live.o.svc.running(environment=live.environment()):
+            time.sleep(1)
+            still = "after a restart none of those Works is asked again, and each is failed as it was"
+            ctx.equal(still, (vendor.requests, other.requests, live.o.rows("SELECT count(*) FROM model_attempts"),
+                              {live.work(execution)[0] for execution in left}), (0, 0, counted, {"failed"}))
+    for node, name in witnessed:
+        ctx.witness(PAID + node, name, still)
+    seen["paid"] = [node for node, _ in witnessed]
+
+
 def signed(name, arguments):
     """A Gemini call with the private state that only the profile which made it may be sent."""
     return gemini({"functionCall": {"name": name, "args": arguments}, "thoughtSignature": "head-owned"})
@@ -559,4 +696,5 @@ def run(ctx):
         bounds(ctx, live, seen)
         renewed(ctx, live, seen)
         markup(ctx, live, seen)
+    paid(ctx, live, seen)
     ctx.write("model-provider.json", seen)

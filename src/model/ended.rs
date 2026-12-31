@@ -73,15 +73,29 @@ fn named(
                 "LLMIncompleteResponseError"
             }
             None if diagnostic.is_none() => return None,
-            _ => INVALID,
+            None => refused_whole(response.unwrap_or_default()),
+            Some(_) => INVALID,
         },
     })
+}
+
+/// An answer that came whole and says itself that there is none.
+fn refused_whole(response: &str) -> &'static str {
+    let body: serde_json::Value = serde_json::from_str(response).unwrap_or_default();
+    if body["candidates"][0]["finishReason"] == "MALFORMED_FUNCTION_CALL" {
+        "LLMMalformedFunctionCallError"
+    } else if body["status"] == "failed" {
+        UNAVAILABLE
+    } else {
+        INVALID
+    }
 }
 
 /// What the provider searched itself may have been done whatever became of the answer.
 fn searched(name: &'static str) -> &'static str {
     match name {
         "LLMTimeoutError" | "LLMRateLimitError" | UNAVAILABLE => NATIVE,
+        "LLMMalformedFunctionCallError" => INVALID,
         other => other,
     }
 }
@@ -137,6 +151,13 @@ mod tests {
                 Some("invalid_or_incomplete_choice"),
                 Some("{}"),
                 Some(INVALID),
+            ),
+            (
+                "response_held",
+                None,
+                Some("invalid_or_incomplete_choice"),
+                Some(r#"{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}]}"#),
+                Some("LLMMalformedFunctionCallError"),
             ),
             ("response_held", None, None, Some("{}"), None),
         ] {
