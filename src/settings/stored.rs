@@ -495,6 +495,43 @@ pub(crate) async fn refresh(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
+/// `refresh`, for a change that was committed through the store.
+pub(crate) async fn reread(store: &crate::store::Store) -> Result<()> {
+    let mut reader = store.readers().acquire().await?;
+    refresh(&mut reader).await
+}
+
+/// A merged person's own values go to the person they became, with the changes that can be taken
+/// back; where both have a value, the one that person has stays and the other goes.
+pub(crate) async fn merge(conn: &mut SqliteConnection, source: &str, target: &str) -> Result<()> {
+    for sql in [
+        "UPDATE chat_changes SET detail=json_set(detail,'$.scope_id',?2)
+         WHERE command LIKE 'config %' AND json_extract(detail,'$.scope')='user' AND json_extract(detail,'$.scope_id')=?1
+         AND NOT EXISTS(SELECT 1 FROM config_overrides o WHERE o.key=chat_changes.target AND o.scope='user' AND o.scope_id=?2)
+         AND NOT EXISTS(SELECT 1 FROM config_versions v WHERE v.key=chat_changes.target AND v.scope='user' AND v.scope_id=?2)",
+        // The person took their own value back earlier, and that count now has another value behind it.
+        "UPDATE config_versions SET version=version+1 WHERE scope='user' AND scope_id=?2
+         AND key IN(SELECT key FROM config_overrides WHERE scope='user' AND scope_id=?1)
+         AND key NOT IN(SELECT key FROM config_overrides WHERE scope='user' AND scope_id=?2)",
+        "UPDATE OR IGNORE config_versions SET scope_id=?2 WHERE scope='user' AND scope_id=?1
+         AND key NOT IN(SELECT key FROM config_overrides WHERE scope='user' AND scope_id=?2)",
+        "UPDATE OR IGNORE config_overrides SET scope_id=?2 WHERE scope='user' AND scope_id=?1",
+    ] {
+        sqlx::query(sql)
+            .bind(source)
+            .bind(target)
+            .execute(&mut *conn)
+            .await?;
+    }
+    for sql in [
+        "DELETE FROM config_overrides WHERE scope='user' AND scope_id=?",
+        "DELETE FROM config_versions WHERE scope='user' AND scope_id=?",
+    ] {
+        sqlx::query(sql).bind(source).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
 /// What a setting is for these people now.
 pub(crate) struct Effective {
     /// Only whether there is one, for what is not shown.

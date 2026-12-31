@@ -47,20 +47,29 @@ const DESCRIPTION: usize = 1200;
 const WRITTEN: usize = 2000;
 const TAGS: usize = 40;
 
+/// One picture the one time it waits. Its message may be forgotten and the picture come again meanwhile.
+#[derive(Clone)]
+pub struct Entry {
+    digest: String,
+    round: i64,
+}
+
 pub enum Change {
     /// Requests an earlier process left without an answer.
     Recover,
+    /// Its turn has come: it counts in its sender's and its group's limits, or is over.
+    Allow(Entry),
     /// The request leaves now.
     Send(Box<Order>),
-    /// What came of a picture's request: digest, state, error, description.
-    Ended(String, &'static str, Option<String>, Option<Value>),
+    /// What came of a picture's request: state, error, description.
+    Ended(Entry, &'static str, Option<String>, Option<Value>),
     /// The plugin wrote a description down for a platform, or an error says why it will not: digest, platform, error.
     Noted(String, String, Option<String>),
 }
 
 /// One paid request, as it is recorded. The picture itself is not in it.
 pub struct Order {
-    digest: String,
+    entry: Entry,
     /// When it is too late to buy it, in milliseconds.
     until: i64,
     request: String,
@@ -94,24 +103,27 @@ pub(super) async fn apply(conn: &mut SqliteConnection, change: &Change) -> Resul
                 .await?;
             Ok(Value::Null)
         }
+        Change::Allow(entry) => allow(conn, entry).await,
         Change::Send(order) => send(conn, order).await,
-        Change::Ended(digest, state, error, result) => {
-            sqlx::query("UPDATE executions SET state=? WHERE state='running' AND origin=(SELECT logical FROM sticker_descriptions WHERE digest=?)")
+        Change::Ended(entry, state, error, result) => {
+            sqlx::query("UPDATE executions SET state=? WHERE state='running' AND origin=(SELECT logical FROM sticker_descriptions WHERE digest=? AND round=?)")
                 .bind(if *state == "answered" { "completed" } else { "held" })
-                .bind(digest)
+                .bind(&entry.digest)
+                .bind(entry.round)
                 .execute(&mut *conn)
                 .await?;
-            unlink(conn, Some(digest)).await?;
+            unlink(conn, Some(entry)).await?;
             // An error while it is out says that the last message that had the picture was forgotten since: its answer
             // is for nobody, whoever sent the picture again. The row stays, so that it is not bought again.
             sqlx::query(
                 "UPDATE sticker_descriptions SET state=CASE WHEN error IS NOT NULL AND ?1='answered' THEN 'skipped' ELSE ?1 END,
-                 result=CASE WHEN error IS NULL THEN ?3 END,error=coalesce(error,?2) WHERE digest=?4 AND state IN('queued','sent')",
+                 result=CASE WHEN error IS NULL THEN ?3 END,error=coalesce(error,?2) WHERE digest=?4 AND round=?5 AND state IN('queued','sent')",
             )
             .bind(*state)
             .bind(error)
             .bind(result.as_ref().map(Value::to_string))
-            .bind(digest)
+            .bind(&entry.digest)
+            .bind(entry.round)
             .execute(conn)
             .await?;
             Ok(Value::Null)
@@ -134,13 +146,14 @@ pub(super) async fn apply(conn: &mut SqliteConnection, change: &Change) -> Resul
 }
 
 /// While a request is out, its execution depends on the messages that have the picture, so that forgetting reaches what
-/// is recorded of it. After that the record is of a payment only. Without a digest, every request that is still open.
-async fn unlink(conn: &mut SqliteConnection, digest: Option<&str>) -> Result<()> {
+/// is recorded of it. After that the record is of a payment only. Without an entry, every request that is still open.
+async fn unlink(conn: &mut SqliteConnection, entry: Option<&Entry>) -> Result<()> {
     sqlx::query(
         "DELETE FROM main_dependencies WHERE execution IN(SELECT x.id FROM sticker_descriptions d
-         JOIN executions x ON x.origin=d.logical WHERE d.state='sent' AND (?1 IS NULL OR d.digest=?1))",
+         JOIN executions x ON x.origin=d.logical WHERE d.state='sent' AND (?1 IS NULL OR d.digest=?1 AND d.round=?2))",
     )
-    .bind(digest)
+    .bind(entry.map(|entry| &entry.digest))
+    .bind(entry.map(|entry| entry.round))
     .execute(conn)
     .await?;
     Ok(())
@@ -150,8 +163,9 @@ async fn unlink(conn: &mut SqliteConnection, digest: Option<&str>) -> Result<()>
 /// that waited too long.
 async fn send(conn: &mut SqliteConnection, order: &Order) -> Result<Value> {
     if handles::now()? > order.until {
-        sqlx::query("UPDATE sticker_descriptions SET state='skipped',error='queue_timeout' WHERE digest=? AND state='queued'")
-            .bind(&order.digest)
+        sqlx::query("UPDATE sticker_descriptions SET state='skipped',error='queue_timeout' WHERE digest=? AND round=? AND state='queued'")
+            .bind(&order.entry.digest)
+            .bind(order.entry.round)
             .execute(conn)
             .await?;
         return Ok(json!({"dispatch_now":false}));
@@ -159,12 +173,13 @@ async fn send(conn: &mut SqliteConnection, order: &Order) -> Result<Value> {
     let exec = new_id(conn).await?;
     let logical = format!("plugin-aux:sticker-description:{exec}");
     let taken = sqlx::query(
-        "UPDATE sticker_descriptions SET state='sent',model=?1,logical=?2 WHERE digest=?3 AND state='queued'
+        "UPDATE sticker_descriptions SET state='sent',model=?1,logical=?2 WHERE digest=?3 AND round=?4 AND state='queued'
          AND EXISTS(SELECT 1 FROM sticker_sources WHERE digest=?3 AND state='collected')",
     )
     .bind(&order.hop.model)
     .bind(&logical)
-    .bind(&order.digest)
+    .bind(&order.entry.digest)
+    .bind(order.entry.round)
     .execute(&mut *conn)
     .await?;
     if taken.rows_affected() != 1 {
@@ -181,7 +196,7 @@ async fn send(conn: &mut SqliteConnection, order: &Order) -> Result<Value> {
         .await?;
     sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,event FROM sticker_sources WHERE digest=? AND state='collected'")
         .bind(&exec)
-        .bind(&order.digest)
+        .bind(&order.entry.digest)
         .execute(&mut *conn)
         .await?;
     execution::root(conn, &exec, order.hops, order.units, Some(0)).await?;
@@ -229,8 +244,63 @@ fn bucket(whose: &str) -> Result<String> {
     Ok(hash(&format!("{salt}:{whose}")))
 }
 
-/// Decides, once and for all, whether a new picture is described. A refusal is not made up for later. One that is
-/// known already, from another platform, keeps what was decided then.
+/// Counts a picture whose turn has come in the limits of who sent it and of the group, whatever the topic, or ends it
+/// (upstream vision_service.py `_allow`, once for each request). What comes after may still fail; it stays counted.
+async fn allow(conn: &mut SqliteConnection, entry: &Entry) -> Result<Value> {
+    let row: Option<(bool, String, Option<String>)> = sqlx::query_as(
+        "SELECT d.allowed,coalesce(e.raw_actor,e.account_id),x.space FROM sticker_descriptions d
+         JOIN events e ON e.id=coalesce(d.event,(SELECT min(event) FROM sticker_sources WHERE digest=d.digest AND state='collected'))
+         LEFT JOIN entries x ON x.id=e.entry_id AND x.scope!='private'
+         WHERE d.digest=? AND d.round=? AND d.state='queued'",
+    )
+    .bind(&entry.digest)
+    .bind(entry.round)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((allowed, sender, place)) = row else {
+        return Ok(json!({"allowed":false}));
+    };
+    if allowed {
+        return Ok(json!({"allowed":true}));
+    }
+    let vision = &crate::settings::get().vision;
+    let now = handles::now()?;
+    let sender = bucket(&sender)?;
+    let place = place.as_deref().map(bucket).transpose()?;
+    sqlx::query("DELETE FROM sticker_description_limits WHERE at<=?")
+        .bind(now - 60_000)
+        .execute(&mut *conn)
+        .await?;
+    let (person, group): (i64, i64) = sqlx::query_as(
+        "SELECT coalesce(sum(sender=?),0),coalesce(sum(place=?),0) FROM sticker_description_limits",
+    )
+    .bind(&sender)
+    .bind(&place)
+    .fetch_one(&mut *conn)
+    .await?;
+    let over = person >= vision.per_person || group >= vision.per_group;
+    sqlx::query(if over {
+        "UPDATE sticker_descriptions SET state='skipped',error='rate_limited' WHERE digest=? AND round=?"
+    } else {
+        "UPDATE sticker_descriptions SET allowed=1 WHERE digest=? AND round=?"
+    })
+    .bind(&entry.digest)
+    .bind(entry.round)
+    .execute(&mut *conn)
+    .await?;
+    if !over {
+        sqlx::query("INSERT INTO sticker_description_limits(at,sender,place) VALUES(?,?,?)")
+            .bind(now)
+            .bind(sender)
+            .bind(place)
+            .execute(conn)
+            .await?;
+    }
+    Ok(json!({"allowed":!over}))
+}
+
+/// Decides, once and for all, whether a new picture waits to be described. A refusal is not made up for later. One that
+/// is known already, from another platform, keeps what was decided then.
 pub(super) async fn admit(
     conn: &mut SqliteConnection,
     (event, slot): (i64, i64),
@@ -254,61 +324,33 @@ pub(super) async fn admit(
         }
     }
     let vision = &crate::settings::get().vision;
-    let now = handles::now()?;
-    let (sender, place): (String, Option<String>) = sqlx::query_as(
-        "SELECT coalesce(e.raw_actor,e.account_id),x.id FROM events e
-         LEFT JOIN entries x ON x.id=e.entry_id AND x.scope!='private' WHERE e.id=?",
+    // The one whose turn has come waits no more.
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sticker_descriptions WHERE state='queued' AND NOT allowed",
     )
-    .bind(event)
     .fetch_one(&mut *conn)
     .await?;
-    let sender = bucket(&sender)?;
-    let place = place.as_deref().map(bucket).transpose()?;
-    sqlx::query("DELETE FROM sticker_description_limits WHERE at<=?")
-        .bind(now - 60_000)
-        .execute(&mut *conn)
-        .await?;
-    let (person, group): (i64, i64) = sqlx::query_as(
-        "SELECT coalesce(sum(sender=?),0),coalesce(sum(place=?),0) FROM sticker_description_limits",
-    )
-    .bind(&sender)
-    .bind(&place)
-    .fetch_one(&mut *conn)
-    .await?;
-    let waiting: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM sticker_descriptions WHERE state='queued'")
-            .fetch_one(&mut *conn)
-            .await?;
     let error = if !still && new.size > vision.max_download_bytes {
         Some("sticker_too_large")
-    } else if person >= vision.per_person || group >= vision.per_group {
-        Some("rate_limited")
     } else if waiting >= vision.queue_max_pending {
         Some("queue_full")
     } else {
         None
     };
     // One whose messages all went before it was looked at was never bought: it is as new.
-    let taken = sqlx::query(
+    sqlx::query(
         "INSERT INTO sticker_descriptions(digest,event,at,state,error) VALUES(?,?,?,?,?)
-         ON CONFLICT(digest) DO UPDATE SET event=excluded.event,at=excluded.at,state=excluded.state,error=excluded.error
+         ON CONFLICT(digest) DO UPDATE SET event=excluded.event,at=excluded.at,state=excluded.state,error=excluded.error,
+          round=sticker_descriptions.round+1,allowed=0
          WHERE state='skipped' AND error='sticker_source_removed' AND logical IS NULL",
     )
     .bind(&new.digest)
     .bind(event)
-    .bind(now)
+    .bind(handles::now()?)
     .bind(if error.is_some() { "skipped" } else { "queued" })
     .bind(error)
-    .execute(&mut *conn)
+    .execute(conn)
     .await?;
-    if error.is_none() && taken.rows_affected() == 1 {
-        sqlx::query("INSERT INTO sticker_description_limits(at,sender,place) VALUES(?,?,?)")
-            .bind(now)
-            .bind(sender)
-            .bind(place)
-            .execute(conn)
-            .await?;
-    }
     Ok(())
 }
 
@@ -398,19 +440,20 @@ impl Hub {
         }
         resting.retain(|_, since| since.elapsed() < Duration::from_secs(3));
         let wait = json!(resting.keys().collect::<Vec<_>>()).to_string();
-        let next: Option<(String, i64, i64, i64)> = sqlx::query_as(
-            "SELECT d.digest,d.at,s.event,s.slot FROM sticker_descriptions d JOIN sticker_sources s ON s.digest=d.digest
+        let next: Option<(String, i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT d.digest,d.round,d.at,s.event,s.slot FROM sticker_descriptions d JOIN sticker_sources s ON s.digest=d.digest
              WHERE d.state='queued' AND s.state='collected' AND d.digest NOT IN(SELECT value FROM json_each(?))
              ORDER BY d.at,d.digest,s.event LIMIT 1",
         )
         .bind(wait)
         .fetch_optional(store.readers())
         .await?;
-        let Some((digest, at, event, slot)) = next else {
+        let Some((digest, round, at, event, slot)) = next else {
             return Ok(());
         };
+        let entry = Entry { digest, round };
         let ended = |state, error: Option<&str>, result| {
-            Change::Ended(digest.clone(), state, error.map(str::to_owned), result)
+            Change::Ended(entry.clone(), state, error.map(str::to_owned), result)
         };
         // The wait for the picture and for a turn among all model calls counts too, and it is looked at again where the
         // payment is recorded (`send`).
@@ -425,12 +468,15 @@ impl Hub {
             record(store, ended("skipped", Some("vision_not_configured"), None)).await?;
             return Ok(());
         };
-        let found = tokio::time::timeout_at(late, shown(store, &digest, (event, slot))).await;
+        if record(store, Change::Allow(entry.clone())).await?["allowed"] != true {
+            return Ok(());
+        }
+        let found = tokio::time::timeout_at(late, shown(store, &entry.digest, (event, slot))).await;
         let (picture, still) = match found {
             Ok(Ok(shown)) => shown,
             // Whoever holds the picture is away or busy. Nothing is paid: it waits as long as any other.
             Ok(Err(Unseen::Later)) => {
-                resting.insert(digest.clone(), Instant::now());
+                resting.insert(entry.digest.clone(), Instant::now());
                 return Ok(());
             }
             Ok(Err(Unseen::Never(why))) => {
@@ -447,7 +493,7 @@ impl Hub {
             return Ok(());
         };
         let bought = self
-            .buy(store, &eye, (&digest, until), (&picture, still), &place)
+            .buy(store, &eye, (&entry, until), (&picture, still), &place)
             .await?;
         let done = match bought {
             None => return Ok(()),
@@ -464,12 +510,12 @@ impl Hub {
         &self,
         store: &Store,
         eye: &Eye,
-        (digest, until): (&str, i64),
+        (entry, until): (&Entry, i64),
         (picture, still): (&[u8], bool),
         place: &chain::Place,
     ) -> Result<Option<Said>> {
         // The records name the picture; only the request that leaves holds it.
-        let name = format!("sha256-{digest}");
+        let name = format!("sha256-{}", entry.digest);
         let (ask, body, output) = match request(eye, &name, still) {
             Ok(request) => request,
             Err(refusal) => return Ok(Some(Said::Nothing(refusal))),
@@ -477,7 +523,7 @@ impl Hub {
         let raw = body.to_string();
         let output_units = i64::try_from(raw.len())?.saturating_add(output);
         let order = Order {
-            digest: digest.into(),
+            entry: entry.clone(),
             until,
             units: eye.cfg.max_input_units.max(output_units),
             hops: eye.cfg.root_slots.max(1),
@@ -519,7 +565,7 @@ impl Hub {
                 attempt::invoke(
                     store,
                     attempt::Action::Dispatch {
-                        attempt: format!("{logical}:{}", hop.index),
+                        attempt: format!("{logical}:{}", hop.key()),
                         logical: logical.clone(),
                         next: Some(hop),
                     },
@@ -545,6 +591,7 @@ impl Hub {
                             status,
                             bytes,
                             complete: false,
+                            late: false,
                         },
                         exchange => exchange,
                     })
@@ -607,8 +654,13 @@ impl Hub {
             .ok_or(Away)?;
         let args = json!({"action":"annotate","platform":platform,"sha256":digest,"description":answer["description"],
             "tags":answer["tags"],"ocr_text":answer["ocr_text"]});
-        self.ask_stickers(&plugin, store, &format!("describe:{digest}"), args)
+        let done = self
+            .ask_stickers(&plugin, store, &format!("describe:{digest}"), args)
             .await?;
+        // The sticker's entry was deleted since. It stays deleted, and nothing was written down.
+        if done["annotated"] != true {
+            return Err("sticker_metadata_missing".into());
+        }
         Ok(())
     }
 }
@@ -787,6 +839,107 @@ fn read(cfg: &Config, raw: &str) -> std::result::Result<Value, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::Connection;
+
+    /// Messages 1 and 2 of two people in two topics of the group `g`, each with the picture `d`.
+    async fn collected(name: &str) -> SqliteConnection {
+        let data = std::env::temp_dir().join(format!("yuki-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        crate::store::bootstrap(&data).await.unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(data.join("core.sqlite"))
+            .foreign_keys(false);
+        let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO entries(id,scope,space,topic) VALUES('t1','group','g','1'),('t2','group','g','2');
+             INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,bot_stage,observed_at,envelope,mentions)
+              VALUES(1,'s','1','t1','a','p','b',0,'{}','[]'),(2,'s','2','t2','a','q','b',0,'{}','[]');
+             INSERT INTO sticker_sources(event,slot,platform,summary,state,digest) VALUES(1,0,'qq','','collected','d');",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        conn
+    }
+
+    fn new() -> New {
+        New {
+            digest: "d".into(),
+            mime: "image/png",
+            size: 1,
+            seen: true,
+        }
+    }
+
+    async fn standing(conn: &mut SqliteConnection) -> (String, Option<String>, i64) {
+        sqlx::query_as("SELECT state,error,(SELECT count(*) FROM sticker_description_limits) FROM sticker_descriptions")
+            .fetch_one(conn)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_group_is_limited_over_all_its_topics_and_a_request_counts_once_when_its_turn_comes()
+    {
+        let mut conn = collected("sticker-limits").await;
+        let turn = Change::Allow(Entry {
+            digest: "d".into(),
+            round: 1,
+        });
+        admit(&mut conn, (1, 0), &new()).await.unwrap();
+        assert_eq!(standing(&mut conn).await, ("queued".into(), None, 0));
+        for _ in 0..2 {
+            assert_eq!(apply(&mut conn, &turn).await.unwrap()["allowed"], true);
+        }
+        assert_eq!(standing(&mut conn).await, ("queued".into(), None, 1));
+        // The other topic has used up what the group may ask for.
+        sqlx::raw_sql("DELETE FROM sticker_descriptions; DELETE FROM sticker_description_limits; UPDATE sticker_sources SET event=2")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        for _ in 0..crate::settings::get().vision.per_group {
+            sqlx::query("INSERT INTO sticker_description_limits VALUES(?,'another',?)")
+                .bind(handles::now().unwrap())
+                .bind(bucket("g").unwrap())
+                .execute(&mut conn)
+                .await
+                .unwrap();
+        }
+        admit(&mut conn, (2, 0), &new()).await.unwrap();
+        assert_eq!(apply(&mut conn, &turn).await.unwrap()["allowed"], false);
+        let (state, error, _) = standing(&mut conn).await;
+        assert_eq!(
+            (state.as_str(), error.as_deref()),
+            ("skipped", Some("rate_limited"))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_late_end_of_an_earlier_wait_settles_nothing_of_the_next() {
+        let mut conn = collected("sticker-rounds").await;
+        admit(&mut conn, (1, 0), &new()).await.unwrap();
+        // The message goes and the picture comes in another while the first is still looked at.
+        sqlx::raw_sql(
+            "UPDATE sticker_sources SET digest=NULL;
+             INSERT INTO sticker_sources(event,slot,platform,summary,state,digest) VALUES(2,0,'qq','','collected','d');",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        admit(&mut conn, (2, 0), &new()).await.unwrap();
+        let end = |round| {
+            let entry = Entry {
+                digest: "d".into(),
+                round,
+            };
+            Change::Ended(entry, "failed", Some("sticker_too_large".into()), None)
+        };
+        apply(&mut conn, &end(1)).await.unwrap();
+        assert_eq!(standing(&mut conn).await.0, "queued");
+        apply(&mut conn, &end(2)).await.unwrap();
+        assert_eq!(standing(&mut conn).await.0, "failed");
+    }
 
     #[test]
     fn only_a_plain_refusal_goes_to_the_next_model() {

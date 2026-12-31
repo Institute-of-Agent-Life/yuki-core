@@ -155,7 +155,13 @@ async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
                     sticker: (kind == "image").then(|| sticker(data)).flatten(),
                 }
             }
-            Some(kind) => Segment::Opaque { kind: kind.into() },
+            Some(kind) => Segment::Opaque {
+                kind: kind.into(),
+                card: (kind == "json")
+                    .then(|| super::card::read(&data["data"]))
+                    .flatten()
+                    .map(Box::new),
+            },
             None => continue,
         };
         segments.push(segment);
@@ -308,6 +314,18 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     };
     let text =
         super::projection::render(&mut parts, &inner.bots.keys().map(String::as_str).collect());
+    // A message that carries nothing is no message, as upstream has it.
+    if kind == Kind::Message
+        && text.trim().is_empty()
+        && !parts.iter().any(|part| {
+            matches!(
+                part,
+                Segment::Media { .. } | Segment::Opaque { .. } | Segment::Reply { .. }
+            )
+        })
+    {
+        return Ok(None);
+    }
     let targets: HashSet<_> = parts
         .iter()
         .filter_map(|part| match part {

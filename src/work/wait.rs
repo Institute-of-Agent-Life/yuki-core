@@ -508,7 +508,31 @@ pub async fn settle(conn: &mut SqliteConnection, exec: &str, logical: &str) -> R
         .bind(exec)
         .execute(&mut *conn)
         .await?;
-    reconcile(conn, &id, clock()?).await?;
+    if reconcile(conn, &id, clock()?).await? {
+        return Ok(true);
+    }
+    let work: String = sqlx::query_scalar("SELECT work FROM work_waits WHERE id=?")
+        .bind(&id)
+        .fetch_one(&mut *conn)
+        .await?;
+    // What somebody told or asked the Work while it decided to wait is read before it waits.
+    let unread: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_mail m WHERE m.work=?1 AND m.body IS NOT NULL
+        AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=?1),0)
+        AND (m.kind IN('question','instruction','human_answer','reply','operator_control') OR (m.kind='message'
+          AND EXISTS(SELECT 1 FROM work_runs p JOIN work_nodes n ON n.parent=p.work WHERE p.execution=m.origin_execution AND n.id=?1))))")
+        .bind(&work)
+        .fetch_one(&mut *conn)
+        .await?;
+    if unread {
+        sqlx::query("UPDATE work_waits SET state='cancelled' WHERE id=?")
+            .bind(&id)
+            .execute(&mut *conn)
+            .await?;
+        tree::wake(conn, &work, exec, &format!("unread:{id}")).await?;
+        return Ok(true);
+    }
+    // A worker that waits holds no finish above it.
+    super::delegation::release_above(conn, &work).await?;
     Ok(true)
 }
 pub async fn route_event(conn: &mut SqliteConnection, event: i64) -> Result<bool> {

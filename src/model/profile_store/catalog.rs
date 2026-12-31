@@ -186,7 +186,9 @@ impl Catalog {
             .collect()
     }
 
-    /// Set or remove named places, each only while it still has the value it is said to replace.
+    /// Set or remove named places, each only while it still has the value it is said to replace. `whole` tells the
+    /// digest of a profile as it was, what is never shown among it: one that goes must still be it, and one that
+    /// comes back must be it again.
     /// A place outside the public document is reached the same way; everything else stays as written.
     pub(super) fn edit(mut self, edits: &[Value]) -> Result<String> {
         for edit in edits {
@@ -209,20 +211,38 @@ impl Catalog {
                 fields.remove("headers");
             }
             if before != edit["before"]
-                || edit["whole"].is_string() && edit["whole"] != json!(self.whole(&path))
+                || edit["whole"].is_string()
+                    && edit["after"].is_null()
+                    && edit["whole"] != json!(self.whole(&path))
             {
                 return Err("version_conflict".into());
             }
             place(self.original.as_table_mut(), &path, &edit["after"])?;
-            if let (Some(from), ["profiles", to]) = (edit["headers_of"].as_str(), path.as_slice()) {
-                let headers = self.original["profiles"][from].get("headers").cloned();
+            if let (Some(from), ["profiles", to], false) = (
+                edit["headers_of"].as_str(),
+                path.as_slice(),
+                edit["after"].is_null(),
+            ) {
+                let source = self.original["profiles"].get(from);
+                let headers = source.and_then(|profile| profile.get("headers")).cloned();
                 if let Some(headers) = headers {
                     self.original["profiles"][*to]["headers"] = headers;
                 }
             }
         }
         let text = self.original.to_string();
-        Self::parse(&text)?;
+        let written = Self::parse(&text)?;
+        for edit in edits.iter().filter(|edit| !edit["after"].is_null()) {
+            let path = &edit["path"];
+            let name = path[1]
+                .as_str()
+                .filter(|_| path[0] == "profiles" && path[2].is_null());
+            if let (Some(whole), Some(name)) = (edit["whole"].as_str(), name)
+                && written.whole(&["profiles", name]) != whole
+            {
+                return Err(crate::refused("它原有的请求头已经找不回来，没有修改。"));
+            }
+        }
         Ok(text)
     }
 }
@@ -561,6 +581,17 @@ mod tests {
         for (text, kept) in [(&saved, true), (&changed, false)] {
             assert_eq!(Catalog::parse(text).unwrap().edit(&back).is_ok(), kept);
         }
+        // Taken back and put there again it is the same, its headers too, or it is not put there.
+        let without = Catalog::parse(&saved).unwrap().edit(&back).unwrap();
+        let again = [
+            json!({"path":["profiles","copy"],"before":null,"after":back[0]["before"],
+            "whole":added[0].1,"headers_of":"primary"}),
+        ];
+        let restored = Catalog::parse(&without).unwrap().edit(&again).unwrap();
+        let restored = Catalog::parse(&restored).unwrap();
+        assert_eq!(restored.raw["profiles"], written.raw["profiles"]);
+        let other = without.replace("header-canary", "another");
+        assert!(Catalog::parse(&other).unwrap().edit(&again).is_err());
     }
 
     #[test]

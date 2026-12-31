@@ -148,6 +148,7 @@ fn auxiliary(
             credential: service.retain(Credentials {
                 key: Some(key),
                 headers: BTreeMap::new(),
+                missing: false,
             })?,
         });
     }
@@ -236,6 +237,7 @@ fn seeing(
         credential: service.retain(Credentials {
             key: key.flatten(),
             headers: BTreeMap::new(),
+            missing: false,
         })?,
     }))
 }

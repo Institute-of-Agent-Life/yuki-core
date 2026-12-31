@@ -366,13 +366,11 @@ async fn group(
         }));
     };
     match crate::ingress::group_recovery::switch(conn, &space, &stage, enable).await? {
-        Some(true) => Ok(if enable {
-            "群已启用。"
-        } else {
-            "群已停用，之后不再回应。"
-        }
-        .into()),
-        Some(false) => Ok("群的状态没有改变。".into()),
+        Some(changed) => Ok(crate::ingress::group_recovery::switched(
+            &space,
+            changed != enable,
+            enable,
+        )),
         None => Err(said(
             "这个群还没有接收它的机器人账号，请由管理员在群里发 /ai on。",
         )),
@@ -556,7 +554,7 @@ pub(super) async fn own(
             .rows_affected();
             let key = format!("chat-stop:{}", who.source());
             let works =
-                crate::work::management::stop_open(conn, &who.entry, who.event, &key).await?;
+                crate::work::management::stop_open(conn, &who.entry, Some(who.event), &key).await?;
             // A message from before that has no turn yet is ended where Main would admit it.
             let unheard: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM accepted_sources s JOIN events e ON e.id=s.event_id
@@ -572,6 +570,11 @@ pub(super) async fn own(
             .bind(who.event)
             .fetch_one(&mut *conn)
             .await?;
+            // The boundary holds with what it cancelled, and not without.
+            sqlx::query("UPDATE chat_commands SET stop='done' WHERE event=?")
+                .bind(who.event)
+                .execute(&mut *conn)
+                .await?;
             Ok(if stopped > 0 || works > 0 || unheard {
                 "已取消当前 AI 请求。"
             } else {

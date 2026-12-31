@@ -572,6 +572,7 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     note: args.get("note").filter(|v| !v.is_null()).cloned(),
                 },
                 "finish" => work::Request::Finish {
+                    id,
                     result: text(args, "result").unwrap_or_default(),
                 },
                 "fail" => work::Request::Stop {
@@ -584,9 +585,11 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     reason,
                     cancel: true,
                 },
+                "pause" => work::Request::Pause { id },
                 "resume" => work::Request::Resume {
                     id,
                     text: text(args, "text"),
+                    event_id: args["event_id"].as_i64(),
                 },
                 "release" => work::Request::Release { id },
                 _ => return Err(invalid("未知的 action")),

@@ -90,6 +90,24 @@ pub struct Hop {
     pub(crate) request: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) output: Option<i64>,
+    /// Which resend of the same bytes to the same profile this is; zero for the first send.
+    #[serde(default, skip_serializing_if = "first_send")]
+    pub(crate) resend: u64,
+}
+
+fn first_send(resend: &u64) -> bool {
+    *resend == 0
+}
+
+impl Hop {
+    /// What tells this attempt from the others of its logical request.
+    pub(crate) fn key(&self) -> String {
+        if self.resend == 0 {
+            self.index.to_string()
+        } else {
+            format!("{}-r{}", self.index, self.resend)
+        }
+    }
 }
 
 #[derive(Subcommand, Serialize, Deserialize)]
@@ -128,6 +146,16 @@ pub enum Action {
     },
     Unknown {
         attempt: String,
+        /// Which failure left it unknown, as `chain::failure` names it.
+        #[arg(skip)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diagnostic: Option<String>,
+    },
+    /// The hops a request's walk passed over unsent, as a JSON list of `chain::Skipped`.
+    #[command(skip)]
+    Skip {
+        logical: String,
+        hops: String,
     },
     /// The request never reached the provider: preparing it or connecting failed.
     NotSent {
@@ -331,7 +359,7 @@ async fn dispatch(
     }
     let contract: String = meta.try_get("profile_contract")?;
     let continuation: Option<i64> = meta.try_get("continuation")?;
-    let previous=sqlx::query("SELECT ordinal,state,retry_proof,hop,profile_id,provider,model,revision,status_code,response,usage_json
+    let previous=sqlx::query("SELECT ordinal,state,retry_proof,hop,profile_id,provider,model,revision,status_code,response,usage_json,refusal,hop_request
         FROM model_attempts WHERE logical=? ORDER BY ordinal DESC LIMIT 1")
         .bind(logical).fetch_optional(&mut *conn).await?;
     let mut raw: String = meta.try_get("request_json")?;
@@ -405,10 +433,26 @@ async fn dispatch(
             let (Some(request), Some(output)) = (&hop.request, hop.output) else {
                 return Err("a fallback hop carries its own body".into());
             };
-            if accepted || continuation.is_some() || hop.index <= row.try_get::<i64, _>("hop")? {
+            let last: i64 = row.try_get("hop")?;
+            let paid: Option<String> = row.try_get("hop_request")?;
+            let body = valid_json(request)?;
+            // A transport refusal may be sent again as it was, to the profile that never took it;
+            // a request with provider-native tools never is (oracle JSONHTTPProvider.complete).
+            let again = hop.resend > 0;
+            let authorized = if again {
+                hop.index == last
+                    && row
+                        .try_get::<Option<&str>, _>("refusal")?
+                        .is_some_and(resendable)
+                    && *request == *paid.as_ref().unwrap_or(&raw)
+                    && !super::chain::native_tools(&body)
+            } else {
+                continuation.is_none() && hop.index > last
+            };
+            if accepted || !authorized {
                 return Err("query original attempt; fallback not authorized".into());
             }
-            if !valid_json(request)?.is_object() {
+            if !body.is_object() {
                 return Err("a logical model request must be an object".into());
             }
             // The hop's own body, built before this reservation, prices it.
@@ -425,7 +469,8 @@ async fn dispatch(
                 return Err(Box::new(BudgetExhausted("root budget exhausted")));
             }
             raw = request.clone();
-            sent = Some(request.clone());
+            // The logical request's own bytes stay in one place, however often they are sent.
+            sent = if again { paid } else { Some(request.clone()) };
             (row.try_get::<i64, _>("ordinal")? + 1, Route::from(hop))
         }
     };
@@ -528,6 +573,12 @@ fn positive(value: &Value) -> bool {
     }
 }
 
+/// Whether a refusal is of the transport's kind, which the same profile may answer a moment later
+/// (oracle: RETRY_ERRORS). The provider's explicit refusals are sent once.
+pub(crate) fn resendable(refusal: &str) -> bool {
+    matches!(refusal, "connect_failed" | "unavailable")
+}
+
 /// A refusal's class, read from the status and the structured error identifiers only, never
 /// the error text (oracle: check_provider_response), and whether it proves the provider never
 /// accepted the request (oracle: NOT_ACCEPTED_ERRORS). A gateway timeout may follow a paid
@@ -535,21 +586,32 @@ fn positive(value: &Value) -> bool {
 pub(crate) fn refusal(status: i64, raw: &str) -> (&'static str, bool) {
     let body = valid_json(raw).unwrap_or(Value::Null);
     let error = &body["error"];
-    let quota = ["type", "code"]
-        .iter()
-        .any(|key| error[*key] == "insufficient_quota");
+    let quota = ["type", "code"].iter().any(|key| {
+        matches!(
+            error[*key].as_str(),
+            Some(
+                "insufficient_quota"
+                    | "subscription_sharing_usage_limit_exceeded"
+                    | "subscription_sharing_workplace_individual_usage_limit_exceeded"
+            )
+        )
+    });
+    // Compatible services and Zhipu name a missing model by its code.
+    let missing =
+        error["code"] == "model_not_found" || error["code"] == "1211" || error["code"] == 1211;
     let class = match status {
         504 => "gateway_timeout",
         500..=599 => "unavailable",
         401 | 403 => "authentication",
         429 if quota => "quota_exhausted",
         429 => "rate_limited",
+        400 | 404 if missing => "model_unavailable",
         400 => "invalid_request",
         _ => "rejected",
     };
     let refused = matches!(
         class,
-        "unavailable" | "authentication" | "quota_exhausted" | "rate_limited"
+        "unavailable" | "authentication" | "quota_exhausted" | "rate_limited" | "model_unavailable"
     );
     (class, refused && !accepted(raw, "null"))
 }
@@ -588,7 +650,45 @@ pub(crate) fn plain_refusal(answer: &Value) -> bool {
             "statusCode",
         ];
         TEXT.contains(&key) && !value.is_object() && !value.is_array()
-            || matches!(key, "detail" | "details" | "metadata" | "innererror")
+            || matches!(key, "detail" | "details" | "metadata" | "innererror") && !holds(value)
+    }
+    /// Whether what stands beside an error's words holds output, a success or a job under way.
+    fn holds(value: &Value) -> bool {
+        const OUTPUT: [&str; 6] = [
+            "images",
+            "output",
+            "choices",
+            "candidates",
+            "content",
+            "b64_json",
+        ];
+        const TAKEN: [&str; 14] = [
+            "success",
+            "succeeded",
+            "complete",
+            "completed",
+            "done",
+            "ok",
+            "accepted",
+            "created",
+            "submitted",
+            "queued",
+            "pending",
+            "running",
+            "processing",
+            "in_progress",
+        ];
+        match value {
+            Value::Array(items) => items.iter().any(holds),
+            Value::Object(fields) => fields.iter().any(|(key, value)| match key.as_str() {
+                "status" | "state" => value
+                    .as_str()
+                    .is_some_and(|said| TAKEN.contains(&said.to_lowercase().as_str())),
+                "success" | "succeeded" => *value == true,
+                key => OUTPUT.contains(&key) && truthy(value),
+            }),
+            _ => false,
+        }
     }
     fn explains(error: &Value) -> bool {
         match error {
@@ -633,7 +733,10 @@ fn reports(usage: &Value) -> bool {
 }
 
 fn usage_source(state: &str, refusal: Option<&str>, usage: Option<&str>) -> &'static str {
-    if matches!(refusal, Some("connect_failed" | "not_sent")) {
+    if matches!(
+        refusal,
+        Some("connect_failed" | "not_sent" | "credential_missing")
+    ) {
         "not_sent"
     } else if matches!(state, "dispatched" | "unknown") {
         "unknown"
@@ -670,7 +773,10 @@ pub(crate) async fn main_chain(conn: &mut SqliteConnection, exec: &str) -> Resul
 }
 
 async fn not_sent(conn: &mut SqliteConnection, attempt: &str, refusal: &str) -> Result<Value> {
-    if !matches!(refusal, "connect_failed" | "not_sent") {
+    if !matches!(
+        refusal,
+        "connect_failed" | "not_sent" | "credential_missing"
+    ) {
         return Err("unknown pre-send refusal".into());
     }
     let recorded = sqlx::query(
@@ -909,7 +1015,7 @@ async fn response(
 }
 
 async fn inspect(conn: &mut SqliteConnection, logical: &str) -> Result<Value> {
-    let row=sqlx::query("SELECT r.activation,r.root,r.original_work_id,r.request_kind,r.request_chain,a.execution,a.profile_contract,e.source,coalesce(e.original_actor,e.origin) AS original_actor,e.work_id,
+    let row=sqlx::query("SELECT r.activation,r.root,r.original_work_id,r.request_kind,r.request_chain,r.skipped_hops,r.ask_json IS NOT NULL AS chained,a.execution,a.profile_contract,e.source,coalesce(e.original_actor,e.origin) AS original_actor,e.work_id,
         t.id AS attempt,t.state,t.response FROM model_requests r JOIN activations a ON a.id=r.activation JOIN executions e ON e.id=a.execution
         LEFT JOIN model_attempts t ON t.logical=r.id WHERE r.id=? ORDER BY t.ordinal DESC LIMIT 1")
         .bind(logical).fetch_one(&mut *conn).await?;
@@ -929,12 +1035,23 @@ async fn inspect(conn: &mut SqliteConnection, logical: &str) -> Result<Value> {
         "operation":tool.try_get::<String,_>("operation_id")?,"state":tool.try_get::<String,_>("state")?,"paired":tool.try_get::<bool,_>("paired")?}));
     }
     let raw: Option<String> = row.try_get("response")?;
-    let attempts=sqlx::query("SELECT id,ordinal,state,status_code,usage_json,hop,profile_id,revision,refusal,not_accepted FROM model_attempts WHERE logical=? ORDER BY ordinal")
+    let attempts=sqlx::query("SELECT id,ordinal,state,status_code,usage_json,hop,profile_id,revision,refusal,not_accepted,diagnostic FROM model_attempts WHERE logical=? ORDER BY ordinal")
         .bind(logical).fetch_all(&mut *conn).await?;
-    let physical = attempts.iter().map(physical).collect::<Result<Vec<_>>>()?;
+    let mut physical = attempts.iter().map(physical).collect::<Result<Vec<_>>>()?;
+    for (shown, attempt) in physical.iter_mut().zip(&attempts) {
+        shown["diagnostic"] = json!(attempt.try_get::<Option<String>, _>("diagnostic")?);
+    }
+    let skipped: Option<String> = row.try_get("skipped_hops")?;
+    let skipped = skipped
+        .map(|hops| serde_json::from_str::<Vec<super::chain::Skipped>>(&hops))
+        .transpose()?
+        .unwrap_or_default();
+    let (hops, error) = walked(&physical, skipped);
+    let chained = row.try_get::<bool, _>("chained")? || hops.len() > 1;
     Ok(
         json!({"logical":logical,"activation":row.try_get::<String,_>("activation")?,"root":row.try_get::<String,_>("root")?,
       "request_kind":row.try_get::<Option<String>,_>("request_kind")?,"request_chain":row.try_get::<Option<String>,_>("request_chain")?,"physical_attempts":physical,
+      "route_hops":chained.then_some(hops),"error":error,
       "execution":row.try_get::<String,_>("execution")?,"source":row.try_get::<Option<i64>,_>("source")?,"actor":row.try_get::<String,_>("original_actor")?,
       "original_work":row.try_get::<Option<String>,_>("original_work_id")?,"work":row.try_get::<Option<String>,_>("work_id")?,
       "profile_contract":row.try_get::<String,_>("profile_contract")?,"attempt":row.try_get::<Option<String>,_>("attempt")?,
@@ -1074,6 +1191,57 @@ fn physical(row: &sqlx::sqlite::SqliteRow) -> Result<Value> {
     )
 }
 
+/// The hops one request took, in the chain's order, and the failure it ended with: that of the last
+/// hop that really sent something, if any did (oracle executor: `route_hops`, `fallback_hops`).
+fn walked(attempts: &[Value], skipped: Vec<super::chain::Skipped>) -> (Vec<Value>, Value) {
+    let mut hops: Vec<Value> = Vec::new();
+    let mut error = Value::Null;
+    let mut dispatched = false;
+    for attempt in attempts {
+        let sent = !matches!(
+            attempt["refusal"].as_str(),
+            Some("not_sent" | "credential_missing")
+        );
+        let outcome = match attempt["state"].as_str() {
+            Some("response" | "paired") => "success",
+            Some("dispatched") => "pending",
+            Some("rejected") if attempt["not_accepted"] == true => "failed_not_accepted",
+            _ => "failed",
+        };
+        let failed = outcome.starts_with("failed");
+        let category = match &attempt["refusal"] {
+            Value::Null => &attempt["diagnostic"],
+            refusal => refusal,
+        };
+        if !failed {
+            error = Value::Null;
+        } else if sent || !dispatched {
+            error = json!({"profile_id":attempt["profile_id"],"category":category,"status_code":attempt["status_code"]});
+        }
+        dispatched |= sent;
+        let physical = i64::from(sent);
+        let mut shown = json!({"hop":attempt["hop"],"profile_id":attempt["profile_id"],
+            "outcome":outcome,"physical":physical});
+        if failed {
+            shown["category"] = category.clone();
+        }
+        // A profile's own resends are one hop.
+        if let Some(last) = hops.last_mut().filter(|last| last["hop"] == attempt["hop"]) {
+            shown["physical"] = json!(physical + last["physical"].as_i64().unwrap_or(0));
+            *last = shown;
+        } else {
+            hops.push(shown);
+        }
+    }
+    hops.extend(
+        skipped
+            .into_iter()
+            .map(|hop| json!({"hop":hop.hop,"profile_id":hop.profile_id,"outcome":hop.outcome})),
+    );
+    hops.sort_by_key(|hop| hop["hop"].as_i64());
+    (hops, error)
+}
+
 async fn usage(conn: &mut SqliteConnection, root: &str) -> Result<Value> {
     let budget=sqlx::query("SELECT reserved_requests,reserved_units,max_requests,max_units FROM root_budgets WHERE root=?").bind(root)
         .fetch_one(&mut *conn).await?;
@@ -1164,10 +1332,25 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
             attempt,
             next,
         } => dispatch(conn, logical, attempt, next.as_ref()).await,
-        Action::Unknown { attempt } => {
-            sqlx::query_scalar::<_,String>("UPDATE model_attempts SET state='unknown',ever_unknown=1 WHERE id=? AND state IN ('dispatched','unknown') RETURNING id")
-                .bind(attempt).fetch_one(conn).await?;
+        Action::Unknown {
+            attempt,
+            diagnostic,
+        } => {
+            // What an erasure wrote there stays.
+            sqlx::query_scalar::<_,String>("UPDATE model_attempts SET state='unknown',ever_unknown=1,diagnostic=coalesce(diagnostic,?) WHERE id=? AND state IN ('dispatched','unknown') RETURNING id")
+                .bind(diagnostic).bind(attempt).fetch_one(conn).await?;
             Ok(json!({"attempt":attempt,"state":"unknown"}))
+        }
+        Action::Skip { logical, hops } => {
+            sqlx::query(
+                "UPDATE model_requests SET skipped_hops=(SELECT json_group_array(json(value)) FROM (
+                    SELECT value FROM json_each(coalesce(skipped_hops,'[]')) UNION SELECT value FROM json_each(?1))) WHERE id=?2",
+            )
+            .bind(hops)
+            .bind(logical)
+            .execute(conn)
+            .await?;
+            Ok(json!({"logical":logical}))
         }
         Action::NotSent { attempt, refusal } => not_sent(conn, attempt, refusal).await,
         Action::Hold {
@@ -1212,7 +1395,28 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
 
 #[cfg(test)]
 mod tests {
-    use super::{refusal, usage_source};
+    use super::{plain_refusal, refusal, usage_source};
+
+    #[test]
+    fn what_an_error_tells_beside_its_words_is_no_refusal_once_it_holds_output_or_a_job() {
+        for (told, plain) in [
+            (
+                r#"{"provider_name":"x","raw":"busy","status":"RESOURCE_EXHAUSTED"}"#,
+                true,
+            ),
+            (r#"[{"reason":"quota","images":[]}]"#, true),
+            (r#"{"images":[{"b64_json":"YQ=="}]}"#, false),
+            (r#"[{"content":"a cat"}]"#, false),
+            (r#"{"status":"Processing"}"#, false),
+            (r#"{"success":true}"#, false),
+        ] {
+            for key in ["metadata", "details", "innererror"] {
+                let raw = format!(r#"{{"error":{{"message":"m","{key}":{told}}}}}"#);
+                let answer = serde_json::from_str(&raw).unwrap();
+                assert_eq!(plain_refusal(&answer), plain, "{raw}");
+            }
+        }
+    }
 
     #[test]
     fn refusals_follow_status_and_structured_identifiers_only() {
@@ -1274,6 +1478,30 @@ mod tests {
             (400, "{}", "invalid_request", false),
             (402, "{}", "rejected", false),
             (404, "{}", "rejected", false),
+            (
+                404,
+                r#"{"error":{"code":"model_not_found"}}"#,
+                "model_unavailable",
+                true,
+            ),
+            (
+                400,
+                r#"{"error":{"code":"1211"}}"#,
+                "model_unavailable",
+                true,
+            ),
+            (
+                400,
+                r#"{"error":{"message":"model_not_found"}}"#,
+                "invalid_request",
+                false,
+            ),
+            (
+                429,
+                r#"{"error":{"type":"subscription_sharing_usage_limit_exceeded"}}"#,
+                "quota_exhausted",
+                true,
+            ),
         ] {
             assert_eq!(refusal(status, body), (class, refused), "{status} {body}");
         }

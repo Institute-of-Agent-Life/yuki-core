@@ -1053,8 +1053,16 @@ fn nothing_there(models: &Models) -> Result<Value> {
 pub async fn run(data: &Path, options: Options) -> Result<Value> {
     let root = options.deployment_root.canonicalize()?;
     let models = Models::of(&root);
+    // The lock is in the data directory, so one that is to be set up is made first. Two runs that both saw none
+    // would otherwise convert the same model file.
     if !data.try_exists()? {
-        return nothing_there(&models);
+        if !deployment::needed(&models.source) {
+            return nothing_there(&models);
+        }
+        match fs::create_dir(data) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+            _ => {}
+        }
     }
     let Some(owner) = Owner::vacant(data)? else {
         return Ok(json!({"status":BUSY}));
@@ -1360,5 +1368,55 @@ impl Taking<'_> {
         Ok(
             json!({"operation":operation.id,"source_sha256":digest,"models":models,"receipt":receipt}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FOUR: &str = r#"schema_version = 3
+[profiles.only]
+provider = "openai_compatible"
+protocol = "chat_completions"
+base_url = "http://127.0.0.1:12001/v1"
+api_key_env = ""
+model = "main"
+timeout_seconds = 600.0
+max_retries = 2
+default_temperature = 0.7
+default_max_output_tokens = 32768
+capabilities = ["tools"]
+[routes]
+chat_agent = "only"
+memory_self_reflection = "only"
+memory_dream = "only"
+plugin_agent_session = "only"
+"#;
+
+    #[tokio::test]
+    async fn a_model_file_without_a_data_directory_is_converted_under_the_lock() {
+        let folder = format!("yuki-upgrade-lock-{}", std::process::id());
+        let root = env::temp_dir().join(folder);
+        fs::create_dir_all(root.join("webui-config")).unwrap();
+        let data = root.join("data");
+        let run = || {
+            let options = Options {
+                deployment_root: root.clone(),
+            };
+            super::run(&data, options)
+        };
+        // Nothing to convert: nothing is made.
+        assert_eq!(run().await.unwrap()["status"], "no_python_database");
+        assert!(!data.exists());
+        fs::write(root.join("webui-config").join(MODEL_FILE), FOUR).unwrap();
+        assert_eq!(run().await.unwrap()["status"], "no_python_database");
+        assert!(root.join(MODELS).join(MODEL_FILE).is_file());
+        // The second of two runs finds the lock of the first where that one had no data directory either.
+        assert!(data.join(".owner.lock").is_file());
+        let held = Owner::vacant(&data).unwrap().unwrap();
+        assert_eq!(run().await.unwrap()["status"], BUSY);
+        drop(held);
+        fs::remove_dir_all(root).unwrap();
     }
 }

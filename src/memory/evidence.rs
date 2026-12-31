@@ -117,9 +117,7 @@ async fn holding(
     let source = if raw["text"].as_str().is_some_and(|s| s.contains(quote))
         || text.contains(quote)
         || (raw["text"].is_string()
-            && crate::context::event::shown_text(conn, id, envelope)
-                .await?
-                .contains(quote))
+            && crate::context::event::reads(conn, id, envelope, quote).await?)
     {
         raw
     } else {

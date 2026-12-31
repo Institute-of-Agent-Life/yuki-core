@@ -2,7 +2,7 @@
 mod bindings;
 mod character;
 mod health;
-pub(crate) use character::{name_character, names};
+pub(crate) use character::{character_name, name_character, names};
 #[cfg(test)]
 pub(crate) use health::assert_history_isolation;
 pub(crate) mod http;
@@ -749,6 +749,9 @@ pub(crate) fn save_held(
         // The same request, sent again, clears again; its operation stays pending until that worked.
         if method == "person.forget" && crate::privacy::secrets::clear(store).await.is_err() {
             return Err(crate::privacy::secrets::UNAVAILABLE.into());
+        }
+        if method == "person.merge" {
+            crate::settings::stored::reread(store).await?;
         }
         if matches!(
             method.as_str(),
