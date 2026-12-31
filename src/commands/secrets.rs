@@ -11,10 +11,11 @@ use crate::{
         config::Authority,
         domain::{self, Request},
     },
-    privacy::secrets,
+    privacy::secrets::{self, Saves},
     store::{Mutation, Store},
 };
 use serde_json::{Value, json};
+use sqlx::SqliteConnection;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex, MutexGuard, PoisonError},
@@ -29,12 +30,40 @@ const MOST: usize = 64;
 
 /// A received value until its command ran, by the event of its own message. Two conversations may hold messages
 /// with the same platform number.
-type Waiting = HashMap<i64, (Instant, String)>;
+#[derive(Default)]
+struct Waiting {
+    held: HashMap<i64, (Instant, String)>,
+    /// Those of the admission that has not committed.
+    fresh: Vec<i64>,
+}
+impl Waiting {
+    fn hold(&mut self, event: i64, given: &str) {
+        self.held.insert(event, (Instant::now(), given.to_owned()));
+        self.fresh.push(event);
+    }
+    /// A committed admission keeps its place and the oldest value gives way; any other leaves nothing.
+    fn admitted(&mut self, committed: bool) {
+        for event in std::mem::take(&mut self.fresh) {
+            if !committed {
+                self.held.remove(&event);
+            }
+        }
+        while self.held.len() > MOST
+            && let Some(oldest) = self
+                .held
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(event, _)| *event)
+        {
+            self.held.remove(&oldest);
+        }
+    }
+}
 static WAITING: LazyLock<Mutex<Waiting>> = LazyLock::new(Default::default);
 fn waiting() -> MutexGuard<'static, Waiting> {
-    let mut held = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
-    held.retain(|_, (at, _)| at.elapsed() < KEPT);
-    held
+    let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
+    waiting.held.retain(|_, (at, _)| at.elapsed() < KEPT);
+    waiting
 }
 
 /// Whatever parts words, or stands beside them and shows nothing.
@@ -130,24 +159,16 @@ pub(crate) fn mask(frame: &mut Frame) -> Option<String> {
     (frame.kind == Kind::Message && !given.is_empty() && frame.space.is_none()).then_some(given)
 }
 
-/// Keep the value of a message just admitted until its command runs. A message seen before has no place
-/// here. One without a value clears it: its event may take the number of one that was rolled back.
-pub(crate) fn hold(event: i64, given: Option<&str>) {
-    let mut held = waiting();
-    let Some(given) = given else {
-        held.remove(&event);
-        return;
-    };
-    if held.len() >= MOST
-        && !held.contains_key(&event)
-        && let Some(oldest) = held
-            .iter()
-            .min_by_key(|(_, (at, _))| *at)
-            .map(|(event, _)| *event)
-    {
-        held.remove(&oldest);
+/// Keep the value of a message being admitted until its command runs. A message seen before has no place
+/// here: its event is never claimed again. The writer says next whether the admission committed.
+pub(crate) fn hold(event: i64, given: &str) {
+    waiting().hold(event, given);
+}
+pub(crate) fn admitted(committed: bool) {
+    let mut waiting = waiting();
+    if !waiting.fresh.is_empty() {
+        waiting.admitted(committed);
     }
-    held.insert(event, (Instant::now(), given.to_owned()));
 }
 
 /// Hide what a message fetched from the platform typed, wherever its answer repeats the words.
@@ -188,19 +209,24 @@ async fn note(store: &Store, source: String, result: Option<Value>) -> Result<Va
 
 /// Drop a value whose command has its answer.
 pub(super) fn settled(event: i64) {
-    waiting().remove(&event);
+    waiting().held.remove(&event);
+}
+
+/// Whether what follows `/ai secret` can hold no value.
+pub(super) fn plain(rest: &str) -> bool {
+    input(&format!("/ai secret {rest}")).is_none()
 }
 
 /// The answer to `/ai secret …` in the sender's own words. It never repeats what was typed.
 pub(super) async fn receive(store: &Store, who: &Caller, rest: &str) -> Result<String> {
     let (action, name) = word(rest);
     let named = action.to_ascii_lowercase();
-    if input(&format!("/ai secret {rest}")).is_none() {
+    if plain(rest) {
         return match named.as_str() {
             "list" | "delete" if !who.private => Err(said(format!(
                 "“secret {named}”的结果含私人内容，只在私聊里返回。"
             ))),
-            "list" | "delete" => run(store, who, &named, name).await,
+            "list" => run(store, who, &named, name).await,
             "cancel" => Ok("没有暂存的密钥。".into()),
             _ => Ok("用法：/ai secret set 名称 值。".into()),
         };
@@ -226,7 +252,10 @@ async fn first(store: &Store, who: &Caller, new: bool) -> Result<String> {
         let mut reader = store.readers().acquire().await?;
         domain::settled(&mut reader, &who.actor, &who.request()).await?
     };
-    let given = waiting().get(&who.event).map(|(_, given)| given.clone());
+    let given = waiting()
+        .held
+        .get(&who.event)
+        .map(|(_, given)| given.clone());
     let result = match (given, saved) {
         (_, Some(saved)) => applied(&saved),
         (Some(given), None) => save(store, who, &given).await,
@@ -272,7 +301,7 @@ fn refused(code: &str) -> &'static str {
     }
 }
 
-async fn owners(store: &Store, who: &Caller) -> Result<Vec<String>> {
+pub(super) async fn owners(store: &Store, who: &Caller) -> Result<Vec<String>> {
     family(store, &who.root).await
 }
 /// A person and the people merged into them, the person first.
@@ -285,13 +314,12 @@ pub(super) async fn family(store: &Store, root: &str) -> Result<Vec<String>> {
     .await?)
 }
 
-/// `secret list` and `secret delete` for the sender alone.
+/// `secret list` for the sender alone.
 pub(super) async fn run(store: &Store, who: &Caller, name: &str, rest: &str) -> Result<String> {
-    manage(store, who.source(), &owners(store, who).await?, name, rest).await
+    manage(store, &owners(store, who).await?, name, rest).await
 }
 pub(super) async fn manage(
     store: &Store,
-    source: String,
     owners: &[String],
     name: &str,
     rest: &str,
@@ -300,8 +328,10 @@ pub(super) async fn manage(
         ("list", "") => {
             let path = store.command_secrets.clone().ok_or_else(unavailable)?;
             let owners = owners.to_vec();
+            let removed = secrets::removed(store).await?;
             let names =
-                tokio::task::spawn_blocking(move || secrets::names(&path, &owners)).await??;
+                tokio::task::spawn_blocking(move || secrets::names(&path, &owners, &removed))
+                    .await??;
             if names.is_empty() {
                 return Ok("没有密钥。".into());
             }
@@ -313,38 +343,36 @@ pub(super) async fn manage(
                 .collect::<Vec<_>>()
                 .join("\n"))
         }
-        ("delete", name) if !name.is_empty() => {
-            let earlier = note(store, source.clone(), None).await?["result"].take();
-            if let Some(text) = earlier["text"].as_str() {
-                return Ok(text.to_owned());
-            }
-            // Whether there was one is on record before a file changes: a stop between the two would
-            // otherwise find it gone and say it never was.
-            let had = if let Some(had) = earlier["had"].as_bool() {
-                had
-            } else {
-                let had = secrets::saved(store, owners, name).await?;
-                note(store, source.clone(), Some(json!({"had":had}))).await?;
-                had
-            };
-            let (removed, left) = secrets::delete(store, owners, name).await?;
-            let text = if left > 0 {
-                format!(
-                    "还没有全部删除：有 {left} 处存放密钥的文件现在读不到，那里的值可能还能用。读到后会自动删除。"
-                )
-            } else if had || removed {
-                "密钥已删除，后续命令不能再用。需要时请重新设置。".into()
-            } else {
-                "没有这个名称的密钥。".into()
-            };
-            note(store, source, Some(json!({"text":text}))).await?;
-            Ok(text)
-        }
-        _ => Err(said(format!(
-            "用法：secret {name}{}",
-            if name == "delete" { " <名称>" } else { "" }
-        ))),
+        _ => Err(said(format!("用法：secret {name}"))),
     }
+}
+
+/// The saves a `secret delete` means, before the writer deletes them with the command's answer.
+pub(super) async fn chosen(store: &Store, owners: &[String], rest: &str) -> Result<Saves> {
+    match rest.trim() {
+        "" => Err(said("用法：secret delete <名称>")),
+        name => secrets::saves(store, owners, name)
+            .await
+            .map_err(|_| said("无法访问私有密钥文件。")),
+    }
+}
+pub(super) async fn delete(conn: &mut SqliteConnection, saves: &Saves) -> Result<String> {
+    let (deleted, unread) = secrets::delete(conn, saves).await?;
+    let text = match (deleted, unread) {
+        (true, _) => "密钥已删除，后续命令不能再用。需要时请重新设置。",
+        (false, true) => "现在读得到的地方没有这个名称的密钥，以前存的也不能再用。",
+        (false, false) => "没有这个名称的密钥。",
+    };
+    let later = if unread {
+        "有存放密钥的文件暂时读不到，恢复后会自动清掉里面的旧值。"
+    } else {
+        ""
+    };
+    Ok(format!("{text}{later}"))
+}
+/// Take deleted saves out of the files now. What cannot be reached is tried again until it can.
+pub(super) async fn clean(store: &Store) {
+    let _ = secrets::clear(store).await;
 }
 
 const PROTOCOLS: [&str; 4] = [
@@ -599,9 +627,6 @@ mod tests {
         )
         .unwrap()
     }
-    fn held(event: i64) -> Option<String> {
-        waiting().get(&event).map(|(_, given)| given.clone())
-    }
 
     #[test]
     fn a_typed_value_leaves_the_message_before_anything_stores_it() {
@@ -687,23 +712,27 @@ mod tests {
 
     #[test]
     fn a_full_place_gives_way_to_a_new_message_only() {
-        // The place is the whole process's, so no other test here holds a value.
         let most = i64::try_from(MOST).unwrap();
+        let (lost, new) = (most, most + 1);
+        let mut place = Waiting::default();
         for n in 0..most {
-            hold(n, Some("set KEY value"));
+            place.hold(n, "set KEY value");
+            place.admitted(true);
             // The next one is later on every clock.
             std::thread::sleep(Duration::from_millis(1));
         }
-        let count = || waiting().len();
-        assert_eq!(count(), MOST);
-        hold(9, Some("set KEY other"));
-        assert_eq!((count(), held(9).as_deref()), (MOST, Some("set KEY other")));
-        assert!(held(0).is_some());
-        hold(most, Some("set KEY value"));
-        assert_eq!((count(), held(0)), (MOST, None));
-        // An event that brought none has none, whatever an undone one with its number brought.
-        hold(9, None);
-        assert_eq!((count(), held(9)), (MOST - 1, None));
+        assert_eq!(place.held.len(), MOST);
+        // An admission that is rolled back takes nobody's place.
+        place.hold(lost, "set KEY value");
+        assert!(place.held.contains_key(&0));
+        place.admitted(false);
+        assert_eq!(place.held.len(), MOST);
+        assert!(place.held.contains_key(&0) && !place.held.contains_key(&lost));
+        place.hold(new, "set KEY other");
+        place.admitted(true);
+        assert_eq!(place.held.len(), MOST);
+        assert_eq!(place.held[&new].1, "set KEY other");
+        assert!(!place.held.contains_key(&0) && place.held.contains_key(&1));
     }
 
     #[test]

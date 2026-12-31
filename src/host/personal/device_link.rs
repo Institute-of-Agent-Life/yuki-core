@@ -90,6 +90,7 @@ pub(crate) async fn carry(
     handle: &str,
     perform: impl Future<Output = Result<Outcome>>,
 ) -> Result<Value> {
+    let _carrying = crate::host::terminal_work::Carrying::begin(handle);
     let dispatched = write(
         store,
         Change::Call(calls::Change::Dispatch {
@@ -112,10 +113,14 @@ pub(crate) async fn carry(
     }
     let (body, error) = match perform.await {
         Ok(Outcome::Done(data)) => (json!({"ok":true,"data":data}), false),
-        Ok(Outcome::Refused(code, message)) => (
-            json!({"ok":false,"error":code,"data":{"message":message}}),
-            false,
-        ),
+        Ok(Outcome::Refused(code, message)) => {
+            let mut data = json!({"message":message});
+            if request.name == Method::Exec.rpc() {
+                // The record of the command is closed by this word, not by what the code means.
+                data["admitted"] = json!(false);
+            }
+            (json!({"ok":false,"error":code,"data":data}), false)
+        }
         Ok(Outcome::Failed(code, data)) => (json!({"ok":false,"error":code,"data":data}), false),
         // Whatever broke after dispatch, the other side may have acted.
         Ok(Outcome::Unknown) | Err(_) => {

@@ -496,8 +496,9 @@ async fn change(
     let (sql, done) = match name {
         "edit" | "rollback" => {
             let before = skill.version;
-            let (purpose, body) = match old {
-                Some(old) => (old.purpose, old.body),
+            // A text partly or wholly taken over is also the word of whoever wrote it first.
+            let (purpose, body, from) = match old {
+                Some(old) => (old.purpose, old.body, Some(old.version)),
                 None => {
                     if whole != Some(before) {
                         return Err(refused(
@@ -509,10 +510,11 @@ async fn change(
                     }
                     let kept =
                         |new: &str, old: String| if new.is_empty() { old } else { new.into() };
-                    (kept(&when, skill.purpose), kept(body, skill.body))
+                    let from = (when.is_empty() || body.is_empty()).then_some(before);
+                    (kept(&when, skill.purpose), kept(body, skill.body), from)
                 }
             };
-            let next = skills::write(conn, skill.id, &purpose, &body, &author).await?;
+            let next = skills::write(conn, skill.id, (&purpose, &body), from, &author).await?;
             return Ok(said(
                 who,
                 title,
@@ -729,7 +731,11 @@ pub(super) async fn keep(conn: &mut SqliteConnection, review: &Review) -> Result
             body,
         } => (None, None, Some(source), Some(purpose), Some(body)),
     };
-    let shown = crate::memory::scope::hash(&serde_json::json!([review.affects, review.document]));
+    let shown = crate::memory::scope::hash(&serde_json::json!([
+        review.affects,
+        review.document,
+        review.what
+    ]));
     let kept = sqlx::query(
         "INSERT INTO skill_reviews(event,person,line,skill,version,source_url,name,purpose,body,shown)
          VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event) DO UPDATE SET person=excluded.person,line=excluded.line,
@@ -878,7 +884,7 @@ pub(super) async fn screen(store: &Store, found: &Found, confirms: Option<i64>) 
         async move {
             sqlx::query_scalar::<_, String>(
                 "SELECT s.name||char(10)||v.purpose||char(10)||v.body FROM skills s JOIN skill_versions v ON v.skill=s.id
-                 WHERE s.name=? AND v.version=coalesce(?,s.version)",
+                 WHERE s.name=? AND v.version=coalesce(?,s.version) AND v.body IS NOT NULL",
             )
             .bind(name)
             .bind(number)

@@ -152,11 +152,11 @@ pub enum Mutation {
     RecoverGroup(Box<crate::ingress::group_recovery::Recovery>),
     DisableGroup(Box<crate::ingress::group_recovery::Disable>),
     Privacy(crate::privacy::Action),
-    /// These people have no command secrets left.
-    SecretsErased(Vec<String>),
+    /// These people have no command secrets left, and these deleted ones are in no file.
+    SecretsErased(Vec<String>, Vec<String>),
+    /// A place of command credentials, and whether it was used.
     SecretPlace(String, bool),
-    /// Names to take out of command credentials: place, person, name.
-    SecretNames(Vec<(String, String, String)>),
+    /// Deleted names, person and name, that are out of this place.
     SecretNamesGone(String, Vec<(String, String)>),
     SecretPlaceGone(String),
     Search(Box<crate::model::search::Change>),
@@ -388,17 +388,17 @@ impl Driver for SqliteDriver {
             Mutation::Privacy(action) => {
                 return crate::privacy::apply(self.connection(), action).await;
             }
-            Mutation::SecretsErased(people) => {
-                let people = serde_json::to_string(people)?;
-                for statement in [
-                    "DELETE FROM pending_secret_erasures WHERE person IN(SELECT value FROM json_each(?))",
-                    "DELETE FROM pending_secret_deletes WHERE person IN(SELECT value FROM json_each(?))",
-                ] {
-                    sqlx::query(statement)
-                        .bind(&people)
-                        .execute(self.connection())
-                        .await?;
-                }
+            Mutation::SecretsErased(people, deleted) => {
+                sqlx::query(
+                    "DELETE FROM secret_removals WHERE id IN(SELECT value FROM json_each(?))",
+                )
+                .bind(serde_json::to_string(deleted)?)
+                .execute(self.connection())
+                .await?;
+                sqlx::query("DELETE FROM pending_secret_erasures WHERE person IN(SELECT value FROM json_each(?))")
+                    .bind(serde_json::to_string(people)?)
+                    .execute(self.connection())
+                    .await?;
                 return Ok(Value::Null);
             }
             Mutation::SecretPlace(path, used) => {
@@ -414,16 +414,6 @@ impl Driver for SqliteDriver {
                         .execute(self.connection())
                         .await?;
                 }
-                return Ok(Value::Null);
-            }
-            Mutation::SecretNames(rows) => {
-                sqlx::query(
-                    "INSERT OR IGNORE INTO pending_secret_deletes(place,person,name)
-                     SELECT value->>0,value->>1,value->>2 FROM json_each(?)",
-                )
-                .bind(serde_json::to_string(rows)?)
-                .execute(self.connection())
-                .await?;
                 return Ok(Value::Null);
             }
             Mutation::SecretNamesGone(place, rows) => {
@@ -669,6 +659,7 @@ impl Store {
                                 });
                             }
                         }
+                        crate::commands::secrets::admitted(result.is_ok());
                         state.active.store(false, Ordering::SeqCst);
                         if result.is_ok() {
                             let revision = state.commits.fetch_add(1, Ordering::SeqCst) + 1;

@@ -311,7 +311,10 @@ async fn ask(sight: &Sight, key: Option<&str>, picture: &[u8], still: bool) -> S
             .pool_max_idle_per_host(0)
             .timeout(Duration::try_from_secs_f64(sight.timeout_seconds)?)
             .build()?;
-        let mut request = client.post(&sight.endpoint).json(&body);
+        let mut request = client
+            .post(&sight.endpoint)
+            .header("Content-Type", "application/json")
+            .body(body.to_string());
         if let Some(key) = key {
             request = request.bearer_auth(key);
         }

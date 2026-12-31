@@ -232,10 +232,17 @@ fn scalar(first: &str, more: &[&str]) -> std::result::Result<Scalar, Refusal> {
                 .map_or(0, |line| depth(line))
         });
         let mut lines = Vec::new();
+        // A comment further out than the text ends it; after one there are only comments.
+        let mut ended = false;
         for line in more {
             let own = depth(line);
-            if own < indent && !line.trim().is_empty() {
-                return Err(malformed());
+            let comment = line.trim_start().starts_with('#');
+            if ended || own < indent && !line.trim().is_empty() {
+                if !comment && !line.trim().is_empty() {
+                    return Err(malformed());
+                }
+                ended = true;
+                continue;
             }
             lines.push(&line[own.min(indent)..]);
         }
@@ -430,6 +437,10 @@ mod tests {
             ),
             ("description: |2-\n    once a\n  week", "once a week"),
             ("description: >-2\n    每周\n\n  总结", "每周 总结"),
+            (
+                "description: |2-\n  # once\n  a week # kept\n # note\n    # more\n\nmetadata: x",
+                "# once a week # kept",
+            ),
             ("description: >1 # note\n   每周\n 总结时", "每周 总结时"),
         ] {
             let found = file(&format!("name: weekly-report\n{written}")).unwrap();
@@ -455,6 +466,7 @@ mod tests {
             "name: weekly\ndescription: a: b",
             "name: weekly\ndescription: \"open",
             "name: weekly\ndescription: |0\n  text",
+            "name: weekly\ndescription: |\n  text\n # note\n  text",
             "name: weekly\ndescription: |22\n  text",
             "name: weekly\ndescription: |3\n  text",
             "name: weekly\ndescription: |\n    text\n  less",

@@ -1,7 +1,7 @@
 //! Forgotten people's command credentials. `yuki secret` and the sandbox Manager keep every person's in one
 //! file beside the model profiles, under one lock. The Host shares that folder and knows who was forgotten,
 //! so it takes their entries out, and tries again until it has. An upgrade or a moved model file leaves the
-//! earlier file behind, so the database lists every place the settings ever named. A forget and a deleted name go
+//! earlier file behind, so the database lists every place the settings ever named. A forget and a deleted save go
 //! over the whole list, each place under its lock. `yuki secret set` stores through the Host.
 use crate::{
     Result,
@@ -9,7 +9,9 @@ use crate::{
     store::{Mutation, Store},
     tools::contract::Refusal,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sqlx::SqliteConnection;
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{File, OpenOptions, TryLockError},
@@ -162,13 +164,133 @@ async fn look(store: &Store) -> Result<()> {
 async fn due(store: &Store) -> Result<bool> {
     look(store).await?;
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pending_secret_erasures) OR EXISTS(SELECT 1 FROM pending_secret_deletes)",
+        "SELECT EXISTS(SELECT 1 FROM pending_secret_erasures) OR EXISTS(SELECT 1 FROM secret_removals)
+         OR EXISTS(SELECT 1 FROM pending_secret_deletes)",
     )
     .fetch_one(store.readers())
     .await?)
 }
 
-/// Take every forgotten person's entries and every deleted name out of all places, also what was stored while the
+/// What was deleted and may still be in the file of one place. It is nobody's to use.
+#[derive(Default)]
+pub(crate) struct Removed {
+    /// The ids of saves.
+    ids: HashSet<String>,
+    /// Person and name, where the place could not be read when they were deleted. A save there settles these
+    /// first, so what is under such a name was saved before the delete.
+    names: HashSet<(String, String)>,
+}
+impl Removed {
+    fn lives(&self, owner: &str, name: &str, saved: &Value) -> bool {
+        saved["id"].as_str().is_none_or(|id| !self.ids.contains(id))
+            && (self.names.is_empty() || !self.names.contains(&(owner.to_owned(), name.to_owned())))
+    }
+}
+
+/// What was deleted in the present place.
+pub(crate) async fn removed(store: &Store) -> Result<Removed> {
+    let current = store.command_secrets.clone().ok_or(UNAVAILABLE)?;
+    let place = kept(store.data.as_deref().ok_or(UNAVAILABLE)?, &current)?;
+    removed_at(store, &place).await
+}
+async fn removed_at(store: &Store, place: &str) -> Result<Removed> {
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM secret_removals")
+        .fetch_all(store.readers())
+        .await?;
+    let names: Vec<(String, String)> =
+        sqlx::query_as("SELECT person,name FROM pending_secret_deletes WHERE place=?")
+            .bind(place)
+            .fetch_all(store.readers())
+            .await?;
+    Ok(Removed {
+        ids: ids.into_iter().collect(),
+        names: names.into_iter().collect(),
+    })
+}
+
+/// What a delete means, found before its command's transaction.
+#[derive(Serialize, Deserialize)]
+pub struct Saves {
+    /// The saves in the places that can be read.
+    ids: Vec<String>,
+    /// Place, person and name for each used place that cannot.
+    unread: Vec<(String, String, String)>,
+}
+
+/// What `owners` saved under one name, in every place. What was saved before ids were kept gets one now.
+pub(crate) async fn saves(store: &Store, owners: &[String], name: &str) -> Result<Saves> {
+    look(store).await?;
+    let fresh = crate::identity::new_id(&mut *store.readers().acquire().await?).await?;
+    let places = places(store).await?;
+    let (owners, name) = (owners.to_vec(), name.to_owned());
+    Ok(tokio::task::spawn_blocking(move || {
+        let mut saves = Saves {
+            ids: Vec::new(),
+            unread: Vec::new(),
+        };
+        for place in places.into_iter().filter(|place| place.used) {
+            match named(&place.file, &owners, &name, &fresh) {
+                Ok(ids) => saves.ids.extend(ids),
+                Err(_) if valid_name(&name) => {
+                    for owner in &owners {
+                        let row = (place.kept.clone(), owner.clone(), name.clone());
+                        saves.unread.push(row);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        saves
+    })
+    .await?)
+}
+fn named(path: &Path, owners: &[String], name: &str, fresh: &str) -> Result<Vec<String>> {
+    if !traces(path)? {
+        return Err(UNAVAILABLE.into());
+    }
+    let _held = hold(&path.with_file_name(LOCK))?;
+    let mut ids = Vec::new();
+    rewrite(path, |entries| {
+        let mut changed = false;
+        for owner in owners {
+            if let Some(saved) = entries
+                .get_mut(owner)
+                .and_then(|saved| saved.get_mut(name))
+                .and_then(Value::as_object_mut)
+            {
+                if !saved.get("id").is_some_and(Value::is_string) {
+                    saved.insert("id".into(), json!(fresh));
+                    changed = true;
+                }
+                ids.extend(saved["id"].as_str().map(str::to_owned));
+            }
+        }
+        changed
+    })?;
+    Ok(ids)
+}
+
+/// Delete saves, in the transaction of the command that asked. Says whether one was there until now, and
+/// whether a place is left that could not be read.
+pub(crate) async fn delete(conn: &mut SqliteConnection, saves: &Saves) -> Result<(bool, bool)> {
+    let deleted =
+        sqlx::query("INSERT OR IGNORE INTO secret_removals SELECT value FROM json_each(?)")
+            .bind(serde_json::to_string(&saves.ids)?)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected()
+            > 0;
+    sqlx::query(
+        "INSERT OR IGNORE INTO pending_secret_deletes(place,person,name)
+         SELECT value->>0,value->>1,value->>2 FROM json_each(?)",
+    )
+    .bind(serde_json::to_string(&saves.unread)?)
+    .execute(conn)
+    .await?;
+    Ok((deleted, !saves.unread.is_empty()))
+}
+
+/// Take every forgotten person's entries and every deleted save out of all places, also what was stored while the
 /// person was being forgotten, then settle the rows read before the files were. One place that cannot be cleared
 /// keeps them all.
 pub(crate) async fn clear(store: &Store) -> Result<()> {
@@ -182,38 +304,38 @@ pub(crate) async fn clear(store: &Store) -> Result<()> {
 async fn remaining(store: &Store) -> Result<Vec<PathBuf>> {
     look(store).await?;
     let settled = pending(store).await?;
+    let done: Vec<String> = removed(store).await?.ids.into_iter().collect();
     let mut left = Vec::new();
     for place in places(store).await? {
         if settle(store, &place).await.is_err() {
             left.push(place.file);
         }
     }
-    if left.is_empty() && !settled.is_empty() {
-        store.write(Mutation::SecretsErased(settled)).await?;
+    if left.is_empty() && !(settled.is_empty() && done.is_empty()) {
+        store.write(Mutation::SecretsErased(settled, done)).await?;
     }
     Ok(left)
 }
 
-/// Clear one place. Says whether a deleted name was there.
-async fn settle(store: &Store, place: &Place) -> Result<bool> {
+/// Clear one place.
+async fn settle(store: &Store, place: &Place) -> Result<()> {
     if !traces(&place.file)? {
         // It may only be unmounted, so what it held is not known.
         return if place.used {
             Err(UNAVAILABLE.into())
         } else {
-            Ok(false)
+            Ok(())
         };
     }
     let held = enter(&place.file).await?;
-    let removed = catch_up(store, &place.kept, &place.file).await?;
+    catch_up(store, &place.kept, &place.file).await?;
     let file = place.file.clone();
     tokio::task::spawn_blocking(move || {
         let done = abandoned(&file);
         drop(held);
         done
     })
-    .await??;
-    Ok(removed)
+    .await?
 }
 
 /// The writers' lock of a place.
@@ -222,65 +344,24 @@ async fn enter(file: &Path) -> Result<File> {
     tokio::task::spawn_blocking(move || hold(&lock)).await?
 }
 
-/// With the lock held: whatever is due in this place. The rows are read under the lock, so a name saved again
-/// since is not among them.
-async fn catch_up(store: &Store, place: &str, file: &Path) -> Result<bool> {
+/// With the lock held: whatever is due in this place. The rows are read under the lock and a save comes here
+/// first, so a name on them is never one that was saved after its delete.
+async fn catch_up(store: &Store, place: &str, file: &Path) -> Result<()> {
     let forgotten: HashSet<String> = sqlx::query_scalar("SELECT person FROM forgotten_people")
         .fetch_all(store.readers())
         .await?
         .into_iter()
         .collect();
-    let deleted: Vec<(String, String)> =
-        sqlx::query_as("SELECT person,name FROM pending_secret_deletes WHERE place=?")
-            .bind(place)
-            .fetch_all(store.readers())
-            .await?;
-    let (file, names) = (file.to_owned(), deleted.clone());
-    let removed = tokio::task::spawn_blocking(move || purge(&file, &forgotten, &names)).await??;
-    if !deleted.is_empty() {
+    let removed = removed_at(store, place).await?;
+    let names: Vec<_> = removed.names.iter().cloned().collect();
+    let file = file.to_owned();
+    tokio::task::spawn_blocking(move || erase(&file, &forgotten, &removed)).await??;
+    if !names.is_empty() {
         store
-            .write(Mutation::SecretNamesGone(place.to_owned(), deleted))
+            .write(Mutation::SecretNamesGone(place.to_owned(), names))
             .await?;
     }
-    Ok(removed)
-}
-
-/// Delete a name of `owners`, one person and the people merged into them, wherever it was ever saved. What cannot
-/// be done now is on record first and is done later. Says whether one was removed, and how many places are left.
-pub(crate) async fn delete(store: &Store, owners: &[String], name: &str) -> Result<(bool, usize)> {
-    look(store).await?;
-    let places: Vec<Place> = places(store)
-        .await?
-        .into_iter()
-        .filter(|place| place.used)
-        .collect();
-    let mut rows = Vec::new();
-    for place in &places {
-        for owner in owners {
-            rows.push((place.kept.clone(), owner.clone(), name.to_owned()));
-        }
-    }
-    store.write(Mutation::SecretNames(rows)).await?;
-    let (mut removed, mut left) = (false, 0);
-    for place in &places {
-        match settle(store, place).await {
-            Ok(found) => removed |= found,
-            Err(_) => left += 1,
-        }
-    }
-    Ok((removed, left))
-}
-
-/// Whether `owners` have this name in any place that can be read.
-pub(crate) async fn saved(store: &Store, owners: &[String], name: &str) -> Result<bool> {
-    let places = places(store).await?;
-    let (owners, name) = (owners.to_vec(), name.to_owned());
-    Ok(tokio::task::spawn_blocking(move || {
-        places
-            .iter()
-            .any(|place| names(&place.file, &owners).is_ok_and(|found| found.contains_key(&name)))
-    })
-    .await?)
+    Ok(())
 }
 
 /// A place an operator says is gone for good, with everything it held. One that is there is cleared, never dropped.
@@ -338,9 +419,10 @@ pub(crate) async fn save(store: &Store, person: &str, name: &str, value: &str) -
     catch_up(store, &place, &path)
         .await
         .map_err(|_| "secret_unavailable")?;
-    let (name, value) = (name.to_owned(), value.to_owned());
+    let id = crate::identity::new_id(&mut *store.readers().acquire().await?).await?;
+    let (name, saved) = (name.to_owned(), json!({"id":id,"value":value}));
     tokio::task::spawn_blocking(move || {
-        let written = put(&path, &owners, &name, &value);
+        let written = put(&path, &owners, &name, saved);
         drop(held);
         written
     })
@@ -353,7 +435,7 @@ pub(crate) async fn save(store: &Store, person: &str, name: &str, value: &str) -
 }
 
 /// With the lock held: the value under the first owner, and under no other. The file is replaced whole.
-fn put(path: &Path, owners: &[String], name: &str, value: &str) -> Result<()> {
+fn put(path: &Path, owners: &[String], name: &str, saved: Value) -> Result<()> {
     let folder = path.parent().ok_or(UNAVAILABLE)?;
     let root = Root::open(&folder.canonicalize()?)?;
     let mut entries: Map<String, Value> = match root.private_snapshot_optional(FILE)? {
@@ -363,8 +445,8 @@ fn put(path: &Path, owners: &[String], name: &str, value: &str) -> Result<()> {
         _ => Map::new(),
     };
     for owner in owners {
-        if let Some(saved) = entries.get_mut(owner).and_then(Value::as_object_mut) {
-            saved.remove(name);
+        if let Some(earlier) = entries.get_mut(owner).and_then(Value::as_object_mut) {
+            earlier.remove(name);
         }
     }
     entries
@@ -372,7 +454,7 @@ fn put(path: &Path, owners: &[String], name: &str, value: &str) -> Result<()> {
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or(UNAVAILABLE)?
-        .insert(name.to_owned(), json!({"value":value}));
+        .insert(name.to_owned(), saved);
     let data = serde_json::to_vec(&entries)?;
     if data.len() > LIMIT {
         return Err("secret_file_full".into());
@@ -412,7 +494,9 @@ pub(crate) fn start(store: Store) -> tokio::task::JoinHandle<()> {
                 due = clear(&store).await.is_err();
                 if due && !reported {
                     // The error is not repeated: it could quote the file.
-                    eprintln!("forgotten people's command secrets are not cleared yet; retrying");
+                    eprintln!(
+                        "deleted or forgotten people's command secrets are not cleared yet; retrying"
+                    );
                 }
                 reported = due;
             }
@@ -424,13 +508,18 @@ pub(crate) fn start(store: Store) -> tokio::task::JoinHandle<()> {
 
 /// What `owners`, one person and the people merged into them, saved: each name and when a command last used
 /// it. The values stay in the file.
-pub(crate) fn names(path: &Path, owners: &[String]) -> Result<BTreeMap<String, Option<String>>> {
+pub(crate) fn names(
+    path: &Path,
+    owners: &[String],
+    removed: &Removed,
+) -> Result<BTreeMap<String, Option<String>>> {
     let entries = read(path)?;
     let mut found = BTreeMap::new();
     // The person's own entry is read last, so it wins over one a merge brought.
     for owner in owners.iter().rev() {
         let saved = entries.get(owner).and_then(Value::as_object);
-        for (name, saved) in saved.into_iter().flatten() {
+        let lives = |(name, saved): &(&String, &Value)| removed.lives(owner, name, saved);
+        for (name, saved) in saved.into_iter().flatten().filter(lives) {
             found.insert(name.clone(), saved["last_use"].as_str().map(str::to_owned));
         }
     }
@@ -460,9 +549,27 @@ fn read(path: &Path) -> Result<Map<String, Value>> {
     }
 }
 
-/// With the lock held: forgotten people's entries and deleted names go, the unfinished write first. Says whether a
-/// deleted name was there.
-fn purge(path: &Path, forgotten: &HashSet<String>, deleted: &[(String, String)]) -> Result<bool> {
+/// With the lock held: forgotten people's entries and deleted saves go.
+fn erase(path: &Path, forgotten: &HashSet<String>, removed: &Removed) -> Result<()> {
+    rewrite(path, |entries| {
+        let mut changed = false;
+        entries.retain(|owner, saved| {
+            let held = saved.as_object().map_or(0, Map::len);
+            if let Some(saved) = saved.as_object_mut() {
+                saved.retain(|name, one| removed.lives(owner, name, one));
+            }
+            let left = saved.as_object().map_or(0, Map::len);
+            let stays = !forgotten.contains(owner) && (left > 0 || held == 0);
+            changed |= !stays || left < held;
+            stays
+        });
+        changed
+    })
+}
+
+/// With the lock held: change a file, if it is there and `change` says that it did. A write that was not finished
+/// goes first, whatever the file holds.
+fn rewrite(path: &Path, change: impl FnOnce(&mut Map<String, Value>) -> bool) -> Result<()> {
     let folder = path.parent().ok_or(UNAVAILABLE)?;
     let root = Root::open(&folder.canonicalize()?)?;
     match folder.join(STAGED).symlink_metadata() {
@@ -474,29 +581,18 @@ fn purge(path: &Path, forgotten: &HashSet<String>, deleted: &[(String, String)])
         Err(error) => return Err(error.into()),
     }
     let Some(current) = root.snapshot_optional(FILE)? else {
-        return Ok(false);
+        return Ok(());
     };
     if current.data.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
     let mut entries: Map<String, Value> =
         serde_json::from_slice(&current.data).map_err(|_| UNAVAILABLE)?;
-    let before = entries.len();
-    entries.retain(|owner, _| !forgotten.contains(owner));
-    let mut removed = false;
-    for (owner, name) in deleted {
-        if let Some(saved) = entries.get_mut(owner).and_then(Value::as_object_mut) {
-            removed |= saved.remove(name).is_some();
-            if saved.is_empty() {
-                entries.remove(owner);
-            }
-        }
+    if !change(&mut entries) {
+        return Ok(());
     }
-    if removed || entries.len() != before {
-        root.stage(STAGED, &serde_json::to_vec(&entries)?)?;
-        root.replace(STAGED, FILE)?;
-    }
-    Ok(removed)
+    root.stage(STAGED, &serde_json::to_vec(&entries)?)?;
+    root.replace(STAGED, FILE)
 }
 
 /// Remove what a killed writer of an earlier version left, which may hold the whole file. A new one may be the
@@ -529,8 +625,9 @@ pub(crate) fn resolve(
     owners: &[String],
     names: &[String],
     now: &str,
+    removed: &Removed,
 ) -> std::result::Result<Map<String, Value>, Refusal> {
-    select(path, owners, names, now).map_err(|error| match error.downcast::<Refusal>() {
+    select(path, owners, names, now, removed).map_err(|error| match error.downcast::<Refusal>() {
         Ok(refusal) => *refusal,
         Err(_) => Refusal::new("secret_unavailable", "无法访问私有密钥文件。"),
     })
@@ -540,6 +637,7 @@ fn select(
     owners: &[String],
     names: &[String],
     now: &str,
+    removed: &Removed,
 ) -> Result<Map<String, Value>> {
     let missing = |name: &str| {
         Refusal::new(
@@ -566,7 +664,8 @@ fn select(
             .filter(|owner| {
                 entries
                     .get(*owner)
-                    .is_some_and(|saved| saved.get(name).is_some())
+                    .and_then(|saved| saved.get(name))
+                    .is_some_and(|saved| removed.lives(owner, name, saved))
             })
             .collect();
         let owner = match holders[..] {
@@ -619,29 +718,55 @@ fn hold(path: &Path) -> Result<File> {
 mod tests {
     use super::*;
 
-    /// What a place goes through, without the database that says what is due.
-    fn clear(
-        path: &Path,
-        forgotten: &HashSet<String>,
-        deleted: &[(String, String)],
-    ) -> Result<bool> {
+    /// What a place goes through, without the database that says what is due. Says whether the file changed.
+    fn clear(path: &Path, forgotten: &HashSet<String>, removed: &Removed) -> Result<bool> {
         if !traces(path)? {
             return Ok(false);
         }
         let _held = hold(&path.with_file_name(LOCK))?;
-        let removed = purge(path, forgotten, deleted)?;
+        let before = std::fs::read(path).ok();
+        super::erase(path, forgotten, removed)?;
         abandoned(path)?;
-        Ok(removed)
+        Ok(std::fs::read(path).ok() != before)
     }
     fn erase(path: &Path, forgotten: &HashSet<String>) -> Result<()> {
-        clear(path, forgotten, &[]).map(drop)
+        clear(path, forgotten, &Removed::default()).map(drop)
     }
-    fn remove(path: &Path, owners: &[String], name: &str) -> Result<bool> {
-        let deleted: Vec<_> = owners
-            .iter()
-            .map(|o| (o.clone(), name.to_owned()))
-            .collect();
-        clear(path, &HashSet::new(), &deleted)
+    fn deleted(owners: &[String], name: &str) -> Removed {
+        let names = owners.iter().map(|o| (o.clone(), name.to_owned()));
+        Removed {
+            ids: HashSet::new(),
+            names: names.collect(),
+        }
+    }
+
+    #[test]
+    fn a_deleted_save_is_nobody_s_before_it_leaves_the_file() {
+        let folder =
+            std::env::temp_dir().join(format!("yuki-secret-removed-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join(FILE);
+        let me = ["me".to_owned()];
+        put(&path, &me, "OLD", json!({"value":"without an id"})).unwrap();
+        put(&path, &me, "KEY", json!({"id":"1","value":"first"})).unwrap();
+        // What was saved before ids were kept gets one when it is deleted, and keeps it.
+        assert_eq!(named(&path, &me, "OLD", "2").unwrap(), ["2"]);
+        assert_eq!(named(&path, &me, "OLD", "3").unwrap(), ["2"]);
+        let by_id = Removed {
+            ids: HashSet::from(["1".to_owned()]),
+            names: HashSet::new(),
+        };
+        for removed in [by_id, deleted(&me, "KEY")] {
+            assert_eq!(names(&path, &me, &removed).unwrap().len(), 1);
+            let wanted = ["KEY".to_owned()];
+            let refused = resolve(&path, &me, &wanted, "now", &removed).unwrap_err();
+            assert_eq!(refused.error, "secret_missing");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(
+            named(&path, &me, "KEY", "4").is_err(),
+            "a used place that is away"
+        );
     }
 
     #[test]
@@ -685,7 +810,13 @@ mod tests {
         let owners = ["root".to_owned(), "merged".to_owned()];
         let read = |names: &[&str]| {
             let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
-            resolve(&path, &owners, &names, "2026-01-01T00:00:00+00:00")
+            resolve(
+                &path,
+                &owners,
+                &names,
+                "2026-01-01T00:00:00+00:00",
+                &Removed::default(),
+            )
         };
         let values = read(&["ONE", "TWO"]).unwrap();
         assert_eq!(Value::Object(values), json!({"ONE":"first","TWO":"second"}));
@@ -719,11 +850,17 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let path = folder.join(FILE);
         let owners = ["root".to_owned(), "merged".to_owned()];
-        put(&path, &owners[1..], "KEY", "earlier").unwrap();
-        put(&path, &["other".to_owned()], "KEY", "theirs").unwrap();
+        put(&path, &owners[1..], "KEY", json!({"value":"earlier"})).unwrap();
+        put(
+            &path,
+            &["other".to_owned()],
+            "KEY",
+            json!({"value":"theirs"}),
+        )
+        .unwrap();
         // What a stopped write left does not stop the next one.
         std::fs::write(folder.join(STAGED), "half").unwrap();
-        put(&path, &owners, "KEY", "value").unwrap();
+        put(&path, &owners, "KEY", json!({"value":"value"})).unwrap();
         let read = || std::fs::read(&path).unwrap();
         let saved: Value = serde_json::from_slice(&read()).unwrap();
         assert_eq!(
@@ -731,7 +868,7 @@ mod tests {
             json!({"root":{"KEY":{"value":"value"}},"merged":{},"other":{"KEY":{"value":"theirs"}}})
         );
         let before = read();
-        let full = put(&path, &owners, "KEY", &"x".repeat(LIMIT)).unwrap_err();
+        let full = put(&path, &owners, "KEY", json!({"value":"x".repeat(LIMIT)})).unwrap_err();
         assert_eq!(full.to_string(), "secret_file_full");
         assert_eq!(read(), before);
         for (name, valid) in [
@@ -752,8 +889,9 @@ mod tests {
             std::env::temp_dir().join(format!("yuki-command-names-{}", std::process::id()));
         std::fs::create_dir(&folder).unwrap();
         let path = folder.join(FILE);
+        let none = Removed::default();
         let family = ["root".to_owned(), "merged".to_owned()];
-        assert!(names(&path, &family).unwrap().is_empty());
+        assert!(names(&path, &family, &none).unwrap().is_empty());
         let root = Root::open(&folder.canonicalize().unwrap()).unwrap();
         let saved = json!({"root":{"BOTH":{"value":"mine","last_use":"now"}},
             "merged":{"BOTH":{"value":"theirs"},"TWO":{"value":"second"}},"other":{"BOTH":{"value":"third"}}});
@@ -761,18 +899,18 @@ mod tests {
         root.replace(STAGED, FILE).unwrap();
         let both = ("BOTH".to_owned(), Some("now".to_owned()));
         assert_eq!(
-            names(&path, &family).unwrap(),
+            names(&path, &family, &none).unwrap(),
             BTreeMap::from([both, ("TWO".to_owned(), None)])
         );
         assert!(contains_value(&path, "a text with third in it").unwrap());
         assert!(!contains_value(&path, "a text with a fourth").unwrap());
-        assert!(remove(&path, &family, "BOTH").unwrap());
-        assert!(!remove(&path, &family, "BOTH").unwrap());
+        assert!(clear(&path, &HashSet::new(), &deleted(&family, "BOTH")).unwrap());
+        assert!(!clear(&path, &HashSet::new(), &deleted(&family, "BOTH")).unwrap());
         assert_eq!(
-            names(&path, &family).unwrap(),
+            names(&path, &family, &none).unwrap(),
             BTreeMap::from([("TWO".to_owned(), None)])
         );
-        assert_eq!(names(&path, &["other".to_owned()]).unwrap().len(), 1);
+        assert_eq!(names(&path, &["other".to_owned()], &none).unwrap().len(), 1);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

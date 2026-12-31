@@ -818,6 +818,16 @@ def manager(ctx):
                       (ran_on["foreign-run"].get("ok"), ran_on["foreign-run"].get("error")), (False, "device_not_authorized"))
             ctx.equal("only the command for the connected computer reached the Manager",
                       len(list(peer.folder.glob("call-*.json"))), 8)
+            ctx.equal("the command the plugin carries to the computer has a record that no Work waits for",
+                      owner.rows("SELECT stage,run,device,finish,settled FROM terminal_work_calls WHERE handle=?",
+                                 frame["params"]["handle"]), [("bound", "device-run-1", mine, "keep", 1)])
+            reply(answer, calls=[call("bound-run", "run_command", {"command": "cat a.txt", "device": mine, "on_finish": "wait"})])
+            wire, answer = owner.wire(model)
+            tied, _ = results(wire, {"bound-run"})
+            ctx.equal("a choice for its end that the plugin's own connection cannot carry is refused",
+                      (tied["bound-run"].get("ok"), tied["bound-run"].get("error")), (False, "on_finish_not_supported"))
+            ctx.equal("and the refused command reached no computer",
+                      len(list(peer.folder.glob("call-*.json"))), 8)
             reply(answer, "done")
             owner.finished(event)
     return {"received": received, "results": seen, "copied_sha256": hashlib.sha256(copied).hexdigest(),
