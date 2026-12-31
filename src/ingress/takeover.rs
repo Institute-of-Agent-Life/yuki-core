@@ -29,6 +29,28 @@ pub(crate) async fn paused(
     .await?)
 }
 
+/// Whether this Bot is still the one that hears a group it heard a moment ago.
+pub(crate) async fn hears(
+    conn: &mut SqliteConnection,
+    namespace: &str,
+    group: &str,
+    stage: &str,
+) -> Result<bool> {
+    // The Bot is its account: one registered anew has another assignment, and the route follows later.
+    Ok(sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM recovered_groups r
+           LEFT JOIN participation_qq_groups p ON p.namespace=r.namespace AND p.native_group=r.native_group
+           LEFT JOIN assignments held ON held.id=coalesce(r.stage,p.stage)
+           LEFT JOIN assignments own ON own.id=?3
+          WHERE r.namespace=?1 AND r.native_group=?2 AND (r.paused OR held.account_id<>own.account_id))",
+    )
+    .bind(namespace)
+    .bind(group)
+    .bind(stage)
+    .fetch_one(conn)
+    .await?)
+}
+
 pub async fn group(conn: &mut SqliteConnection, t: &Takeover) -> Result<Value> {
     if group_recovery::route(conn, &t.namespace, &t.group).await? != t.before {
         return Ok(json!("conflict"));
@@ -67,13 +89,13 @@ pub async fn group(conn: &mut SqliteConnection, t: &Takeover) -> Result<Value> {
     Ok(json!("taken"))
 }
 
+/// A person, the private conversation their first contact goes to, and the revision of the contact it replaces.
+pub type Contact = (String, String, Option<String>);
+
 /// The people whose first contact goes to another of their private conversations: those who have exactly one account
 /// and Bot online between them, and no contact yet or one that is offline. One who turned contact off is left alone.
 /// `online` is a JSON list of the stages of the Bots that are.
-pub(crate) async fn people(
-    conn: &mut SqliteConnection,
-    online: &str,
-) -> Result<Vec<(String, String)>> {
+pub(crate) async fn people(conn: &mut SqliteConnection, online: &str) -> Result<Vec<Contact>> {
     Ok(sqlx::query_as(
         "WITH pairs AS(SELECT root.id AS person,a.id AS actor,b.id AS bot FROM assignments a
             JOIN persons o ON o.id=a.original_person AND o.enabled
@@ -83,7 +105,7 @@ pub(crate) async fn people(
             JOIN accounts c ON c.id=b.account_id AND c.platform=h.platform AND c.namespace=h.namespace
            WHERE a.kind='person' AND a.status='active'),
          one AS(SELECT person,min(actor) AS actor,min(bot) AS bot FROM pairs GROUP BY person HAVING count(*)=1)
-         SELECT one.person,min(e.id) FROM one
+         SELECT one.person,min(e.id),r.revision FROM one
           JOIN entries e ON e.scope='private' AND e.closed_at IS NULL AND e.actor_stage=one.actor AND e.bot_stage=one.bot
           LEFT JOIN proactive_routes r ON r.person=one.person LEFT JOIN entries old ON old.id=r.entry
          WHERE r.person IS NULL OR (r.enabled AND (old.actor_stage<>one.actor OR old.bot_stage<>one.bot))
@@ -94,10 +116,16 @@ pub(crate) async fn people(
     .await?)
 }
 
-/// Read and written in the one writer's transaction, so a choice made meanwhile is seen here and kept.
-pub async fn contact(conn: &mut SqliteConnection, online: &str) -> Result<Value> {
-    let moved = people(conn, online).await?;
-    for (person, entry) in &moved {
+/// `asked` is what `people` found for the Bots that are online. Read again in the one writer's transaction: a contact
+/// that changed meanwhile, whoever changed it, is kept.
+pub async fn contact(
+    conn: &mut SqliteConnection,
+    online: &str,
+    asked: &[Contact],
+) -> Result<Value> {
+    let mut moved = people(conn, online).await?;
+    moved.retain(|contact| asked.contains(contact));
+    for (person, entry, _) in &moved {
         let revision = crate::identity::new_id(conn).await?;
         sqlx::query(
             "INSERT INTO proactive_routes(person,entry,revision,enabled) VALUES(?,?,?,1)

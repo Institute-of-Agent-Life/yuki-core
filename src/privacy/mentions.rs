@@ -232,6 +232,13 @@ async fn rewrite(
                 .await?;
         }
     }
+    sqlx::query(
+        "UPDATE media_sources SET origin=q.origin FROM quoted_media q
+         WHERE media_sources.event=?1 AND q.event=?1 AND q.slot=media_sources.slot AND media_sources.origin IS NOT NULL",
+    )
+    .bind(event)
+    .execute(&mut *db)
+    .await?;
     let speech: Vec<(i64, String)> =
         sqlx::query_as("SELECT segment,text FROM history_transcripts WHERE source=?")
             .bind(event)

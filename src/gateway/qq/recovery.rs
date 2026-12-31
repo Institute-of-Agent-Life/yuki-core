@@ -378,9 +378,20 @@ pub(super) async fn hint(inner: Arc<Inner>, bot: String, session: u64, packet: V
     let Ok(group) = source.group.parse::<i64>() else {
         return;
     };
-    if paused(&inner, &source).await.unwrap_or(false) {
+    if paused(&inner, &source).await.unwrap_or(false)
+        && first(&inner, &source, words(&packet, &bot).unwrap_or_default())
+    {
         say(&inner, &bot, session, group, PAUSED);
     }
+}
+
+/// Whether no other Bot in the group has answered this command. Each has it under a number of its own.
+fn first(inner: &Inner, s: &Source, words: String) -> bool {
+    let command = json!([s.group, s.sender, s.occurred, words.trim()]).to_string();
+    let now = std::time::Instant::now();
+    let mut hinted = inner.hinted.lock().unwrap();
+    hinted.retain(|_, at| now.duration_since(*at) < Duration::from_secs(600));
+    hinted.insert(command, now).is_none()
 }
 
 async fn paused(inner: &Inner, s: &Source) -> Result<bool> {

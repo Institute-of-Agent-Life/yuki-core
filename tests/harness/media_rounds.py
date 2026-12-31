@@ -17,6 +17,7 @@ from tests.harness.compact import Owner
 from tests.harness.compact_rounds import strings
 from tests.harness.drawing import picture
 from tests.harness.media_inputs import FRAMES, ROUNDS, STALE, WITHHELD
+from tests.harness.model_wire import START
 from tests.harness.tool_call_isolation import answer, receipts
 from tests.peers.chat.recorder import Recorder
 
@@ -215,6 +216,33 @@ def stale(ctx, loop, cases):
     file.unlink(missing_ok=True)
 
 
+def resumed(ctx, loop):
+    """A Work goes on after a wait, and a file it looked at is gone by then."""
+    named = WIRES[loop.protocol][2][0]
+    first, file = picture((20, 190, 60)), loop.room.folder / "earlier.png"
+    file.write_bytes(first)
+    loop.open("看一下 earlier.png，然后继续")
+    loop.step(("start-resumed", "manage_task", START))
+    loop.step(look("earlier-view", "earlier.png"))
+    before = loop.pictures()
+    loop.q.put(({"error": {"code": "rate_limit_exceeded", "message": "Rate limit reached.", "param": None,
+                           "type": "requests"}}, 0, 429))
+    loop.o.until(lambda: loop.o.rows(
+        "SELECT 1 FROM model_attempts t JOIN model_requests r ON r.id=t.logical JOIN activations a ON a.id=r.activation "
+        "JOIN executions x ON x.id=a.execution WHERE x.source=? AND t.state='rejected'", loop.event))
+    file.unlink()
+    loop.body, loop.q = loop.o.wire(loop.model, 20)
+    carried = [(loop.pictures(), loop.said(WITHHELD))]
+    loop.step(("after-resuming", "read_chat", {}))
+    carried.append((loop.pictures(), loop.said(WITHHELD)))
+    gone = f"{named}: a Work that goes on after a wait no longer sends a file that is gone, and says why once"
+    ctx.equal(gone, (before, [(pictures, len(notes), "（FileNotFoundError）" in "".join(notes),
+                               f"{TITLE}earlier-view；" in "".join(notes)) for pictures, notes in carried],
+                     loop.close()), ([address(first)], [([], 1, True, True)] * 2, True))
+    ctx.witness(f"tests/integration/test_stale_observed_media_e2e.py::"
+                f"test_resumed_activation_withholds_old_observation[{named}]", gone)
+
+
 def together(ctx, loop, named):
     """What the model has not seen yet comes before what it has, when there is not room for both."""
     shots = {n: picture((n * 10, 77, 200 - n)) for n in range(1, 23)}
@@ -291,6 +319,8 @@ def play(ctx, protocol):
                 # `files` in media_inputs shows the other cases of the chat protocol, without a Manager.
                 stale(ctx, loop, [case for case in CASES
                                   if protocol != "chat" or case[0] in ("permission", "manager_down")])
+            if protocol in ("chat", "openai_responses"):
+                resumed(ctx, loop)
             for named in names:
                 loop.reasoning = named == "chat_completions_reasoning"
                 if named != "chat_completions":

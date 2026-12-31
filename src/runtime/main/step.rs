@@ -126,6 +126,7 @@ pub async fn prepare(
                     .await?;
                 crate::tools::registry::refreeze(conn, exec, cfg).await?;
             }
+            crate::media::recheck(conn, cfg, exec, &logical, changed).await?;
             return Ok(json!({"logical":logical,"actor":actor,"task":material.structured}));
         }
         let ended = matches!(
@@ -162,6 +163,7 @@ pub async fn prepare(
                     // Words that came with a refused request are not read yet, and are said once more.
                     let again = format!("{exec}:logical:{}", row.try_get::<i64, _>("ordinal")? + 1);
                     if crate::model::retry::reserve(conn, &logical, &again).await? {
+                        crate::media::recheck(conn, cfg, exec, &again, changed).await?;
                         sqlx::query("UPDATE main_turns SET diagnostic=NULL WHERE execution=?")
                             .bind(exec)
                             .execute(conn)

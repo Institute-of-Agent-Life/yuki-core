@@ -21,6 +21,73 @@ pub enum Setup {
     },
 }
 
+#[derive(clap::Subcommand)]
+pub enum Gateway {
+    /// Print the OneBot actions that the server itself relies on. Nothing is asked of a gateway.
+    Doctor {
+        #[arg(long, value_enum)]
+        provider: Provider,
+    },
+}
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Provider {
+    Snowluma,
+}
+
+type Declared = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+/// Each action, what it does, the capability it stands for and what it has to be given.
+const ACTIONS: [Declared; 7] = [
+    (
+        "send_private_msg",
+        "send",
+        "send_private",
+        &["user_id", "message"],
+    ),
+    (
+        "send_group_msg",
+        "send",
+        "send_group",
+        &["group_id", "message"],
+    ),
+    (
+        "get_group_member_info",
+        "read",
+        "group_member_probe",
+        &["group_id", "user_id"],
+    ),
+    ("get_image", "read", "media_fetch", &["file"]),
+    ("get_forward_msg", "read", "forward_read", &["id"]),
+    (
+        "get_group_msg_history",
+        "read",
+        "message_history",
+        &["group_id", "count"],
+    ),
+    (
+        "get_friend_msg_history",
+        "read",
+        "message_history",
+        &["user_id", "count"],
+    ),
+];
+
+/// Upstream `gateway/compatibility.py`: what is declared, without a call and without a secret.
+pub fn contract(provider: Provider) -> Value {
+    let (provider, path) = match provider {
+        Provider::Snowluma => ("snowluma", super::qq::SNOWLUMA_PATH),
+    };
+    let actions = ACTIONS.map(|(action, effect, capability, parameters)| {
+        json!({"action":action,"effect":effect,"provider_capability":capability,"required_parameters":parameters})
+    });
+    json!({"provider_id":provider,"protocol":"onebot_v11","reverse_ws_paths":[path],"core_actions":actions,
+        "contract_status":"declared","live_probe":"not_run","provider_private_actions":"not_guaranteed"})
+}
+
 fn nonce() -> Result<String> {
     let mut data = [0u8; 32];
     getrandom::fill(&mut data).map_err(|_| "gateway randomness unavailable")?;

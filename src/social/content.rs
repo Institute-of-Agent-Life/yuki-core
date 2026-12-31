@@ -260,53 +260,53 @@ fn text_segment(text: &str) -> Value {
 }
 /// A text as the messages it leaves as, each a list of OneBot segments, and the accounts it named that are none here.
 /// Each mention keeps whom it names and how it reads, for the ledger and the receipt; the platform gets neither
-/// (`wire`). It counts as one character of its message, and no cut falls inside it.
+/// (`wire`). It is as long as it reads, and no cut falls inside it.
 fn bodies(
     text: &str,
     members: &Members,
     limits: super::split::Limits,
-) -> (Vec<Vec<Value>>, Vec<String>) {
-    // A plane of private characters no text of a person has.
-    const PLACE: u32 = 0xF0000;
+) -> Result<(Vec<Vec<Value>>, Vec<String>)> {
+    use super::split::{Spanned, spanned};
     let named = members.name(text);
-    let mut marked = String::new();
+    let mut place = 0;
+    let mut mentions = Vec::new();
     let mut last = 0;
-    for (place, mention) in (PLACE..).zip(&named.mentions) {
-        marked.push_str(&named.text[last..mention.start]);
-        marked.extend(char::from_u32(place));
+    for (which, mention) in named.mentions.iter().enumerate() {
+        place += named.text[last..mention.start].chars().count();
+        let length = named.text[mention.start..mention.end].chars().count();
+        mentions.push((place, place + length, which));
+        place += length;
         last = mention.end;
     }
-    marked.push_str(&named.text[last..]);
-    let bodies = super::split::plain(&marked, limits)
+    let whole = Spanned {
+        text: named.text.chars().collect(),
+        mentions,
+    };
+    let bodies = spanned(whole, limits)?
         .into_iter()
         .map(|part| {
+            let words = |start: usize, end: usize| part.text[start..end].iter().collect::<String>();
             let mut segments = Vec::new();
-            let mut words = String::new();
-            for letter in part.chars() {
-                let mention = u32::from(letter)
-                    .checked_sub(PLACE)
-                    .and_then(|place| named.mentions.get(place as usize));
-                let Some(mention) = mention else {
-                    words.push(letter);
-                    continue;
-                };
-                if !words.is_empty() {
-                    segments.push(text_segment(&std::mem::take(&mut words)));
+            let mut last = 0;
+            for (start, end, which) in &part.mentions {
+                if last < *start {
+                    segments.push(text_segment(&words(last, *start)));
                 }
-                let written = &named.text[mention.start..mention.end];
-                let mut kept = json!({"name":mention.label,"text":written});
+                let mention = &named.mentions[*which];
+                let mut kept = json!({"name":mention.label,"text":words(*start, *end)});
                 if !mention.account.is_empty() {
                     kept["account"] = json!(mention.account);
                 }
                 segments.push(json!({"type":"at","data":{"qq":mention.native},"mention":kept}));
+                last = *end;
             }
-            if !words.is_empty() {
-                segments.push(text_segment(&words));
+            if last < part.text.len() {
+                segments.push(text_segment(&words(last, part.text.len())));
             }
             segments
         })
         .collect();
-    (bodies, named.unresolved)
+    Ok((bodies, named.unresolved))
 }
 
 /// What the platform is sent of a planned part: nothing the plan keeps for itself.
@@ -390,7 +390,7 @@ pub async fn plan(
     } else {
         Members::default()
     };
-    let (bodies, unresolved) = bodies(&msg.text, &members, limits);
+    let (bodies, unresolved) = bodies(&msg.text, &members, limits)?;
     let mut parts = Vec::new();
     let mut image = None;
     if let Some(asset) = msg.artifact() {
@@ -487,7 +487,7 @@ mod tests {
         );
         let members = Members::of(&[(bot, "100", "Yuki"), (alice, "200", "Alice")], bot);
         let sent = |line: &str| {
-            let (messages, unresolved) = bodies(line, &members, Default::default());
+            let (messages, unresolved) = bodies(line, &members, Default::default()).unwrap();
             (
                 wire(json!({"message":messages[0]}))["message"].take(),
                 unresolved,
@@ -519,15 +519,15 @@ mod tests {
         let alice = "00000000-0000-4000-8000-000000000200";
         let members = Members::of(&[(alice, "200", "Alice")], "");
         let limits = crate::social::split::Limits {
-            max_qq_message_chars: 4,
+            max_qq_message_chars: 6,
             hard_max_messages: 2,
         };
-        let (messages, _) = bodies("@Alice 0123456789", &members, limits);
+        let (messages, _) = bodies("@Alice 0123456789", &members, limits).unwrap();
         assert_eq!(messages.len(), 3);
         assert_eq!(messages[0][0]["data"]["qq"], "200");
-        assert_eq!(messages[1], vec![text_segment("2345")]);
-        assert_eq!(messages[2], vec![text_segment("6789")]);
-        let (messages, _) = bodies("@all 今晚 @allen", &members, Default::default());
+        assert_eq!(messages[1], vec![text_segment("01234")]);
+        assert_eq!(messages[2], vec![text_segment("56789")]);
+        let (messages, _) = bodies("@all 今晚 @allen", &members, Default::default()).unwrap();
         assert_eq!(
             wire(json!({"message":messages[0]}))["message"],
             json!([{"type":"at","data":{"qq":"all"}},{"type":"text","data":{"text":" 今晚 @allen"}}])

@@ -117,6 +117,11 @@ enum Action {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Describe what this server asks of a QQ gateway.
+    Gateway {
+        #[command(subcommand)]
+        command: gateway::snowluma::Gateway,
+    },
     /// Resolve gateway paths and ports without opening an external session.
     SnowlumaRuntime,
     Init {
@@ -305,6 +310,12 @@ async fn execute(args: Args) -> Result<()> {
         Action::RenderSnowlumaConfig { output } => return gateway::snowluma::render(output, false),
         Action::RenderSnowlumaRuntime { output } => {
             return gateway::snowluma::write_scripts(output);
+        }
+        Action::Gateway {
+            command: gateway::snowluma::Gateway::Doctor { provider },
+        } => {
+            println!("{}", gateway::snowluma::contract(*provider));
+            return Ok(());
         }
         Action::SnowlumaRuntime => {
             println!("{}", gateway::snowluma::runtime()?);

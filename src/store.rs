@@ -177,7 +177,7 @@ pub enum Mutation {
     RecoverGroup(Box<crate::ingress::group_recovery::Recovery>),
     DisableGroup(Box<crate::ingress::group_recovery::Disable>),
     /// The stages, as a JSON list, of the Bots online.
-    TakeContacts(String),
+    TakeContacts(String, Vec<crate::ingress::takeover::Contact>),
     TakeGroup(Box<crate::ingress::takeover::Takeover>),
     LimitSwitch(Box<crate::ingress::limits::Switch>),
     Privacy(crate::privacy::Action),
@@ -391,8 +391,8 @@ impl Driver for SqliteDriver {
             Mutation::RecoverGroup(request) => {
                 return crate::ingress::group_recovery::apply(self.connection(), request).await;
             }
-            Mutation::TakeContacts(online) => {
-                return crate::ingress::takeover::contact(self.connection(), online).await;
+            Mutation::TakeContacts(online, asked) => {
+                return crate::ingress::takeover::contact(self.connection(), online, asked).await;
             }
             Mutation::TakeGroup(request) => {
                 return crate::ingress::takeover::group(self.connection(), request).await;
