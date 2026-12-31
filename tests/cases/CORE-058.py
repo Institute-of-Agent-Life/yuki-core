@@ -131,9 +131,12 @@ def run(ctx):
                 ctx.equal("publisher events have no fabricated human actor",
                           owner.rows("SELECT e.raw_actor,e.actor_stage,a.platform,a.namespace FROM notification_publications p JOIN events e ON e.id=p.event JOIN accounts a ON a.id=e.account_id ORDER BY p.event"),
                           [(None, None, "plugin", "news-a"), (None, None, "plugin", "news-b")])
-                quiet = a.call("notification.publish", request(entry, space, "ask-quiet", text="", ask_agent=True, agent_intent="Evaluate quietly"))
+                quiet = a.call("notification.publish", request(entry, space, "ask-quiet", text="", external_source="news-a", ask_agent=True, agent_intent="Evaluate quietly"))
                 raw, q = http.receive()
                 ctx.check("actual Main request includes original publisher", "news-a" in raw)
+                facts = "a notice's turn in a group is told that it is a group chat, and of no person"
+                ctx.equal(facts, notification_history.wakeup(json.loads(raw))[0], [{"scene": "群聊", "platform": "qq"}])
+                ctx.witness(notification_history.EXTERNAL + "test_group_wakeup_targets_the_group_without_a_person", facts)
                 reply(q, "quiet evaluation")
                 owner.until(lambda: owner.rows("SELECT id FROM executions WHERE id=? AND state='completed'", quiet["agent_execution"]))
                 ctx.equal("Main quiet keeps publication separate from public delivery",
@@ -261,7 +264,7 @@ def agent_send(ctx, sdk, aux):
         owner, folder, entry, _, params = private_owner(ctx, sdk, plugin, http)
         peer = aux.Peer(owner, folder)
         environment = {**os.environ, "YUKI_NOTIFICATION_QQ": "offline-subscription"}
-        notice = dict(params, event_key="release-42", text="", ask_agent=True,
+        notice = dict(params, event_key="release-42", text="", external_source=plugin, ask_agent=True,
                       summary="Subscription update: Release 42", agent_intent="Announce the release",
                       payload={"title": "Release 42"})
         with owner.svc.running(environment=environment):

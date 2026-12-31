@@ -80,11 +80,12 @@ pub async fn execution_erased(
         OR EXISTS(SELECT 1 FROM memory_read_redactions WHERE execution=?1)")
       .bind(exec).fetch_one(conn).await?)
 }
+/// Whether an owner may have a source. A person who was paused and then merged is who they became.
 async fn check(conn: &mut SqliteConnection, owner: &str, source: i64) -> Result<()> {
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM source_owners o JOIN events e ON e.id=?
          LEFT JOIN persons p ON p.id=e.raw_actor LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id)
-         WHERE o.id=? AND o.enabled AND ((p.enabled AND r.enabled) OR
+         WHERE o.id=? AND o.enabled AND (((p.enabled OR p.current_root IS NOT NULL) AND r.enabled) OR
            (e.raw_actor IS NULL AND EXISTS(SELECT 1 FROM notification_publications n
             JOIN notification_target_scope grant ON grant.plugin=n.plugin AND grant.entry=n.entry AND grant.receiver=n.receiver
             JOIN entries entry ON entry.id=n.entry AND entry.closed_at IS NULL
@@ -92,7 +93,7 @@ async fn check(conn: &mut SqliteConnection, owner: &str, source: i64) -> Result<
             LEFT JOIN persons owner ON owner.id=n.target_person LEFT JOIN persons root ON root.id=coalesce(owner.current_root,owner.id)
             WHERE n.event=e.id AND n.state='published'
             AND n.window=coalesce((SELECT generation FROM main_windows WHERE conversation=n.entry),1)
-            AND (n.target_person IS NULL OR (owner.enabled AND root.enabled)))))
+            AND (n.target_person IS NULL OR root.enabled))))
            AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
            AND NOT EXISTS(SELECT 1 FROM owner_erasures WHERE owner=o.id AND proof IS NULL))",
     )
@@ -349,10 +350,25 @@ pub(super) async fn scrub_participation_mentions(
 /// person forgotten, or an event its writer came to depend on after the read. Reads are recorded by fact and
 /// version (`memory_reads`), not by the events behind the fact when it was read. An execution started from a
 /// cleaned one is cleaned with it, and each stays recorded so a late reply to it is held.
+/// So is each execution whose history, whose summary of it, or whose talk read on the way showed an erased message
+/// it did not depend on.
 pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()> {
     let shown: Vec<String> = sqlx::query_scalar(
-        "WITH RECURSIVE shown(execution) AS (
+        "WITH RECURSIVE gone(item,event) AS (
+           SELECT h.id,h.source_event FROM invalidated_sources i JOIN history_items h ON h.source_event=i.source
+         ), folded(job,event) AS (
+           SELECT f.job,g.event FROM gone g JOIN compact_fragments f ON f.item=g.item
+           UNION SELECT j.id,p.event FROM folded p JOIN compact_jobs j ON j.prior_checkpoint=p.job
+         ), viewed(execution,event) AS (
+           SELECT v.execution,g.event FROM gone g JOIN compact_view_items v ON v.item=g.item
+           UNION SELECT j.execution,p.event FROM folded p JOIN compact_jobs j ON j.id=p.job
+           UNION SELECT v.execution,p.event FROM folded p JOIN compact_views v ON v.checkpoint=p.job
+           UNION SELECT t.execution,i.source FROM invalidated_sources i JOIN exec_public_tails t ON t.first_event=i.source AND t.last_event=i.source
+         ), shown(execution) AS (
            SELECT r.execution FROM memory_reads r JOIN memory_facts f ON f.id=r.fact WHERE f.status='erased'
+           UNION
+           SELECT v.execution FROM viewed v WHERE NOT EXISTS(
+             SELECT 1 FROM main_dependencies d WHERE d.execution=v.execution AND d.event=v.event)
            UNION
            SELECT child.id FROM shown s JOIN main_origins o ON o.parent=s.execution JOIN executions child ON child.origin=o.ref
          )

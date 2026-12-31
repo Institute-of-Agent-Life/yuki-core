@@ -368,7 +368,13 @@ pub enum Change {
     Watchdog(watchdog::Step),
     /// Her own timed wake: the person whose private route it runs in, and its slot.
     Wakeup(String, String),
-    Prepare(String, String, Option<std::collections::BTreeSet<i64>>),
+    /// The turn, its soul file, its transcribed audio, and the files it looked at that changed since.
+    Prepare(
+        String,
+        String,
+        Option<std::collections::BTreeSet<i64>>,
+        std::collections::HashMap<String, String>,
+    ),
     Hold(String, String),
     /// A paid send waits for its receiver: the turn sleeps until then, never held.
     Reconnect(String, i64),
@@ -409,8 +415,8 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
                 .bind(event).bind(until).execute(conn).await?;
             Ok(Value::Null)
         }
-        Change::Prepare(exec, soul, audio) => {
-            step::prepare(conn, cfg, exec, soul, audio.as_ref()).await
+        Change::Prepare(exec, soul, audio, changed) => {
+            step::prepare(conn, cfg, exec, soul, audio.as_ref(), changed).await
         }
         Change::Hold(exec, reason) => step::stop(conn, exec, reason).await,
         Change::Reconnect(exec, until) => {
@@ -466,6 +472,7 @@ pub fn start(
         data,
         active: HashMap::new(),
         opened: false,
+        since: now()?,
         tasks: tokio::task::JoinSet::new(),
         schedules_last: None,
         wake_last: None,
@@ -488,6 +495,8 @@ struct Runner {
     data: PathBuf,
     active: HashMap<String, Job>,
     opened: bool,
+    /// When this process began: before it starts any notice.
+    since: i64,
     tasks: tokio::task::JoinSet<String>,
     schedules_last: Option<std::time::Instant>,
     /// The last slot of her own wake this process saw.
@@ -575,7 +584,7 @@ impl Runner {
     }
 
     async fn resume_waits(&self, timestamp: i64) -> Result<()> {
-        let waits:Vec<String>=sqlx::query_scalar("SELECT w.id FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.state='armed' AND n.goal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work) ORDER BY w.rowid").fetch_all(self.store.readers()).await?;
+        let waits:Vec<String>=sqlx::query_scalar("SELECT w.id FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.state='armed' AND n.goal IS NOT NULL ORDER BY w.rowid").fetch_all(self.store.readers()).await?;
         for wait in waits {
             let mut read = self.store.readers().begin().await?;
             let ready = crate::work::wait::ready(&mut read, &wait, timestamp).await?;
@@ -598,6 +607,15 @@ impl Runner {
                 .await?;
             if first {
                 write(&self.store, &self.cfg, Change::Opened).await?;
+            }
+            let left: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM proactive_turns WHERE state='running')",
+            )
+            .fetch_one(self.store.readers())
+            .await?;
+            if left {
+                let lost = watchdog::Step::Lost(self.since, timestamp);
+                write(&self.store, &self.cfg, Change::Watchdog(lost)).await?;
             }
             self.opened = true;
         }
@@ -651,8 +669,8 @@ impl Runner {
             .unwrap_or(usize::MAX);
         let mut children = self.active.values().filter(|job| job.child).count();
         let rows=sqlx::query(&format!("SELECT x.id,l.lane,x.source IS NOT NULL AS foreground,EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work WHERE r.execution=x.id AND w.parent IS NOT NULL) AS child FROM executions x JOIN main_turns t ON t.execution=x.id JOIN main_work_lanes l ON l.execution=x.id WHERE x.state IN ('pending','running')
-          AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions suspended WHERE suspended.work=x.work_id) AND t.ready_after<=?1 AND NOT (?2 AND child) AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
-          WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions paused WHERE paused.work=p.work_id)
+          AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id) AND t.ready_after<=?1 AND NOT (?2 AND child) AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
+          WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=p.work_id)
             AND NOT EXISTS(SELECT 1 FROM work_runs q JOIN work_nodes n ON n.id=q.work WHERE q.execution=p.id AND n.status='queued' AND prior.ready_after>?1)) AND t.conversation NOT IN({}) ORDER BY t.rowid LIMIT 32",crate::commands::wishes::OWED))
           .bind(timestamp).bind(children>=most).fetch_all(self.store.readers()).await?;
         for row in rows {

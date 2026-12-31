@@ -324,7 +324,7 @@ pub(crate) async fn fetch(
         return Err("picture address not allowed".into());
     }
     if let Some(found) = runtime(store)?.direct(address, ANSWER).await? {
-        return Ok(found.data);
+        return Ok(found.snapshot().await?.data);
     }
     let mut next = address.to_owned();
     for _ in 0..4 {

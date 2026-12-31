@@ -134,20 +134,20 @@ def run(ctx):
             def invoke(name, args):
                 return invoke_many(name, [args])[0]
 
-            actor = invoke("find_contacts", {"target": {"person_id": a}})
+            actor, = invoke("find_contacts", {"target": {"person_id": a}})["items"]
             ctx.equal(
                 "a person_id target selects that person",
-                actor["target_id"],
+                actor["id"],
                 a,
             )
             ctx.equal(
                 "two transport bindings belong to one person",
-                sorted(x["binding_id"] for x in actor["bindings"]),
+                sorted(x["binding_id"] for x in actor["entries"]),
                 sorted([aa["assignment"], alternate["assignment"]]),
             )
-            upper = invoke("find_contacts", {"target": {"person_id": a.upper()}})
+            upper, = invoke("find_contacts", {"target": {"person_id": a.upper()}})["items"]
             ctx.equal(
-                "original UUID parsing is case-insensitive", upper["target_id"], a
+                "original UUID parsing is case-insensitive", upper["id"], a
             )
             first = invoke(
                 "find_contacts", {"type": "person", "name": "same", "limit": 1}
@@ -163,7 +163,7 @@ def run(ctx):
             )
             ctx.equal(
                 "keyset pages canonical people instead of duplicate accounts",
-                [first["items"][0]["target_id"], second["items"][0]["target_id"]],
+                [first["items"][0]["id"], second["items"][0]["id"]],
                 sorted([a, b]),
             )
             ctx.check(
@@ -173,6 +173,8 @@ def run(ctx):
                 # The model payload drops null fields, so the last page carries no cursor.
                 and second.get("next_cursor") is None,
             )
+            private_chats = rows("SELECT d.id,a.original_person FROM entries d JOIN assignments a ON a.id=d.actor_stage"
+                                 " WHERE d.scope='private' ORDER BY d.id")
             # Each continuation reserves the full serialized context again. Group independent
             # reads under the same root budget, while keeping cursor and privacy probes sequential.
             private, group, matched = invoke_many("find_contacts", [
@@ -182,16 +184,20 @@ def run(ctx):
             ])
             ctx.check(
                 "private conversation discovery does not enumerate a peer's history",
-                private["items"] and all(x["person_id"] == a for x in private["items"]),
+                private["items"] and all(
+                    x["id"] == a and x["conversations"]
+                    and {c["conversation_id"] for c in x["conversations"] if c["scope"] == "private"}
+                    == {entry for entry, person in private_chats if person == a}
+                    for x in private["items"]),
             )
             ctx.equal(
                 "one canonical group entry has a real observed binding",
                 len(group["items"]),
                 1,
             )
-            group_id = group["items"][0]["target_id"]
+            group_id = group["items"][0]["id"]
             ctx.equal("an exact account disambiguates two people with the same name",
-                      [row["target_id"] for row in matched["items"]], [b])
+                      [row["id"] for row in matched["items"]], [b])
             misses = [
                 ("20", "qq", "account matching never treats a prefix as a full account"),
                 ("301", "qq", "the account and platform must match the same active binding"),
@@ -204,8 +210,6 @@ def run(ctx):
                 ctx.equal(reason, result["items"], [])
                 ctx.check(reason + " explains an empty page", all(k in result["note"] for k in ("account", "name")))
             active = [("203", silent), ("204", b), ("202", c)]
-            private_chats = rows("SELECT d.id,a.original_person FROM entries d JOIN assignments a ON a.id=d.actor_stage"
-                                 " WHERE d.scope='private' ORDER BY d.id")
             pages = invoke_many("find_contacts", [{"account": number} for number, _ in active])
             for (number, owner), page in zip(active, pages, strict=True):
                 ctx.equal("only the active account owner is identified for " + number,
@@ -221,22 +225,22 @@ def run(ctx):
             ])
             ctx.equal("name search does not resolve an unobserved speaker", by_name["items"], [])
             ctx.equal("a group number can match without a type hint",
-                      [row["target_id"] for row in exact_group["items"]], [group_id])
+                      [row["id"] for row in exact_group["items"]], [group_id])
             ctx.check(
                 "original contact IDs are UUIDs independent of transport group strings",
                 str(uuid.UUID(group_id)) == group_id,
             )
             history = invoke(
                 "find_contacts",
-                {"target": {"binding_id": group["items"][0]["bindings"][0]["binding_id"]}},
+                {"target": {"binding_id": group["items"][0]["entries"][0]["binding_id"]}},
             )
             ctx.check(
                 "contact and historical conversation identify the same canonical group",
                 history["items"]
                 and all(
-                    x["space_id"] == group_id
-                    and x["person_id"] is None
-                    and x["platform"] == "qq"
+                    (x["type"], x["id"]) == ("group", group_id)
+                    and x["conversations"]
+                    and all((c["scope"], c["platform"]) == ("group", "qq") for c in x["conversations"])
                     for x in history["items"]
                 ),
             )
@@ -249,9 +253,10 @@ def run(ctx):
                 unseen["items"],
                 [],
             )
+            stranger, = stranger["items"]
             ctx.equal(
                 "a person seen only in private is found by their ID, with that chat",
-                (stranger["target_id"],
+                (stranger["id"],
                  [x["conversation_id"] for x in stranger["conversations"] if x["scope"] == "private"]),
                 (c, [entry for entry, person in private_chats if person == c]),
             )

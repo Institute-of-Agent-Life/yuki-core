@@ -337,6 +337,15 @@ async fn rewrite_sent(
             .bind(id)
             .execute(&mut *db)
             .await?;
+        // The receipt of the send names whom it mentioned.
+        sqlx::query(
+            "UPDATE operations SET result=json_remove(result,'$.mentioned_accounts') WHERE namespace=?1 AND json_valid(result)
+             AND operation_id=(SELECT operation_id FROM social_parts WHERE namespace=?1 AND child=?2)",
+        )
+        .bind(&execution)
+        .bind(&child)
+        .execute(&mut *db)
+        .await?;
         sqlx::query("UPDATE social_parts SET params=? WHERE namespace=? AND child=?")
             .bind(&body)
             .bind(execution)

@@ -7,7 +7,7 @@
 //! the two reads the first result back.
 mod catalog;
 mod changes;
-mod local;
+pub(crate) mod local;
 pub(crate) mod model;
 mod models;
 mod night;
@@ -15,7 +15,7 @@ mod ops;
 mod preferences;
 mod run;
 pub(crate) mod secrets;
-mod settings;
+pub(crate) mod settings;
 mod skills;
 mod sticker;
 #[cfg(test)]

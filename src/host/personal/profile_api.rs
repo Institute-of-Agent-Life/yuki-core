@@ -271,7 +271,7 @@ async fn activity(db: &mut SqliteConnection, who: &Principal, id: &str) -> Resul
     credentials::uuid(id)?;
     views::entry(db, who, id).await?;
     let latest:Option<(i64,String)>=sqlx::query_as("SELECT t.id,t.kind FROM control_trace_entries t JOIN executions x ON x.id=t.execution JOIN events e ON e.id=x.source WHERE e.entry_id=? AND t.expires>unixepoch() ORDER BY t.id DESC LIMIT 1").bind(id).fetch_optional(&mut *db).await?;
-    let rows:Vec<i64>=sqlx::query_scalar("SELECT t.created FROM control_trace_entries t JOIN executions x ON x.id=t.execution JOIN events e ON e.id=x.source WHERE e.entry_id=? AND x.state='running' AND NOT x.cancelled AND t.kind='execution' AND t.state='running' AND t.expires>unixepoch() GROUP BY x.id HAVING t.id=max(t.id) ORDER BY t.id").bind(id).fetch_all(&mut *db).await?;
+    let rows:Vec<i64>=sqlx::query_scalar("SELECT t.created FROM control_trace_entries t JOIN executions x ON x.id=t.execution JOIN events e ON e.id=x.source WHERE e.entry_id=? AND x.state='running' AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id) AND t.kind='execution' AND t.state='running' AND t.expires>unixepoch() GROUP BY x.id HAVING t.id=max(t.id) ORDER BY t.id").bind(id).fetch_all(&mut *db).await?;
     let mut sources = Vec::new();
     for start in rows {
         sources.push(
@@ -295,7 +295,7 @@ async fn status(
     screen: Value,
     control: Value,
 ) -> Result<Value> {
-    let live:Vec<String>=sqlx::query_scalar("SELECT DISTINCT e.id FROM entries e JOIN assignments a ON e.actor_stage=a.id JOIN persons p ON p.id=a.original_person AND p.enabled JOIN events v ON v.entry_id=e.id JOIN executions x ON x.source=v.id JOIN control_trace_entries t ON t.execution=x.id AND t.kind='execution' AND t.state='running' AND t.expires>unixepoch() WHERE e.scope='private' AND e.closed_at IS NULL AND coalesce(p.current_root,p.id)=? AND x.state='running' AND NOT x.cancelled ORDER BY e.id").bind(&who.root).fetch_all(&mut *db).await?;
+    let live:Vec<String>=sqlx::query_scalar("SELECT DISTINCT e.id FROM entries e JOIN assignments a ON e.actor_stage=a.id JOIN persons p ON p.id=a.original_person AND p.enabled JOIN events v ON v.entry_id=e.id JOIN executions x ON x.source=v.id JOIN control_trace_entries t ON t.execution=x.id AND t.kind='execution' AND t.state='running' AND t.expires>unixepoch() WHERE e.scope='private' AND e.closed_at IS NULL AND coalesce(p.current_root,p.id)=? AND x.state='running' AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id) ORDER BY e.id").bind(&who.root).fetch_all(&mut *db).await?;
     let rows:Vec<(String,i64,i64)>=sqlx::query_as("SELECT w.status,count(*),sum(w.updated >= (unixepoch()-86400)*1000) FROM work_nodes w JOIN persons p ON p.id=w.principal AND p.enabled JOIN entries e ON e.id=w.entry AND e.closed_at IS NULL WHERE coalesce(p.current_root,p.id)=? AND w.goal IS NOT NULL AND w.parent IS NULL AND NOT EXISTS(SELECT 1 FROM work_sources s JOIN invalidated_sources i ON i.source=s.event WHERE s.work=w.id) GROUP BY w.status").bind(&who.root).fetch_all(&mut *db).await?;
     let mut works = json!({"failed_recent":0});
     for (state, n, recent) in rows {

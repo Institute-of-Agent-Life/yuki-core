@@ -137,7 +137,8 @@ async fn view(
     let reason = failed
         .or(row.try_get::<Option<&str>, _>("suspension")?)
         .or(
-            if row.try_get::<Option<&str>, _>("run_state")? == Some("held") {
+            if status != "cancelled" && row.try_get::<Option<&str>, _>("run_state")? == Some("held")
+            {
                 row.try_get::<Option<&str>, _>("diagnostic")?
             } else {
                 None
@@ -211,7 +212,7 @@ pub(crate) async fn read(db: &mut SqliteConnection, method: &str, args: &Value) 
     Ok(json!({"items":items,"next_cursor":next}))
 }
 /// The hard boundary of a conversation, a new session or a stop: every Work open in it is cancelled with everything
-/// under it, whoever it belongs to. For a typed one it is what was open when the message `before` came. Returns how
+/// under it, whoever it belongs to. What an error had stopped has failed already and stays as it is. For a typed one it is what was open when the message `before` came. Returns how
 /// many.
 pub(crate) async fn stop_open(
     db: &mut SqliteConnection,
@@ -219,17 +220,18 @@ pub(crate) async fn stop_open(
     before: Option<i64>,
     key: &str,
 ) -> Result<usize> {
-    let open: Vec<(String, String, bool)> = sqlx::query_as(
+    let stopped = crate::runtime::main::watchdog::stopped_work("w.id");
+    let open: Vec<(String, String, bool)> = sqlx::query_as(&format!(
         "WITH RECURSIVE branch(id) AS(
           SELECT w.id FROM work_nodes w LEFT JOIN executions x ON x.id=w.owner_execution
            LEFT JOIN work_admin_metadata m ON m.work=w.id
-           WHERE w.entry=?1 AND w.status NOT IN('completed','cancelled','failed')
+           WHERE w.entry=?1 AND w.status NOT IN('completed','cancelled','failed') AND NOT {stopped}
             AND (?2 IS NULL OR coalesce(x.source<?2,m.created_ms<=(SELECT observed_at FROM events WHERE id=?2),1))
           UNION SELECT under.id FROM branch JOIN work_nodes under ON under.parent=branch.id)
          SELECT w.id,w.owner_execution,w.parent IS NULL OR w.parent NOT IN(SELECT id FROM branch)
          FROM branch CROSS JOIN work_nodes w ON w.id=branch.id
-         WHERE w.status NOT IN('completed','cancelled','failed') ORDER BY w.id",
-    )
+         WHERE w.status NOT IN('completed','cancelled','failed') ORDER BY w.id"
+    ))
     .bind(entry)
     .bind(before)
     .fetch_all(&mut *db)
@@ -309,7 +311,7 @@ pub(crate) async fn mutate(
                 .await?;
             // This authenticates the retained execution; operator capabilities never
             // become an actor on a model/effect request. Failure rolls this writer back.
-            crate::runtime::execution::eligible(db, &run)
+            crate::runtime::effects::authorize_resume(db, &run)
                 .await
                 .map_err(|_| "precondition_failed")?;
             sqlx::query("UPDATE work_waits SET state='cancelled' WHERE work=? AND state IN('proposed','armed')").bind(id).execute(&mut *db).await?;

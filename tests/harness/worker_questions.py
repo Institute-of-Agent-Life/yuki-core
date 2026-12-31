@@ -361,6 +361,101 @@ def scenes(Bench, results, texts, armed):
         reply(q, calls=[finish(t.id("done"))])
         t.ends(t.P, "completed")
 
+    def compacted(ctx, s):
+        """The same, and the run that goes on is then compacted: upstream keeps the message through it."""
+        with Bench(ctx, s, "original-compacted", extra="compact_soft_tokens=1\n", binding=True) as b, b.running():
+            o, words = b.o, "Investigate the full source. Do not deploy or resend the existing artifact."
+
+            def asked(what):
+                """The next request that is no summary's, and how many summaries were bought before it."""
+                bought = 0
+                while True:
+                    body, q = s.wire(what, o, b.model)
+                    if "上下文压缩要求]" not in str(body["messages"][-1]["content"]):
+                        return body, q, bought
+                    bought += 1
+                    s.check("a turn buys no summary without end", bought < 4)
+                    reply(q, "own private checkpoint")
+
+            event = o.human(words)
+            _, q, _ = asked("the model is asked")
+            reply(q, calls=[call("start", "manage_task", {"action": "start", "goal": words})])
+            _, q, _ = asked("the model is asked in its task")
+            s.behaviour()
+            reply(q, calls=[call("rewrite", "manage_task", {"action": "update", "goal": "Verify the source"})])
+            _, q, _ = asked("the model is asked after the update")
+            reply(q, calls=[call("wait", "wait", {"for": [{"seconds": 1}]})])
+            body, q, _ = asked("the task goes on after its wait")
+            kept = {"event_id": event, "text": words}
+            said = ("the run that goes on has the new goal and the message the task began with",
+                    "after its compaction the request still holds that message and its event")
+            s.equal(said[0], [(part["goal"], part.get("original_request")) for part in contexts(body) if "goal" in part],
+                    [("Verify the source", kept)])
+            reply(q, calls=[call("look", "get_tasks", {})])
+            body, q, bought = asked("the task is asked after its compaction")
+            s.equal(said[1], (bought, "own private checkpoint" in texts(body),
+                              [part["original_request"] for part in contexts(body) if part.get("original_request")][:1]), (1, True, [kept]))
+            reply(q, "done")
+            s.until("the task is complete", o, lambda: o.rows("SELECT status FROM work_nodes") == [("completed",)])
+            ctx.witness("tests/unit/test_work_protocol_continuity.py::"
+                        "test_original_trigger_requirements_survive_goal_rewrite_and_business_resume",
+                        *(f"{s.name} behaviour: {what}" for what in said))
+        return {"event": event}
+
+    def own_branch(t):
+        """A worker reads every Work of the conversation, and ends or resumes only what is below it (work_queries.py `_query`)."""
+        q, worker = t.pair()
+        reply(worker, calls=[call(t.id("read"), "get_tasks", {"id": t.P}), call(t.id("stop"), "manage_task", {"action": "cancel", "id": t.P}),
+                             call(t.id("nested"), "start_subtask", {"goal": "check a nested result"})])
+        asked = [t.wire("the worker and the one below it are asked") for _ in range(2)]
+        seen, worker = next((results(body, {t.id(n) for n in ("read", "stop", "nested")}), held) for body, held in asked
+                            if results(body, {t.id("nested")}))
+        nested = seen[t.id("nested")]["child_id"]
+        t.equal("the worker reads its parent, without what was done in it, and may not stop it",
+                (seen[t.id("read")].get("id"), seen[t.id("read")].get("status"), "recent_activity" in seen[t.id("read")],
+                 "error" in seen[t.id("stop")] or seen[t.id("stop")].get("ok") is False, t.status(t.P)[0]),
+                (t.P, "active", False, True, "active"))
+        for action, state in (("fail", "failed"), ("resume", "active"), ("cancel", "cancelled")):
+            reply(worker, calls=[call(t.id(action), "manage_task", {"action": action, "id": nested})])
+            asked = [t.wire(f"the worker is asked after its {action}") for _ in range(2 if action == "resume" else 1)]
+            worker, = [held for body, held in asked if results(body, {t.id(action)})]
+            t.equal(f"the worker's {action} reaches its own worker alone",
+                    (t.status(nested)[0], t.status(t.C)[0], t.status(t.P)[0]), (state, "active", "active"))
+        sibling = t.id("sibling")
+        reply(q, calls=[call(sibling, "start_subtask", {"goal": "sibling goal"})])
+        asked = [t.wire("the parent and the new worker are asked") for _ in range(2)]
+        (body, q), = [(body, held) for body, held in asked if results(body, {sibling})]
+        other = results(body, {sibling})[sibling]["child_id"]
+        reply(q, calls=[call(t.id("branch"), "manage_task", {"action": "cancel", "id": t.C})])
+        _, q = t.wire("the parent is asked after stopping one branch")
+        t.equal("stopping one branch leaves the parent and the other worker", [t.status(work)[0] for work in (t.C, t.P, other)],
+                ["cancelled", "active", "active"])
+        for body, held in asked:
+            if not results(body, {sibling}):
+                reply(held, "done")
+        t.ends(other, "completed")
+        reply(q, calls=[finish(t.id("done"))])
+        t.ends(t.P, "completed")
+
+    def old_session(t):
+        """subagent_repository.py:704-708: a worker of an earlier session is not taken up again."""
+        q, cq = t.pair()
+        reply(cq, "done")
+        t.ends(t.C, "completed")
+        reply(q, calls=[finish(t.id("done"))])
+        t.ends(t.P, "completed")
+        t.o.op("person", "set-admin", t.o.actor, "true")
+        event = t.o.human("/ai new")
+        t.until("a new session begins", lambda: t.o.rows("SELECT 1 FROM main_controls WHERE event=?", event))
+        t.o.human("把刚才那个子任务再跑一次")
+        _, q = t.wire("the model is asked in the new session")
+        runs = "SELECT count(*) FROM work_runs WHERE work=?"
+        before = t.o.rows(runs, t.C)
+        _, q, seen = t.b.ask(q, call(t.id("again"), "manage_task", {"action": "resume", "id": t.C}))
+        t.equal("a worker of an earlier session is refused, and does not run again",
+                ("subagent_not_owned" in json.dumps(seen), t.status(t.C)[0], t.o.rows(runs, t.C)), (True, "completed", before))
+        reply(q, "好的")
+
     def one_place(t):
         """One worker runs at a time: a worker that waits for its parent takes no place, and the next begins once the one
         before it is over."""
@@ -409,6 +504,7 @@ def scenes(Bench, results, texts, armed):
     return [("work-endings", staged("endings", answered_then_final, answered_then_finish, said_it_was_saved, empty_final,
                                     empty_final_to_the_caller)),
             ("worker-resumed", staged("resumed", paused_then_resumed, asking_then_resumed, failed_then_resumed, original_kept)),
+            ("worker-branch", staged("branch", own_branch, old_session)), ("work-compacted", compacted),
             # One worker at a time: a grandchild begins only after the worker that started it is over.
             ("worker-dispatch", staged("dispatch", dispatched_beside_the_end, worker_ends_with_everything, one_place,
                                        environment={**os.environ, "SUBAGENT_CONCURRENCY": "1"})),

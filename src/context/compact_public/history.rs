@@ -33,7 +33,8 @@ impl Fragment {
     }
 }
 /// A message of Yuki's own, as upstream shows her one: under her current name and the account that
-/// sent it, or, where nobody had spoken to her, under what made her write.
+/// sent it, or, where nobody had spoken to her, under what made her write. What a message of another
+/// conversation made her say here names that message.
 fn own_line(
     row: &sqlx::sqlite::SqliteRow,
     zone: &str,
@@ -57,7 +58,11 @@ fn own_line(
         _ if alone => "主动消息｜Yuki 主动发起".to_owned(),
         _ => format!("{}|presence:{}", name, row.try_get::<&str, _>("stage")?),
     };
-    Ok(Some(format!("[{clock}｜{who}]\n#{event}>{text}")))
+    let relay = match row.try_get::<Option<i64>, _>("cause")? {
+        Some(cause) => format!("|转达:#{cause}"),
+        None => String::new(),
+    };
+    Ok(Some(format!("[{clock}｜{who}]\n#{event}{relay}>{text}")))
 }
 pub(super) async fn current(
     conn: &mut SqliteConnection,
@@ -65,7 +70,9 @@ pub(super) async fn current(
     zone: &str,
 ) -> Result<Option<Fragment>> {
     let row=sqlx::query("SELECT h.id,h.revision,h.source_event,h.outbound,e.envelope,e.occurred_at,o.body,o.namespace,o.child,o.stage,o.observed_at AS sent_at,d.event AS delivered,m.ref AS origin,m.kind AS origin_kind,
-      (SELECT p.event FROM notification_publications p WHERE p.origin=m.ref) AS notice
+      (SELECT p.event FROM notification_publications p WHERE p.origin=m.ref) AS notice,
+      (WITH RECURSIVE up(id) AS(SELECT o.namespace UNION SELECT g.parent FROM up JOIN executions u ON u.id=up.id JOIN main_origins g ON g.ref=u.origin AND g.kind IN('work','child') WHERE g.parent IS NOT NULL)
+       SELECT s.id FROM up JOIN executions u ON u.id=up.id JOIN events s ON s.id=u.source WHERE s.entry_id!=o.entry AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=s.id) LIMIT 1) AS cause
       FROM history_items h LEFT JOIN events e ON e.id=h.source_event LEFT JOIN social_outbound o ON o.id=h.outbound
       LEFT JOIN personal_deliveries d ON d.outbound=o.id LEFT JOIN executions x ON x.id=o.namespace LEFT JOIN main_origins m ON m.ref=x.origin
       WHERE h.id=? AND h.visible AND ((h.source_event IS NOT NULL AND json_extract(e.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)) OR (h.outbound IS NOT NULL AND o.body!='{}' AND NOT o.recalled))")
@@ -99,7 +106,10 @@ pub(super) async fn current(
         }
         (
             json!(["outbound", producer, row.try_get::<String, _>("child")?]).to_string(),
-            raw,
+            match row.try_get::<Option<i64>, _>("cause")? {
+                Some(cause) => json!([raw, cause]),
+                None => raw,
+            },
             json!({"role":"assistant","content":text}),
         )
     };
@@ -119,16 +129,31 @@ pub(super) async fn current(
 }
 pub(super) async fn bind(conn: &mut SqliteConnection, exec: &str, f: &Fragment) -> Result<()> {
     if let Some(event) = f.event {
-        sqlx::query("INSERT OR IGNORE INTO main_dependencies VALUES(?,?)")
-            .bind(exec)
-            .bind(event)
-            .execute(&mut *conn)
-            .await?;
+        // What nobody addressed to Yuki is only in her view: she acts for nobody by it, and its erasure
+        // cleans the turns that showed it (`redact_memory_reads`) without taking what they made.
+        sqlx::query(
+            "INSERT OR IGNORE INTO main_dependencies SELECT ?1,event_id FROM accepted_sources WHERE event_id=?2",
+        )
+        .bind(exec)
+        .bind(event)
+        .execute(&mut *conn)
+        .await?;
     }
     if let Some(producer) = &f.producer {
         sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)").bind(exec).bind(producer).execute(conn).await?;
     }
     Ok(())
+}
+/// The messages a turn answers, as history items. They come after its history, so a summary made on its way
+/// ends before the first of them.
+pub(super) async fn own(conn: &mut SqliteConnection, exec: &str) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM history_items WHERE source_event IN(
+          SELECT event FROM main_inputs WHERE execution=?1 UNION SELECT source FROM executions WHERE id=?1) ORDER BY id",
+    )
+    .bind(exec)
+    .fetch_all(conn)
+    .await?)
 }
 pub(super) async fn head(
     conn: &mut SqliteConnection,
@@ -298,20 +323,29 @@ pub async fn prepare(
             sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,d.event FROM compact_jobs j JOIN main_dependencies d ON d.execution=j.execution WHERE j.id=?").bind(exec).bind(prior).execute(&mut *conn).await?;
         }
         let ceiling: i64 = sqlx::query_scalar(
-            "SELECT coalesce((SELECT id FROM history_items WHERE source_event=?),0)",
+            // A group's turn is shown what was said up to now (upstream `prepare_prompt_snapshot`), but nothing
+            // after a stop still to be carried out: that belongs to nobody yet.
+            "SELECT coalesce((SELECT CASE WHEN d.scope='group' AND x.source IS NOT NULL THEN coalesce(
+               (SELECT min(p.id) FROM stops_waiting s JOIN history_items p ON p.entry=s.entry AND p.source_event>s.event WHERE s.entry=d.id AND p.source_event>?1),
+               (SELECT max(id)+1 FROM history_items)) ELSE h.id END
+              FROM history_items h JOIN entries d ON d.id=h.entry LEFT JOIN executions x ON x.id=?2 WHERE h.source_event=?1),0)",
         )
         .bind(asked)
+        .bind(exec)
         .fetch_one(&mut *conn)
         .await?;
+        // Whatever was said here, to Yuki or not (upstream `prepare_prompt_snapshot`). What is only read
+        // starts nothing: the sources Main answers stay the accepted ones.
         let ids:Vec<i64>=sqlx::query_scalar(&format!("SELECT h.id FROM history_items h LEFT JOIN events e ON e.id=h.source_event LEFT JOIN social_outbound o ON o.id=h.outbound LEFT JOIN main_turns t ON t.execution=o.namespace
           WHERE h.entry=?1 AND h.visible AND h.id>?2 AND h.id<?3 AND (
-           (e.id IS NOT NULL AND EXISTS(SELECT 1 FROM accepted_sources WHERE event_id=e.id) AND e.id>coalesce((SELECT max(c.event) FROM session_starts c JOIN events ctrl ON ctrl.id=c.event WHERE ctrl.entry_id=?1 AND c.generation=?4),0)
+           (e.id IS NOT NULL AND e.id>coalesce((SELECT max(c.event) FROM session_starts c JOIN events ctrl ON ctrl.id=c.event WHERE ctrl.entry_id=?1 AND c.generation=?4),0)
             AND NOT {})
-           OR (o.id IS NOT NULL AND (t.window=?4 OR EXISTS(SELECT 1 FROM notification_publications p WHERE p.delivery_execution=o.namespace AND p.window=?4)))) ORDER BY h.id",crate::context::event::command("e.id")))
+           OR (o.id IS NOT NULL AND (coalesce((SELECT p.window FROM social_parts s JOIN social_plans p ON p.namespace=s.namespace AND p.operation_id=s.operation_id WHERE s.namespace=o.namespace AND s.child=o.child),t.window)=?4 OR EXISTS(SELECT 1 FROM notification_publications p WHERE p.delivery_execution=o.namespace AND p.window=?4)))) ORDER BY h.id",crate::context::event::command("e.id")))
             .bind(&entry).bind(since).bind(ceiling).bind(generation).fetch_all(&mut *conn).await?;
+        let own = own(conn, exec).await?;
         let earlier = sent(conn, exec, &entry, generation).await?;
         let mut open: Option<Open> = None;
-        for item in ids {
+        for item in ids.into_iter().filter(|id| !own.contains(id)) {
             if let Some(mut f) = current(conn, item, zone).await? {
                 bind(conn, exec, &f).await?;
                 if let Some(old) = earlier.get(&item).filter(|old| {

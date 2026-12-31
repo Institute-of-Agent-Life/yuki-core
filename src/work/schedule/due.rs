@@ -10,12 +10,48 @@ use sqlx::{Row, SqliteConnection, SqlitePool};
 
 /// Schedules with an occurrence to settle, and, where tasks may start, one that is due.
 pub async fn ready(pool: &SqlitePool, now: i64, start: bool) -> Result<Vec<i64>> {
-    Ok(sqlx::query_scalar("SELECT id FROM (
+    let stopped = crate::runtime::main::watchdog::stopped_work("x.work_id");
+    Ok(sqlx::query_scalar(&format!("SELECT id FROM (
       SELECT s.id, s.next_due AS due FROM schedules s WHERE ?2 AND s.status='active' AND s.next_due<=?1 AND NOT EXISTS(SELECT 1 FROM schedule_occurrences o WHERE o.schedule=s.id AND o.status='running')
       UNION ALL SELECT o.schedule,o.planned_utc FROM schedule_occurrences o JOIN executions x ON x.id=o.execution LEFT JOIN work_nodes w ON w.id=x.work_id
       WHERE o.status='running' AND ((x.work_id IS NOT NULL AND o.work IS NULL) OR
-        (x.work_id IS NULL AND (x.state IN('completed','held') OR x.cancelled)) OR w.status IN('completed','failed','cancelled')))
-      ORDER BY due,id LIMIT 32").bind(now).bind(start).fetch_all(pool).await?)
+        (x.work_id IS NULL AND (x.state IN('completed','held') OR x.cancelled)) OR w.status IN('completed','failed','cancelled') OR {stopped}))
+      ORDER BY due,id LIMIT 32")).bind(now).bind(start).fetch_all(pool).await?)
+}
+
+/// How a run without a Work ended that is held. What the authority check refused before anything was sent is
+/// `blocked`: nothing ran. An answered or refused request, or a limit, is a known error: `failed`. Whatever cut
+/// the run off, a lost process or an error of its own, leaves its outcome `uncertain`. None of them runs again.
+fn held(diagnostic: &str, lost: bool) -> &'static str {
+    match diagnostic {
+        DENIED => "blocked",
+        "unknown" | "dispatched" if lost => "uncertain",
+        "unknown"
+        | "dispatched"
+        | "rejected"
+        | "response_held"
+        | "validation_failed"
+        | "native_search_unanswered"
+        | "model_capability_unavailable"
+        | "model_route_unreachable"
+        | "model_request_capacity"
+        | "media_request_budget_exceeded"
+        | "segment_budget"
+        | "compact_admin_required" => "failed",
+        _ => "uncertain",
+    }
+}
+const DENIED: &str = "original_schedule_authority_denied";
+
+/// The last request of a run left this process and nothing came back, not even a failure to read.
+const LOST: &str = "SELECT coalesce((SELECT p.state IN('unknown','dispatched') AND coalesce(p.diagnostic,'interrupted')='interrupted'
+  FROM model_attempts p JOIN model_requests r ON r.id=p.logical JOIN activations a ON a.id=r.activation
+  WHERE a.execution=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1),0)";
+async fn stopped(conn: &mut SqliteConnection, work: Option<&str>) -> Result<bool> {
+    match work {
+        Some(work) => crate::runtime::main::watchdog::stopped(conn, work).await,
+        None => Ok(false),
+    }
 }
 
 async fn settle(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool> {
@@ -30,11 +66,14 @@ async fn settle(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool> 
             .execute(&mut *conn)
             .await?;
     }
+    let diagnostic: Option<String> = o.try_get("turn_diagnostic")?;
     let state = if let Some(w) = o.try_get::<Option<String>, _>("work_state")? {
         match w.as_str() {
             "completed" => "succeeded",
             "failed" => "failed",
             "cancelled" => "cancelled",
+            // An error stopped the Work: this run is over, and whoever resumes the Work begins no new run.
+            _ if stopped(conn, work.as_deref()).await? => "failed",
             _ => return Ok(true),
         }
     } else if o.try_get::<bool, _>("cancelled")? {
@@ -42,23 +81,26 @@ async fn settle(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool> 
     } else {
         match o.get::<String, _>("state").as_str() {
             "completed" => "succeeded",
-            "held" => "blocked",
+            "held" => {
+                let lost: bool = sqlx::query_scalar(LOST)
+                    .bind(o.try_get::<&str, _>("execution")?)
+                    .fetch_one(&mut *conn)
+                    .await?;
+                held(diagnostic.as_deref().unwrap_or_default(), lost)
+            }
             _ => return Ok(true),
         }
     };
     let planned: i64 = o.try_get("planned_utc")?;
     sqlx::query("UPDATE schedule_occurrences SET status=?,diagnostic=? WHERE id=?")
         .bind(state)
-        .bind(o.try_get::<Option<String>, _>("turn_diagnostic")?)
+        .bind(&diagnostic)
         .bind(o.get::<i64, _>("id"))
         .execute(&mut *conn)
         .await?;
     // Reader 18 counts every terminal transition, including a refusal
     // before dispatch. Undo just that transition in the same owner transaction.
-    if state == "blocked"
-        && o.try_get::<Option<&str>, _>("turn_diagnostic")?
-            == Some("original_schedule_authority_denied")
-    {
+    if state == "blocked" {
         sqlx::query("UPDATE schedules SET run_count=run_count-1 WHERE id=? AND run_count>0")
             .bind(id)
             .execute(&mut *conn)
@@ -73,7 +115,7 @@ async fn settle(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool> 
     let capped = s
         .try_get::<Option<i64>, _>("max_runs")?
         .is_some_and(|cap| s.get::<i64, _>("run_count") >= cap);
-    if capped && state != "blocked" {
+    if capped {
         sqlx::query("UPDATE schedules SET status='completed',next_due=NULL WHERE id=?")
             .bind(id)
             .execute(conn)
@@ -81,16 +123,15 @@ async fn settle(conn: &mut SqliteConnection, id: i64, now: i64) -> Result<bool> 
     } else if s.try_get::<Option<i64>, _>("next_due")? == Some(planned) {
         let rule: Trigger = serde_json::from_str(s.get("trigger_json"))?;
         let due = rule.after_completion(planned, now, s.get("zone"))?;
-        let next_status = if state == "blocked" {
-            "blocked"
-        } else if due.is_none() {
-            if state == "succeeded" {
-                "completed"
-            } else {
-                "failed"
-            }
+        let next_status = if due.is_none() && state == "succeeded" {
+            // Nothing is left to pause or resume.
+            "completed"
         } else if status == "paused" {
             "paused"
+        } else if state == "blocked" {
+            "blocked"
+        } else if due.is_none() {
+            "failed"
         } else {
             "active"
         };
@@ -146,7 +187,11 @@ pub async fn reconcile(conn: &mut SqliteConnection, cfg: &Config, id: i64, now: 
             .bind(&exec)
             .execute(&mut *conn)
             .await?;
-        sqlx::query("UPDATE main_turns SET diagnostic='original_schedule_authority_denied' WHERE execution=?").bind(&exec).execute(&mut *conn).await?;
+        sqlx::query("UPDATE main_turns SET diagnostic=? WHERE execution=?")
+            .bind(DENIED)
+            .bind(&exec)
+            .execute(&mut *conn)
+            .await?;
     } else {
         execution::root(
             conn,
@@ -316,4 +361,24 @@ pub async fn self_group_route(
         window: r.get("window"),
         revision: Some(revision),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_known_error_failed_and_a_run_cut_off_is_uncertain() {
+        for (diagnostic, lost, status) in [
+            (DENIED, false, "blocked"),
+            ("rejected", false, "failed"),
+            ("response_held", false, "failed"),
+            ("unknown", false, "failed"),
+            ("unknown", true, "uncertain"),
+            ("runner_failed", false, "uncertain"),
+            ("window_reset", false, "uncertain"),
+        ] {
+            assert_eq!(held(diagnostic, lost), status, "{diagnostic} {lost}");
+        }
+    }
 }

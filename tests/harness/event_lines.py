@@ -24,8 +24,8 @@ PEOPLE = {letter: "00000000-0000-4000-8000-%012d" % (67900 + n) for n, letter in
 class Room:
     """One group with Yuki, where each accepted message is answered before the next."""
 
-    def __init__(self, ctx, model):
-        self.o = Owner(ctx, "event-lines", 66)
+    def __init__(self, ctx, model, name="event-lines"):
+        self.o = Owner(ctx, name, 66)
         self.o.config(model, "root_tool_calls=80\nresult_page_budget=32000\n", binding=False)
         roomy(self.o)
         self.model, self.at, self.serial = model, 1000, 0
@@ -251,7 +251,7 @@ def tools(ctx, room, asker):
     def names(ask, entry):
         target = {"target": {"conversation_id": entry}}
         (found,), (history,) = ask("find_contacts", target), ask("read_chat", target)
-        return ([(item["conversation_id"], item["display_name"]) for item in found["items"]],
+        return ([(row["conversation_id"], row["name"]) for item in found["items"] for row in item["conversations"]],
                 [source["name"] for source in history["sources"]])
 
     entry, = o.rows("SELECT entry_id FROM events WHERE id=?", group[0])[0]

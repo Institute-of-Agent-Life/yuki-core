@@ -1,15 +1,18 @@
 """Who a message is from, through the QQ gateway of a deployment that meets its people by itself: names, accounts that
 change hands, are paused, end or are forgotten, and messages that come late or twice."""
 import json
+import sqlite3
 import time
 import uuid
 from contextlib import closing
 
-from tests.harness.adopted_bot import Deployment, prove
+from tests.harness.adopted_bot import Deployment, ack, expect, plain_text, prove
+from tests.harness.person_claims import MERGED, ROUTES, UNUSABLE
 
 OBSERVED = "tests/integration/test_ingress_person_observation.py::"
 IDENTITY = "tests/unit/test_person_identity.py::"
 AUTHORITY = "tests/unit/test_person_authority.py::"
+LIFECYCLE = "tests/unit/test_assignment_admin_lifecycle.py::"
 HISTORY = "tests/unit/test_account_author_history.py::"
 NAMES = "tests/unit/test_account_name_observations.py::"
 GROUP = json.dumps(["qq", "qq", "700"], separators=(",", ":"))
@@ -121,6 +124,29 @@ def names(ctx, i):
     ctx.witness(NAMES + "test_unknown_native_mention_records_account_without_creating_person", seen)
 
 
+def strangers(ctx, i):
+    """What another Bot says in a group names the group, and makes nobody a person or a member."""
+    people, members = i.people(), i.rows("SELECT * FROM memory_group_relations ORDER BY 1,2")
+    space = json.dumps(["qq", "qq", "704"], separators=(",", ":"))
+
+    def said(text, title):
+        return i.heard(i.packet("7777", text, group=704, group_name=title, sender={"nickname": "Another Bot", "is_bot": True}))
+
+    said("first", "Observed title")
+    said("second", "")
+    titled = "another Bot's message gives its group the title, which a message without one leaves alone"
+    ctx.equal(titled, i.rows("SELECT name FROM contact_spaces WHERE space_key=?", space), [("Observed title",)])
+    nobody = "another Bot is nobody: no person, no binding and no membership"
+    ctx.equal(nobody, (i.people(), i.stages("7777"), i.rows("SELECT * FROM memory_group_relations ORDER BY 1,2"),
+                       i.rows("SELECT DISTINCT e.raw_actor FROM events e JOIN accounts a ON a.id=e.account_id WHERE a.native='7777'")),
+              (people, [], members, [(None,)]))
+    aside = i.packet("555", "said to nobody", group=704)
+    i.heard(aside)
+    listens = "the group is open, and Yuki answers there only when she is addressed"
+    ctx.equal(listens, [accepted for _, accepted in i.d.event(aside)], [0])
+    ctx.witness(OBSERVED + "test_external_bot_title_is_local_metadata_without_a_person_or_membership", titled, nobody, listens)
+
+
 def renamed(ctx, i):
     """Yuki's former account becomes a person's; a chosen name outlasts what platforms call them."""
     own = i.account("8001")["assignment"]
@@ -175,22 +201,39 @@ def hands(ctx, i):
     ctx.equal(once, i.heard(late), event)
     ctx.witness(HISTORY + "test_first_late_event_uses_original_person_and_stage_without_new_owner_entry", theirs, apart, once)
 
-    source, target, old, new = i.twice("92002")
-    early = i.packet("92002", "original account fact", at=i.began - MINUTE)
-    event = i.heard(early)
-    account = i.rows("SELECT id FROM accounts WHERE native='92002'")[0][0]
-    fact = "a message from before anybody is known to have had the account is the account's and in no conversation"
-    ctx.equal(fact, event[1:], (None, None, None, account))
-    stored = i.rows("SELECT envelope FROM events WHERE id=?", event[0])[0][0]
-    other = "different payload under the old native ID"
-    forged = {**json.loads(stored), "text": other, "segments": [dict(type="text", text=other)]}
-    i.d.svc.command("operator", "ingress", "record", json.dumps(forged), accepted=False, name="another text under its ID is refused")
-    stays = "the same message again is the same event, and another text under its ID changes nothing"
-    ctx.equal(stays, (i.heard(early), i.rows("SELECT envelope FROM events WHERE id=?", event[0])), (event, [(stored,)]))
-    none = "neither of the two people got a conversation from it"
-    ctx.equal(none, (i.rows("SELECT count(*) FROM entries WHERE actor_stage IN(?,?)", old, new), i.stages("92002")[1][1]), ([(0,)], target))
-    ctx.witness(HISTORY + "test_unproved_private_author_is_one_account_fact_and_payload_conflict_stays_conflict[before_first_seen]",
-                fact, stays, none)
+
+def unproven(ctx, i):
+    """What nobody is proven to have said is the account's own: before anybody is known to have had it, or in a time
+    whose end or whose successor's beginning was never written down."""
+    unknown_end = "UPDATE assignments SET end_unproven=1 WHERE id=?"
+    for native, case, at, unknown in (
+            ("92002", "before_first_seen", i.began - MINUTE, ()),
+            ("92006", "unknown_end", i.began + 5 * MINUTE, ((unknown_end, 0),)),
+            ("92007", "unknown_current_start", i.began + 5 * MINUTE,
+             ((unknown_end, 0), ("UPDATE assignments SET started_at=NULL WHERE id=?", 1)))):
+        also = "" if case == "before_first_seen" else ": " + case
+        source, target, old, new = i.twice(native)
+        with closing(sqlite3.connect(i.d.svc.data / "core.sqlite", timeout=10)) as db:
+            for sql, stage in unknown:
+                db.execute(sql, ((old, new)[stage],))
+            db.commit()
+        early = i.packet(native, "original account fact", at=at)
+        event = i.heard(early)
+        account = i.rows("SELECT id FROM accounts WHERE native=?", native)[0][0]
+        fact = "a message from before anybody is known to have had the account is the account's and in no conversation" + also
+        ctx.equal(fact, event[1:], (None, None, None, account))
+        stored = i.rows("SELECT envelope FROM events WHERE id=?", event[0])[0][0]
+        other = "different payload under the old native ID"
+        forged = {**json.loads(stored), "text": other, "segments": [dict(type="text", text=other)]}
+        i.d.svc.command("operator", "ingress", "record", json.dumps(forged), accepted=False,
+                        name="another text under its ID is refused" + also)
+        stays = "the same message again is the same event, and another text under its ID changes nothing" + also
+        ctx.equal(stays, (i.heard(early), i.rows("SELECT envelope FROM events WHERE id=?", event[0])), (event, [(stored,)]))
+        none = "neither of the two people got a conversation from it" + also
+        ctx.equal(none, (i.rows("SELECT count(*) FROM entries WHERE actor_stage IN(?,?)", old, new), i.stages(native)[1][1]),
+                  ([(0,)], target))
+        ctx.witness(HISTORY + "test_unproved_private_author_is_one_account_fact_and_payload_conflict_stays_conflict[%s]" % case,
+                    fact, stays, none)
 
 
 def ends(ctx, i):
@@ -255,16 +298,192 @@ def heard_again(ctx, i, sent, event, back):
         ctx.witness(HISTORY + "test_yuki_role_replacement_deduplicates_by_stable_receiver_account", same, kept)
 
 
+def places(ctx, i):
+    """Where a merged person is written to of Yuki's own accord, by whether her account is connected and who is paused."""
+    d = i.d
+
+    def somebody(native, name):
+        """A person with a private conversation: who they are, their binding and the conversation."""
+        who = i.person(name)
+        binding = i.account(native, who)["assignment"]
+        return who, binding, i.heard(i.packet(native, "hello"))[3]
+
+    def written_to(person):
+        return i.rows("SELECT r.entry,r.enabled,v.revision FROM proactive_routes r JOIN proactive_versions v"
+                      " ON v.person=r.person WHERE r.person=?", person)
+
+    def route(person, *entry):
+        i.op("main", "proactive-route", person, *entry, name="where a person is written to is set")
+
+    def merge(source, target):
+        i.op("person", "merge", source, target, name="two people are merged")
+
+    def types(native, line):
+        """What a paused person's typed command is answered."""
+        i.peer.send(i.packet(native, line))
+        while True:
+            frame = expect(i.peer, "send_private_msg")
+            ack(i.peer, frame, {"message_id": 1})
+            said = plain_text(frame["params"]["message"])
+            # Yuki may still be answering what somebody said before: that there is no model here.
+            if str(frame["params"]["user_id"]) == native and said in (MERGED, UNUSABLE):
+                return said
+
+    d.until(lambda: not d.state()[1]["connected"])
+    with closing(d.connect()) as i.peer:
+        prove(i.peer, "100")
+        d.until(lambda: d.state()[1]["online"])
+        (a, _, at_a), (b, _, at_b) = (somebody(native, name) for native, name in (("93001", "Has a place"), ("93002", "Has none")))
+        route(a, at_a)
+        for number, state in enumerate(("paused", "missing", "disabled_binding")):
+            case = "claim-%s-False" % state
+            mine, theirs = str(93011 + 10 * number), str(93012 + 10 * number)
+            source, _, source_entry = somebody(mine, "Paused, " + state)
+            target, binding, target_entry = somebody(theirs, "Of the code, " + state)
+            route(source, source_entry)
+            if state != "missing":
+                route(target, target_entry)
+            if state == "paused":
+                route(target)
+            if state == "disabled_binding":
+                i.op("account", "enabled", binding, "false", int(time.time() * 1000), name="a binding is paused")
+            i.op("person", "set-enabled", source, "false", name="a person is paused")
+            before = written_to(target)
+            code = i.op("personal", "issue", target, str(uuid.uuid4()), "chat", name="a code is issued")["code"]
+            said = types(mine, "/ai link " + code)
+            root = i.op("person", "get", source, name="a person is read")["root"]
+            whole = "the two people are one: " + case
+            ctx.equal(whole, (said, root), (MERGED, target))
+            expected = before if state == "paused" else []
+            place = "the person is written to at their own place, else at the one that works, else nowhere: " + case
+            ctx.equal(place, (written_to(target), written_to(source)), (expected, []))
+            again = types(mine, "/ai link " + code)
+            once = "the same request again changes nothing: " + case
+            ctx.equal(once, (again, written_to(target)), (UNUSABLE, expected))
+            ctx.witness(ROUTES + "test_merge_keeps_live_target_or_inherits_only_available_source[%s]" % case, whole, place, once)
+    d.until(lambda: not i.rows("SELECT stage FROM qq_connections"))
+    merge(a, b)
+    nowhere = "without a connection of Yuki's the merged person's place is not taken over"
+    ctx.equal(nowhere, (written_to(a), written_to(b)), ([], []))
+    with closing(d.connect()) as i.peer:
+        prove(i.peer, "100")
+        d.until(lambda: i.rows("SELECT stage FROM qq_connections"))
+        route(b, at_a)
+        original = [row[:2] for row in written_to(b)]
+        route(b, at_b)
+        own = written_to(b)
+        merge(i.person("Without an account"), b)
+        accepted = "the current person may be written to at the merged person's own binding, and be moved to theirs"
+        ctx.equal(accepted, (original, [row[:2] for row in own]), ([(at_a, 1)], [(at_b, 1)]))
+        stays = "another merge leaves the place they have"
+        ctx.equal(stays, written_to(b), own)
+    ctx.witness(IDENTITY + "test_route_trigger_accepts_root_to_original_binding_and_keeps_target_route", nowhere, accepted, stays)
+
+
+def registered(ctx, i):
+    """Yuki's number is taken off the books and registered anew while its connection stays."""
+    d = i.d
+
+    def control(kind, method, **body):
+        if kind == "write":
+            body.setdefault("request_id", str(uuid.uuid4()))
+        return i.op("control", kind, method, json.dumps(body), name="control " + method)
+
+    def view(stage):
+        return control("read", "presence.get", id=stage)
+
+    def passed():
+        """Everything sent before this is dealt with: the gateway reads in order."""
+        for online in (False, True):
+            i.peer.send({"post_type": "meta_event", "meta_event_type": "heartbeat", "self_id": 100,
+                         "status": {"online": online, "good": online}, "interval": 30000})
+            d.until(lambda: d.state()[1]["online"] == online)
+
+    def register():
+        request = dict(platform="qq", external_account_id="100", expected_revision=0, request_id=str(uuid.uuid4()))
+        return request, control("write", "presence.register", **request)
+
+    def off(stage):
+        ended = control("write", "presence.unregister", id=stage, expected_revision=view(stage)["revision"])
+        lost = i.packet("555", "nobody of Yuki's hears this")
+        i.peer.send(lost)
+        passed()
+        return ended["effective_state"]["status"], i.event(lost)
+
+    def speaks():
+        """The binding of Yuki's that hears the next message."""
+        # The gateway learns of a registration right after it: what comes sooner is not heard.
+        def heard():
+            packet = i.packet("555", "who hears this")
+            i.peer.send(packet)
+            passed()
+            return i.rows("SELECT bot_stage FROM events WHERE source_key=?", str(packet["message_id"]))
+        return d.until(heard)[0][0]
+
+    original = i.stages("100")[-1][0]
+    with closing(d.connect()) as i.peer:
+        prove(i.peer, "100")
+        d.until(lambda: d.state()[1]["online"])
+        gone = off(original)
+        request, first = register()
+        first_heard = speaks()
+        paused = control("write", "presence.state", id=first["resource_id"], enabled=False, expected_revision=first["revision"])
+        lost = i.packet("555", "said while Yuki's number is paused")
+        i.peer.send(lost)
+        passed()
+        stopped = (view(first["resource_id"])["status"], i.event(lost), i.stages("100")[-1][0] == first["resource_id"])
+        control("write", "presence.state", id=first["resource_id"], enabled=True, expected_revision=paused["revision"])
+        again = off(first["resource_id"])
+        _, second = register()
+        second_heard = speaks()
+        replay = control("write", "presence.register", **request)
+        after = speaks()
+        live = "registered anew, Yuki's number hears over the connection it already has, as the new binding"
+        ctx.equal(live, (first_heard, second_heard, d.state()[1]["connected"], len({original, first_heard, second_heard})),
+                  (first["resource_id"], second["resource_id"], True, 3))
+        silent = "taken off the books it hears nothing, and stays connected"
+        ctx.equal(silent, (gone, again), (("ended", None),) * 2)
+        kept = "the first registration sent again gets its old answer and moves nothing"
+        ctx.equal(kept, (replay, after), (first, second["resource_id"]))
+        ctx.witness(LIFECYCLE + "test_explicit_register_refreshes_live_pin_and_old_replay_does_not_repin", live, silent, kept)
+        pause = "a paused number of Yuki's hears nothing and is not registered anew by its connection"
+        ctx.equal(pause, stopped, ("disabled", None, True))
+        old, new = view(first["resource_id"]), view(second["resource_id"])
+        books = "the ended binding keeps its dates beside the new one of the same account"
+        ctx.equal(books, (old["status"], old["ended_at"] is not None, new["status"], new["ended_at"], old["account_id"] == new["account_id"]),
+                  ("ended", True, "active", None, True))
+    control("write", "presence.state", id=second["resource_id"], enabled=False, expected_revision=second["revision"])
+    clash = i.d.svc.command("operator", "control", "write", "binding.attach", json.dumps(dict(
+        id=i.person("Claims Yuki's number"), platform="qq", external_account_id="100", expected_revision=1,
+        request_id=str(uuid.uuid4()))), accepted=False, name="a person cannot be given Yuki's paused number")
+    taken = "a paused number is still Yuki's: nobody can be given it as theirs"
+    ctx.equal(taken, ("binding_ambiguous" in clash, i.stages("100")[-1]), (True, (second["resource_id"], None, "disabled")))
+    control("write", "presence.unregister", id=second["resource_id"], expected_revision=view(second["resource_id"])["revision"])
+    d.until(lambda: not d.state()[1]["connected"])
+    before = i.stages("100")
+    with closing(d.connect()) as i.peer:
+        prove(i.peer, "100")
+        d.until(lambda: d.state()[1]["connected"])
+        lost = i.packet("555", "said to a number that was taken off the books")
+        i.peer.send(lost)
+        passed()
+        refused = "a new connection does not register a number that was taken off the books, and hears nothing as it"
+        ctx.equal(refused, (i.event(lost), i.stages("100"), before[-1][2]), (None, before, "ended"))
+    ctx.witness(LIFECYCLE + "test_pause_unbind_reuse_and_explicit_registration_are_distinct", pause, kept, books, taken, refused)
+
+
 def run(ctx):
-    d = Deployment(ctx, "person-ingress", ENABLED_GROUPS="700")
+    d = Deployment(ctx, "person-ingress", ENABLED_GROUPS="700,704")
     i = Ingress(ctx, d)
     with d.running():
         with closing(d.connect()) as i.peer:
             prove(i.peer, "100")
             d.until(lambda: d.state()[1]["online"])
             i.heard(i.packet("555", "somebody is here"))
-            for scene in (names, renamed, hands, ends):
+            for scene in (names, strangers, renamed, hands, unproven, ends):
                 scene(ctx, i)
+        places(ctx, i)
         sent, event, back = bot_again(ctx, i)
     with d.running():
         heard_again(ctx, i, sent, event, back)
+        registered(ctx, i)

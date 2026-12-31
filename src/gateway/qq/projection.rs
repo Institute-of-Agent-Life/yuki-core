@@ -1,11 +1,16 @@
 use crate::ingress::admit::{Segment, Span};
 use std::collections::HashSet;
 
-/// Project native mention ranges into sanitized Unicode-scalar offsets.
-pub(super) fn render(parts: &mut [Segment], bots: &HashSet<&str>) -> String {
+/// Project native mention ranges into sanitized Unicode-scalar offsets. `names` are the file names the segments give:
+/// what a picture is fetched by is no name of it (upstream's `adapters/onebot/normalizer.py:117,204`).
+pub(super) fn render(
+    parts: &mut [Segment],
+    names: &[Option<String>],
+    bots: &HashSet<&str>,
+) -> String {
     let mut raw = Vec::new();
     let mut attachments = 0;
-    for part in &mut *parts {
+    for (index, part) in parts.iter_mut().enumerate() {
         match part {
             Segment::Text { text } => raw.extend(text.chars()),
             Segment::Mention { native, span, .. } => {
@@ -30,18 +35,10 @@ pub(super) fn render(parts: &mut [Segment], bots: &HashSet<&str>) -> String {
                 )
                 .chars(),
             ),
-            Segment::Media {
-                kind, reference, ..
-            } => {
-                let display = if reference.starts_with("base64://")
-                    || reference.starts_with("data:")
-                    || reference.contains("://")
-                {
-                    ""
-                } else {
-                    reference
-                };
-                let name = display
+            Segment::Media { kind, .. } => {
+                let given = names.get(index).and_then(Option::as_deref);
+                let name = given
+                    .unwrap_or("")
                     .rsplit(['\\', '/'])
                     .next()
                     .unwrap_or("")

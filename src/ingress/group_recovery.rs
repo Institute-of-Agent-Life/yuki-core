@@ -371,6 +371,19 @@ pub async fn principal(
         .bind(&s.stage).bind(&s.sender).bind(&s.namespace).bind(&s.bot).bind(s.occurred).bind(s.occurred).bind(s.occurred).bind(s.occurred).fetch_optional(conn).await?)
 }
 
+/// Whether the sender is a superuser now, whatever their Bot may do.
+pub(crate) async fn superuser(conn: &mut SqliteConnection, s: &Source) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM accounts h JOIN assignments actor ON actor.account_id=h.id AND actor.kind='person' AND actor.status='active'
+          JOIN persons p ON p.id=actor.original_person AND p.enabled JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled AND root.admin
+          WHERE h.platform='qq' AND h.namespace=? AND h.native=?)",
+    )
+    .bind(&s.namespace)
+    .bind(&s.sender)
+    .fetch_one(conn)
+    .await?)
+}
+
 /// What an earlier receipt of the same native control says about this one.
 #[derive(PartialEq)]
 pub enum Replay {
@@ -448,8 +461,8 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Recovery) -> Result<Value> {
     }
     let pin = pin(conn, s, &r.before).await?;
     sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES(?,?,?,1,1)
-      ON CONFLICT(namespace,native_group) DO UPDATE SET stage=excluded.stage,enabled=1,revision=recovered_groups.revision+1
-      WHERE recovered_groups.stage IS NOT excluded.stage OR NOT recovered_groups.enabled")
+      ON CONFLICT(namespace,native_group) DO UPDATE SET stage=excluded.stage,enabled=1,paused=0,switched=1,revision=recovered_groups.revision+1
+      WHERE recovered_groups.stage IS NOT excluded.stage OR NOT recovered_groups.enabled OR recovered_groups.paused")
       .bind(&s.namespace).bind(&s.group).bind(&pin).execute(&mut *conn).await?;
     let after = route(conn, &s.namespace, &s.group).await?;
     sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state)
@@ -475,7 +488,7 @@ pub async fn disable(conn: &mut SqliteConnection, r: &Disable) -> Result<Value> 
     }
     let pin = pin(conn, s, &r.before).await?;
     sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES(?,?,?,0,1)
-      ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=0,revision=recovered_groups.revision+1 WHERE recovered_groups.enabled")
+      ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=0,paused=0,switched=1,revision=recovered_groups.revision+1 WHERE recovered_groups.enabled")
       .bind(&s.namespace).bind(&s.group).bind(&pin).execute(&mut *conn).await?;
     let after = route(conn, &s.namespace, &s.group).await?;
     sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state)
@@ -522,7 +535,7 @@ pub(crate) async fn switch(
     }
     sqlx::query(
         "INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES(?1,?2,NULL,?3,1)
-         ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=?3,revision=recovered_groups.revision+1",
+         ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=?3,paused=0,switched=1,revision=recovered_groups.revision+1",
     )
     .bind(&group.namespace)
     .bind(&group.native)

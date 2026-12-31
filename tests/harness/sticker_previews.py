@@ -251,6 +251,9 @@ def underway(ctx, stage, telegram):
                               "SELECT 1 FROM owner_erasures WHERE owner='telegram-stand-in' AND proof IS NOT NULL "
                               "AND EXISTS(SELECT 1 FROM json_each(sources) WHERE value=?)", event)))
         ctx.witness(SOURCES + f"test_native_sticker_collection_keeps_only_the_actual_original_source[{what}]", said)
+        if what in ("edit", "forget"):
+            ctx.witness("tests/unit/test_shared_inbound_media.py::test_collection_rechecks_original_source_after_"
+                        f"download_wait[{'edit' if what == 'edit' else 'delete'}]", said)
 
 
 def located(ctx, stage, telegram):
