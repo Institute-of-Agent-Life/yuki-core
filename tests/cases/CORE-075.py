@@ -149,4 +149,32 @@ def provenance(ctx):
                 turn("请忘了我的住址。", ("edit_memory", {"fact_id": number, "action": "invalidate"}), read=number)
                 ctx.equal("a withdrawal follows the correction: " + update,
                           o.rows("SELECT status FROM memory_facts WHERE number=?", number), [("retracted",)])
+            turn("我喝茶加糖吗？", ("search_memory", {"fact_id": saved[2]["fact_id"]}))
+            shown = o.rows("SELECT execution,operation_id FROM model_tool_intents ORDER BY rowid DESC LIMIT 1")[0]
+            unspoken(ctx, o, model, ex, shown, called)
     return kept
+
+
+def unspoken(ctx, o, model, ex, shown, called):
+    """An episode that cites only what a tool showed Yuki holds no person's own words: nothing is left to distil."""
+    def episode(key, body, evidence):
+        fact = o.op("memory", "edit", ex, o.actor, key, json.dumps({
+            "action": "add", "subject": {"kind": "person", "person": o.actor}, "fact_key": key, "body": body,
+            "metadata": {"kind": "episode", "importance": 3}, "evidence": [evidence]}, ensure_ascii=False))["fact"]
+        return o.rows("SELECT number FROM memory_facts WHERE id=?", fact)[0][0]
+
+    def pending():
+        return [n for n, in o.rows("SELECT number FROM memory_distill_pending ORDER BY number")]
+    attempts = "SELECT count(*) FROM model_attempts"
+    before = o.rows(attempts)
+    episode("own-notes", "我整理了笔记。", {"kind": "tool", "execution": shown[0], "operation": shown[1], "quote": "喝茶不加糖"})
+    run = o.op("memory", "dream", "begin")["run"]
+    o.op("memory", "dream", "finish", run, json.dumps({"status": "completed"}))
+    ctx.equal("an episode without a person's words is settled by a finished night, without a model request",
+              (pending(), o.rows("SELECT status FROM memory_dream_runs WHERE id=?", run), o.rows(attempts), model.wires.empty()),
+              ([], [("completed",)], before, True))
+    spoken = episode("named", "对方让我叫宝宝。", {"kind": "event", "id": called, "quote": "叫我宝宝"})
+    ctx.equal("an episode citing a person's own words waits to be distilled", pending(), [spoken])
+    ctx.witness("tests/integration/test_memory_distill_e2e.py::test_d11_episodes_without_a_persons_words_close_without_a_request",
+                "an episode without a person's words is settled by a finished night, without a model request",
+                "an episode citing a person's own words waits to be distilled")
