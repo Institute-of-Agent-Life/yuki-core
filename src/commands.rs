@@ -7,7 +7,11 @@
 //! the two reads the first result back.
 mod catalog;
 mod local;
+pub(crate) mod model;
+mod preferences;
 mod run;
+pub(crate) mod secrets;
+mod skills;
 
 use crate::{
     Result,
@@ -23,6 +27,7 @@ use std::time::Duration;
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 const ADMIN: &str = "/ai admin ";
+const SELF: &str = "/ai ";
 pub(crate) const GROUP_SESSION: &str = "权限不足：群聊新会话和公共历史压缩仅限超级管理员。";
 
 pub enum Change {
@@ -31,6 +36,8 @@ pub enum Change {
     Settle(i64, String),
     /// The reply to an irreversible command that now waits for confirmation.
     Ask(i64, String),
+    /// What an irreversible skill command showed, kept until its sender confirms it.
+    Review(Box<skills::Review>),
     /// Its sender may no longer be answered.
     Abandon(i64),
 }
@@ -282,12 +289,16 @@ async fn caller(conn: &mut SqliteConnection, event: i64) -> Result<(Caller, Stri
          WHERE c.event=? AND c.state='pending'",
     )
     .bind(event)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await?
     .ok_or("unauthenticated")?;
     let frame: Frame = serde_json::from_str(row.try_get("envelope")?)?;
     let text = text(&frame);
-    let line = command(&text).ok_or("state_mismatch")?.to_owned();
+    let line = match skills::reviewed(conn, event).await? {
+        // What was shown is what runs, whoever wrote the command: the sender or Yuki for them.
+        Some(line) => line,
+        None => command(&text).ok_or("state_mismatch")?.to_owned(),
+    };
     Ok((
         Caller {
             event,
@@ -312,9 +323,9 @@ enum Plan {
     Own(&'static str, String),
 }
 
-const OWN: [&str; 5] = ["ping", "status", "whoami", "stop", "link"];
+const OWN: [&str; 6] = ["ping", "status", "whoami", "stop", "link", "secret"];
 /// Self commands of Yuki 4.2.1 that this Host has no store for.
-const UNAVAILABLE: [&str; 3] = ["preference", "secret", "plugin"];
+const UNAVAILABLE: [&str; 1] = ["plugin"];
 const SELF_HELP: &str = "Yuki 命令：
 /ai help | ping | status | whoami
 /ai new | compact [重点] | stop（当前会话；群内 new/compact 需要管理员资格）
@@ -322,6 +333,8 @@ const SELF_HELP: &str = "Yuki 命令：
 /ai forgetme（另发一条消息确认后删除本人数据）
 /ai memory list|add|update|delete|evidence|show|explain|history|conflicts|correct|invalidate|restore
 /ai automation list|completed|show|pause|resume|cancel|run|history
+/ai preference list|set|delete
+/ai secret set|list|delete|cancel（限私聊）
 /ai admin help（查看状态、配置和用量；修改全局设置要管理员资格）";
 /// What `/ai memory` takes; the rest of the family is under `/ai admin memory`.
 const OWN_MEMORY: [&str; 9] = [
@@ -361,6 +374,9 @@ fn plan(line: &str, who: &Caller) -> Plan {
     if starts(line, &["automation", "archive"]) {
         let page = word(rest).1;
         return managed(&format!("automation completed {page}"), who, "/ai ");
+    }
+    if first.eq_ignore_ascii_case("preference") {
+        return managed(line, who, SELF);
     }
     if first.eq_ignore_ascii_case("memory") || first.eq_ignore_ascii_case("automation") {
         return match catalog::parse(line) {
@@ -415,6 +431,9 @@ fn managed(line: &str, who: &Caller, prefix: &'static str) -> Plan {
 fn refusal(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
     if let Some(said) = error.downcast_ref::<Said>() {
         return said.0.clone();
+    }
+    if let Some(refused) = error.downcast_ref::<crate::tools::contract::Refusal>() {
+        return refused.message.clone();
     }
     let code = error.to_string();
     let words = match code.as_str() {
@@ -497,6 +516,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
             let (who, _) = caller(conn, *event).await?;
             finish(conn, &who, "asked", text).await?;
         }
+        Change::Review(review) => skills::keep(conn, review).await?,
         Change::Abandon(event) => {
             sqlx::query("UPDATE chat_commands SET state='done' WHERE event=? AND state='pending'")
                 .bind(event)
@@ -512,11 +532,11 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
             effects::authorize(conn, &who.execution, &who.actor, true).await?;
             let (title, result) = match plan(&line, &who) {
                 Plan::Say(text) => (String::new(), Ok(text)),
-                Plan::Run(found, _) => {
+                Plan::Run(found, prefix) => {
                     sqlx::query("SAVEPOINT chat_command")
                         .execute(&mut *conn)
                         .await?;
-                    let result = local::apply(conn, &who, &found).await;
+                    let result = local::apply(conn, &who, &found, prefix).await;
                     (found.title(), close(conn, result).await?)
                 }
                 Plan::Own(name, rest) => {
@@ -549,7 +569,16 @@ async fn step(store: &Store, event: i64) -> Result<()> {
             ),
             Err(e) => Change::Settle(event, refusal(e.as_ref())),
         },
-        Plan::Run(found, _) if local::holds(&found) => Change::Perform(event),
+        Plan::Run(found, _) if local::holds(&found) => {
+            match skills::typed(store, &who, &found).await {
+                Ok(()) => Change::Perform(event),
+                Err(e) => Change::Settle(event, worded(&who, &found.title(), Err(e))),
+            }
+        }
+        Plan::Own("secret", rest) => {
+            let result = secrets::receive(store, &who, &rest).await;
+            Change::Settle(event, worded(&who, "secret", result))
+        }
         Plan::Own(name, _) if name != "status" => Change::Perform(event),
         Plan::Run(found, prefix) => {
             let result = run::run(store, &who, &found, prefix).await;
@@ -558,6 +587,9 @@ async fn step(store: &Store, event: i64) -> Result<()> {
         Plan::Own(..) => Change::Settle(event, run::status(store).await),
     };
     store.write(Mutation::Command(Box::new(change))).await?;
+    if starts(&line, &["secret"]) {
+        secrets::settled(store, event).await;
+    }
     Ok(())
 }
 

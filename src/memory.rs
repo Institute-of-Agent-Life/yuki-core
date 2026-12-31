@@ -8,6 +8,7 @@ pub mod facts;
 pub(crate) mod index;
 pub(crate) mod layers;
 mod metadata;
+pub(crate) mod preferences;
 pub(crate) mod profiles;
 pub(crate) mod rank;
 pub(crate) mod retrieve;

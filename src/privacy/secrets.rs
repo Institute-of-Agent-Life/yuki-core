@@ -9,7 +9,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::{File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
     time::Duration,
@@ -87,25 +87,158 @@ pub(crate) fn start(store: Store) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// The names of one person's command secrets. The values stay in the file.
-pub(crate) fn names(path: &Path, person: &str) -> Result<Vec<String>> {
+/// What `owners`, one person and the people merged into them, saved: each name and when a command last used
+/// it. The values stay in the file.
+pub(crate) fn names(path: &Path, owners: &[String]) -> Result<BTreeMap<String, Option<String>>> {
+    let entries = read(path)?;
+    let mut found = BTreeMap::new();
+    // The person's own entry is read last, so it wins over one a merge brought.
+    for owner in owners.iter().rev() {
+        for (name, saved) in entries.get(owner).and_then(Value::as_object).into_iter().flatten() {
+            found.insert(name.clone(), saved["last_use"].as_str().map(str::to_owned));
+        }
+    }
+    Ok(found)
+}
+
+/// Whether a text holds anybody's saved value. The answer names neither the value nor its owner.
+pub(crate) fn contains_value(path: &Path, text: &str) -> Result<bool> {
+    Ok(read(path)?
+        .values()
+        .filter_map(Value::as_object)
+        .flat_map(Map::values)
+        .filter_map(|saved| saved["value"].as_str())
+        .any(|value| !value.is_empty() && text.contains(value)))
+}
+
+fn read(path: &Path) -> Result<Map<String, Value>> {
     let folder = path.parent().ok_or(UNAVAILABLE)?;
     if !folder.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(Map::new());
     }
-    let Some(current) = Root::open(&folder.canonicalize()?)?.snapshot_optional(FILE)? else {
-        return Ok(Vec::new());
+    match Root::open(&folder.canonicalize()?)?.private_snapshot_optional(FILE)? {
+        Some(current) if !current.data.is_empty() => {
+            serde_json::from_slice(&current.data).map_err(|_| UNAVAILABLE.into())
+        }
+        _ => Ok(Map::new()),
+    }
+}
+
+/// The one way this process rewrites the file: read, change and replace it whole under the writers' lock.
+/// A change that fails leaves it as it was.
+fn rewrite<T>(path: &Path, change: impl FnOnce(&mut Map<String, Value>) -> Result<T>) -> Result<T> {
+    let folder = path.parent().ok_or(UNAVAILABLE)?.canonicalize()?;
+    let root = Root::open(&folder)?;
+    let _held = hold(&folder.join(LOCK))?;
+    let current = root.private_snapshot_optional(FILE)?;
+    let mut entries: Map<String, Value> = match &current {
+        Some(current) if !current.data.is_empty() => {
+            serde_json::from_slice(&current.data).map_err(|_| UNAVAILABLE)?
+        }
+        _ => Map::new(),
     };
-    if current.data.is_empty() {
-        return Ok(Vec::new());
+    let before = entries.clone();
+    let result = change(&mut entries)?;
+    if entries != before {
+        let data = serde_json::to_vec(&entries)?;
+        if data.len() > MAX_BYTES {
+            return Err(Refusal::new("secret_file_full", "密钥文件容量不足。").into());
+        }
+        root.unlink(STAGED)?;
+        root.stage(STAGED, &data)?;
+        root.replace(STAGED, FILE)?;
     }
-    let entries: Map<String, Value> =
-        serde_json::from_slice(&current.data).map_err(|_| UNAVAILABLE)?;
-    Ok(entries
-        .get(person)
-        .and_then(Value::as_object)
-        .map(|named| named.keys().cloned().collect())
-        .unwrap_or_default())
+    Ok(result)
+}
+
+/// A refusal keeps its words; anything else could quote the file, so it is only named.
+fn spoken<T>(result: Result<T>) -> std::result::Result<T, Refusal> {
+    result.map_err(|error| match error.downcast::<Refusal>() {
+        Ok(refusal) => *refusal,
+        Err(_) => Refusal::new("secret_unavailable", "无法访问私有密钥文件。"),
+    })
+}
+
+/// Whether a command secret may have this name.
+pub(crate) fn nameable(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_uppercase())
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+        && !matches!(name, "YUKI_JOB_ID" | "YUKI_WORK_ID" | "YUKI_STEP_LABEL")
+}
+
+/// Save a value under `owners`' name, or with none take the name out. Says whether there was one.
+///
+/// A forget cannot be overtaken by this write. The forget commits its row in `forgotten_people` before it
+/// clears the file, and the row is looked for here after the file was written: either the forget's own
+/// clearing comes after this write and takes it out, or its row is already there and this call clears it.
+/// A stop in between leaves the check every start makes.
+pub(crate) async fn put(
+    store: &Store,
+    owners: &[String],
+    name: &str,
+    value: Option<&str>,
+) -> Result<bool> {
+    if let Some(value) = value {
+        if !nameable(name) {
+            return Err(Refusal::new(
+                "invalid_name",
+                "名称用大写英文字母开头，后接大写字母、数字或下划线。",
+            )
+            .into());
+        }
+        if value.trim().chars().count() < 4 {
+            return Err(Refusal::new(
+                "short_secret",
+                "密钥太短，遮盖时会误删正常输出，至少需要四个字符。",
+            )
+            .into());
+        }
+        if value.contains(['\0', '\r', '\n']) {
+            return Err(Refusal::new("invalid_value", "密钥必须是单行文本。").into());
+        }
+    }
+    let path = store.command_secrets.clone().ok_or(UNAVAILABLE)?;
+    let (family, named, saved) = (
+        owners.to_vec(),
+        name.to_owned(),
+        value.map(|value| json!({"value":value})),
+    );
+    let removed = tokio::task::spawn_blocking(move || {
+        spoken(rewrite(&path, |entries| {
+            let mut removed = false;
+            for owner in &family {
+                if let Some(saved) = entries.get_mut(owner).and_then(Value::as_object_mut) {
+                    removed |= saved.remove(&named).is_some();
+                }
+            }
+            if let Some(saved) = saved {
+                let owner = family.first().ok_or(UNAVAILABLE)?;
+                entries
+                    .entry(owner.clone())
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .ok_or(UNAVAILABLE)?
+                    .insert(named, saved);
+            }
+            entries.retain(|_, saved| saved.as_object().is_none_or(|saved| !saved.is_empty()));
+            Ok(removed)
+        }))
+    })
+    .await??;
+    let forgotten: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM forgotten_people WHERE person IN(SELECT value FROM json_each(?)))",
+    )
+    .bind(serde_json::to_string(owners)?)
+    .fetch_one(store.readers())
+    .await?;
+    if forgotten {
+        clear(store).await?;
+        return Err(Refusal::new("secret_owner_required", "需要当前可用的本人身份。").into());
+    }
+    Ok(removed)
 }
 
 fn erase(path: &Path, forgotten: &HashSet<String>) -> Result<()> {
@@ -149,10 +282,7 @@ pub(crate) fn resolve(
     names: &[String],
     now: &str,
 ) -> std::result::Result<Map<String, Value>, Refusal> {
-    select(path, owners, names, now).map_err(|error| match error.downcast::<Refusal>() {
-        Ok(refusal) => *refusal,
-        Err(_) => Refusal::new("secret_unavailable", "无法访问私有密钥文件。"),
-    })
+    spoken(select(path, owners, names, now))
 }
 fn select(
     path: &Path,
@@ -170,48 +300,35 @@ fn select(
     if !folder.try_exists()? {
         return Err(missing(names.first().ok_or(UNAVAILABLE)?).into());
     }
-    let root = Root::open(&folder.canonicalize()?)?;
-    let _held = hold(&folder.join(LOCK))?;
-    let mut entries: Map<String, Value> = match root.private_snapshot_optional(FILE)? {
-        Some(current) if !current.data.is_empty() => {
-            serde_json::from_slice(&current.data).map_err(|_| UNAVAILABLE)?
+    rewrite(path, |entries| {
+        let mut selected = Map::new();
+        for name in names {
+            let holders: Vec<&String> = owners
+                .iter()
+                .filter(|owner| {
+                    entries
+                        .get(*owner)
+                        .is_some_and(|saved| saved.get(name).is_some())
+                })
+                .collect();
+            let owner = match holders[..] {
+                [] => return Err(missing(name).into()),
+                [owner] => owner,
+                _ => {
+                    return Err(Refusal::new(
+                        "secret_ambiguous",
+                        format!("合并后有同名密钥 {name}，请重新设置。"),
+                    )
+                    .into());
+                }
+            };
+            let saved = &mut entries[owner.as_str()][name.as_str()];
+            let value = saved["value"].as_str().ok_or(UNAVAILABLE)?.to_owned();
+            saved["last_use"] = json!(now);
+            selected.insert(name.clone(), json!(value));
         }
-        _ => Map::new(),
-    };
-    let mut selected = Map::new();
-    for name in names {
-        let holders: Vec<&String> = owners
-            .iter()
-            .filter(|owner| {
-                entries
-                    .get(*owner)
-                    .is_some_and(|saved| saved.get(name).is_some())
-            })
-            .collect();
-        let owner = match holders[..] {
-            [] => return Err(missing(name).into()),
-            [owner] => owner,
-            _ => {
-                return Err(Refusal::new(
-                    "secret_ambiguous",
-                    format!("合并后有同名密钥 {name}，请重新设置。"),
-                )
-                .into());
-            }
-        };
-        let saved = &mut entries[owner.as_str()][name.as_str()];
-        let value = saved["value"].as_str().ok_or(UNAVAILABLE)?.to_owned();
-        saved["last_use"] = json!(now);
-        selected.insert(name.clone(), json!(value));
-    }
-    let data = serde_json::to_vec(&entries)?;
-    if data.len() > MAX_BYTES {
-        return Err(Refusal::new("secret_file_full", "密钥文件容量不足。").into());
-    }
-    root.unlink(STAGED)?;
-    root.stage(STAGED, &data)?;
-    root.replace(STAGED, FILE)?;
-    Ok(selected)
+        Ok(selected)
+    })
 }
 
 /// The writers' lock. They hold it for one read and one write of a small file.
@@ -265,6 +382,46 @@ mod tests {
         assert_eq!(left, used);
         std::fs::write(&path, r#"{"root":{"ONE":"private"#).unwrap();
         assert_eq!(read(&["ONE"]).unwrap_err().error, "secret_unavailable");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_family_sees_its_names_and_a_text_with_a_saved_value_is_known() {
+        let folder =
+            std::env::temp_dir().join(format!("yuki-command-names-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join(FILE);
+        assert!(names(&path, &["root".into()]).unwrap().is_empty());
+        rewrite(&path, |entries| {
+            entries.insert(
+                "root".into(),
+                json!({"BOTH":{"value":"mine","last_use":"now"}}),
+            );
+            entries.insert(
+                "merged".into(),
+                json!({"BOTH":{"value":"theirs"},"TWO":{"value":"second"}}),
+            );
+            entries.insert("other".into(), json!({"THREE":{"value":"third"}}));
+            Ok(())
+        })
+        .unwrap();
+        let found = names(&path, &["root".into(), "merged".into()]).unwrap();
+        assert_eq!(
+            found,
+            [("BOTH".to_owned(), Some("now".to_owned())), ("TWO".to_owned(), None)].into()
+        );
+        assert!(contains_value(&path, "a text with third in it").unwrap());
+        assert!(!contains_value(&path, "a text with a fourth").unwrap());
+        // A refused change leaves the file as it was.
+        let refused = rewrite(&path, |entries| {
+            entries.clear();
+            Err::<(), _>(UNAVAILABLE.into())
+        });
+        assert!(refused.is_err());
+        assert_eq!(read(&path).unwrap().len(), 3);
+        for (name, good) in [("A_1", true), ("a", false), ("1A", false), ("YUKI_WORK_ID", false), ("", false)] {
+            assert_eq!(nameable(name), good, "{name}");
+        }
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

@@ -2058,6 +2058,8 @@ async fn dream_finish(
             .execute(&mut *conn)
             .await?;
         }
+        crate::skills::directory::publish(conn, crate::settings::get().retrieval.skill_seats)
+            .await?;
         // An episode that quotes no person's own words has nothing to distil: this run has read it.
         sqlx::query(
             "DELETE FROM memory_distill_unread WHERE NOT EXISTS(SELECT 1 FROM memory_evidence v

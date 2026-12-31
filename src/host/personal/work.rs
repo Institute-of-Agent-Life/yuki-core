@@ -259,7 +259,8 @@ pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value)
         }
         return Err("selected_input_unavailable".into());
     }
-    let payload = json!({"text":text,"attachments":ids});
+    // A receipt keeps no digest of a typed credential either.
+    let payload = json!({"text":crate::commands::secrets::hidden(text),"attachments":ids});
     let fp = credentials::fingerprint("message", entry, &payload);
     if let Some(row) = super::receipts::before_mutation(conn, who, key).await? {
         let s: &str = row.get("digest");

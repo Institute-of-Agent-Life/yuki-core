@@ -439,6 +439,7 @@ async fn canonical(
 ) -> Result<(Frame, Option<String>)> {
     frame.space = group_recovery::canonical(conn, frame.space.as_deref(), &frame.bot_stage).await?;
     let group_name = frame.group_name.take();
+    crate::commands::secrets::mask(&mut frame);
     Ok((frame, group_name))
 }
 

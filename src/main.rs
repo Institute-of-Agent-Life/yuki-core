@@ -16,6 +16,7 @@ mod operator;
 mod privacy;
 mod runtime;
 mod settings;
+mod skills;
 mod social;
 mod store;
 mod tools;
