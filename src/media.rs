@@ -22,7 +22,9 @@ use std::{
     sync::Arc,
 };
 use streamed::{Arrived, Arriving};
-pub(crate) use tools::{View, append_image, native_image as append_native_image, perform};
+pub(crate) use tools::{
+    View, append_image, changed_files, native_image as append_native_image, perform, withhold,
+};
 
 #[derive(Default, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]

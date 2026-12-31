@@ -9,6 +9,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
+use std::collections::HashMap;
 
 pub(crate) fn material(data: &Snapshot, content_type: &str, vision: bool) -> Value {
     if content_type == "text/plain" {
@@ -304,7 +305,91 @@ pub async fn append_image(
         images.push(image_block(cfg.protocol, &content_type, &encoded));
     }
     use crate::context::request_media;
-    request_media::append(cfg.protocol, body, &request_media::header(call, op), images)
+    let title = request_media::header(call, op);
+    if images.is_empty() && replaced(conn, exec, op).await? {
+        return request_media::append_withheld(cfg.protocol, body, &title, REPLACED);
+    }
+    request_media::append(cfg.protocol, body, &title, images)
+}
+/// Whether an edit has replaced what this operation looked at.
+async fn replaced(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM media_reads r WHERE r.execution=? AND r.operation=? AND r.digest IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM media_handles h WHERE h.source=r.source AND h.source_slot=r.slot
+          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=r.source),r.source)))",
+    )
+    .bind(exec)
+    .bind(op)
+    .fetch_one(conn)
+    .await?)
+}
+const REPLACED: &str = "attachment_source_changed";
+
+/// What a request still carries of files and attachments that are no longer what was looked at leaves it, with the
+/// reason in its place (upstream turn_execution.py `_withheld_observations`). `files` are those of `changed_files`.
+pub(crate) async fn withhold(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    p: Protocol,
+    body: &mut Value,
+    files: &HashMap<String, String>,
+) -> Result<()> {
+    use crate::context::request_media;
+    let mut reasons = HashMap::new();
+    for op in request_media::carried(p, body) {
+        if let Some(reason) = files.get(&op) {
+            reasons.insert(op, reason.clone());
+        } else if replaced(conn, exec, &op).await? {
+            reasons.insert(op, REPLACED.into());
+        }
+    }
+    if !reasons.is_empty() {
+        request_media::withhold(p, body, &reasons);
+    }
+    Ok(())
+}
+
+/// Yuki's own files this turn looked at by path and that are gone, changed or out of reach now: operation and reason.
+pub(crate) async fn changed_files(store: &Store, exec: &str) -> Result<HashMap<String, String>> {
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT r.operation,o.target,o.payload,v.digest FROM media_version_reads r
+         JOIN operations o ON o.namespace=r.execution AND o.operation_id=r.operation
+         JOIN media_versions v ON v.id=r.version
+         WHERE r.execution=? AND o.action='external' AND v.digest IS NOT NULL",
+    )
+    .bind(exec)
+    .fetch_all(store.readers())
+    .await?;
+    let (mut now, mut changed) = (HashMap::<String, _>::new(), HashMap::new());
+    for (op, target, payload, digest) in rows {
+        let Ok(crate::tools::lower::Request::View(View::Path(path))) =
+            crate::tools::lower::stored(&target, &payload)
+        else {
+            continue;
+        };
+        let found = match now.get(&path) {
+            Some(found) => found.clone(),
+            None => {
+                let found: std::result::Result<String, String> =
+                    super::environment_snapshot(store, &path)
+                        .await
+                        .map(|file| file.digest)
+                        .map_err(|error| super::blob::unreadable(error.as_ref()));
+                now.insert(path, found.clone());
+                found
+            }
+        };
+        match found {
+            Ok(found) if found == digest => {}
+            Ok(_) => {
+                changed.insert(op, "version_conflict".into());
+            }
+            Err(reason) => {
+                changed.insert(op, reason);
+            }
+        }
+    }
+    Ok(changed)
 }
 pub(crate) fn image_block(p: Protocol, mime: &str, encoded: &str) -> Value {
     if p.is_messages() {
