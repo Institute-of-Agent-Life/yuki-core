@@ -534,6 +534,9 @@ def storage(ctx, w, peer):
 
 
 def run(ctx, helpers, model):
+    from tests.harness import watchdog_review
+
+    watchdog_review.upgraded(ctx)
     w = Watch(ctx, helpers, model)
     with w.boot(0), w.peer() as peer:
         w.s.group(peer)
@@ -553,6 +556,7 @@ def run(ctx, helpers, model):
         superuser(ctx, w, peer)
     with w.boot(1, window=30, pause=8), w.peer() as peer:
         merged(ctx, w, peer)
+    watchdog_review.run(ctx, w)
     # What a stopped Work of a's holds, beside something that no failed Work holds.
     w.edit(*(("INSERT INTO work_protocol_objects VALUES(?,'{}',?,0)", name, size)
              for name, size in (("held", 100), ("other", 800))),

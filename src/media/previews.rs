@@ -203,6 +203,7 @@ pub(crate) async fn of(
         Some(None) => {
             let (data, gate) =
                 gateway_media::fetch_preview(store, reader, handle.0, handle.1).await?;
+            let data = data.snapshot().await?;
             if !mime(&data).starts_with("image/") {
                 return Err("sticker preview is no picture".into());
             }

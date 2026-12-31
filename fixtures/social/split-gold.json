@@ -9,7 +9,8 @@
       "expected": [
         "one\ntwo",
         "three\nfo",
-        "ur\nfive"
+        "ur",
+        "five"
       ]
     },
     {
@@ -42,7 +43,8 @@
       "expected": [
         "# headin",
         "g",
-        "甲乙丙丁。\n中文章節！"
+        "甲乙丙丁。",
+        "中文章節！"
       ]
     },
     {

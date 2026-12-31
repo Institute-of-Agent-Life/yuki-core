@@ -199,6 +199,21 @@ def live(ctx, pinned):
             for name in ["execute_code", "lookup_tools", "use_coding_agent", "get_coding_agents", "external_agent"]:
                 ctx.check("the wire never declares " + name, name not in names)
             evidence["wire"] = {"names": names, "equal_to_pinned": True}
+            devices = [declared[name]["parameters"]["properties"]["device"]["description"]
+                       for name in ("run_command", "get_environment", "computer", "browser")]
+            told = "the declarations say where a device ID comes from, what a missing tab gives and what steer needs"
+            ctx.check(told, all("get_tasks" in text and "agents" in text for text in devices)
+                      and "get_tasks" in declared["get_environment"]["description"]
+                      and "tab_not_found" in declared["browser"]["description"]
+                      and all(word in declared["message_task"]["description"] for word in ("steer", "capabilities")))
+            ctx.witness("tests/integration/test_tool_intent_873_e2e.py::test_declarations_name_their_targets_and_discovery", told)
+            controls = {"get_tasks", "manage_task", "message_task", "set_short_note", "start_subtask", "wait"}
+            surface = "no retired name is declared, and every tool but the Work controls has its namespace and effect"
+            ctx.check(surface, not {name for name, _ in OLD_CALLS} & set(names)
+                      and all(t["namespace"] and t["effect"] for t in pinned["tools"] if t["name"] not in controls)
+                      and {"event_id", "conversation_id", "previous_id"} <= set(declared["manage_task"]["parameters"]["properties"]))
+            ctx.witness("tests/integration/test_tool_surface_cutover_e2e.py::test_offline_app_freezes_exactly_the_new_tool_surface",
+                        "the paid wire declares exactly the pinned 29 tools", surface)
 
             reply(answer, calls=[call("management", "yuki", {"command": "status"}),
                                  call("drawing", "draw", {"prompt": "一朵花"}),
@@ -269,6 +284,9 @@ def live(ctx, pinned):
                                      " AND o.operation_id=i.operation_id WHERE i.call_id IN (%s)" % ",".join("?" * len(ids)), *ids))
             ctx.equal("no refused call was dispatched", [states.get(i) for i in ids], ["failed:0"] * len(ids))
             ctx.check("no refused call reached QQ, under an old name or a successor", quiet(qq))
+            ctx.witness("tests/unit/test_send_tool_contract.py::test_retired_send_name_cannot_create_a_new_social_delivery",
+                        "old name send_message is an undeclared tool", "no refused call was dispatched",
+                        "no refused call reached QQ, under an old name or a successor")
             evidence["refused_shapes"] = {key: seen[key] for key, _, _, _ in shapes}
             evidence["time_and_cursor"] = {"naive-since": seen["naive-since"], "opaque-cursor": seen["opaque-cursor"]}
 
@@ -1574,7 +1592,7 @@ def run(ctx):
     ctx.equal("a result with no business data, or an old failed receipt, is not read as confirmed",
               [outcome.state(v) == "confirmed" for v in ({}, {"state": "failed"}, None, {"ok": True}, {"id": 1})],
               [False, False, False, True, True])
-    from tests.harness import contract_fields
+    from tests.harness import contract_fields, plugin_schemas
     pinned = contract(ctx)
     contract_fields.verify(ctx, pinned)
     evidence, retired = live(ctx, pinned)
@@ -1583,6 +1601,7 @@ def run(ctx):
     hosted = manager(ctx)
     evidence["bundled_manager"] = bundled_manager(ctx)
     evidence["image_result"] = image_result(ctx)
+    evidence["plugin_schemas"] = plugin_schemas.exercise(ctx, Manager)
     if os.name == "posix":
         from tests.harness import command_records, device_link, turn_commands
         evidence["linked_computer"] = device_link.exercise(ctx, Manager, pair, PNG)

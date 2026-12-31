@@ -125,7 +125,7 @@ pub(super) async fn current(
     }
     let kind: &str = row.get("scope_kind");
     let owner: Option<&str> = row.get("person");
-    let root:Option<String>=sqlx::query_scalar("SELECT r.id FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE p.id=? AND p.enabled AND r.enabled").bind(owner).fetch_optional(&mut *db).await?;
+    let root:Option<String>=sqlx::query_scalar("SELECT r.id FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE p.id=? AND r.enabled").bind(owner).fetch_optional(&mut *db).await?;
     let owner_matches = owner.is_none() || (root.is_some() && root == authority.root);
     let allowed = match kind {
         "user" => root.is_some() && owner_matches,

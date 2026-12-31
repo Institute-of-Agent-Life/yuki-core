@@ -18,6 +18,7 @@ pub async fn prepare(
     exec: &str,
     soul: &str,
     audio: Option<&std::collections::BTreeSet<i64>>,
+    changed: &std::collections::HashMap<String, String>,
 ) -> Result<Value> {
     crate::model::profile_store::runtime::pin(conn, exec, cfg).await?;
     let actor = execution::eligible(conn, exec).await?;
@@ -70,6 +71,7 @@ pub async fn prepare(
     let prior=sqlx::query("SELECT r.id,r.ordinal,r.request_json,p.id AS attempt,p.state,p.response,p.diagnostic,p.hop,p.usage_json,r.request_chain,r.continuation,
       coalesce(p.hop_request,r.request_json) AS sent FROM model_requests r LEFT JOIN model_attempts p ON p.logical=r.id WHERE r.activation=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1")
         .bind(&activation).fetch_optional(&mut *conn).await?;
+    let first = prior.is_none();
     super::observed::join(conn, exec).await?;
     let fresh: Vec<i64> = sqlx::query_scalar(
         "SELECT event FROM main_inputs WHERE execution=? AND NOT consumed ORDER BY event",
@@ -455,6 +457,7 @@ pub async fn prepare(
             crate::context::compact_exec::adopt(conn, target, exec, logical, &mut body).await?;
         }
         loop {
+            crate::media::withhold(conn, exec, target.protocol, &mut body, changed).await?;
             if !media.carry(target, &mut body)? {
                 return hold(conn, exec, "media_request_budget_exceeded").await;
             }
@@ -479,6 +482,7 @@ pub async fn prepare(
             }
             break;
         }
+        crate::media::withhold(conn, exec, target.protocol, &mut body, changed).await?;
         if !media.carry(target, &mut body)? {
             return hold(conn, exec, "media_request_budget_exceeded").await;
         }
@@ -585,6 +589,9 @@ pub async fn prepare(
     crate::tools::registry::refreeze(conn, exec, cfg).await?;
     if let Some(last) = private {
         crate::work::private_sent(conn, exec, last).await?;
+    }
+    if first {
+        super::observed::woken(conn, exec).await?;
     }
     super::observed::sent(conn, exec, &observed).await?;
     sqlx::query("UPDATE main_inputs SET consumed=1 WHERE execution=?")

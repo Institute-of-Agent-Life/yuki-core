@@ -1,5 +1,10 @@
-use super::{Change, scope};
-use crate::{Result, gateway::qq, host::Hub, store::Store};
+use super::{Change, Ended, scope};
+use crate::{
+    Result,
+    gateway::qq,
+    host::{Hub, personal},
+    store::Store,
+};
 use sqlx::{Row, SqliteConnection};
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -26,11 +31,11 @@ pub(crate) async fn authorize(db: &mut SqliteConnection, execution: &str) -> Res
         let revoked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM notification_sources s JOIN events e ON e.id=s.source
              LEFT JOIN persons p ON p.id=e.raw_actor LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id)
-             WHERE s.publication=? AND ((e.raw_actor IS NOT NULL AND (NOT p.enabled OR NOT r.enabled))
+             WHERE s.publication=? AND ((e.raw_actor IS NOT NULL AND (NOT r.enabled OR (NOT p.enabled AND p.current_root IS NULL)))
                OR EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)))",
         ).bind(row.get::<&str, _>("id")).fetch_one(&mut *db).await?;
         if revoked {
-            return Err("original notification source unavailable".into());
+            return Err(Ended("canonical_owner_disabled").into());
         }
     }
     Ok(())
@@ -126,6 +131,15 @@ pub(crate) async fn serve(
                     Ok(Some(receipt)) => Ok(receipt),
                     Ok(None) => {
                         async {
+                            let to = personal::delivery::route(
+                                &mut *store.readers().acquire().await?,
+                                exec,
+                                operation,
+                            )
+                            .await?;
+                            if to.is_some_and(|to| matches!(to.platform.as_str(), "app" | "acp")) {
+                                return told(&store, exec, actor, operation).await;
+                            }
                             crate::media::prepare_host_delivery(
                                 &store,
                                 exec,
@@ -143,6 +157,8 @@ pub(crate) async fn serve(
                 if let Err(error) = &result {
                     let category = if error.is::<crate::ingress::group_recovery::Closed>() {
                         Some("group_closed")
+                    } else if let Some(Ended(category)) = error.downcast_ref::<Ended>() {
+                        Some(*category)
                     } else {
                         match error.to_string().as_str() {
                             "original receiver offline before dispatch" => Some("bot_unavailable"),
@@ -179,4 +195,24 @@ pub(crate) async fn serve(
             }
         }
     }
+}
+
+/// An App or ACP conversation is told by Yuki herself, at once: what she says there and that it was said are one
+/// commit, so a stop on either side of it leaves nothing to guess.
+async fn told(
+    store: &Store,
+    exec: &str,
+    actor: &str,
+    operation: &str,
+) -> Result<serde_json::Value> {
+    #[cfg(test)]
+    crate::store::tests::commit_barrier("notification-before-local").await;
+    let receipt = personal::write(
+        store,
+        personal::Request::PublishWork(exec.into(), actor.into(), operation.into()),
+    )
+    .await?;
+    #[cfg(test)]
+    crate::store::tests::commit_barrier("notification-told-before-recorded").await;
+    Ok(receipt)
 }

@@ -219,7 +219,9 @@ pub(super) async fn relocate(
     if let Some(result) = op.previous(db).await? {
         return Ok(result);
     }
-    let generation: i64 = sqlx::query_scalar(
+    // What an error stopped has failed, and a failed Work stays where it is.
+    let stopped = crate::runtime::main::watchdog::stopped_work("n.id");
+    let generation: i64 = sqlx::query_scalar(&format!(
         "SELECT coalesce(win.generation,1) FROM work_nodes n
          JOIN entries e ON e.id=n.entry AND e.scope='private' AND e.closed_at IS NULL
          JOIN assignments a ON a.id=e.actor_stage AND a.status='active'
@@ -232,11 +234,11 @@ pub(super) async fn relocate(
          JOIN assignments bot ON bot.id=d.bot_stage AND bot.status='active'
          JOIN persons dest ON dest.id=da.original_person AND dest.enabled
          LEFT JOIN main_windows win ON win.conversation=d.id
-         WHERE n.id=?2 AND n.parent IS NULL AND n.root=n.id AND n.status NOT IN ('completed','cancelled','failed')
+         WHERE n.id=?2 AND n.parent IS NULL AND n.root=n.id AND n.status NOT IN ('completed','cancelled','failed') AND NOT {stopped}
          AND coalesce(source.current_root,source.id)=?3 AND coalesce(dest.current_root,dest.id)=?3
          AND EXISTS (SELECT 1 FROM work_accept_sources ws JOIN events ev ON ev.id=ws.event
                      WHERE ws.work=n.id AND ev.entry_id=e.id AND ev.actor_stage=a.id
-                     AND json_extract(ev.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=ev.id))")
+                     AND json_extract(ev.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=ev.id))"))
         .bind(target).bind(id).bind(&who.root).fetch_optional(&mut *db).await?.ok_or("not_found")?;
     let current = current_move(db, id).await?;
     if current.as_ref().and_then(|row| row["id"].as_str()) != previous {

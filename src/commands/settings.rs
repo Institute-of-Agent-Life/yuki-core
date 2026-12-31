@@ -1,9 +1,15 @@
 //! `/ai admin config`: the settings of Yuki 4.2.1, stored here and read by `crate::settings`.
-use super::{Caller, catalog::word, changes, others, said};
+use super::{
+    Caller,
+    catalog::word,
+    changes::{self, Author, By},
+    others, said,
+};
 use crate::{
     Result,
     settings::stored::{self, Mode, Spec, Stored},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
@@ -312,40 +318,73 @@ async fn value(
     .await?)
 }
 
-/// Store a value, or take the stored one back, and say what changed. The caller has checked that
-/// the sender may.
+/// Why a setting was not changed: a code for an operator, and words for the person who asked in chat.
+#[derive(Debug)]
+struct Stop(&'static str, String);
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Stop {}
+
+fn stop(code: &'static str, words: impl Into<String>) -> crate::Error {
+    Box::new(Stop(code, words.into()))
+}
+
+/// The words of a refusal, for chat.
+fn worded(error: crate::Error) -> crate::Error {
+    match error.downcast::<Stop>() {
+        Ok(refused) => said(refused.1),
+        Err(error) => error,
+    }
+}
+
+struct Changed {
+    number: i64,
+    version: i64,
+    before: Option<String>,
+    /// Whose value it is, where it is one person's.
+    person: Option<String>,
+}
+
+/// Store a value, or take the stored one back. The caller has checked that who asks may.
 async fn change(
     conn: &mut SqliteConnection,
-    who: &Caller,
-    prefix: &str,
+    by: &By,
     command: &str,
     spec: &Spec,
     (scope, id): (&str, &str),
-    to: Option<String>,
-) -> Result<String> {
+    to: Option<&str>,
+) -> Result<Changed> {
     if spec.apply_mode == Mode::Secret {
-        return Err(said(format!(
-            "{} 是密钥，{}。",
-            spec.key,
-            applies(spec.apply_mode)
-        )));
+        return Err(stop(
+            "secret_not_readable",
+            format!("{} 是密钥，{}。", spec.key, applies(spec.apply_mode)),
+        ));
     }
     if spec.apply_mode == Mode::Immutable {
-        return Err(said(format!("{} {}。", spec.key, applies(spec.apply_mode))));
+        return Err(stop(
+            "validation_error",
+            format!("{} {}。", spec.key, applies(spec.apply_mode)),
+        ));
     }
     if !spec.allowed_scopes.iter().any(|allowed| allowed == scope) {
-        return Err(said(format!("{} 只能按{}设置。", spec.key, scopes(spec))));
+        return Err(stop(
+            "validation_error",
+            format!("{} 只能按{}设置。", spec.key, scopes(spec)),
+        ));
     }
     let before = value(conn, &spec.key, scope, id).await?;
-    if let Some(value) = &to {
+    if let Some(value) = to {
         if !stored::read_here(spec) {
-            return Err(said(without_effect(spec)));
+            return Err(stop("validation_error", without_effect(spec)));
         }
         let changed = Stored {
             key: spec.key.clone(),
             scope: scope.into(),
             scope_id: id.into(),
-            value: value.clone(),
+            value: value.into(),
         };
         let mut next = stored::rows(conn).await?;
         next.retain(|row| {
@@ -353,7 +392,10 @@ async fn change(
         });
         next.push(changed.clone());
         if let Some(why) = stored::objection(spec, &next, &changed) {
-            return Err(said(format!("{} 没有修改：{why}。", spec.key)));
+            return Err(stop(
+                "validation_error",
+                format!("{} 没有修改：{why}。", spec.key),
+            ));
         }
         sqlx::query(
             "INSERT INTO config_overrides VALUES(?,?,?,?) ON CONFLICT(key,scope,scope_id)
@@ -367,7 +409,10 @@ async fn change(
         .await?;
     } else {
         if before.is_none() {
-            return Err(said("操作未完成：not_found。当前作用域没有数据库覆盖值。"));
+            return Err(stop(
+                "not_found",
+                "操作未完成：not_found。当前作用域没有数据库覆盖值。",
+            ));
         }
         sqlx::query("DELETE FROM config_overrides WHERE key=? AND scope=? AND scope_id=?")
             .bind(&spec.key)
@@ -385,30 +430,37 @@ async fn change(
     .bind(id)
     .fetch_one(&mut *conn)
     .await?;
-    let number = changes::record(
-        conn,
-        who,
-        &changes::Record {
-            command,
-            target: &spec.key,
-            before: json!(before),
-            after: json!(to),
-            detail: json!({"scope":scope,"scope_id":id,"version":version}),
-        },
-    )
-    .await?;
+    let made = changes::Record {
+        command,
+        target: &spec.key,
+        before: json!(before),
+        after: json!(to),
+        detail: json!({"scope":scope,"scope_id":id,"version":version}),
+    };
+    let number = changes::written(conn, by, &made).await?;
+    Ok(Changed {
+        number,
+        version,
+        before,
+        person: (scope == "user").then(|| id.to_owned()),
+    })
+}
+
+/// What the sender of a command reads of their change.
+fn told(spec: &Spec, prefix: &str, done: &Changed, to: Option<&str>) -> String {
     let suffix = match spec.apply_mode {
-        Mode::RestartRequired if stored::differs(spec, to.as_deref()) => "，需要重启 Bot 后生效",
+        Mode::RestartRequired if stored::differs(spec, to) => "，需要重启 Bot 后生效",
         Mode::RestartRequired => "，有效值未变化，无需重启",
         Mode::FutureOnly => "，只影响之后新建的记录或任务",
         _ => "，已立即生效",
     };
-    Ok(format!(
+    let number = done.number;
+    format!(
         "配置 {} 已处理：{} → {}{suffix}。变更编号：{number}。撤回：{prefix}config rollback {number}",
         spec.key,
-        shown(before.as_deref()),
-        shown(to.as_deref())
-    ))
+        shown(done.before.as_deref()),
+        shown(to)
+    )
 }
 
 async fn history(conn: &mut SqliteConnection, key: &str) -> Result<String> {
@@ -451,6 +503,82 @@ async fn history(conn: &mut SqliteConnection, key: &str) -> Result<String> {
     Ok(lines.join("\n"))
 }
 
+/// Take a change back as whoever made it: the same human, or the same operator. Nobody else may, and not once the
+/// value was changed again.
+async fn undone(
+    conn: &mut SqliteConnection,
+    by: &By,
+    number: i64,
+) -> Result<(&'static Spec, Changed, Option<String>)> {
+    let row = sqlx::query(
+        "SELECT c.target,c.before,c.detail,c.principal,coalesce(p.current_root,p.id) AS root FROM chat_changes c
+         LEFT JOIN persons p ON p.id=c.actor WHERE c.id=? AND c.command IN('config set','config unset')",
+    )
+    .bind(number)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| stop("not_rollbackable", "该变更不存在或不属于可恢复的配置修改。"))?;
+    let same = match &by.author {
+        Author::Operator(principal) => {
+            row.try_get::<Option<String>, _>("principal")?.as_ref() == Some(principal)
+        }
+        Author::Person(person) => {
+            let root: String =
+                sqlx::query_scalar("SELECT coalesce(current_root,id) FROM persons WHERE id=?")
+                    .bind(person)
+                    .fetch_one(&mut *conn)
+                    .await?;
+            row.try_get::<Option<String>, _>("root")? == Some(root)
+        }
+    };
+    if !same {
+        return Err(stop(
+            "permission_denied",
+            "只能恢复当前管理员本人执行的配置修改。",
+        ));
+    }
+    let spec = find(row.try_get("target")?)?;
+    let detail: Value = serde_json::from_str(row.try_get("detail")?)?;
+    let scope = detail["scope"].as_str().ok_or("state_mismatch")?;
+    let id = detail["scope_id"].as_str().ok_or("state_mismatch")?;
+    // Who changed it later may be forgotten, with their change. The count is not.
+    let now = version(conn, &spec.key, scope, id).await?;
+    if now.is_none() || now != detail["version"].as_i64() {
+        return Err(stop(
+            "rollback_conflict",
+            "该作用域之后已有其他修改，拒绝覆盖较新的值。",
+        ));
+    }
+    let before: Option<String> = serde_json::from_str(row.try_get("before")?)?;
+    let at = (scope, id);
+    let done = change(conn, by, "config rollback", spec, at, before.as_deref()).await?;
+    Ok((spec, done, before))
+}
+
+async fn version(
+    conn: &mut SqliteConnection,
+    key: &str,
+    scope: &str,
+    id: &str,
+) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT version FROM config_versions WHERE key=? AND scope=? AND scope_id=?",
+    )
+    .bind(key)
+    .bind(scope)
+    .bind(id)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// The sender of a command, as the author of what it changes.
+fn sender(who: &Caller) -> By {
+    By {
+        source: who.source(),
+        author: Author::Person(who.actor.clone()),
+    }
+}
+
 pub(super) async fn rollback(
     conn: &mut SqliteConnection,
     who: &Caller,
@@ -458,44 +586,119 @@ pub(super) async fn rollback(
     number: &str,
 ) -> Result<String> {
     let number: i64 = number.parse().map_err(|_| said("变更编号是数字。"))?;
-    let row = sqlx::query(
-        "SELECT c.target,c.before,c.detail,coalesce(p.current_root,p.id) AS root FROM chat_changes c
-         JOIN persons p ON p.id=c.actor WHERE c.id=? AND c.command IN('config set','config unset')",
+    let (spec, done, to) = undone(conn, &sender(who), number).await.map_err(worded)?;
+    Ok(told(spec, prefix, &done, to.as_deref()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Asked {
+    #[serde(default)]
+    key: String,
+    /// As it is written in chat.
+    value: Option<String>,
+    #[serde(default = "everybody")]
+    scope_type: String,
+    #[serde(default)]
+    scope_id: String,
+    change_id: Option<i64>,
+    /// How often the value was changed when the operator looked.
+    expected_revision: Option<i64>,
+    request_id: Option<String>,
+    principal_id: Option<String>,
+}
+
+fn everybody() -> String {
+    "global".into()
+}
+
+/// The setting and scope an operator names: a group by its space, a person as who they are now.
+async fn place(conn: &mut SqliteConnection, asked: &Asked) -> Result<(&'static Spec, String)> {
+    let spec = stored::spec(&asked.key).ok_or("not_found")?;
+    let id = match asked.scope_type.as_str() {
+        "global" if asked.scope_id.is_empty() => String::new(),
+        "group" => sqlx::query_scalar(
+            "SELECT space_key FROM contact_spaces WHERE id=lower(?1) OR space_key=?1",
+        )
+        .bind(&asked.scope_id)
+        .fetch_optional(conn)
+        .await?
+        .ok_or("not_found")?,
+        "user" => {
+            sqlx::query_scalar("SELECT coalesce(current_root,id) FROM persons WHERE id=lower(?)")
+                .bind(&asked.scope_id)
+                .fetch_optional(conn)
+                .await?
+                .ok_or("not_found")?
+        }
+        _ => return Err("validation_error".into()),
+    };
+    Ok((spec, id))
+}
+
+/// What an operator reads of a setting: its value for these people and how often it was changed there.
+pub(crate) async fn inspected(conn: &mut SqliteConnection, args: &Value) -> Result<Value> {
+    let asked = Asked::deserialize(args).map_err(|_| "validation_error")?;
+    let (spec, id) = place(conn, &asked).await?;
+    let scope = asked.scope_type.as_str();
+    let group = (scope == "group").then_some(id.as_str());
+    let person = (scope == "user").then_some(id.as_str());
+    let found = stored::effective(spec, group, person);
+    let revision = version(conn, &spec.key, scope, &id).await?.unwrap_or(0);
+    Ok(
+        json!({"key":spec.key,"scope_type":scope,"scope_id":id,"value":found.value,
+        "configured":found.configured,"source":found.source,"revision":revision}),
     )
-    .bind(number)
-    .fetch_optional(&mut *conn)
-    .await?
-    .ok_or_else(|| said("该变更不存在或不属于可恢复的配置修改。"))?;
-    if row.try_get::<&str, _>("root")? != who.root {
-        return Err(said("只能恢复当前管理员本人执行的配置修改。"));
+}
+
+/// `config.set`, `config.unset` and `config.rollback` of an operator, under their own principal.
+pub(crate) async fn operated(
+    conn: &mut SqliteConnection,
+    principal: &str,
+    method: &str,
+    body: &Value,
+) -> Result<Value> {
+    let asked = Asked::deserialize(body).map_err(|_| "validation_error")?;
+    let request = asked.request_id.as_deref().ok_or("validation_error")?;
+    let by = By {
+        source: format!("{principal}:{request}"),
+        author: Author::Operator(principal.into()),
+    };
+    let (spec, done, to) = requested(conn, &by, method, &asked).await?;
+    Ok(
+        json!({"resource_id":spec.key,"key":spec.key,"change_id":done.number,"revision":done.version,
+        "person_id":done.person,"before":done.before,"after":to}),
+    )
+}
+
+async fn requested(
+    conn: &mut SqliteConnection,
+    by: &By,
+    method: &str,
+    asked: &Asked,
+) -> Result<(&'static Spec, Changed, Option<String>)> {
+    if method == "config.rollback" {
+        return undone(conn, by, asked.change_id.ok_or("validation_error")?).await;
     }
-    let spec = find(row.try_get("target")?)?;
-    let detail: Value = serde_json::from_str(row.try_get("detail")?)?;
-    let scope = detail["scope"].as_str().ok_or("state_mismatch")?;
-    let id = detail["scope_id"].as_str().ok_or("state_mismatch")?;
-    // Who changed it later may be forgotten, with their change. The count is not.
-    let now: Option<i64> = sqlx::query_scalar(
-        "SELECT version FROM config_versions WHERE key=? AND scope=? AND scope_id=?",
-    )
-    .bind(&spec.key)
-    .bind(scope)
-    .bind(id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    if now.is_none() || now != detail["version"].as_i64() {
-        return Err(said("该作用域之后已有其他修改，拒绝覆盖较新的值。"));
+    let (spec, id) = place(conn, asked).await?;
+    let at = (asked.scope_type.as_str(), id.as_str());
+    if let Some(expected) = asked.expected_revision
+        && version(conn, &spec.key, at.0, at.1).await?.unwrap_or(0) != expected
+    {
+        return Err("version_conflict".into());
     }
-    let before: Option<String> = serde_json::from_str(row.try_get("before")?)?;
-    change(
-        conn,
-        who,
-        prefix,
-        "config rollback",
-        spec,
-        (scope, id),
-        before,
-    )
-    .await
+    let (command, to) = match (method, &asked.value) {
+        // A protected setting is refused before its value is looked at.
+        ("config.set", Some(value)) if !changeable(spec) => ("config set", Some(value.clone())),
+        ("config.set", Some(value)) => {
+            let value = convert(spec, value).map_err(|_| "validation_error")?;
+            ("config set", Some(value))
+        }
+        ("config.unset", None) => ("config unset", None),
+        _ => return Err("validation_error".into()),
+    };
+    let done = change(conn, by, command, spec, at, to.as_deref()).await?;
+    Ok((spec, done, to))
 }
 
 pub(super) async fn run(
@@ -541,7 +744,17 @@ pub(super) async fn run(
     } else {
         "config unset"
     };
-    change(conn, who, prefix, command, spec, (scope, &id), to).await
+    let done = change(
+        conn,
+        &sender(who),
+        command,
+        spec,
+        (scope, &id),
+        to.as_deref(),
+    )
+    .await
+    .map_err(worded)?;
+    Ok(told(spec, prefix, &done, to.as_deref()))
 }
 
 #[cfg(test)]

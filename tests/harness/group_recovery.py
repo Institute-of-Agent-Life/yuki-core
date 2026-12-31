@@ -3,7 +3,6 @@ what a race leaves, and what the people in the group read. Bots are loopback One
 into their database between two steps is written into this one's the same way."""
 import json
 import os
-import select
 import sqlite3
 from contextlib import ExitStack, closing
 
@@ -16,6 +15,7 @@ BOTS = ("100", "101", "102")
 KEYS = {bot: "group-recovery-synthetic-key-" + bot for bot in BOTS}
 MEMBER = "00000000-0000-4000-8000-000000000724"
 ENABLE = "/ai admin group current enable"
+UNOPENED = "无法恢复：当前群未配置、账号不可用或群成员验证失败。"
 OPENED, HANDLED, CHANGED, SEVERAL = "恢复可用路由", "已处理", "刚发生变化", "多个可用账号"
 PAUSED = {"paused-%s" % name: str(820 + n) for n, name in enumerate((
     "non_admin", "bot_author", "forged_handle", "mismatched_presence", "missing_member", "disabled_presence",
@@ -25,8 +25,8 @@ PAUSED = {"paused-%s" % name: str(820 + n) for n, name in enumerate((
 class Room:
     """One service, three configured Bots, and groups that are paused by configuration or unknown to it."""
 
-    def __init__(self, ctx):
-        self.ctx, self.o = ctx, Owner(ctx, "group-recovery", 66)
+    def __init__(self, ctx, path="group-recovery", groups=dict.fromkeys(("801", *PAUSED.values()), "paused")):
+        self.ctx, self.o = ctx, Owner(ctx, path, 66)
         self.mid, self.peers = 60000, {}
         o = self.o
         with o.svc.running():
@@ -36,10 +36,9 @@ class Room:
             o.op("person", "create", MEMBER)
             o.op("account", "open", "qq", "compact", "201", 1, "--person", MEMBER, "--start", 1)
             o.op("person", "set-admin", o.actor, "true")
-        groups = ("801", *PAUSED.values())
         with (o.svc.data / "yuki.toml").open("a", encoding="utf-8") as config:
             config.write('\n[qq]\nnamespace="compact"\ndesignated_ingress="100"\n[qq.groups]\n'
-                         + "".join('"%s"="paused"\n' % group for group in groups)
+                         + "".join('"%s"="%s"\n' % item for item in groups.items())
                          + "".join('[[qq.bots]]\nself_id="%s"\nstage=%s\ntoken_env="GROUP_RECOVERY_%s"\n'
                                    % (bot, json.dumps(stage), bot) for bot, stage in self.stages.items()))
         self.environment = {**os.environ, **{"GROUP_RECOVERY_" + bot: key for bot, key in KEYS.items()}}
@@ -100,7 +99,7 @@ class Room:
         return plain_text(frame["params"]["message"])
 
     def quiet(self, seconds=0.3):
-        return select.select([peer.socket for peer in self.peers.values()], [], [], seconds)[0] == []
+        return all([peer.idle(seconds if n == 0 else 0.1) for n, peer in enumerate(self.peers.values())])
 
     def route(self, group):
         """The group's pinned Bot, its switch, and how often its route has changed."""
@@ -267,7 +266,12 @@ def refused(ctx, room, kind, first):
             sql, wrong, right, target = broken[case]
             room.edit((sql, (wrong, target)))
             room.send(group)
-            silent = room.quiet()
+            if case == "disabled_person":
+                silent = room.quiet()
+            else:
+                told, silent = room.said(), True
+                ctx.check("the superuser reads that a Bot that hears no group cannot open one: %s, %s" % (kind, case),
+                          told == UNOPENED)
             room.edit((sql, (right, target)))
         elif case == "forged_handle":
             # A message that names another Bot than the one its connection belongs to.

@@ -20,14 +20,19 @@ pub(super) async fn refused(
 ) -> Result<Value> {
     if !matches!(
         category,
-        "bot_unavailable" | "gateway_disconnected" | "group_closed"
+        "bot_unavailable"
+            | "gateway_disconnected"
+            | "group_closed"
+            | "target_grant_revoked"
+            | "canonical_owner_mismatch"
+            | "canonical_owner_disabled"
     ) {
         return Err("invalid predispatch refusal".into());
     }
     let refused = refuse(db, publication, ordinal, category).await?;
-    // The deliveries after one a closed group failed never start, since each waits for the one
-    // before it to be confirmed: they are refused by the same rule now. One already on the wire
-    // still waits for its own receipt.
+    // The deliveries after one that a closed group, or a target nobody may write to any more, failed
+    // never start, since each waits for the one before it to be confirmed: they are refused by the
+    // same rule now. One already on the wire still waits for its own receipt.
     let failed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=? AND ordinal=? AND state IN('failed','unknown'))",
     )
@@ -35,7 +40,7 @@ pub(super) async fn refused(
     .bind(ordinal)
     .fetch_one(&mut *db)
     .await?;
-    if category == "group_closed" && failed {
+    if !matches!(category, "bot_unavailable" | "gateway_disconnected") && failed {
         let later: Vec<i64> = sqlx::query_scalar(
             "SELECT ordinal FROM notification_deliveries WHERE publication=? AND ordinal>? AND state='pending' ORDER BY ordinal",
         )
@@ -82,6 +87,17 @@ async fn refuse(
     .bind(ordinal)
     .execute(&mut *db)
     .await?;
+    if matches!(
+        category,
+        "target_grant_revoked" | "canonical_owner_mismatch" | "canonical_owner_disabled"
+    ) {
+        // Nobody may have it: that is no attempt to tell them, so none is counted.
+        sqlx::query("UPDATE notification_deliveries SET state='failed' WHERE publication=? AND ordinal=? AND state='pending'")
+            .bind(publication)
+            .bind(ordinal)
+            .execute(&mut *db)
+            .await?;
+    }
     super::writer::delivered(db, publication, ordinal, "failed").await
 }
 

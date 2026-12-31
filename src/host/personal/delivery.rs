@@ -105,7 +105,12 @@ async fn place(db: &mut SqliteConnection, exec: &str, op: &str) -> Result<Option
     .await?;
     let Some(location) = location else {
         let Some(home) = conversation(db, exec).await? else {
-            return elsewhere(db, exec, op).await;
+            let told = match crate::host::notification::binding(db, exec).await? {
+                Some((_, entry, receiver)) => notice(db, &entry, &receiver).await?,
+                None => None,
+            };
+            let named = elsewhere(db, exec, op).await?;
+            return Ok(named.or(told.map(Place::from)));
         };
         return Ok(Some(chosen(db, exec, op, home).await?));
     };
@@ -142,20 +147,50 @@ async fn place(db: &mut SqliteConnection, exec: &str, op: &str) -> Result<Option
     ))
 }
 
-/// Where a turn of an App or ACP conversation answers: there. No gateway carries it.
+/// Where a turn of an App or ACP conversation answers: there. No gateway carries it. Yuki's own notice to a person
+/// goes to the place they set, also through a gateway other than QQ's.
 async fn conversation(db: &mut SqliteConnection, exec: &str) -> Result<Option<Route>> {
     let r = sqlx::query(
         "SELECT d.id,d.actor_stage,d.bot_stage,c.native,c.platform,b.native AS bot,coalesce(w.generation,1) AS generation
-         FROM executions x JOIN events e ON e.id=x.source
-         JOIN entries d ON d.id=e.entry_id AND d.scope='private' AND d.closed_at IS NULL
+         FROM executions x LEFT JOIN events e ON e.id=x.source
+         LEFT JOIN proactive_turns p ON p.origin=x.origin AND x.source IS NULL
+         JOIN entries d ON d.id=coalesce(e.entry_id,p.entry) AND d.scope='private' AND d.closed_at IS NULL
          JOIN assignments a ON a.id=d.actor_stage AND a.status='active' AND a.kind='person'
-         JOIN accounts c ON c.id=a.account_id AND c.platform IN('app','acp')
+         JOIN accounts c ON c.id=a.account_id AND (c.platform IN('app','acp') OR (p.id IS NOT NULL AND c.platform<>'qq'))
          JOIN assignments s ON s.id=d.bot_stage AND s.status='active' AND s.kind='self'
          JOIN accounts b ON b.id=s.account_id AND b.platform=c.platform AND b.namespace=c.namespace
          LEFT JOIN main_turns t ON t.execution=x.id LEFT JOIN main_windows w ON w.conversation=d.id
          WHERE x.id=? AND coalesce(t.window,w.generation,1)=coalesce(w.generation,1)",
     )
     .bind(exec)
+    .fetch_optional(db)
+    .await?;
+    Ok(r.map(|r| Route {
+        entry: r.get("id"),
+        platform: r.get("platform"),
+        stage: r.get("bot_stage"),
+        binding: r.get("actor_stage"),
+        native: r.get("native"),
+        bot: r.get("bot"),
+        generation: r.get("generation"),
+        revision: None,
+        known: None,
+    }))
+}
+
+/// Where a plugin's notification to an App or ACP conversation is told, and what Yuki makes of it: there.
+async fn notice(db: &mut SqliteConnection, entry: &str, receiver: &str) -> Result<Option<Route>> {
+    let r = sqlx::query(
+        "SELECT d.id,d.actor_stage,d.bot_stage,c.native,c.platform,b.native AS bot,coalesce(w.generation,1) AS generation
+         FROM entries d JOIN assignments a ON a.id=d.actor_stage AND a.status='active' AND a.kind='person'
+         JOIN accounts c ON c.id=a.account_id AND c.platform IN('app','acp')
+         JOIN assignments s ON s.id=d.bot_stage AND s.status='active' AND s.kind='self'
+         JOIN accounts b ON b.id=s.account_id AND b.platform=c.platform AND b.namespace=c.namespace
+         LEFT JOIN main_windows w ON w.conversation=d.id
+         WHERE d.id=? AND d.bot_stage=? AND d.scope='private' AND d.closed_at IS NULL",
+    )
+    .bind(entry)
+    .bind(receiver)
     .fetch_optional(db)
     .await?;
     Ok(r.map(|r| Route {
@@ -179,6 +214,7 @@ async fn chosen(db: &mut SqliteConnection, exec: &str, op: &str, home: Route) ->
     };
     let target = match stored_target(Some(&raw))? {
         None => return Ok(home.into()),
+        Some(_) if report(db, exec).await? => return Err(Refused("permission_denied").into()),
         Some(Stored::Target(Target::Person(id))) => return Err(bindings(db, &id).await),
         Some(Stored::Target(target)) => Canonical::resolve(db, target).await?,
         Some(Stored::Canonical(target)) => target,
@@ -202,6 +238,16 @@ async fn chosen(db: &mut SqliteConnection, exec: &str, op: &str, home: Route) ->
         return Err(bindings(db, &target.target_id).await);
     }
     person(db, &home.stage, &target).await
+}
+
+/// Whether this turn is Yuki's own report, which speaks only in the conversation it was given.
+async fn report(db: &mut SqliteConnection, exec: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM executions x JOIN proactive_turns p ON p.origin=x.origin WHERE x.id=?)",
+    )
+    .bind(exec)
+    .fetch_one(db)
+    .await?)
 }
 
 /// The target a send names, and whether it quotes a message.
@@ -232,13 +278,7 @@ async fn elsewhere(db: &mut SqliteConnection, exec: &str, op: &str) -> Result<Op
     if stored.is_none() {
         return Ok(None);
     }
-    let report: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM executions x JOIN proactive_turns p ON p.origin=x.origin WHERE x.id=?)",
-    )
-    .bind(exec)
-    .fetch_one(&mut *db)
-    .await?;
-    if report {
+    if report(db, exec).await? {
         return Err(Refused("permission_denied").into());
     }
     let notice = crate::host::notification::binding(db, exec).await?;

@@ -1,4 +1,4 @@
-use super::Policy;
+use super::{Ended, Policy};
 use crate::Result;
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection};
@@ -40,30 +40,35 @@ pub(super) async fn entry(db: &mut SqliteConnection, policy: &Policy, id: &str) 
     let receiver = policy
         .targets
         .get(id)
-        .ok_or("notification target not granted")?;
+        .ok_or(Ended("target_grant_revoked"))?;
     let row = sqlx::query(
         "SELECT e.scope,e.space,e.bot_stage,a.original_person,a.status,
-                p.enabled AS person_enabled,r.enabled AS root_enabled,
+                e.closed_at IS NOT NULL AS over,r.enabled AS root_enabled,
                 b.platform,b.namespace
          FROM entries e JOIN assignments bot ON bot.id=? AND bot.kind='self' AND bot.status='active'
          JOIN accounts b ON b.id=bot.account_id
          LEFT JOIN assignments a ON a.id=e.actor_stage
          LEFT JOIN persons p ON p.id=a.original_person LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id)
-         WHERE e.id=? AND e.closed_at IS NULL",
+         WHERE e.id=?",
     )
     .bind(receiver)
     .bind(id)
     .fetch_one(&mut *db)
     .await?;
+    if row.get("over") {
+        return Err(Ended("canonical_owner_mismatch").into());
+    }
     let person: Option<String> = row.get("original_person");
     let space: Option<String> = row.get("space");
     if row.get::<&str, _>("scope") == "private" {
         if row.get::<Option<&str>, _>("bot_stage") != Some(receiver)
             || row.get::<Option<&str>, _>("status") != Some("active")
-            || row.get::<Option<bool>, _>("person_enabled") != Some(true)
-            || row.get::<Option<bool>, _>("root_enabled") != Some(true)
         {
-            return Err("original private notification target unavailable".into());
+            return Err(Ended("canonical_owner_mismatch").into());
+        }
+        // Whoever the person has become may be told; their earlier name's own pause is no matter.
+        if row.get::<Option<bool>, _>("root_enabled") != Some(true) {
+            return Err(Ended("canonical_owner_disabled").into());
         }
     } else {
         let space = space.as_deref().ok_or("original group required")?;
@@ -135,9 +140,10 @@ pub(super) async fn select(
             "SELECT EXISTS(SELECT 1 FROM entries e LEFT JOIN assignments a ON a.id=e.actor_stage
              LEFT JOIN persons owner ON owner.id=a.original_person
              LEFT JOIN persons requested ON requested.id=?3
+             LEFT JOIN persons current ON current.id=coalesce(requested.current_root,requested.id)
              WHERE e.id=?1 AND ((?2='group' AND e.scope='group' AND e.space=?3)
-                 OR (?2='private' AND e.scope='private' AND requested.enabled
-                     AND coalesce(owner.current_root,owner.id)=coalesce(requested.current_root,requested.id))))",
+                 OR (?2='private' AND e.scope='private' AND current.enabled
+                     AND coalesce(owner.current_root,owner.id)=current.id)))",
         )
         .bind(id)
         .bind(kind)

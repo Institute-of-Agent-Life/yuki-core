@@ -148,7 +148,7 @@ class Stage:
                             + '\ntoken_env="STICKER_OTHER_KEY"\n')
         self.env = {**os.environ, "STICKER_QQ_KEY": KEY, "STICKER_OTHER_KEY": OTHER_KEY}
         self.native, self.calls = count(83001), count(1)
-        self.pictures, self.gateway = {}, None
+        self.pictures, self.gateway, self.up = {}, None, False
 
     def blind(self):
         return profile(base(self.http), "openai_compatible", capabilities=["tools"])
@@ -156,6 +156,19 @@ class Stage:
     def sees(self, extra=()):
         """From the next start the chat model reads pictures."""
         self.studio.profiles({"main": profile(base(self.http), "openai_compatible")}, extra=extra)
+
+    @contextmanager
+    def opening(self):
+        """The owner while accounts are opened; who opens more within it shares its one start."""
+        if self.up:
+            yield
+            return
+        with self.o.svc.running(environment=self.env):
+            self.up = True
+            try:
+                yield
+            finally:
+                self.up = False
 
     @contextmanager
     def connected(self):

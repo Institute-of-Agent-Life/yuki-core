@@ -14,6 +14,23 @@ impl std::fmt::Display for Refused {
     }
 }
 impl std::error::Error for Refused {}
+impl Refused {
+    /// What the model is told of it, in upstream's words (`social/agent_adapter.py`).
+    pub(crate) fn told(&self) -> &'static str {
+        match self.0 {
+            "target_not_found" => "target 指向的会话、入口或主体不存在；先用 find_contacts 查找",
+            "contact_not_allowed" => "该人物没有可联系的已知会话，未执行",
+            "space_not_allowed" => "该群不可用，未执行",
+            "group_unavailable" => "当前没有可访问该群的连接，未执行",
+            "route_paused" => {
+                "默认主动发送路由未配置或已暂停，本次未发送；不代表所有入口不可用，明确其他入口可用 find_contacts 查询后指定"
+            }
+            "binding_unavailable" => "指定入口无效或不属于目标，未执行",
+            "reply_event_unavailable" => "reply_to 必须是目标会话中的消息事件 ID",
+            _ => "无法送达这个目标，未发送。",
+        }
+    }
+}
 
 impl Canonical {
     pub(crate) fn validate(&self) -> Result<()> {
@@ -91,8 +108,8 @@ impl Canonical {
             .map(|b| b.to_ascii_lowercase());
         let sql = if self.kind == "person" {
             "SELECT EXISTS(SELECT 1 FROM entries e JOIN assignments a ON a.id=e.actor_stage AND a.kind='person' AND a.status='active'
-              JOIN persons p ON p.id=a.original_person AND p.enabled JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled
-              JOIN persons target ON target.id=lower(?2) AND target.enabled AND coalesce(target.current_root,target.id)=root.id
+              JOIN persons p ON p.id=a.original_person JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled
+              JOIN persons target ON target.id=lower(?2) AND coalesce(target.current_root,target.id)=root.id
               WHERE e.id=?1 AND e.scope='private' AND e.closed_at IS NULL AND (?3 IS NULL OR a.id=?3))"
         } else {
             "SELECT EXISTS(SELECT 1 FROM entries e JOIN contact_spaces s ON s.space_key=e.space OR s.id=lower(e.space)
