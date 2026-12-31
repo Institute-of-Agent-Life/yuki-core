@@ -124,14 +124,22 @@ pub(super) async fn apply(db: &mut SqliteConnection, c: &Change) -> Result<Value
     let here = c.upkeep.as_ref().ok_or("deployment required")?;
     let params = &c.params;
     let result = match c.method.as_str() {
-        "maintenance.upkeep.open" => open(db, c, text(params, "kind")?, &here.zone).await?,
+        "maintenance.upkeep.open" => {
+            // An answer that came after its run was cancelled is taken note of here: no run asks for it any more.
+            for item in upkeep::late(db, &c.plugin).await? {
+                settle(db, c, &revision, here, &item).await?;
+            }
+            open(db, c, text(params, "kind")?, &here.zone).await?
+        }
         "maintenance.upkeep.queue" => {
             let clusters: Vec<Vec<i64>> = serde_json::from_value(params["clusters"].clone())?;
             let reviewed: Vec<i64> = serde_json::from_value(params["reviewed"].clone())?;
             upkeep::queue(db, &c.plugin, text(params, "run")?, &clusters, &reviewed).await?
         }
         NEXT => next(db, c, &revision, here).await?,
-        "maintenance.upkeep.settle" => settle(db, c, &revision, here).await?,
+        "maintenance.upkeep.settle" => {
+            settle(db, c, &revision, here, text(params, "item")?).await?
+        }
         "maintenance.upkeep.finish" => {
             let (result, new) = upkeep::finish(db, &c.plugin, text(params, "run")?).await?;
             if new {
@@ -327,8 +335,8 @@ async fn settle(
     c: &Change,
     revision: &str,
     here: &Here,
+    id: &str,
 ) -> Result<Value> {
-    let id = text(&c.params, "item")?;
     let item = upkeep::item(db, &c.plugin, id).await?;
     /// The request, whether it waits for the foreground, whether its walk is over, its last attempt's state and whether
     /// every attempt was certainly refused.

@@ -532,10 +532,15 @@ async fn audience(conn: &mut SqliteConnection, entry: &str) -> Result<Audience> 
     }
 }
 
+/// The version of a fact's text, of `f` at `v`: the first revision that said what it says now. What only changes around
+/// the text, or puts it back, leaves it as it was.
+pub(super) const WORDING: &str = "coalesce((SELECT min(w.revision) FROM memory_versions w WHERE w.fact=f.id AND w.body=v.body),f.revision)";
+
 /// One fact as the layers judge it; every condition comes back as a column.
 #[derive(Clone)]
 pub(super) struct Fact {
     number: i64,
+    pub(super) wording: i64,
     pub(super) scope: String,
     body: String,
     title: Option<String>,
@@ -563,6 +568,8 @@ pub(super) struct Fact {
     space: Option<String>,
     visibility: String,
     visible_root: Option<String>,
+    /// The person whose private chat a private memory of Yuki's belongs to, as written.
+    visible_person: Option<String>,
     visible_space: Option<String>,
 }
 impl Fact {
@@ -641,7 +648,7 @@ pub(super) async fn load(
         ),
     };
     let sql = format!(
-        "SELECT f.number,f.kind AS scope,f.status,f.title,coalesce(f.prompt_before_title,f.title) AS prompt_title,f.space,f.visibility,coalesce(v.body,'') AS body,coalesce(d.kind,'fact') AS mkind,
+        "SELECT f.number,{WORDING} AS wording,f.kind AS scope,f.status,f.title,coalesce(f.prompt_before_title,f.title) AS prompt_title,f.space,f.visibility,coalesce(v.body,'') AS body,coalesce(d.kind,'fact') AS mkind,
           strftime('%Y-%m-%dT%H:%M:%SZ',coalesce(d.valid_from,(SELECT created_at FROM memory_versions WHERE fact=f.id AND revision=1))) AS at,
           (SELECT max(published_state_event_id) FROM memory_dream_runs) IS NOT NULL AS dreamed,
           (SELECT e.was_active FROM memory_fact_state_events e WHERE e.fact=f.id
@@ -650,7 +657,7 @@ pub(super) async fn load(
           (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now')) AS unexpired,a.authority,{EXPLICIT} AS explicit,coalesce({EXPLICIT_THEN},{EXPLICIT}) AS explicit_then,
           NOT EXISTS(SELECT 1 FROM memory_conflict_flags c WHERE c.fact=f.id AND ((c.role='original' AND f.status='active') OR (c.role='alternative' AND f.status='retracted'))) AS clear,
           (f.person IS NULL OR (p.enabled AND r.enabled)) AS enabled,f.person AS subject,coalesce(p.current_root,p.id) AS subject_root,
-          vn.space AS visible_space,coalesce(vp.current_root,vp.id) AS visible_root
+          vn.space AS visible_space,coalesce(vp.current_root,vp.id) AS visible_root,vp.id AS visible_person
          FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision
          LEFT JOIN extract_fact_details d ON d.fact=f.id LEFT JOIN memory_attributions a ON a.fact=f.id
          LEFT JOIN persons p ON p.id=f.person LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id)
@@ -664,6 +671,7 @@ pub(super) async fn load(
     let tz = zone
         .parse::<chrono_tz::Tz>()
         .map_err(|e| format!("time zone {zone}: {e}"))?;
+    let mine = crate::settings::get().reflection.self_memory;
     let mut facts = HashMap::new();
     for row in query.fetch_all(&mut *conn).await? {
         let at: Option<String> = row.try_get("at")?;
@@ -681,6 +689,8 @@ pub(super) async fn load(
         let not_third = authority.as_deref() != Some("third_party");
         let listable = active && mkind == "episode" && unexpired && not_third;
         let person = matches!(scope.as_str(), "person" | "person_group");
+        // With Yuki's own memory switched off none of it is shown anywhere; what holds it keeps it for later.
+        let on = mine || scope != "self";
         let lasting =
             matches!(mkind.as_str(), "fact" | "preference") && (!person || (not_third && enabled));
         let dreamed: bool = row.try_get("dreamed")?;
@@ -688,6 +698,7 @@ pub(super) async fn load(
         let changed: Option<bool> = row.try_get("changed")?;
         let fact = Fact {
             number: row.try_get("number")?,
+            wording: row.try_get("wording")?,
             body: row.try_get("body")?,
             title: row.try_get("title")?,
             prompt_title: row.try_get("prompt_title")?,
@@ -702,13 +713,14 @@ pub(super) async fn load(
             explicit: row.try_get("explicit")?,
             explicit_then: row.try_get("explicit_then")?,
             listable,
-            eligible: listable && clear && enabled,
-            resident: active && clear && unexpired && lasting,
+            eligible: listable && clear && enabled && on,
+            resident: active && clear && unexpired && lasting && on,
             subject: row.try_get("subject")?,
             subject_root: row.try_get("subject_root")?,
             space: row.try_get("space")?,
             visibility: row.try_get("visibility")?,
             visible_root: row.try_get("visible_root")?,
+            visible_person: row.try_get("visible_person")?,
             visible_space: row.try_get("visible_space")?,
             scope,
         };
@@ -772,6 +784,20 @@ fn evidence_fits(aud: &Audience, evidence: &[Origin]) -> bool {
                     .all(|o| o.direct && !o.private && o.space.as_deref() == Some(g))
         }
     }
+}
+
+/// What a directory may name: beside the evidence rule, nothing from a private chat of anybody but the person it belongs
+/// to, as written. A merge since makes no one's earlier private chat another's.
+fn listed(f: &Fact, aud: &Audience, evidence: &[Origin]) -> bool {
+    let Audience::Private(own) = aud else {
+        return true;
+    };
+    evidence
+        .iter()
+        .all(|o| !o.private || o.person.as_deref() == Some(own))
+        && (f.scope != "self"
+            || f.visibility != "private"
+            || f.visible_person.as_deref() == Some(own))
 }
 
 /// A group's core-set rule, shared by the pending list, the writer and rendering: a resident fact of
@@ -1381,6 +1407,7 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
                 && f.eligible
                 && f.owners().contains(aud)
                 && evidence_fits(aud, evidence.get(n).map_or(&[][..], |e| e))
+                && listed(f, aud, evidence.get(n).map_or(&[][..], |e| e))
         })
     };
     kept.retain(shown);
@@ -1490,12 +1517,14 @@ pub(crate) async fn turn(
     Ok(tail.join("\n\n"))
 }
 
-/// Every active episode and, per audience, the ones it shows (sorted by date, then number) and the
-/// ones a row keeps through a reversible hiding.
+/// Every active episode and, per audience, the ones it shows (sorted by date, then number), the ones a row keeps
+/// through a reversible hiding, and those it only counts by month: a person's from the private chats of an account
+/// merged into theirs, which no directory names.
 struct Visible {
     facts: HashMap<i64, Fact>,
     by: BTreeMap<Audience, Vec<i64>>,
     kept: BTreeMap<Audience, Vec<i64>>,
+    counted: BTreeMap<Audience, Vec<i64>>,
 }
 async fn visible(conn: &mut SqliteConnection, zone: &str) -> Result<Visible> {
     let facts = load(conn, zone, Scope::Episodes).await?;
@@ -1504,9 +1533,15 @@ async fn visible(conn: &mut SqliteConnection, zone: &str) -> Result<Visible> {
     ordered.sort_by_key(|f| f.key());
     let (mut by, mut kept): (BTreeMap<Audience, Vec<i64>>, BTreeMap<Audience, Vec<i64>>) =
         (BTreeMap::new(), BTreeMap::new());
+    let mut counted: BTreeMap<Audience, Vec<i64>> = BTreeMap::new();
     for f in ordered {
         for owner in f.owners() {
-            if evidence_fits(&owner, evidence.get(&f.number).map_or(&[][..], |e| e)) {
+            let rests = evidence.get(&f.number).map_or(&[][..], |e| e);
+            if evidence_fits(&owner, rests) && !listed(f, &owner, rests) {
+                if f.eligible {
+                    counted.entry(owner).or_default().push(f.number);
+                }
+            } else if evidence_fits(&owner, rests) {
                 kept.entry(owner.clone()).or_default().push(f.number);
                 if f.eligible {
                     by.entry(owner).or_default().push(f.number);
@@ -1514,7 +1549,12 @@ async fn visible(conn: &mut SqliteConnection, zone: &str) -> Result<Visible> {
             }
         }
     }
-    Ok(Visible { facts, by, kept })
+    Ok(Visible {
+        facts,
+        by,
+        kept,
+        counted,
+    })
 }
 impl Visible {
     fn months(&self, aud: &Audience, listed: &HashSet<i64>, upto: i64) -> BTreeMap<String, i64> {
@@ -1524,6 +1564,7 @@ impl Visible {
             .get(aud)
             .into_iter()
             .flatten()
+            .chain(self.counted.get(aud).into_iter().flatten())
             .filter(|n| !listed.contains(n) && **n <= upto)
         {
             *months.entry(self.facts[n].month()).or_default() += 1;
@@ -2040,6 +2081,9 @@ async fn dream_finish(
 ) -> Result<Value> {
     let r = running(conn, run).await?;
     let status = outcome.status.as_deref().unwrap_or_default();
+    if status == "failed" {
+        super::profiles::withdraw(conn, run).await?;
+    }
     let mut done = json!({"run":run,"status":status,"written":0,"unchanged":0,"deferred":[],"rejected":[],"conflicts":[],"locked":[],"resident":{"written":[],"rejected":[]}});
     if status != "failed" {
         let recorded = record(conn, run, outcome).await?;
@@ -2071,6 +2115,10 @@ async fn dream_finish(
         .await?;
     }
     sqlx::query("DELETE FROM memory_dream_sets WHERE run=?")
+        .bind(run)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM memory_dream_profiles WHERE run=?")
         .bind(run)
         .execute(&mut *conn)
         .await?;

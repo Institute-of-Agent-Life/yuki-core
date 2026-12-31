@@ -72,6 +72,21 @@ CREATE TABLE memory_upkeep_cursors(entry TEXT PRIMARY KEY NOT NULL REFERENCES en
 CREATE TABLE memory_upkeep_taken(after INTEGER PRIMARY KEY, through INTEGER NOT NULL CHECK(through>=after));
 INSERT INTO memory_upkeep_taken SELECT 0,coalesce(max(id),0) FROM events;
 
+-- Which text of each fact a profile version was written from: the first revision that said it. A line whose fact says
+-- something else since is not shown. An older version has none and is judged as before.
+CREATE TABLE memory_profile_cites(person TEXT NOT NULL, audience TEXT NOT NULL, version INTEGER NOT NULL, fact INTEGER NOT NULL,
+ wording INTEGER NOT NULL, PRIMARY KEY(person,audience,version,fact)) WITHOUT ROWID;
+CREATE TRIGGER forget_profile_cites AFTER DELETE ON memory_profile_versions BEGIN
+ DELETE FROM memory_profile_cites WHERE person=OLD.person AND audience=OLD.audience AND version=OLD.version;
+END;
+-- A profile as a Dream found it before that run first wrote to it. A failed run puts it back.
+CREATE TABLE memory_dream_profiles(run TEXT NOT NULL REFERENCES memory_dream_runs(id), person TEXT NOT NULL, audience TEXT NOT NULL,
+ version INTEGER NOT NULL, signature TEXT, prompt_before_version INTEGER, cites TEXT NOT NULL CHECK(json_valid(cites)),
+ PRIMARY KEY(run,person,audience)) WITHOUT ROWID;
+CREATE TRIGGER forget_dream_profile AFTER DELETE ON memory_profiles BEGIN
+ DELETE FROM memory_dream_profiles WHERE person=OLD.person AND audience=OLD.audience;
+END;
+
 -- The marks of unread episodes, as migration 0091 makes them where it is present.
 CREATE TABLE IF NOT EXISTS memory_distill_unread(fact TEXT PRIMARY KEY NOT NULL REFERENCES memory_facts(id));
 CREATE TRIGGER IF NOT EXISTS distill_unread AFTER INSERT ON extract_fact_details WHEN NEW.kind='episode' BEGIN

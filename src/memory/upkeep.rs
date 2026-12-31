@@ -991,6 +991,26 @@ pub(crate) async fn settle(
     if open.state != "open" {
         return Ok((open, false));
     }
+    let stopped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM memory_upkeep_runs WHERE id=? AND plugin=? AND state='cancelled')",
+    )
+    .bind(&open.run)
+    .bind(plugin)
+    .fetch_one(&mut *db)
+    .await?;
+    if stopped {
+        // Its run was cancelled while the request was out. What became of the request is written down, which is all another
+        // run asks; the answer itself changes nothing unless the run goes on, and then it is read from its receipt.
+        match reply {
+            Reply::Value(_) | Reply::Invalid(_) | Reply::Unusable(_) => {
+                sent::became(db, id, "answered").await?;
+            }
+            Reply::Failed("model_refused") => refused(db, id).await?,
+            Reply::Failed(UNKNOWN) => end(db, id, "failed", Some(UNKNOWN)).await?,
+            Reply::Failed(_) | Reply::Skipped(_) => {}
+        }
+        return Ok((item(db, plugin, id).await?, false));
+    }
     let run = run_of(db, plugin, &open.run).await?;
     match &reply {
         Reply::Value(_) | Reply::Invalid(_) | Reply::Unusable(_) => {
@@ -1065,6 +1085,17 @@ pub(crate) async fn settle(
     };
     end(db, id, state, reason.as_deref()).await?;
     Ok((item(db, plugin, id).await?, false))
+}
+
+/// The items of cancelled runs whose request nobody has heard the end of yet.
+pub(crate) async fn late(db: &mut SqliteConnection, plugin: &str) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT i.id FROM memory_upkeep_items i JOIN memory_upkeep_runs r ON r.id=i.run WHERE r.plugin=? AND r.state='cancelled'
+          AND i.state='open' AND EXISTS(SELECT 1 FROM memory_upkeep_sent t WHERE t.item=i.id AND t.state='out') ORDER BY i.number",
+    )
+    .bind(plugin)
+    .fetch_all(db)
+    .await?)
 }
 
 // ------------------------------------------------------------------ end and undo
