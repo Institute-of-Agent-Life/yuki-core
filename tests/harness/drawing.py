@@ -11,6 +11,7 @@ import struct
 import subprocess
 import threading
 import time
+import tomllib
 import uuid
 import zlib
 from collections import namedtuple
@@ -256,6 +257,12 @@ WORKED = {
 }
 
 
+def usage_line(studio, **chosen):
+    """What `/ai admin usage` says of the calls these filters choose."""
+    return studio.o.op("control", "read", "model.stats", json.dumps(
+        {"range": "all", "timezone": "UTC", "text": True, **chosen}))["line"]
+
+
 def failures(ctx, evidence):
     """Each failure is named, paid at most once, and only a certain non-drawing under the operator's own
     route reaches the second vendor."""
@@ -306,6 +313,8 @@ def failures(ctx, evidence):
             fact = studio.o.op("profiles", "fallbacks").get("model_fallback:image_generation")
             ctx.equal("the next drawing asks the head again and clears the switch",
                       (got.shown, fact.get("state"), fact.get("healthy")), ([blue], "art", True))
+            moved = usage_line(studio, profile_id="spare")
+            ctx.check("the usage line counts the calls that moved to the spare", re.search(r"转到备用 [1-9]", moved))
             studio.close()
     evidence["failures"] = seen
 
@@ -412,6 +421,20 @@ def references(ctx, evidence):
                       for r in usage["physical_receipts"] if "price" in r}
             ctx.equal("a drawing is priced only by its vendor's own receipt", prices,
                       {"drawing:" + priced["id"]: ("reported", 12345), "drawing:" + unpriced["id"]: ("unpriced", None)})
+            line = usage_line(studio, provider="openrouter")
+            ctx.check("the usage line sums what the vendor charged and counts what it did not price",
+                      "openrouter 画图费用 0.012345（供应商计费单位）" in line and "画图 1 次未报费用" in line)
+            studio.close()
+        # Yuki's own environment does not answer: there is nowhere to keep a picture.
+        studio.profiles({"main": profile(base(http))})
+        with studio.o.svc.running(environment={**os.environ, "YUKI_ENV_MANAGER_SOCKET": str(ctx.working / "absent.sock")}):
+            before = studio.requests()
+            studio.open("环境断开")
+            down = studio.draw({"prompt": "一只猫"}).result
+            unreachable = "a drawing is not paid for while Yuki's environment is unreachable"
+            ctx.equal(unreachable, (down.get("error"), http.wires.empty(), studio.requests() - before),
+                      ("sandbox_unavailable", True, 0))
+            ctx.witness(E2E + "test_nothing_is_paid_while_her_environment_is_unreachable", unreachable)
             studio.close()
         evidence["references"] = {"refusals": seen, "address_gone": gone.result["error"]}
 
@@ -442,16 +465,48 @@ def routes(ctx, evidence):
             got = studio.draw({"prompt": "海"}, (other, drawn(blue)))
             ctx.equal("a saved image route draws at once with the model it names",
                       (json.loads(got.asked[0][1])["model"], got.shown), ("picture-model", [blue]))
+            read = studio.o.op("profiles", "read")
+            ctx.equal("drawing is a purpose that needs no route",
+                      ("image_generation" in read["tasks"], read["optional_tasks"], read["valid"]),
+                      (False, ["image_generation"], True))
+            document = read["document"]
+            del document["routes"]["image_generation"]
+            del document["profiles"]["pictures"]
+            studio.o.svc.command("operator", "profiles", "apply", json.dumps(
+                {"request_id": str(uuid.uuid4()), "expected_revision": read["revision"], "document": document}),
+                name="command operator profiles apply <no image route> succeeds")
+            after = studio.draw({"prompt": "海"}).result
+            ctx.equal("a removed image route stops drawing at once", (after.get("error"), other.wires.empty()),
+                      ("no_image_model", True))
+            ctx.witness(E2E + "test_a_route_saved_with_the_model_configuration_is_used_at_once",
+                        "a deployment whose keys cannot draw says what is missing and asks nobody",
+                        "a saved image route draws at once with the model it names",
+                        "drawing is a purpose that needs no route", "a removed image route stops drawing at once")
             studio.close()
 
+        for case, provider in (("deepseek_only", "deepseek"), ("unknown_relay", "openai_compatible")):
+            studio.profiles({"main": profile(base(http), provider)})
+            with studio.o.svc.running():
+                before = studio.requests()
+                studio.open("画不了的 key " + case)
+                result = studio.draw({"prompt": "一只猫"}).result
+                missing = f"with only a {provider} chat key Yuki is told what is missing"
+                ctx.equal(missing, (result.get("ok"), result.get("error"), "OpenAI" in result["message"],
+                                    "key" in result["message"], studio.requests() - before),
+                          (False, "no_image_model", True, True, 0))
+                ctx.witness(f"{E2E}test_without_a_key_that_draws_she_is_told_what_is_missing[{case}]", missing)
+                studio.close()
+
         plan = {**profile(base(other)), "oauth_account": "main"}
-        studio.profiles({"main": relay, "art": plan}, ["art"])
+        studio.profiles({"main": profile(base(http)), "art": plan}, ["art"])
         with studio.o.svc.running():
             studio.open("套餐登录")
             result = studio.draw({"prompt": "一只猫"}).result
             ctx.equal("a route to a plan login is refused by name and no other key draws",
                       (result.get("error"), "image_generation" in result["message"], other.wires.empty()),
                       ("no_image_model", True, True))
+            ctx.witness(E2E + "test_a_route_to_the_chatgpt_plan_says_so",
+                        "a route to a plan login is refused by name and no other key draws")
             studio.close()
 
         studio.profiles({"main": profile(base(http)), "other": profile(base(other), "xai")})
@@ -527,6 +582,60 @@ def routes(ctx, evidence):
     evidence["routes"] = seen
 
 
+def own_defaults(ctx, evidence):
+    """A profile's drawing defaults are saved and cleared with it, and each hop keeps the ones it began with."""
+    options = {"image_edit_model": "retouch", "image_aspect": "portrait", "image_format": "jpeg"}
+    green, blue = picture(GREEN), picture(BLUE)
+    with Recorder() as http, Recorder("/") as vendor:
+        host = f"http://127.0.0.1:{vendor.server.server_port}"
+        chat = profile(base(http), "openai_compatible")
+        studio = Studio(ctx, "draw-defaults", http, {
+            "main": chat, "art": profile(host + "/v1", **options),
+            "backup": profile(host + "/v1beta", "gemini", protocol="gemini", image_edit_model="retouch-alt",
+                              image_aspect="square", image_format="png")}, ["art", "backup"])
+        studio.file("/workspace/sea.png").write_bytes(green)
+
+        def save(name, change):
+            view = studio.o.op("profiles", "read")
+            view["document"]["profiles"][name].update(change)
+            studio.o.svc.command("operator", "profiles", "apply", json.dumps(
+                {"request_id": str(uuid.uuid4()), "expected_revision": view["revision"], "document": view["document"]}),
+                name="command operator profiles apply <image defaults> succeeds")
+            return {key: studio.o.op("profiles", "read")["document"]["profiles"][name].get(key) for key in options}
+
+        with studio.o.svc.running():
+            cleared = dict.fromkeys(options)
+            held = [save("main", change) for change in (options, cleared)]
+            file = tomllib.loads((studio.data / "model_profiles.toml").read_text())["profiles"]["main"]
+            kept = "a profile's drawing defaults are saved and cleared, and no vendor is asked"
+            ctx.equal(kept, (held, [file.get(key) for key in options], http.wires.empty(), vendor.wires.empty()),
+                      ([options, cleared], [None] * 3, True, True))
+            ctx.witness(DEFAULTS_E2E + "test_http_round_trip_and_clear_image_options", kept)
+
+            studio.open("改图时换了默认值")
+
+            def decline():
+                save("backup", options)
+                return failed(429, "rate_limit_exceeded")
+
+            native = {"candidates": [{"content": {"parts": [
+                {"inlineData": {"mimeType": "image/png", "data": base64.b64encode(blue).decode()}}]}}]}
+            got = studio.draw({"prompt": "换成蓝色", "references": [{"path": "/workspace/sea.png", "what": "海"}]},
+                              (vendor, decline), (vendor, (native, 0)))
+            first, (path, second) = json.loads(got.asked[0][1]), got.asked[1]
+            config = json.loads(second)["generationConfig"]
+            hops = "each hop of an edit already sent keeps its own defaults"
+            ctx.equal(hops, ((first["model"], first["size"], first["output_format"]), path, config["imageConfig"],
+                             config["responseFormat"]["image"]["mimeType"], got.shown),
+                      (("retouch", "1024x1536", "jpeg"), "/v1beta/models/retouch-alt:generateContent",
+                       {"aspectRatio": "1:1"}, "IMAGE_PNG", [blue]))
+            recorded = "each hop is recorded under its own editing model"
+            ctx.equal(recorded, [row["model"] for row in studio.attempts(got.result)], ["retouch", "retouch-alt"])
+            ctx.witness(DEFAULTS_E2E + "test_in_flight_edit_uses_each_hops_original_defaults", hops, recorded)
+            studio.close()
+    evidence["defaults"] = {"saved": held[0]}
+
+
 def in_flight(ctx, evidence):
     """A drawing keeps the route it began with; a cancelled one is paid, kept and never told; one cut by a
     crash stays unknown and is never drawn again."""
@@ -595,6 +704,27 @@ def in_flight(ctx, evidence):
             once = "a drawing cut by a crash is never sent again"
             ctx.equal(once, (art.wires.empty(), [r["state"] for r in studio.attempts(told)]), (True, ["unknown"]))
             ctx.witness(E2E + "test_a_restart_in_the_middle_is_unknown_and_never_drawn_again", unknown, once)
+            studio.close()
+
+        # The process dies after the picture was paid and shown, before the model said anything to it.
+        server = subprocess.Popen([*svc.checked_argv(), "run"], stdout=subprocess.PIPE, text=True)
+        try:
+            ctx.equal("the owner that will die again is ready", json.loads(server.stdout.readline())["status"], "ready")
+            studio.open("画好以后断电")
+            got = studio.draw({"prompt": "一片海"}, (art, drawn(blue)))
+        finally:
+            server.kill()
+            server.wait(timeout=10)
+            server.stdout.close()
+        reply(studio.answer, "lost")
+        before, files = studio.requests(), sorted((studio.workspace / "drawings").iterdir())
+        with svc.running():
+            studio.body, studio.answer = studio.o.wire(http)
+            again = answer_of(studio.body, f"draw-{studio.calls}")
+            ctx.equal("a drawing already paid is read again after a crash, not drawn again",
+                      (again["id"], shown(studio.body, f"draw-{studio.calls}"), art.wires.empty(), studio.requests(),
+                       sorted((studio.workspace / "drawings").iterdir())),
+                      (got.result["id"], [blue], True, before, files))
             studio.close()
         evidence["in_flight"] = {"cancelled": row, "killed": told["error"]}
 
@@ -806,7 +936,7 @@ def vendors(ctx, evidence):
 def accounting(ctx):
     """The paid side, for the card that owns physical attempts."""
     evidence = {}
-    for scene in (failures, references, routes, in_flight, vendors):
+    for scene in (failures, references, routes, own_defaults, in_flight, vendors):
         scene(ctx, evidence)
     ctx.write("drawing-attempts.json", evidence)
 
@@ -941,8 +1071,34 @@ def long_drawing(ctx, studio, art, peer, blue, say, ask, text, ack, expect, send
     others = "another chat is answered while a drawing is still running"
     ctx.equal(others, (frame["params"]["message"][-1]["data"]["text"], studio.o.rows(
         "SELECT state FROM drawings ORDER BY rowid DESC LIMIT 1")), ("群里的回答", [("running",)]))
+    # A second task draws beside it, in the group, and will be cancelled while it waits.
+    dropped = say(peer, text("群里也画一片海"), group=True)
+    _, answer = o.wire(http)
+    reply(answer, calls=[call("drop-start", "manage_task", {"action": "start", "goal": "画一片海"})])
+    _, answer = o.wire(http)
+    reply(answer, calls=[call("drop-draw", "draw", {"prompt": "一片海"})])
+    _, _, dropping = art.wires.get(timeout=12)
     studio.body, studio.answer = o.wire(http, 45)
     running = answer_of(studio.body, "long-draw")
+    body, answer = o.wire(http, 20)
+    run = answer_of(body, "drop-draw")
+    reply(answer, calls=[call("drop-wait", "wait", {"for": [{"run": run["id"]}]})])
+    waits = "SELECT w.work FROM work_waits w JOIN work_wait_terms t ON t.wait=w.id WHERE w.state='armed' AND t.target=?"
+    ((work,),) = o.until(lambda: o.rows(waits, run["id"]))
+    ((revision,),) = o.rows("SELECT revision FROM personal_work_revisions WHERE work=?", work)
+    o.op("control", "write", "work.cancel", json.dumps(
+        {"request_id": str(uuid.uuid4()), "id": work, "expected_revision": revision}), name="cancel the waiting task")
+    dropping.put(drawn(blue))
+    kept = json.loads(o.until(lambda: o.rows("SELECT result FROM drawings WHERE id=? AND state='succeeded'",
+                                             run["id"]))[0][0])
+    time.sleep(2.5)
+    nobody = "a cancelled task's drawing is paid once, counted and kept, and nobody receives it"
+    ctx.equal(nobody, (o.rows("SELECT status FROM work_nodes WHERE id=?", work),
+                       [(row["state"], row["usage"]["total"]) for row in studio.attempts(run)],
+                       studio.file(kept["images"][0]["path"]).read_bytes() == blue, http.wires.empty(),
+                       o.rows("SELECT count(*) FROM social_plans p JOIN executions x ON x.id=p.namespace "
+                              "WHERE x.source=?", dropped)), ([("cancelled",)], [("response", 120)], True, True, [(0,)]))
+    ctx.witness(E2E + "test_a_cancelled_task_sends_nothing", nobody)
     began = "a drawing slower than its call hands back an id"
     ctx.equal(began, (running.get("status"), bool(running.get("id")), shown(studio.body, "long-draw")),
               ("running", True, []))

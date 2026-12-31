@@ -87,8 +87,8 @@ class Owner:
                 "account", "open", "qq", "compact", "100", 1, "--start", 1
             )
 
-    def op(self, *args):
-        return self.svc.command("operator", *map(str, args))
+    def op(self, *args, name=None):
+        return self.svc.command("operator", *map(str, args), name=name)
 
     def rows(self, sql, *args):
         with closing(

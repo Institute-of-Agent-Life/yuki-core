@@ -590,6 +590,8 @@ async fn view(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
     view["profile_schema"] = metadata["profile_schema"].clone();
     view["connection_schemas"] = metadata["connection_schemas"].clone();
     view["tasks"] = json!(catalog::TASKS);
+    // A purpose that needs no route of its own.
+    view["optional_tasks"] = json!(["image_generation"]);
     let saved = |profiles: &Value| -> Vec<String> {
         profiles
             .as_object()
