@@ -44,7 +44,7 @@ fn held(diagnostic: &str, lost: bool) -> &'static str {
 const DENIED: &str = "original_schedule_authority_denied";
 
 /// The last request of a run left this process and nothing came back, not even a failure to read.
-const LOST: &str = "SELECT coalesce((SELECT p.state IN('unknown','dispatched') AND coalesce(p.diagnostic,'interrupted')='interrupted'
+const LOST: &str = "SELECT coalesce((SELECT p.state IN('unknown','dispatched') AND coalesce(p.diagnostic,'interrupted') IN('interrupted','cut')
   FROM model_attempts p JOIN model_requests r ON r.id=p.logical JOIN activations a ON a.id=r.activation
   WHERE a.execution=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1),0)";
 async fn stopped(conn: &mut SqliteConnection, work: Option<&str>) -> Result<bool> {

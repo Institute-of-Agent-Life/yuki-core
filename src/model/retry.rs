@@ -1,7 +1,9 @@
 //! A Work asks a refused request again once its provider may have recovered (oracle `work_supervisor`).
 //!
 //! Only a request every attempt of which was certainly not accepted is asked again, and never one that
-//! carries provider-native tools. Each time is a new request of the same root budget.
+//! carries provider-native tools. Each time is a new request of the same root budget. One that Yuki cut herself by
+//! stopping is asked again too, whatever became of it, for nobody will read its answer; one that a crash or a broken
+//! connection cut is not.
 
 use crate::Result;
 use sqlx::{Row, SqliteConnection};
@@ -14,6 +16,32 @@ pub(crate) fn wait_ms(before: usize) -> i64 {
     (WAITS[before.min(WAITS.len() - 1)] * 1000.0) as i64
 }
 
+/// What an attempt says that a stop of this process cut.
+pub(crate) const CUT: &str = "cut";
+
+/// Marks the requests of turns that are out as cut by this process, which is about to end. A compaction's are left
+/// to their own recovery.
+pub(crate) async fn cut(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(
+        "UPDATE model_attempts SET state='unknown',ever_unknown=1,diagnostic=?,received_at=CURRENT_TIMESTAMP
+         WHERE state='dispatched' AND logical IN(SELECT r.id FROM model_requests r JOIN activations a ON a.id=r.activation
+          JOIN work_runs w ON w.execution=a.execution WHERE a.id='main:'||a.execution AND coalesce(r.request_kind,'main')='main')",
+    )
+    .bind(CUT)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Whether the database refused because another connection held it. An error whose commit may have been made is
+/// no such error any more when it gets here (`store`).
+pub(crate) fn busy(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<sqlx::Error>()
+        .and_then(|error| error.as_database_error()?.code()?.parse::<i32>().ok())
+        .is_some_and(|code| code & 255 == 5)
+}
+
 /// How a request nobody accepted ended.
 struct Refused {
     class: &'static str,
@@ -22,16 +50,26 @@ struct Refused {
     retry_after: f64,
 }
 
-/// The refusal `logical` ended with, if the same request may be answered later.
+/// The refusal or the stop `logical` ended with, if the same request may be answered later.
 async fn refused(conn: &mut SqliteConnection, logical: &str) -> Result<Option<Refused>> {
     let attempts = sqlx::query(
-        "SELECT t.state='rejected' AND t.not_accepted AND NOT t.ever_unknown AND NOT r.native_tools AS free,t.refusal,
+        "SELECT t.state='rejected' AND t.not_accepted AND NOT t.ever_unknown AND NOT r.native_tools AS free,t.state='unknown' AND t.diagnostic='cut' AS cut,t.refusal,
          coalesce(t.retry_after,0.0) AS retry_after,(CAST(strftime('%s',t.received_at) AS INTEGER)+1)*1000 AS since
          FROM model_attempts t JOIN model_requests r ON r.id=t.logical WHERE t.logical=? ORDER BY t.ordinal",
     )
     .bind(logical)
     .fetch_all(conn)
     .await?;
+    if let Some(row) = attempts.last()
+        && row.try_get::<Option<bool>, _>("cut")? == Some(true)
+        && let Some(since) = row.try_get::<Option<i64>, _>("since")?
+    {
+        return Ok(Some(Refused {
+            class: super::ended::CANCELLED,
+            since,
+            retry_after: 0.0,
+        }));
+    }
     let mut last = None;
     for row in &attempts {
         if !row.try_get::<bool, _>("free")? {
@@ -207,6 +245,36 @@ mod tests {
     use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
     #[tokio::test]
+    async fn a_busy_database_is_told_from_other_errors() {
+        use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+        let file = std::env::temp_dir().join(format!("yuki-busy-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let options = SqliteConnectOptions::new()
+            .filename(&file)
+            .create_if_missing(true)
+            .busy_timeout(std::time::Duration::ZERO);
+        let mut first = SqliteConnection::connect_with(&options).await.unwrap();
+        let mut second = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut first)
+            .await
+            .unwrap();
+        let error = sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut second)
+            .await
+            .unwrap_err();
+        assert!(super::busy(&error), "{error}");
+        let error = sqlx::query("SELECT nothing")
+            .execute(&mut second)
+            .await
+            .unwrap_err();
+        assert!(!super::busy(&error), "{error}");
+        first.close().await.unwrap();
+        second.close().await.unwrap();
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_new_chain_begins_only_when_every_attempt_was_certainly_refused() {
         crate::commands::tests::opened("new-chain", async |db| {
             sqlx::raw_sql(
@@ -229,6 +297,16 @@ mod tests {
             .await?;
             let last = super::renewal(db, "request").await?.map(|due| due.reason);
             assert_eq!(last, Some("authentication"));
+            // What a stop cut is asked again after two seconds, once its attempt says so.
+            sqlx::query("UPDATE model_attempts SET state='unknown',ever_unknown=1,not_accepted=0 WHERE id='second'")
+                .execute(&mut *db)
+                .await?;
+            assert!(super::due(db, "request").await?.is_none());
+            sqlx::query("UPDATE model_attempts SET diagnostic='cut' WHERE id='second'")
+                .execute(&mut *db)
+                .await?;
+            let cut = super::due(db, "request").await?.map(|due| (due.reason, due.at));
+            assert_eq!(cut, Some(("activation_cancelled", 1_767_225_604_000)));
             for (state, unknown, not_accepted) in [
                 ("unknown", true, false),
                 ("dispatched", false, false),

@@ -583,6 +583,7 @@ async fn execute(args: Args) -> Result<()> {
             if let Some(runner) = runner {
                 runner.abort();
                 let _ = runner.await;
+                runtime::main::cut(&store).await;
             }
             control.abort();
             let _ = control.await;

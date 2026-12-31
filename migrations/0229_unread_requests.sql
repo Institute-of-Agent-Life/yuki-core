@@ -11,3 +11,7 @@ SELECT r.id,w.work FROM work_runs w JOIN executions x ON x.id=w.execution AND x.
   SELECT 1 FROM model_requests later JOIN model_attempts t ON t.logical=later.id
   WHERE later.activation=r.activation AND later.ordinal>=r.ordinal AND coalesce(later.request_kind,'main')='main'
    AND NOT(t.state='rejected' AND t.not_accepted AND NOT t.ever_unknown));
+-- How often in a row the database was busy for a turn.
+ALTER TABLE main_turns ADD COLUMN busy INTEGER NOT NULL DEFAULT 0;
+-- A run that had read a message erased since, and whose Work goes on without it. The run itself stays erased.
+CREATE TABLE rebased_runs(execution TEXT PRIMARY KEY NOT NULL REFERENCES executions(id));

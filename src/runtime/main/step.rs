@@ -50,7 +50,7 @@ pub async fn prepare(
         .execute(&mut *conn)
         .await?;
     sqlx::query(
-        "UPDATE main_turns SET diagnostic=NULL WHERE execution=? AND diagnostic='segment_budget'",
+        "UPDATE main_turns SET diagnostic=NULL WHERE execution=? AND diagnostic IN('segment_budget','sqlite_busy')",
     )
     .bind(exec)
     .execute(&mut *conn)
@@ -150,8 +150,14 @@ pub async fn prepare(
                 && let Some(due) = crate::model::retry::renewal(conn, &logical).await?
             {
                 hold(conn, exec, state).await?;
-                crate::work::failed::renew(conn, exec, &work, &format!("chain:{logical}"), &due)
-                    .await?;
+                crate::work::failed::renew(
+                    conn,
+                    (exec, exec),
+                    &work,
+                    &format!("chain:{logical}"),
+                    &due,
+                )
+                .await?;
                 return Ok(Value::Null);
             }
             // With something new to say the request is made again with it, whatever became of this one.
@@ -607,6 +613,10 @@ pub async fn prepare(
         .bind(exec)
         .execute(&mut *conn)
         .await?;
+    sqlx::query("UPDATE main_turns SET busy=0 WHERE execution=? AND busy<>0")
+        .bind(exec)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("UPDATE executions SET state='running' WHERE id=?")
         .bind(exec)
         .execute(conn)
@@ -745,25 +755,43 @@ async fn fail(
 const PUBLIC_CHANGED: &str = "public_source_changed";
 
 /// Holds a turn that something other than its model request stopped. Its Work, if it has one, then ends as the
-/// oracle ends it (`activation_outcome`): with a changed source it goes on by itself in a new run, and an error of
-/// the program or a profile that cannot be used fails it. A turn without a Work stays held.
+/// oracle ends it (`activation_outcome`): with a changed or erased source it goes on by itself in a new run, a busy
+/// database is tried again, and an error of the program or a profile that cannot be used fails it. A run whose Work
+/// is paused stays as it is, for the resume. A turn without a Work stays held.
 pub(super) async fn stop(
     conn: &mut SqliteConnection,
     exec: &str,
     diagnostic: &str,
 ) -> Result<Value> {
-    let stands = crate::work::failed::stands(conn, exec).await?;
+    use crate::work::failed;
+    let stands = failed::stands(conn, exec).await?;
+    let ends = matches!(
+        diagnostic,
+        PUBLIC_CHANGED
+            | crate::social::model_receipt::CHANGED
+            | "runner_failed"
+            | "runner_interrupted"
+            | "original_profile_unavailable"
+            | failed::BUSY
+    );
+    if stands && ends && failed::paused(conn, exec).await? {
+        return Ok(Value::Null);
+    }
+    if stands && diagnostic == failed::BUSY {
+        failed::busy(conn, exec).await?;
+        return Ok(Value::Null);
+    }
     hold(conn, exec, diagnostic).await?;
     if stands {
         match diagnostic {
             PUBLIC_CHANGED | crate::social::model_receipt::CHANGED => {
-                crate::work::failed::changed(conn, exec).await?;
+                failed::stopped(conn, exec, diagnostic, true).await?;
             }
             "runner_failed" | "runner_interrupted" => {
-                crate::work::failed::fail(conn, exec, diagnostic).await?;
+                failed::stopped(conn, exec, diagnostic, false).await?;
             }
             "original_profile_unavailable" => {
-                crate::work::failed::fail(conn, exec, crate::model::ended::UNCONFIGURED).await?;
+                failed::fail(conn, exec, crate::model::ended::UNCONFIGURED).await?;
             }
             _ => {}
         }
@@ -890,6 +918,49 @@ mod tests {
                 .fetch_one(&mut *db)
                 .await?;
             assert_eq!(mark, 0);
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_error_leaves_a_paused_run_and_a_busy_database_is_waited_for() {
+        crate::commands::tests::opened("stopped-run", async |db| {
+            sqlx::raw_sql(ANSWERED).execute(&mut *db).await?;
+            // The worker of a paused Work.
+            sqlx::raw_sql(
+                "UPDATE executions SET work_id='work-3' WHERE id='turn-3';
+                 INSERT INTO work_runs(execution,work,occurrence,kind) VALUES('turn-3','work-3','3','child');
+                 UPDATE work_nodes SET parent='work-1' WHERE id='work-3';
+                 INSERT INTO work_suspensions(work,reason) VALUES('work-1','operator_paused');",
+            )
+            .execute(&mut *db)
+            .await?;
+            const SEEN: &str = "SELECT x.state,w.status,t.diagnostic FROM executions x JOIN work_nodes w ON w.id=x.work_id JOIN main_turns t ON t.execution=x.id WHERE x.id='turn-3'";
+            type Seen = (String, String, Option<String>);
+            for error in ["runner_failed", crate::social::model_receipt::CHANGED, "sqlite_busy"] {
+                stop(db, "turn-3", error).await?;
+                let seen: Seen = sqlx::query_as(SEEN).fetch_one(&mut *db).await?;
+                assert_eq!(seen, ("running".to_owned(), "active".to_owned(), None), "{error}");
+            }
+            sqlx::query("DELETE FROM work_suspensions").execute(&mut *db).await?;
+            for wait in [250, 750, 1500, 1500] {
+                sqlx::query("UPDATE main_turns SET ready_after=0 WHERE execution='turn-3'")
+                    .execute(&mut *db)
+                    .await?;
+                let before = crate::runtime::main::now()?;
+                stop(db, "turn-3", "sqlite_busy").await?;
+                let after = crate::runtime::main::now()?;
+                let due: i64 = sqlx::query_scalar("SELECT ready_after FROM main_turns WHERE execution='turn-3'")
+                    .fetch_one(&mut *db)
+                    .await?;
+                assert!((before + wait..=after + wait).contains(&due), "{wait}");
+            }
+            let seen: Seen = sqlx::query_as(SEEN).fetch_one(&mut *db).await?;
+            assert_eq!(seen, ("running".to_owned(), "queued".to_owned(), Some("sqlite_busy".to_owned())));
+            stop(db, "turn-3", "runner_failed").await?;
+            let seen: Seen = sqlx::query_as(SEEN).fetch_one(&mut *db).await?;
+            assert_eq!(seen, ("held".to_owned(), "failed".to_owned(), Some("runner_failed".to_owned())));
             Ok(())
         })
         .await;

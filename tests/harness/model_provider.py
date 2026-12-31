@@ -590,7 +590,7 @@ def paid(ctx, live, seen):
     """T1970 to T1977: what a provider may have taken or was paid for is not bought again, not after a restart either;
     what it certainly refused waits out the outage."""
     witnessed, left, cut = [], [], []
-    with Vendor(500) as vendor, Vendor(500) as other:
+    with Vendor(500) as vendor, Vendor(500) as other, Vendor(500) as gone:
         with live.o.svc.running(environment=live.environment()):
             for case, step, fields, reason in (
                     ("cut_reply", CUT, {}, "LLMUnavailableError"),
@@ -698,14 +698,26 @@ def paid(ctx, live, seen):
                 begun = plain(vendor.bodies[2]["messages"])
                 ctx.equal(goes_on, (vendor.requests, plain(vendor.bodies[4]["messages"][:len(begun)]) == begun), (5, True))
                 ctx.witness(f"{PAID}bad_request_without_usage_keeps_its_paired_path[{case}]", once, goes_on)
-            counted = live.o.rows("SELECT count(*) FROM model_attempts")
+            counted = [live.attempts(execution) for execution in left]
+            live.serve((gone, {}))
+            gone.play(BEGIN["chat_completions"], HOLD, DONE["chat_completions"])
+            event = live.o.human("核对资料")
+            unread = gone.held.get(timeout=12)
+            stopped_at, = live.o.rows("SELECT id FROM executions WHERE source=?", event)[0]
+        unread.put(None)
         vendor.play(DONE["chat_completions"])
         other.play(DONE["chat_completions"])
         with live.o.svc.running(environment=live.environment()):
             time.sleep(1)
             still = "after a restart none of those Works is asked again, and each is failed as it was"
-            ctx.equal(still, (vendor.requests, other.requests, live.o.rows("SELECT count(*) FROM model_attempts"),
+            ctx.equal(still, (vendor.requests, other.requests, [live.attempts(execution) for execution in left],
                               {live.work(execution)[0] for execution in left}), (0, 0, counted, {"failed"}))
+            live.o.until(lambda: live.o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", stopped_at))
+            ctx.equal("a request that a stop of this process cut is asked again after the restart, as it was, and its Work ends",
+                      (gone.requests, gone.bodies[2] == gone.bodies[1], live.o.rows(
+                          "SELECT t.state,t.diagnostic FROM model_attempts t JOIN model_requests q ON q.id=t.logical JOIN "
+                          "activations a ON a.id=q.activation WHERE a.execution=? ORDER BY q.ordinal", stopped_at)[1]),
+                      (3, True, ("unknown", "cut")))
     for node, name in witnessed:
         ctx.witness(PAID + node, name, still)
     for case, name in cut:
@@ -922,6 +934,28 @@ def stopped(ctx, live, seen):
             soul.write_bytes(kept)
         ctx.equal("a Work whose run an error of the program stopped has failed, and asks nothing more",
                   (ended, vendor.requests), (("failed", "runner_failed"), 2))
+        vendor.play(BEGIN[protocol], HOLD, HOLD, DONE[protocol])
+        event = live.o.human("核对资料")
+        answer = vendor.held.get(timeout=12)
+        execution, = live.o.rows("SELECT id FROM executions WHERE source=?", event)[0]
+        added = live.o.human(ADDED)
+        live.o.until(lambda: live.o.rows("SELECT count(*) FROM main_inputs WHERE execution=?", execution)[0][0] == 2)
+        answer.put((chat(calls=[call("help-1", "yuki", {"command": "help"})]), 0, 200))
+        answer = vendor.held.get(timeout=12)
+        live.o.op("privacy", "erase", "forget-an-added-word", live.o.actor, json.dumps([added]),
+                  name="command operator privacy erase succeeds")
+        answer.put((chat(calls=[call("help-2", "yuki", {"command": "help"})]), 0, 200))
+        work, = live.o.rows("SELECT work FROM work_runs WHERE execution=?", execution)[0]
+        queued = live.o.until(lambda: live.o.rows(
+            "SELECT t.diagnostic FROM work_runs r JOIN main_turns t ON t.execution=r.execution JOIN work_nodes n ON n.id=r.work "
+            "WHERE r.work=? AND r.execution<>? AND n.status='queued'", work, execution))
+        ctx.equal("a Work that had read a message erased since is queued, as with any changed source",
+                  (queued, vendor.requests), ([("work_journal_source_changed",)], 3))
+        live.o.until(lambda: live.o.rows("SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", work))
+        said = [json.dumps(body, ensure_ascii=False) for body in vendor.bodies[2:]]
+        ctx.equal("it goes on in a new run without the erased words, with the request it began with",
+                  ([ADDED in body for body in said], "核对资料" in said[1], live.o.rows(
+                      "SELECT goal FROM work_nodes WHERE id=?", work)), ([True, False], True, [("核对资料",)]))
         vendor.play(BEGIN[protocol], 503, DONE[protocol])
         event = live.o.human("核对资料")
         execution, = live.o.until(lambda: live.o.rows(
