@@ -8,7 +8,7 @@ import queue
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from tests.harness import media_inputs, sticker_previews
+from tests.harness import media_index, media_inputs, sticker_previews
 from tests.harness.drawing import base, inline, picture
 from tests.harness.sticker_platforms import Telegram
 from tests.harness.sticker_previews import change, digest
@@ -332,6 +332,8 @@ def scenes(ctx):
             told = media_inputs.stickers(ctx, stage, telegram, eyes.asked)
             media_inputs.moving(ctx, stage, telegram, eyes.asked)
             media_inputs.raw(ctx, stage, telegram)
+            media_index.told(ctx, stage, telegram)
+            media_index.observed(ctx, stage, telegram)
             media_inputs.unindexed(ctx, stage, telegram)
             media_inputs.together(ctx, stage, telegram)
             media_inputs.outlasting(ctx, stage, telegram)

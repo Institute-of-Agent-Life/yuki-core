@@ -1,5 +1,6 @@
 pub mod blob;
 pub(crate) mod drawings;
+pub(crate) mod facts;
 pub(crate) mod handles;
 pub(crate) mod previews;
 mod public;

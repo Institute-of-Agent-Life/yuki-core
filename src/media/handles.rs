@@ -10,6 +10,27 @@ pub fn now() -> Result<i64> {
             .as_millis(),
     )?)
 }
+/// Upstream `sticker_index_candidate`.
+pub(crate) fn sticker_index(platform: &str, digest: &str) -> String {
+    let id = crate::model::drawing::url_uuid(&format!("yuki:sticker:{platform}:{digest}"));
+    format!("/workspace/stickers/{platform}/index/{id}.json")
+}
+/// Where the originals of a message are, as the file tools take it (upstream `cache_directory`). The Host keeps them itself:
+/// `copy::source` reads such a path as the attachment it names.
+pub(crate) const CACHE: &str = "/inputs/media-cache/v1/";
+/// Upstream `cache_name`.
+pub(crate) fn cache_name(slot: i64, digest: &str, mime: &str) -> String {
+    let extension = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        _ => "bin",
+    };
+    format!("{slot}-{digest}.{extension}")
+}
 pub async fn display(conn: &mut SqliteConnection, event: i64) -> Result<Vec<Value>> {
     let rows = sqlx::query(
         "SELECT h.slot,h.source,EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot) AS own,
@@ -40,11 +61,7 @@ pub async fn display(conn: &mut SqliteConnection, event: i64) -> Result<Vec<Valu
                 if r.get::<bool, _>("own")
                     && let Some(digest) = r.get::<Option<String>, _>("digest")
                 {
-                    let id = crate::model::drawing::url_uuid(&format!(
-                        "yuki:sticker:{platform}:{digest}"
-                    ));
-                    item["sticker_index_candidate"] =
-                        json!(format!("/workspace/stickers/{platform}/index/{id}.json"));
+                    item["sticker_index_candidate"] = json!(sticker_index(&platform, &digest));
                 }
             }
             item
