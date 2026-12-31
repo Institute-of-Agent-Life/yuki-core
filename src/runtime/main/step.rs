@@ -311,6 +311,9 @@ pub async fn prepare(
         if !inbox.is_empty() {
             work["private_inbox"] = json!(inbox);
         }
+        if let Some(first) = crate::work::original_request(conn, exec).await? {
+            work["original_request"] = first;
+        }
         material.context.push(work);
         // Child agents, plugin and extraction turns carry no layers. A layer that fails to render
         // costs this turn that layer, an audience that cannot be resolved both, never the turn.

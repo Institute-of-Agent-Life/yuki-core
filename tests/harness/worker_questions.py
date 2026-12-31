@@ -345,6 +345,22 @@ def scenes(Bench, results, texts, armed):
                            (("completed", ""), [("child_terminal", "")]))
         t.witness("empty_final_can_complete_answer_without_send_or_result_gate[False]", returned, file=SETTLED)
 
+    def original_kept(t):
+        """The goal is rewritten and the Work waits: the run that goes on is shown the message it began with."""
+        q = t.begin()
+        body, q, _ = t.b.ask(q, call(t.id("rewrite"), "manage_task", {"action": "update", "goal": "Verify the source"}))
+        own = [part for part in contexts(body) if part.get("work_id") == t.P]
+        t.equal("the turn that has the message in its chat is not shown it again",
+                [part.get("original_request") for part in own], [None] * len(own))
+        reply(q, calls=[call(t.id("wait"), "wait", {"for": [{"seconds": 1}]})])
+        body, q = t.wire("the Work goes on after its wait")
+        event = t.o.rows("SELECT o.source FROM work_nodes w JOIN executions o ON o.id=w.owner_execution WHERE w.id=?", t.P)[0][0]
+        t.equal("the next run has the new goal and the original message, with its event",
+                [(part["goal"], part.get("original_request")) for part in contexts(body) if part.get("work_id") == t.P],
+                [("Verify the source", {"event_id": event, "text": "任务 " + t.tag})])
+        reply(q, calls=[finish(t.id("done"))])
+        t.ends(t.P, "completed")
+
     def one_place(t):
         """One worker runs at a time: a worker that waits for its parent takes no place, and the next begins once the one
         before it is over."""
@@ -379,8 +395,9 @@ def scenes(Bench, results, texts, armed):
 
         one = next_of("first")
         time.sleep(1.5)
-        alone = t.equal("while it runs the third has not begun, and the waiting one holds no place",
-                        (t.status(work["parked"])[0], begun("first"), begun("second")), ("need_input", 1, 0))
+        alone = t.equal("while it runs the third has not begun; the waiting one holds no place, and its parent was told once",
+                        (t.status(work["parked"])[0], len(t.questions()), begun("first"), begun("second")),
+                        ("need_input", 1, 1, 0))
         reply(one, "done")
         t.ends(work["first"], "completed")
         two = next_of("second")
@@ -391,7 +408,7 @@ def scenes(Bench, results, texts, armed):
 
     return [("work-endings", staged("endings", answered_then_final, answered_then_finish, said_it_was_saved, empty_final,
                                     empty_final_to_the_caller)),
-            ("worker-resumed", staged("resumed", paused_then_resumed, asking_then_resumed, failed_then_resumed)),
+            ("worker-resumed", staged("resumed", paused_then_resumed, asking_then_resumed, failed_then_resumed, original_kept)),
             # One worker at a time: a grandchild begins only after the worker that started it is over.
             ("worker-dispatch", staged("dispatch", dispatched_beside_the_end, worker_ends_with_everything, one_place,
                                        environment={**os.environ, "SUBAGENT_CONCURRENCY": "1"})),
