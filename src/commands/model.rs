@@ -29,6 +29,15 @@ fn refused(code: &str, message: impl Into<String>) -> super::Failure {
     Refusal::new(code, message).into()
 }
 
+/// What the model may read of a failure: a refusal's own words, or a fixed code.
+pub(crate) fn shown(error: super::Failure) -> super::Failure {
+    if error.is::<Refusal>() {
+        error
+    } else {
+        crate::said(&*error).into()
+    }
+}
+
 /// Who asks: the author of this turn's own message, or the owner of the schedule it runs. A quote, a
 /// forward, a Work, a plugin or Yuki herself carries no person's request.
 async fn asker(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Result<Asker> {
@@ -213,7 +222,7 @@ async fn search(conn: &mut SqliteConnection, who: &Asker, about: &str) -> Result
         .await?
         .iter()
         .take(5)
-        .map(|e| format!("技能 {}「{}」：skill show {}", e.name, e.summary, e.name))
+        .map(|e| format!("【技能】{0}「{1}」：skill show {0}", e.name, e.summary))
         .collect();
     Ok(if skills.is_empty() {
         commands

@@ -346,6 +346,9 @@ pub(crate) fn remove(path: &Path, owners: &[String], name: &str) -> Result<bool>
     for owner in owners {
         if let Some(saved) = entries.get_mut(owner).and_then(Value::as_object_mut) {
             removed |= saved.remove(name).is_some();
+            if saved.is_empty() {
+                entries.remove(owner);
+            }
         }
     }
     if removed {

@@ -158,7 +158,9 @@ pub async fn perform(
             lower::Request::Manage(line) => {
                 // A fetch or the secret file must not hold a reader's snapshot.
                 drop(tx);
-                crate::commands::model::prepare(store, exec, actor, &line).await
+                crate::commands::model::prepare(store, exec, actor, &line)
+                    .await
+                    .map_err(crate::commands::model::shown)
             }
             lower::Request::ReadResult(read) => {
                 // Release the SQLite reader before CPU-heavy JSON decoding. Publication
@@ -271,7 +273,7 @@ pub(crate) async fn finish_guarded(
                 sqlx::query("RELEASE management")
                     .execute(&mut *conn)
                     .await?;
-                output = done.map_err(|e| failure(&*e));
+                output = done.map_err(|e| failure(&*crate::commands::model::shown(e)));
             }
             lower::Request::ShortNote(note) => {
                 output = Ok(transient::update(conn, exec, &note, transient::now()?).await?);
