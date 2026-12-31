@@ -1,6 +1,7 @@
 """A stand-in for the sticker plugin: the bundled one's private tool, on plain files instead of the Manager.
 
-It logs every question to observed.jsonl. While `hold-select` exists in its folder a choice is not answered."""
+It logs every question to observed.jsonl. While `hold-select` exists in its folder a choice is not answered:
+any choice, or once the file has words only one whose goal has such a word."""
 
 import base64
 import hashlib
@@ -58,8 +59,16 @@ def collect(args):
     return {"received": len(held)}
 
 
+def held(goal):
+    try:
+        words = (folder / "hold-select").read_text(encoding="utf-8").split()
+    except FileNotFoundError:
+        return False
+    return not words or any(word in goal for word in words)
+
+
 def select(args):
-    while (folder / "hold-select").exists():
+    while held(args["goal"]):
         time.sleep(0.02)
     wanted = args["goal"] + " " + args["emotion"]
     found = next((item for key, item in sorted(stored().items()) if key.startswith(args["platform"] + ":")

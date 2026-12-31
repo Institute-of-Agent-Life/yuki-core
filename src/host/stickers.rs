@@ -105,7 +105,10 @@ async fn standing(
 ) -> Result<Standing> {
     let row = sqlx::query(
         "SELECT x.cancelled,coalesce((SELECT generation FROM main_windows WHERE conversation=?2),1) AS window,
-                EXISTS(SELECT 1 FROM work_suspensions WHERE work=x.work_id) AS held
+                EXISTS(SELECT 1 FROM work_suspensions WHERE work=x.work_id) AS held,
+                EXISTS(SELECT 1 FROM main_origins o WHERE o.ref=x.origin AND o.kind='child')
+                  AND (x.state='held' OR EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work
+                    WHERE r.execution=x.id AND w.status='failed')) AS subtask_failed
          FROM executions x WHERE x.id=?1",
     )
     .bind(exec)
@@ -115,14 +118,18 @@ async fn standing(
     if crate::privacy::source::execution_erased(conn, exec, None).await? {
         return Ok(Standing::Gone("emoji_source_removed"));
     }
-    if row.try_get::<bool, _>("cancelled")? {
-        return Ok(Standing::Gone("emoji_source_cancelled"));
-    }
     if row.try_get::<i64, _>("window")? != window {
         return Ok(Standing::Gone("emoji_source_obsolete"));
     }
+    if row.try_get::<bool, _>("cancelled")? {
+        return Ok(Standing::Gone("emoji_source_cancelled"));
+    }
     if row.try_get::<bool, _>("held")? {
         return Ok(Standing::Held);
+    }
+    // A subtask that failed takes back what it had not sent; a failed turn of Main's does not.
+    if row.try_get::<bool, _>("subtask_failed")? {
+        return Ok(Standing::Gone("emoji_source_cancelled"));
     }
     match effects::authorize(conn, exec, actor, true).await {
         Ok(_) => Ok(Standing::Live),
@@ -352,7 +359,7 @@ async fn open_pictures(store: &Store) -> Result<Vec<Picture>> {
          JOIN host_installations h ON h.plugin=i.owner
          JOIN operations o ON o.namespace=i.namespace AND o.operation_id=i.operation_id
          JOIN assignments b ON b.id=i.stage JOIN accounts a ON a.id=b.account_id
-         WHERE i.state IN('pending','chosen','sending') ORDER BY i.rowid LIMIT 1024",
+         WHERE i.state IN('pending','chosen','sending') ORDER BY i.rowid",
     )
     .fetch_all(store.readers())
     .await?
