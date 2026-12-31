@@ -4,6 +4,7 @@ mod domain;
 #[cfg(test)]
 pub(crate) use domain::admit_human;
 pub(crate) use domain::{human_text as event_text, window};
+mod observed;
 pub(crate) mod quiet;
 mod self_report;
 mod step;

@@ -289,12 +289,20 @@ pub async fn admit_human(
         .fetch_optional(&mut *conn)
         .await?;
     let mut target = None;
+    let asked = group && addressed::stored(conn, &envelope).await?;
     if let Some(p) = previous {
         let id: String = p.try_get("id")?;
         let state: String = p.try_get("state")?;
         if state == "pending" && now <= p.try_get::<i64, _>("ready_after")? {
             target = Some(id);
-        } else if state == "running" && row.try_get::<String, _>("scope")? == "private" {
+        } else if state == "running"
+            && asked
+            && p.try_get::<Option<String>, _>("work_id")?.is_some()
+        {
+            // In a group a person speaks into their own running Work by speaking to the Bot (upstream
+            // `stage_work_input`). Open talk joins a turn where it next asks the model: `observed::join`.
+            target = Some(id);
+        } else if state == "running" && !group {
             if p.try_get::<Option<String>, _>("work_id")?.is_some()
                 || p.try_get::<bool, _>("crossed")?
             {
@@ -335,8 +343,6 @@ pub async fn admit_human(
         exec.to_string()
     };
     if let Some(pause) = waits {
-        let frame: admit::Frame = serde_json::from_str(&envelope)?;
-        let asked = addressed::is(conn, &frame).await?;
         quiet::wait(conn, &target, fresh, asked, now + pause, now + cfg.merge_ms).await?;
     }
     sqlx::query("INSERT INTO main_inputs(event,execution) VALUES(?,?)")
