@@ -46,7 +46,8 @@ pub enum Change {
     Maintenance(Box<maintenance::Change>),
     PluginSession(Box<plugin_sessions::Change>),
     Notification(notification::Change),
-    Configure(Vec<Install>),
+    /// The plugins this start runs, and the ids of those PLUGIN_SYSTEM_ENABLED keeps for later.
+    Configure(Vec<Install>, Vec<String>),
     Start(String, bool, String),
     Online(String, String),
     Close(String, String),
@@ -318,6 +319,7 @@ impl Hub {
     pub async fn start(
         store: &mut Store,
         installs: Vec<Install>,
+        off: Vec<String>,
         data: &Path,
         qq: crate::gateway::qq::Hub,
     ) -> Result<()> {
@@ -327,7 +329,7 @@ impl Hub {
                 .fetch_one(store.readers())
                 .await?
         {
-            write(store, Change::Configure(installs.clone())).await?;
+            write(store, Change::Configure(installs.clone(), off)).await?;
         }
         let slots = installs
             .into_iter()
