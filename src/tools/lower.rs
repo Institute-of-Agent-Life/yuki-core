@@ -145,12 +145,6 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                 "没有可用的绘图服务，未生成或计费",
             ));
         }
-        RunCommand if args.get("secrets").is_some() => {
-            return Err(Refusal::new(
-                "private_input_unavailable",
-                "当前没有可验证的本人私有输入授权，未执行",
-            ));
-        }
         Send => Request::Send,
         RecallMessage => Request::Recall,
         SetShortNote => Request::ShortNote(transient::Note {
@@ -475,6 +469,8 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             let mut wire = Map::new();
             for (key, value) in args.as_object().into_iter().flatten() {
                 match key.as_str() {
+                    // No name is an ordinary command.
+                    "secrets" if value.as_array().is_some_and(Vec::is_empty) => None,
                     "id" => wire.insert("run_id".into(), value.clone()),
                     "device" => wire.insert("device_id".into(), value.clone()),
                     "cursor" => wire.insert("cursor".into(), json!(cursor(value)?)),

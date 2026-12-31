@@ -1,6 +1,7 @@
 mod activity;
 mod aux_model;
 pub(crate) mod calls;
+mod command_secrets;
 mod commands;
 pub(crate) mod configuration;
 mod control;
@@ -528,6 +529,9 @@ impl Hub {
         };
         if personal::device_link::reaches(store, &r).await? {
             return personal::device_link::run(store, &r, &generation, &handle).await;
+        }
+        if command_secrets::named(&r) {
+            return command_secrets::run(store, &r, &generation, &handle).await;
         }
         let result = session
             .call(store, &method, params, Some(handle.clone()))

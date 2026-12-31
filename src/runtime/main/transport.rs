@@ -254,6 +254,24 @@ impl Dispatch {
             Request::Sandbox(method, mut wire) => {
                 use crate::tools::contract::Method;
                 let provider = effect.provider(method.rpc()).await?;
+                if method == Method::Exec && wire.get("secrets").is_some() {
+                    // Private values go to an installed Manager's own environment, never to an effect
+                    // peer or a person's computer.
+                    let refusal = if provider.is_none() {
+                        Some((
+                            "private_input_unavailable",
+                            "当前没有可验证的本人私有输入授权，未执行",
+                        ))
+                    } else if wire.get("device_id").is_some() {
+                        Some(("secret_local_only", "密钥只在 Yuki 自己的电脑使用。"))
+                    } else {
+                        None
+                    };
+                    if let Some((code, message)) = refusal {
+                        let refusal = crate::tools::contract::Refusal::new(code, message);
+                        return crate::tools::refuse(store, exec, actor, id, &refusal).await;
+                    }
+                }
                 if matches!(method, Method::Read | Method::Control)
                     && provider.is_some()
                     && let Some(run) = wire["run_id"].as_str().map(str::to_owned)
@@ -460,6 +478,11 @@ impl Effect {
                     .fetch_one(store.readers())
                     .await?;
                     if state == "intent" {
+                        if let Some(refusal) =
+                            error.downcast_ref::<crate::tools::contract::Refusal>()
+                        {
+                            return crate::tools::refuse(&store, &exec, &actor, &id, refusal).await;
+                        }
                         return crate::tools::reject(&store, &exec, &actor, &id, error.to_string())
                             .await;
                     }
