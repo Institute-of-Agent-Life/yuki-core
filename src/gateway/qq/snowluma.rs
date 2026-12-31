@@ -370,8 +370,8 @@ async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
         .max(until.saturating_sub(inner.monitor.max_age));
     let rows = sqlx::query(
         "SELECT d.id,d.space,a.native,coalesce(w.generation,1) AS generation,
-           (SELECT max(x.observed_at)/1000 FROM events x JOIN main_controls c ON x.id=c.event
-            WHERE x.entry_id=d.id AND c.command='/ai new') AS reset_time
+           (SELECT max(x.observed_at)/1000 FROM events x JOIN session_starts c ON x.id=c.event
+            WHERE x.entry_id=d.id) AS reset_time
          FROM entries d JOIN events e ON e.entry_id=d.id AND e.bot_stage=?1
          JOIN accepted_sources ok ON ok.event_id=e.id
          LEFT JOIN assignments s ON s.id=d.actor_stage AND s.status='active'

@@ -18,15 +18,19 @@ pub(crate) mod secrets;
 mod settings;
 mod skills;
 mod sticker;
+#[cfg(test)]
+pub(crate) mod tests;
+pub(crate) mod wishes;
 
 use crate::{
     Result,
     ingress::admit::{self, Frame, Segment},
-    operator::config::Authority,
+    operator::{config::Authority, domain::Seen},
     runtime::effects,
     store::{Mutation, Store},
 };
 use catalog::{Found, Who, word};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{Row, SqliteConnection};
 use std::time::Duration;
@@ -45,9 +49,8 @@ pub enum Change {
     Perform(i64),
     /// The answer to a command that ran outside this store, and what it was when it changed something.
     Settle(i64, String, Option<Ran>),
-    /// The reply to an irreversible command that now waits for confirmation, and the line to run then
-    /// when it names what was reviewed.
-    Ask(i64, String, Option<String>),
+    /// The preview of an irreversible command that now waits for confirmation, and its text.
+    Ask(i64, String, Impact),
     /// Something about to be done once for a request outside this store, or what came of it: a model's
     /// trial, or a change of the private credentials.
     Trial {
@@ -59,6 +62,8 @@ pub enum Change {
     DeleteSecret(i64, String, crate::privacy::secrets::Saves),
     /// What an irreversible skill command showed, kept until its sender confirms it.
     Review(Box<skills::Review>),
+    /// What a turn that ended was asked to do with its session, or that it is given up.
+    Session(i64, bool),
     /// Its sender may no longer be answered.
     Abandon(i64),
 }
@@ -69,6 +74,22 @@ pub struct Ran {
     answer: String,
     /// What `undo` needs beyond the answer.
     detail: serde_json::Value,
+}
+
+/// What an irreversible command would do, before its sender confirms it.
+pub struct Impact {
+    affects: String,
+    /// What runs once it is confirmed, when that is not the message itself.
+    line: Option<String>,
+    preview: Preview,
+}
+
+/// What a preview was made from. The confirmed command compares it where it writes.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Preview {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    domain: Vec<Seen>,
 }
 
 /// The sender of a command, as the store knows them now.
@@ -84,6 +105,8 @@ struct Caller {
     private: bool,
     entry: String,
     confirmed: bool,
+    /// What the preview they confirmed was made from.
+    seen: Preview,
 }
 impl Caller {
     fn authority(&self) -> Authority {
@@ -164,6 +187,12 @@ pub(crate) fn session(text: &str) -> Option<Session> {
         return Some(Session::Compact(rest.to_owned()));
     }
     (name.eq_ignore_ascii_case("new") && rest.is_empty()).then_some(Session::New)
+}
+
+/// Whether the message is a command, whoever runs it.
+pub(crate) async fn typed(conn: &mut SqliteConnection, frame: &Frame) -> Result<bool> {
+    let words = crate::ingress::reading::words(conn, frame).await?;
+    Ok(command(&words).is_some_and(known))
 }
 
 /// Whether what follows `/ai` names a command, as upstream reads it: by its first word. Anything else is
@@ -299,6 +328,7 @@ async fn caller(conn: &mut SqliteConnection, event: i64) -> Result<(Caller, Stri
     let row = sqlx::query(
         "SELECT c.execution,c.confirms,e.raw_actor,e.entry_id,d.scope,r.id AS root,r.admin,
           (SELECT line FROM chat_commands WHERE event=c.confirms) AS line,
+          (SELECT seen FROM chat_commands WHERE event=c.confirms) AS seen,
           (SELECT envelope FROM events WHERE id=coalesce(c.confirms,c.event)) AS envelope
          FROM chat_commands c JOIN events e ON e.id=c.event JOIN entries d ON d.id=e.entry_id
          JOIN persons p ON p.id=e.raw_actor AND p.enabled
@@ -323,6 +353,7 @@ async fn caller(conn: &mut SqliteConnection, event: i64) -> Result<(Caller, Stri
                 .to_owned()
         }
     };
+    let seen: Option<&str> = row.try_get("seen")?;
     Ok((
         Caller {
             event,
@@ -334,6 +365,10 @@ async fn caller(conn: &mut SqliteConnection, event: i64) -> Result<(Caller, Stri
             private: row.try_get::<&str, _>("scope")? == "private",
             entry: row.try_get("entry_id")?,
             confirmed: row.try_get::<Option<i64>, _>("confirms")?.is_some(),
+            seen: seen
+                .map(serde_json::from_str)
+                .transpose()?
+                .unwrap_or_default(),
         },
         line,
     ))
@@ -485,6 +520,9 @@ fn refusal(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
     if let Some(refused) = error.downcast_ref::<crate::tools::contract::Refusal>() {
         return refused.message.clone();
     }
+    if error.is::<crate::Refused>() {
+        return format!("操作未完成：{}", crate::said(error));
+    }
     let code = error.to_string();
     let words = match code.as_str() {
         "unauthenticated" => "身份已经失效。",
@@ -605,16 +643,18 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
                 known.map(|text| serde_json::from_str(&text)).transpose()?;
             return Ok(json!({"new":new == 1,"result":known}));
         }
-        Change::Ask(event, text, line) => {
+        Change::Ask(event, text, impact) => {
             let (who, _) = caller(conn, *event).await?;
-            sqlx::query("UPDATE chat_commands SET line=coalesce(?,line) WHERE event=?")
-                .bind(line)
+            sqlx::query("UPDATE chat_commands SET line=coalesce(?,line),seen=? WHERE event=?")
+                .bind(&impact.line)
+                .bind(serde_json::to_string(&impact.preview)?)
                 .bind(event)
                 .execute(&mut *conn)
                 .await?;
             finish(conn, &who, "asked", text).await?;
         }
         Change::Review(review) => skills::keep(conn, review).await?,
+        Change::Session(id, give_up) => wishes::apply(conn, *id, *give_up).await?,
         Change::Abandon(event) => {
             sqlx::query("UPDATE chat_commands SET state='done' WHERE event=? AND state='pending'")
                 .bind(event)
@@ -677,15 +717,19 @@ async fn way(store: &Store, who: &Caller, found: Found, prefix: &'static str) ->
         };
     }
     let mut found = found;
+    let mut seen = who.seen.domain.clone();
     if found.family.name == "undo" {
         match undo(store, who, &found.rest, prefix).await {
             Ok(Undo::Inside) => return Way::Inside,
             Ok(Undo::Answer(text)) => return Way::Outside(Ok(text), None),
-            Ok(Undo::Run(reverse)) => found = reverse,
+            Ok(Undo::Run(reverse, left)) => {
+                found = reverse;
+                seen = left;
+            }
             Err(error) => return Way::Outside(Err(error), None),
         }
     }
-    match run::run(store, who, &found, prefix).await {
+    match run::run(store, who, &found, prefix, seen).await {
         Ok(answer) if found.command.changes => {
             let text = answer.text.clone();
             Way::Outside(
@@ -704,7 +748,8 @@ async fn way(store: &Store, who: &Caller, found: Found, prefix: &'static str) ->
 enum Undo {
     Inside,
     Answer(String),
-    Run(Found),
+    /// What takes it back, and what the change left, which must still be so.
+    Run(Found, Vec<Seen>),
 }
 
 /// Find what takes a change back. A repeat of a request that already ran takes nothing more back.
@@ -723,8 +768,7 @@ async fn undo(store: &Store, who: &Caller, asked: &str, prefix: &'static str) ->
     if local::holds(&found) {
         return Ok(Undo::Inside);
     }
-    run::unchanged(store, who, &reverse).await?;
-    Ok(Undo::Run(found))
+    Ok(Undo::Run(found, reverse.still))
 }
 
 /// The command that takes a change back, which its sender must be allowed as any other.
@@ -745,6 +789,55 @@ async fn reread(store: &Store, found: &'static str) -> Result<()> {
     Ok(())
 }
 
+/// A command as a line of its own.
+fn written(title: &str, rest: &str) -> String {
+    format!("admin {title} {rest}").trim_end().to_owned()
+}
+
+/// Something done once for a request outside this store: on record before it is done, then with what came
+/// of it. The answer says whether it is `new`, and the earlier result if there is one.
+async fn attempted(
+    store: &Store,
+    who: &Caller,
+    what: &str,
+    result: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    // Asked for twice in one message, it is still the same.
+    let source = match who.event {
+        NO_MESSAGE => who.source(),
+        event => event.to_string(),
+    };
+    let change = Change::Trial {
+        source,
+        profile: what.into(),
+        result,
+    };
+    store.write(Mutation::Command(Box::new(change))).await
+}
+
+/// Show what an irreversible command would do and wait for its sender. `stale` is why the one they had
+/// confirmed did not run.
+async fn review(store: &Store, who: &Caller, found: &Found, stale: Option<String>) -> Change {
+    match run::impact(store, who, found).await {
+        Ok(mut impact) => {
+            let mut text = format!("{}\n请单独回复“确认 {}”后执行。", impact.affects, who.event);
+            if let Some(stale) = stale {
+                text = format!("{stale}\n\n现在的情况：{text}");
+                // The message is a confirmation and does not say what would run.
+                impact
+                    .line
+                    .get_or_insert_with(|| written(&found.title(), &found.rest));
+            }
+            Change::Ask(who.event, text, impact)
+        }
+        Err(e) => Change::Settle(
+            who.event,
+            stale.unwrap_or_else(|| refusal(e.as_ref())),
+            None,
+        ),
+    }
+}
+
 /// A `secret delete` as its writer applies it, or the answer to one that names nothing usable.
 async fn delete_secret(store: &Store, who: &Caller, title: &str, rest: &str) -> Change {
     let saves = async { secrets::chosen(store, &secrets::owners(store, who).await?, rest).await };
@@ -762,14 +855,7 @@ async fn step(store: &Store, event: i64) -> Result<()> {
     let mut family = "";
     let change = match plan(&line, &who) {
         Plan::Say(text) => Change::Settle(event, text, None),
-        Plan::Ask(found) => match run::impact(store, &who, &found).await {
-            Ok((affects, line)) => Change::Ask(
-                event,
-                format!("{affects}\n请单独回复“确认 {event}”后执行。"),
-                line,
-            ),
-            Err(e) => Change::Settle(event, refusal(e.as_ref()), None),
-        },
+        Plan::Ask(found) => review(store, &who, &found, None).await,
         Plan::Own("secret", rest)
             if who.private
                 && word(&rest).0.eq_ignore_ascii_case("delete")
@@ -788,11 +874,19 @@ async fn step(store: &Store, event: i64) -> Result<()> {
         Plan::Run(found, prefix) => {
             family = &found.family.name;
             let title = found.title();
+            let asked = found.clone();
             if night::waits(&mut *store.readers().acquire().await?, &who, &found).await? {
                 return Ok(());
             }
             match way(store, &who, found, prefix).await {
                 Way::Inside => Change::Perform(event),
+                // What they confirmed is no longer what would happen, so they see it again.
+                Way::Outside(Err(error), _)
+                    if who.confirmed && error.to_string() == "version_conflict" =>
+                {
+                    let stale = worded(&who, &title, Err(error));
+                    review(store, &who, &asked, Some(stale)).await
+                }
                 Way::Outside(result, ran) => {
                     Change::Settle(event, worded(&who, &title, result), ran)
                 }

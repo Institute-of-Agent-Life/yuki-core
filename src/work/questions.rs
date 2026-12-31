@@ -260,6 +260,7 @@ pub(super) async fn answer(
         JOIN persons owner ON owner.id=n.principal AND owner.enabled
         WHERE w.id=?1 AND json_extract(e.envelope,'$.kind')='message'
           AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id)
+          AND NOT EXISTS(SELECT 1 FROM memory_command_events WHERE event=e.id)
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
           AND NOT EXISTS(SELECT 1 FROM work_wait_routed wr WHERE wr.work=w.work AND wr.event=e.id)
           AND EXISTS(SELECT 1 FROM json_each(e.envelope,'$.segments') s

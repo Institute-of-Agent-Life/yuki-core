@@ -6,6 +6,7 @@ pub(crate) mod http;
 pub(crate) mod images;
 pub(crate) mod legacy;
 pub(crate) mod probe;
+mod recovery;
 pub(crate) mod runtime;
 pub(crate) mod wire;
 
@@ -49,9 +50,19 @@ pub(crate) struct Service {
     connections_suspended: bool,
     boot_revision: std::sync::RwLock<Option<u64>>,
     credentials: std::sync::RwLock<std::collections::BTreeMap<String, Arc<runtime::Credentials>>>,
+    /// The chat edits this process is making now, by request ID.
+    live: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 pub(crate) enum Request {
+    /// End what an earlier process left half done, before the file is read.
+    Recover,
+    /// The log no longer has what the recovery took out of the records.
+    Cut,
+    /// End the chat edit of this request, which did not come to its end.
+    Left(String),
+    /// What the chat edit of this request came to, or nothing when it is still to be made.
+    Resume(Authority, String),
     Start,
     Read(Authority),
     /// The view with the whole file, header material left out.
@@ -72,10 +83,20 @@ struct Record {
     digest: String,
     actor: String,
     source_person: Option<String>,
-    plan: Option<files::Prepared>,
+    /// The request of a chat edit, and its answer. Nobody sends that request again by hand, so what is left
+    /// of it is ended here; every other save waits for its own sender.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat: Option<Chat>,
+    plan: Option<files::Plan>,
     configurations: std::collections::BTreeMap<String, crate::runtime::main::Config>,
     connections: String,
     receipt: Value,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Chat {
+    request: String,
+    answer: Value,
 }
 
 impl Service {
@@ -140,6 +161,7 @@ impl Service {
             connections_suspended: false,
             boot_revision: Default::default(),
             credentials: Default::default(),
+            live: Default::default(),
             operators: operators.map(|path| {
                 if path.is_absolute() {
                     path.to_owned()
@@ -172,8 +194,16 @@ async fn read_record(db: &mut SqliteConnection, key: &str) -> Result<Option<Reco
         .bind(key)
         .fetch_optional(db)
         .await?;
-    let record: Option<Record> = value.as_deref().map(serde_json::from_str).transpose()?;
-    if record.as_ref().is_some_and(|record| record.version != 1) {
+    // Version 1 kept the bytes of an open save. A start turns those into staged files.
+    let record: Option<Record> = value
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| "original_configuration_operation_unavailable")?;
+    if record
+        .as_ref()
+        .is_some_and(|record| !matches!(record.version, 1 | 2))
+    {
         return Err("original_configuration_operation_unavailable".into());
     }
     Ok(record)
@@ -235,6 +265,7 @@ async fn prepare(
         }
         return Ok(json!({"request_id":id,"complete":original.plan.is_none()}));
     }
+    recovery::abandoned(db, service).await?;
     if sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM core_meta WHERE key='model-profile-active-operation')",
     )
@@ -272,12 +303,16 @@ async fn prepare(
     let connections = connection_identity(&catalog.public, &keys);
     let audit = new_id(db).await?;
     let record = Record {
-        version: 1,
+        version: 2,
         target: service.target.clone(),
         digest,
         actor: actor.namespace.clone(),
         source_person: actor.source_person.clone(),
-        plan: Some(plan),
+        chat: (kind == Kind::Edit).then(|| Chat {
+            request: id.clone(),
+            answer: control_body["answer"].clone(),
+        }),
+        plan: Some(plan.plan()),
         configurations,
         connections,
         receipt: json!({"success":false,"resource_id":"model_profiles","revision":bundle.revision,
@@ -296,6 +331,12 @@ async fn prepare(
         .bind(&key)
         .execute(db)
         .await?;
+    // Last: whatever fails above leaves no file, and a transaction that fails after this leaves two that
+    // the next start removes.
+    if let Err(error) = plan.stage(&service.root, &key) {
+        files::discard(&service.root, &key)?;
+        return Err(error);
+    }
     Ok(json!({"request_id":id,"complete":false}))
 }
 
@@ -309,24 +350,21 @@ fn replace_part(
     name: &str,
     staged: &str,
     before: Option<&str>,
-    after: Option<&[u8]>,
+    after: Option<&str>,
 ) -> Result<()> {
     let current = root.snapshot_optional(name)?;
     let current = current.as_ref().map(|snapshot| snapshot.digest.as_str());
-    let desired = after.map(digest);
-    if current == desired.as_deref() {
+    if current == after {
         return Ok(());
     }
     if current != before {
         return Err("version_conflict".into());
     }
-    let bytes = after.ok_or("original_configuration_operation_unavailable")?;
-    match root.snapshot_optional(staged)? {
-        Some(staging) if Some(staging.digest.as_str()) != desired.as_deref() => {
-            return Err("precondition_failed".into());
-        }
-        Some(_) => {}
-        None => root.stage(staged, bytes)?,
+    let staging = root
+        .private_snapshot_optional(staged)?
+        .ok_or("original_configuration_operation_unavailable")?;
+    if Some(staging.digest.as_str()) != after {
+        return Err("precondition_failed".into());
     }
     root.replace(staged, name)
 }
@@ -339,10 +377,26 @@ async fn commit(
 ) -> Result<Value> {
     crate::host::personal::credentials::uuid(id)?;
     let key = key(actor, id);
-    let mut record = read_record(db, &key).await?.ok_or("not_found")?;
-    let Some(plan) = &record.plan else {
+    let record = read_record(db, &key).await?.ok_or("not_found")?;
+    if record.plan.is_none() {
         return Ok(record.receipt);
-    };
+    }
+    finish(db, service, actor, &key, id, record).await
+}
+
+/// Put the staged files of an open save in place, whichever of them already are, and settle its receipts.
+async fn finish(
+    db: &mut SqliteConnection,
+    service: &Service,
+    actor: &Actor,
+    key: &str,
+    id: &str,
+    mut record: Record,
+) -> Result<Value> {
+    let plan = record
+        .plan
+        .as_ref()
+        .ok_or("original_configuration_operation_unavailable")?;
     if record.target != service.target {
         return Err("original_configuration_operation_unavailable".into());
     }
@@ -351,32 +405,31 @@ async fn commit(
     )
     .fetch_optional(&mut *db)
     .await?;
-    if active.as_deref() != Some(&key) {
+    if active.as_deref() != Some(key) {
         return Err("original_configuration_operation_unavailable".into());
     }
     let current = files::Bundle::read(&service.root, &service.filename)?;
-    let desired_configuration = digest(&plan.configuration);
-    let desired_secrets = plan.secrets.as_deref().map(digest);
     for (current, before, after) in [
         (
             current.configuration.as_ref().map(|s| s.digest.as_str()),
             plan.before_configuration.as_deref(),
-            Some(desired_configuration.as_str()),
+            Some(plan.configuration.as_str()),
         ),
         (
             current.secrets.as_ref().map(|s| s.digest.as_str()),
             plan.before_secrets.as_deref(),
-            desired_secrets.as_deref(),
+            plan.secrets.as_deref(),
         ),
     ] {
         if current != before && current != after {
             return Err("version_conflict".into());
         }
     }
+    let [staged_secret, staged_configuration] = files::staged(key);
     replace_part(
         &service.root,
         files::SECRET_FILE,
-        &format!(".profile-{id}-secret.tmp"),
+        &staged_secret,
         plan.before_secrets.as_deref(),
         plan.secrets.as_deref(),
     )?;
@@ -385,7 +438,7 @@ async fn commit(
     replace_part(
         &service.root,
         &service.filename,
-        &format!(".profile-{id}-config.tmp"),
+        &staged_configuration,
         plan.before_configuration.as_deref(),
         Some(&plan.configuration),
     )?;
@@ -441,7 +494,9 @@ async fn commit(
         "status":if hot {"applied"} else {"saved_pending_restart"},
         "apply_mode":if hot {"hot_reload"} else {"restart"}});
     record.plan = None;
-    store_record(db, &key, &record).await?;
+    record.version = 2;
+    files::discard(&service.root, key)?;
+    store_record(db, key, &record).await?;
     crate::operator::domain::model_settled(db, actor, id, &record.receipt).await?;
     sqlx::query("DELETE FROM core_meta WHERE key='model-profile-active-operation' AND value=?")
         .bind(key)
@@ -459,8 +514,9 @@ fn permission(request: &Request) -> Option<(&Authority, &'static str)> {
         | Request::Edit(authority, _)
         | Request::Secret(authority, _)
         | Request::Commit(authority, _)
+        | Request::Resume(authority, _)
         | Request::ProbeAuth(authority) => (authority, config::WRITE_MODELS),
-        Request::Start => return None,
+        Request::Start | Request::Recover | Request::Cut | Request::Left(_) => return None,
     })
 }
 
@@ -470,7 +526,18 @@ pub(crate) async fn apply(
     request: &Request,
 ) -> Result<Value> {
     let Some((authority, capability)) = permission(request) else {
-        return start(db, service).await;
+        return match request {
+            Request::Recover => recovery::start(db, service).await,
+            Request::Cut => {
+                recovery::cut(db).await?;
+                Ok(Value::Null)
+            }
+            Request::Left(id) => {
+                recovery::left(db, service, id).await?;
+                Ok(Value::Null)
+            }
+            _ => start(db, service).await,
+        };
     };
     let actor = config::authorize(db, service.operators.as_deref(), authority, capability).await?;
     let command = match request {
@@ -503,7 +570,19 @@ pub(crate) async fn apply(
                     .ok_or("not_found")?
                     .receipt)
             }
-            Request::Start => unreachable!(),
+            Request::Resume(_, id) => {
+                recovery::left(db, service, id).await?;
+                Ok(match read_record(db, &key(&actor, id)).await? {
+                    Some(Record {
+                        plan: None,
+                        chat: Some(chat),
+                        receipt,
+                        ..
+                    }) => json!({"answer":chat.answer,"receipt":receipt}),
+                    _ => Value::Null,
+                })
+            }
+            Request::Start | Request::Recover | Request::Cut | Request::Left(_) => unreachable!(),
         }
     }
     .await;
@@ -737,14 +816,37 @@ pub(crate) async fn save(store: &Store, authority: Authority, body: Value) -> Re
     invoke(store, Request::Commit(authority, id)).await
 }
 
-/// Edits of one revision of the file, saved as an Admin save is.
+/// Edits of one revision of the file for a chat message, saved as an Admin save is. One that cannot be
+/// finished is ended here, so it never stands in the way of the next.
 pub(crate) async fn edit(store: &Store, authority: Authority, body: Value) -> Result<Value> {
-    let prepared = invoke(store, Request::Edit(authority.clone(), body)).await?;
-    let id = prepared["request_id"]
-        .as_str()
-        .ok_or("original_configuration_operation_unavailable")?
-        .to_owned();
-    invoke(store, Request::Commit(authority, id)).await
+    let id = request_id(&body)?;
+    let service = store
+        .profile_files
+        .clone()
+        .ok_or("configuration_unavailable")?;
+    let _live = recovery::Live::of(&service, &id)?;
+    invoke(store, Request::Edit(authority.clone(), body)).await?;
+    let saved = invoke(store, Request::Commit(authority, id.clone())).await;
+    if saved.is_err() {
+        // If this fails too, the next edit or the next start does it.
+        let _ = invoke(store, Request::Left(id)).await;
+    }
+    saved
+}
+
+/// What an earlier run of this chat request saved, with the answer it had.
+pub(crate) async fn resume(store: &Store, authority: Authority, id: String) -> Result<Value> {
+    invoke(store, Request::Resume(authority, id)).await
+}
+
+/// Before the file is read at a start: end what the last process left of a chat edit, take the bytes an
+/// earlier version kept in the database out of it, and remove staged files that belong to no save.
+pub(crate) async fn recover(store: &Store, data: &Path) -> Result<()> {
+    if invoke(store, Request::Recover).await?["uncut"] == true {
+        recovery::truncate(data).await?;
+        invoke(store, Request::Cut).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn save_secret(store: &Store, authority: Authority, body: Value) -> Result<Value> {

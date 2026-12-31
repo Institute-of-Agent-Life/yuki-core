@@ -1,7 +1,11 @@
 //! Model connections an administrator describes in their own private messages. The command names
 //! where in those messages an address and a key stand; a key itself is never an argument.
 use super::{Answer, CHAT, Call, File, IMAGE, Plan, credentials, model_of, own_words, parameters};
-use crate::{Result, commands::said, model::profile_store::task_supported};
+use crate::{
+    Result,
+    commands::said,
+    model::profile_store::{runtime::address, task_supported},
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -242,8 +246,8 @@ pub(super) async fn apply(call: &Call<'_>, file: &File, rest: &str) -> Result<An
         let Some(key) = key.filter(|_| fields.is_empty()) else {
             return Err(said("已有模型只在这里换密钥，修改参数请用对应编辑命令。"));
         };
-        let known = saved["base_url"].as_str().unwrap_or_default();
-        if !names(text, &name) && !names(text, known) {
+        let known = address(saved)?.unwrap_or_default();
+        if !names(text, &name) && !names(text, &known) {
             return Err(said("请本人明确接收密钥的配置名、地址或预设。"));
         }
         let current = saved["api_key_env"].as_str().unwrap_or_default();
@@ -316,8 +320,8 @@ pub(super) async fn inventory(call: &Call<'_>, file: &File) -> Result<Answer> {
             }
         }
         // A file written elsewhere may carry a credential in its address.
-        if let Some(url) = item["base_url"].as_str()
-            && parameters::address(url).is_ok()
+        if let Ok(Some(url)) = address(item)
+            && parameters::address(&url).is_ok()
         {
             shown.insert("base_url".into(), json!(url));
         }

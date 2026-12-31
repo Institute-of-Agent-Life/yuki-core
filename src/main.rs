@@ -447,6 +447,13 @@ async fn execute(args: Args) -> Result<()> {
                     &owner.data,
                     path,
                     config.operator_registry_file.as_deref(),
+                    baseline.clone(),
+                )?);
+                model::profile_store::recover(&store, &owner.data).await?;
+                store.profile_files = Some(model::profile_store::Service::open(
+                    &owner.data,
+                    path,
+                    config.operator_registry_file.as_deref(),
                     baseline,
                 )?);
                 let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM core_meta WHERE key='model-profile-active-operation')")
@@ -465,6 +472,7 @@ async fn execute(args: Args) -> Result<()> {
             store.media = Some(media::Runtime::open(&owner.data, config.media)?);
             media::recover(&store).await?;
             let vectors = memory::embedding::start(&mut store, config.memory).await?;
+            settings::stored::vectors(store.vectors.is_some());
             let extraction = memory::extract::start(store.clone(), config.extraction).await?;
             store.search = model::search::start(config.search)?;
             store

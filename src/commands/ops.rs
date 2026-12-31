@@ -86,12 +86,23 @@ pub(super) fn pages(asked: &str) -> Vec<String> {
         .collect()
 }
 
+/// Everyone may see how it is; the rest is an administrator's alone.
+fn right(method: &str) -> &'static str {
+    if method == "environment_status" {
+        "control.health.read"
+    } else {
+        "control.system.read"
+    }
+}
+
 async fn manager(call: &Call<'_>, method: &str, args: Value) -> Result<Value> {
     if !devices_api::managed() {
         return Err(said("这个部署没有配置电脑环境的管理程序。"));
     }
+    call.may(right(method)).await?;
     // Keyed to the command, so that a second run of it is the same request to the Manager.
     let result = devices_api::rpc(method, args, &call.who.request()).await?;
+    call.may(right(method)).await?;
     match result["error"].as_str() {
         Some("sandbox_unavailable" | "invalid_response") => Err(said(
             "环境管理程序没有回应，请稍后用 environment 查看状态。",

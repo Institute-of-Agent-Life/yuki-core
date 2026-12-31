@@ -4,7 +4,7 @@
 //! of them into the ordinary command that takes it back, which then runs with the rights the
 //! person has now. A change that came after it is never overwritten.
 use super::{Caller, Found, PAGE, catalog::word, others, said};
-use crate::{Result, host::personal::credentials};
+use crate::{Result, host::personal::credentials, operator::domain::Seen};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -90,7 +90,7 @@ pub(super) async fn answered(
     };
     let detail = json!({"request":who.request(),"revision":result["revision"],"undo":change["undo"],
         "version":result["version"],"locked":result["locked"],"was_locked":result["was_locked"],
-        "person":result["effective_state"]["person_id"],"new":result["new"],"model":model});
+        "person":result["effective_state"]["person_id"],"new":result["effective_state"]["created"],"model":model});
     record(
         conn,
         who,
@@ -193,16 +193,30 @@ pub(super) async fn list(conn: &mut SqliteConnection, who: &Caller, rest: &str) 
     Ok(lines.join("\n"))
 }
 
-/// The command that takes one change back, and what must still be true for it.
+/// The command that takes one change back, and what the change left, which it is written against.
 pub(super) struct Reverse {
     pub line: String,
-    /// A read of the management domain and the values its answer must still have.
-    pub still: Option<Still>,
+    /// What the write compares.
+    pub still: Still,
 }
-type Still = (&'static str, Value, Vec<(&'static str, Value)>);
+type Still = Vec<Seen>;
 impl Reverse {
     fn line(line: String) -> Self {
-        Self { line, still: None }
+        Self {
+            line,
+            still: Still::new(),
+        }
+    }
+    fn after(line: String, method: &str, args: Value, left: Value) -> Self {
+        let fields: Vec<&str> = left
+            .as_object()
+            .into_iter()
+            .flat_map(|fields| fields.keys().map(String::as_str))
+            .collect();
+        Self {
+            line,
+            still: vec![Seen::of(method, args, &left, &fields)],
+        }
     }
 }
 
@@ -300,30 +314,23 @@ pub(super) async fn reverse(
             if before != true || after != false {
                 return Err(never(id, "没有从启用转为停用的记录"));
             }
-            Reverse {
-                line: format!("person enable {target}"),
-                still: Some((
-                    "person.get",
-                    json!({"id":target}),
-                    vec![("revision", detail["revision"].clone())],
-                )),
-            }
+            Reverse::after(
+                format!("person enable {target}"),
+                "person.get",
+                json!({"id":target}),
+                json!({"revision":detail["revision"]}),
+            )
         }
         "binding attach" => {
             if detail["new"] != true {
                 return Err(never(id, "没有新增绑定的记录，不能解除已有绑定"));
             }
-            Reverse {
-                line: format!("binding unbind {target}"),
-                still: Some((
-                    "binding.get",
-                    json!({"id":target}),
-                    vec![
-                        ("current_person_id", detail["person"].clone()),
-                        ("revision", detail["revision"].clone()),
-                    ],
-                )),
-            }
+            Reverse::after(
+                format!("binding unbind {target}"),
+                "binding.get",
+                json!({"id":target}),
+                json!({"current_person_id":detail["person"],"revision":detail["revision"]}),
+            )
         }
         "memory profile lock" | "memory profile unlock" | "memory profile rollback" => {
             let (person, audience) = word(target);
@@ -349,17 +356,12 @@ pub(super) async fn reverse(
                 let back = if before == true { "lock" } else { "unlock" };
                 format!("memory profile {back} {scope}")
             };
-            Reverse {
+            Reverse::after(
                 line,
-                still: Some((
-                    "memory.profile.show",
-                    json!({"person_id":person,"audience":audience}),
-                    vec![
-                        ("version", detail["version"].clone()),
-                        ("locked", detail["locked"].clone()),
-                    ],
-                )),
-            }
+                "memory.profile.show",
+                json!({"person_id":person,"audience":audience}),
+                json!({"version":detail["version"],"locked":detail["locked"]}),
+            )
         }
         "route set" => {
             let previous = before["binding_id"].as_str();
@@ -421,8 +423,9 @@ pub(super) async fn reverse(
     Ok(reverse)
 }
 
-/// A grant is taken back by its revocation, and a revocation by the same grant again.
-async fn grant(
+/// A grant is taken back by its revocation, and a revocation by the same grant again, unless the same was
+/// granted once more since, whatever became of that.
+pub(super) async fn grant(
     conn: &mut SqliteConnection,
     family: &str,
     granted: bool,
@@ -435,7 +438,9 @@ async fn grant(
     };
     let row = sqlx::query(&format!(
         "SELECT g.{resource} AS resource,g.grantee,g.label,g.revoked,EXISTS(SELECT 1 FROM {table} n
-          WHERE n.{resource}=g.{resource} AND n.grantee=g.grantee AND n.id<>g.id AND n.revoked IS NULL) AS again
+          JOIN persons a ON a.id=n.grantee JOIN persons b ON b.id=g.grantee
+          WHERE n.{resource}=g.{resource} AND n.rowid>g.rowid
+           AND coalesce(a.current_root,a.id)=coalesce(b.current_root,b.id)) AS again
          FROM {table} g WHERE g.id=?"
     ))
     .bind(id)

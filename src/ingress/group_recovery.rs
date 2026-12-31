@@ -474,6 +474,49 @@ pub async fn disable(conn: &mut SqliteConnection, r: &Disable) -> Result<Value> 
     Ok(json!("disabled"))
 }
 
+/// The one switch, set by an administrator who does not speak through the group's own Bot. The group keeps
+/// its route. Returns whether anything changed, and nothing for a group no Bot has a route to.
+pub(crate) async fn switch(
+    conn: &mut SqliteConnection,
+    space: &str,
+    stage: &str,
+    enable: bool,
+) -> Result<Option<bool>> {
+    let Some(group) = group(conn, space, stage).await? else {
+        return Ok(None);
+    };
+    let before = route(conn, &group.namespace, &group.native).await?;
+    if before.is_none() {
+        let configured: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM participation_qq_groups WHERE namespace=? AND native_group=?)",
+        )
+        .bind(&group.namespace)
+        .bind(&group.native)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !configured {
+            return Ok(None);
+        }
+    }
+    // A configured group that was never switched is on.
+    if before.is_none_or(|(_, _, enabled)| enabled) == enable {
+        return Ok(Some(false));
+    }
+    sqlx::query(
+        "INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES(?1,?2,NULL,?3,1)
+         ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=?3,revision=recovered_groups.revision+1",
+    )
+    .bind(&group.namespace)
+    .bind(&group.native)
+    .bind(enable)
+    .execute(&mut *conn)
+    .await?;
+    if !enable {
+        refuse_queued(conn, &group).await?;
+    }
+    Ok(Some(true))
+}
+
 /// Commands of the group still waiting for their plugin are settled refused with the disable, so
 /// an enable right after it does not let them through.
 async fn refuse_queued(conn: &mut SqliteConnection, closed: &Group) -> Result<()> {

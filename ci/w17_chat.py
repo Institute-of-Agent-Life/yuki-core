@@ -661,8 +661,7 @@ token_env="CLI_CHAT_QQ"
             check("只限超级管理员" in chat.ask(admin + f"memory add user {actor} stolen", 201)
                   and scene.rows("SELECT count(*) FROM memory_facts") == facts, "member wrote another person's memory")
             chat.proved(admin + "memory add", for_person=True)
-            chat.data(admin + "memory embedding doctor")
-            chat.proved(admin + "memory embedding doctor")
+            check("operation_unavailable" in chat.ask(admin + "memory embedding doctor"), "checked a missing connection")
             check(chat.data(admin + "memory dream list")["run_count"] == 0, "invented Dream run")
             chat.proved(admin + "memory dream list", runs=0)
             check(chat.data(admin + "memory self-reflection status")["name"] == "memory_self_reflection", "wrong row")
@@ -695,6 +694,22 @@ token_env="CLI_CHAT_QQ"
                 chat.data(admin + "person " + text.format(one))
                 check(person(field, one) == value, "person unchanged")
                 chat.proved(admin + "person " + text.split()[0])
+            # What is confirmed is what was shown: a change in between is shown again and asked again.
+            number = chat.confirm(admin + "person grant " + one)
+            chat.data(admin + f"person rename {one} fixture renamed")
+            again = chat.ask(f"确认 {number}")
+            check("version_conflict" in again and "fixture renamed" in again and person("admin", one) == 0
+                  and again.endswith(f"请单独回复“确认 {chat.event}”后执行。"), "a changed person was granted")
+            check(chat.ask(f"确认 {chat.event}").startswith("已执行 person grant。") and person("admin", one) == 1,
+                  "the second preview could not be confirmed")
+            chat.data(admin + "person revoke " + one)
+            # An undo stands against what its own change left, not against what is there now.
+            chat.data(admin + "person disable " + one)
+            change, = scene.rows("SELECT max(id) FROM chat_changes")[0]
+            chat.data(admin + f"person rename {one} fixture two")
+            check("version_conflict" in chat.ask(f"/ai admin undo {change}") and person("enabled", one) == 0,
+                  "an undo passed over a later change")
+            chat.data(admin + "person enable " + one)
             for text, after in ((f"grant {one}", lambda: person("admin", one) == 1),
                                 (f"revoke {one}", lambda: person("admin", one) == 0)):
                 if text.startswith("grant"):
@@ -723,6 +738,10 @@ token_env="CLI_CHAT_QQ"
             made = chat.data(admin + f"binding attach {other} qq 900 fixture account")["result"]["resource_id"]
             check(bound("original_person", made) == other, "wrong binding owner")
             chat.proved(admin + "binding attach")
+            check(chat.data(admin + f"binding attach {other} qq 900 fixture account")["result"]["resource_id"] == made,
+                  "a second binding of one account")
+            check("不能解除已有绑定" in chat.ask("/ai admin undo") and bound("status", made) == "active",
+                  "an undo took a binding it had not made")
             check(made in json.dumps(chat.data(admin + "binding list " + other)), "binding not listed")
             chat.proved(admin + "binding list", admin + "binding")
             check(chat.data(admin + "binding show " + made)["external_account_id"] == "900", "wrong binding")
@@ -1355,15 +1374,29 @@ token_env="CLI_CHAT_QQ"
         active, = scene.rows("SELECT count(*) FROM memory_facts WHERE status='active'")[0]
         covered = lambda: dict(scene.rows("SELECT profile,count(*) FROM fact_vectors GROUP BY profile"))
         with online() as chat:
+            with trial.run("embedding doctor"):
+                wait(lambda: list(covered().values()) == [active], "vectors missing")
+                bought = state["vectors"]
+                answer = chat.ask(memory + "embedding doctor")
+                check("检查通过：2 维" in answer and "可能产生费用" in answer and state["vectors"] == bought + 1, "not tried")
+                chat.proved(memory + "embedding doctor", requests=1)
+                chat.post(memory + "embedding doctor", 200, chat.number)
+                check(chat.ask("/ai ping").startswith("pong") and state["vectors"] == bought + 1, "a repeat was paid again")
+            with trial.run("semantic setting"):
+                name = "/ai admin config set memory.semantic_enabled "
+                check("变更编号" in chat.ask(name + "false") and "变更编号" in chat.ask(name + "true"),
+                      "search by meaning could not be turned on again")
             with trial.run("embedding rebuild"):
                 wait(lambda: list(covered().values()) == [active], "vectors missing")
                 bought = state["vectors"]
-                number = chat.confirm(memory + "embedding rebuild")
-                check(state["vectors"] == bought and list(covered().values()) == [active], "rebuilt before confirmation")
-                check(f"重新排队 {active} 条" in chat.ask(f"确认 {number}"), "not queued")
+                check(f"重新排队 {active} 条" in chat.ask(memory + "embedding rebuild"), "not queued")
                 wait(lambda: list(covered().values()) == [active], "vectors not rebuilt")
                 check(state["vectors"] == bought + active, "vectors bought more than once")
-                chat.proved(memory + "embedding rebuild", confirmed=number, vectors=active)
+                chat.proved(memory + "embedding rebuild", vectors=active)
+                # The same message once more is the same request.
+                chat.post(memory + "embedding rebuild", 200, chat.number)
+                check(chat.ask("/ai ping").startswith("pong") and list(covered().values()) == [active]
+                      and state["vectors"] == bought + active, "a repeat was queued again")
             current, = covered()
         with closing(sqlite3.connect(host.data / "core.sqlite")) as db:
             db.execute("""INSERT INTO fact_vectors SELECT fact,?,purpose,dimension,content_hash,revision,vector
@@ -1529,6 +1562,9 @@ merge_ms=2
                 check(saved()["fallbacks"]["chat_agent"] == ["head"], "the old main is no fallback")
                 check(answering() == "backup-model", "the change did not reach the next request")
                 check(len(bodies[-1].get("tools") or ()) > 3, "tried without tools")
+                tried, = [b for b in bodies if b["model"] == "backup-model" and "Reply OK." in json.dumps(b["messages"])][-1:]
+                turn, = [b for b in bodies if b["model"] == "backup-model" and "fixture turn" in json.dumps(b["messages"])][-1:]
+                check(tried["tools"] == turn["tools"], "tried with other tools than a chat has")
                 before, sent = document.read_bytes(), len(seen)
                 check("已经是主模型" in ask("use backup") and seen[sent:] == [], "the same model was tried again")
                 down.add("head-model")
@@ -1580,6 +1616,26 @@ merge_ms=2
                 check("version_conflict" in scene.answer(scene.send(f"/ai admin undo {number}")["event"]),
                       "a later change was overwritten")
                 check(saved()["profiles"]["head"]["default_temperature"] == 0.7, "conflict had an effect")
+                change("add gone head gone-model", lambda d: d["profiles"]["gone"]["model"], "gone-model")
+                added, = scene.rows("SELECT max(id) FROM chat_changes")[0]
+                json.loads(ask("fallback gone"))
+                check("仍用于" in ask(f"rollback {added}") and "gone" in saved()["profiles"], "a profile in use was deleted")
+                json.loads(ask("rollback"))
+                json.loads(ask(f"rollback {added}"))
+                check("gone" not in saved()["profiles"], "a rollback did not delete the added profile")
+                change("add spare head spare-model", lambda d: d["profiles"]["spare"]["model"], "spare-model")
+                added, = scene.rows("SELECT max(id) FROM chat_changes")[0]
+                change("edit spare model other-model", lambda d: d["profiles"]["spare"]["model"], "other-model")
+                check("version_conflict" in ask(f"rollback {added}")
+                      and saved()["profiles"]["spare"]["model"] == "other-model", "a changed profile was deleted")
+                json.loads(scene.answer(scene.send("/ai admin undo")["event"]))
+                json.loads(ask(f"rollback {added}"))
+                check("spare" not in saved()["profiles"], "the profile as it was added was not deleted")
+                change("add last head last-model", lambda d: d["profiles"]["last"]["model"], "last-model")
+                source = key()
+                for _ in range(2):
+                    json.loads(scene.answer(scene.send("/ai admin undo", source=source)["event"]))
+                check("last" not in saved()["profiles"], "an undo did not delete the added profile")
             with trial.run("model stale confirmation"):
                 change("add stale head stale-model", lambda d: d["profiles"]["stale"]["model"], "stale-model")
                 asked = scene.send(admin + " delete stale")["event"]
@@ -1662,6 +1718,25 @@ merge_ms=2
                 check(json.loads(secret.read_text())["keys"]["MODEL_FIXTURE_KEY"] == "fixture-canary", "shared key replaced")
             envelopes = "".join(r[0] for r in scene.rows("SELECT envelope FROM events"))
             check(not any(value in envelopes for value in typed), "typed key in an event")
+            raw = b"".join(p.read_bytes() for p in host.data.glob("core.sqlite*"))
+            check(not any(value.encode() in raw for value in [*typed, "fixture-canary"])
+                  and not list(host.data.glob(".profile-*")), "a key in the database, or a staged file left")
+            probed = scene.send(f"{admin} test backup", source=source)["event"]
+            edited = scene.send(f"{admin} edit backup timeout_seconds 11.5")["event"]
+            first = scene.answer(edited)
+            check(saved()["profiles"]["backup"]["timeout_seconds"] == 11.5, "model file unchanged")
+        # As if the process had stopped after both were done and before either answer was stored.
+        with closing(sqlite3.connect(host.data / "core.sqlite")) as db:
+            for event in (probed, edited):
+                db.execute("DELETE FROM operations WHERE operation_id=?", (f"memory-reply:{event}",))
+                db.execute("DELETE FROM memory_command_events WHERE event=?", (event,))
+                db.execute("UPDATE chat_commands SET state='pending' WHERE event=?", (event,))
+            db.commit()
+        kept, sent = document.read_bytes(), len(seen)
+        with host.running(), trial.run("model restart"):
+            check(scene.answer(edited) == first and document.read_bytes() == kept, "a finished edit was not recognised")
+            check("试连之后变过" in scene.answer(probed) and seen[sent:] == [],
+                  "a trial of another configuration counted, or was paid again")
         stored = "".join(r[0] for r in scene.rows("SELECT payload FROM operations WHERE operation_id LIKE 'memory-reply:%'"))
         check("fixture-canary" not in stored, "model key in an answer")
 
@@ -1722,7 +1797,7 @@ token_env="CLI_CHAT_QQ"
         with trial.run("config reads"):
             check(name in ask("list conversation"), "setting not listed")
             check(name in ask("search 自动") or name in ask("search auto_reply"), "setting not found")
-            check(name + " = " in ask("get " + name), "wrong setting")
+            check(name + " = " in ask("get " + name) and "来源：env" in ask("get " + name), "wrong setting")
             check("只限超级管理员" in ask(f"set {name} true") and not overrides(), "member changed a setting")
             proved("list", "search", "get", member_read=True)
         host.op("person", "set-admin", scene.actor, "true")
@@ -1735,6 +1810,7 @@ token_env="CLI_CHAT_QQ"
                   and scene.rows("SELECT count(*) FROM chat_changes") == [(1,)], "a repeated message changed it twice")
             narrow = ask(f"set {name} false group current", group=space)
             check(not accepted(peer, 700) and accepted(peer, 701), "group value not in force in its group alone")
+            check("来源：runtime:global" in ask("get " + name), "wrong source")
             proved("set", scopes=["global", "group"], environment="overridden")
             check("（" in ask("history " + name), "scope missing from history")
             proved("history")
@@ -1761,6 +1837,11 @@ token_env="CLI_CHAT_QQ"
                               ("context.local_event_limit 5", "不起作用"), (name + " perhaps", name)):
                 answer = ask("set " + text)
                 check("已处理" not in answer and why in answer, "a protected or useless setting was accepted")
+            text = host.config.read_text()
+            host.config.write_text(text + "\nkey = fixture-canary\n")
+            answer = ask("set reply.hard_max_messages 3")
+            host.config.write_text(text)
+            check("see line" in answer and "fixture-canary" not in answer, "the file was quoted")
             check(overrides() == before, "refused setting stored")
         with trial.run("config restart"):
             old = ask("get " + limit)
@@ -1769,6 +1850,15 @@ token_env="CLI_CHAT_QQ"
     with host.running():
         with trial.run("config after restart"):
             check(f"{limit} = 37" in ask("get " + limit), "restart setting not loaded")
+        with trial.run("config after a forget"):
+            host.op("person", "set-admin", scene.other, "true")
+            mine = number(ask(f"set {name} true"))
+            ask(f"set {name} false", other=True)
+            now = overrides()
+            host.op("privacy", "forget", "w17-config-forget", scene.other)
+            check(not scene.rows("SELECT 1 FROM chat_changes WHERE actor=?", scene.other), "the change names its author")
+            check("已有其他修改" in ask(f"rollback {mine}") and overrides() == now,
+                  "a forgotten person's change was overwritten")
 
 
 @contextmanager
@@ -1891,6 +1981,12 @@ def operations(trial, scene):
                 check([a[0] for a in asked] == ["environment_snapshot", "environment_restore"], "wrong requests")
                 proved("environment restore", confirmed=number)
                 check("fixture-ready restoring" in ask("environment"), "restore not shown")
+                number = scene.send(admin + "environment restore fixture-ready")["event"]
+                scene.answer(number)
+                host.op("person", "set-admin", scene.actor, "false")
+                check("restoring" not in scene.answer(scene.send(f"确认 {number}")["event"]) and len(asked) == 2,
+                      "restored for somebody who is no administrator any more")
+                host.op("person", "set-admin", scene.actor, "true")
 
 
 # Speaks the plugin protocol over stdio with the standard library alone, and publishes one notice when told to.

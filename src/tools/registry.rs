@@ -107,7 +107,7 @@ pub fn frozen(body: &str) -> Result<Manifest> {
         .map_err(|_| Retired.into())
 }
 /// Contract 42's core tools and every enabled plugin's, as a new execution freezes them.
-async fn current(
+pub(crate) async fn current(
     conn: &mut SqliteConnection,
     cfg: &crate::runtime::main::Config,
 ) -> Result<Manifest> {

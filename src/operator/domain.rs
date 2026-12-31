@@ -90,6 +90,8 @@ pub(crate) enum Request {
     Start,
     Read(Authority, String, Value),
     Write(Authority, String, Value),
+    /// A write that holds only while everything still reads as it was seen.
+    Held(Vec<Seen>, Box<Request>),
     CommitSoul(Authority, String),
     PluginSettle(Authority, String, Value, bool),
     PublishWork(Authority, Vec<String>),
@@ -97,6 +99,49 @@ pub(crate) enum Request {
     Discovered(Authority, Value),
     DiscoverAuth(Authority, Value),
     Failed(Authority, String, Value, String),
+}
+
+/// What a preview showed, or a change left behind: a read of this domain and fields of its answer.
+/// The write compares them in its own transaction, so nothing newer is ever taken for them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Seen {
+    pub method: String,
+    pub args: Value,
+    pub fields: serde_json::Map<String, Value>,
+}
+impl Seen {
+    pub(crate) fn of(method: &str, args: Value, answer: &Value, fields: &[&str]) -> Self {
+        Self {
+            method: method.into(),
+            args,
+            fields: fields
+                .iter()
+                .map(|field| ((*field).to_owned(), answer[*field].clone()))
+                .collect(),
+        }
+    }
+    async fn holds(&self, db: &mut SqliteConnection) -> Result<()> {
+        let (method, args) = (self.method.as_str(), &self.args);
+        let now = match method {
+            "person.get" | "person.family" => identity::read(db, method, args).await?,
+            "binding.get" => bindings::read(db, method, args).await?,
+            "presence.get" => presences::read(db, method, args).await?,
+            "memory.profile.show" => {
+                let all = crate::memory::profiles::Seen::All;
+                crate::memory::profiles::read(db, method, args, &all).await?
+            }
+            _ => return Err("unsupported_control_method".into()),
+        };
+        if self
+            .fields
+            .iter()
+            .all(|(field, value)| now[field] == *value)
+        {
+            Ok(())
+        } else {
+            Err("version_conflict".into())
+        }
+    }
 }
 
 fn validate(name: &str, value: &Value) -> Result<()> {
@@ -213,6 +258,23 @@ pub(crate) async fn model_prepared(
     put(db, &key, &saved).await
 }
 
+/// A save that never touched a file leaves no receipt: its request may be made again.
+pub(crate) async fn model_dropped(
+    db: &mut SqliteConnection,
+    actor: &Actor,
+    method: &str,
+    id: &str,
+) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM core_meta WHERE key=? AND json_extract(value,'$.status')='pending' AND json_extract(value,'$.method')=?",
+    )
+    .bind(receipt_key(actor, id))
+    .bind(method)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn model_settled(
     db: &mut SqliteConnection,
     actor: &Actor,
@@ -313,6 +375,10 @@ pub(crate) async fn apply(
         character::start(db, service).await?;
         return soul::start(db, service).await;
     }
+    let (seen, request) = match request {
+        Request::Held(seen, request) => (seen.as_slice(), request.as_ref()),
+        request => (&[][..], request),
+    };
     let (authority, method) = match request {
         Request::Read(a, m, _)
         | Request::Write(a, m, _)
@@ -323,7 +389,7 @@ pub(crate) async fn apply(
         Request::Discover(a, _, _) | Request::Discovered(a, _) | Request::DiscoverAuth(a, _) => {
             (a, "plugin.discover")
         }
-        Request::Start => unreachable!(),
+        Request::Start | Request::Held(..) => return Err("unsupported_control_method".into()),
     };
     let capability = match method {
         "character.get" | "character.soul.read" => "control.character.read",
@@ -407,7 +473,19 @@ pub(crate) async fn apply(
     {
         return Ok(old);
     }
+    // A write already done answers from its receipt, whatever changed since.
+    let first = match command {
+        Some((_, body)) if !seen.is_empty() => get(db, &receipt_key(&actor, &operation(body)?))
+            .await?
+            .is_none(),
+        _ => false,
+    };
     let result = async {
+        if first {
+            for seen in seen {
+                seen.holds(db).await?;
+            }
+        }
         match request {
             Request::Failed(_, _, _, reason) => Err(reason.clone().into()),
             Request::Read(_, m, args) => match m.as_str() {
@@ -435,7 +513,7 @@ pub(crate) async fn apply(
                     Err("configuration_unavailable".into())
                 }
                 "operation.get" => receipts::read(db, &actor, args).await,
-                "person.list" | "person.get" => identity::read(db, m, args).await,
+                "person.list" | "person.get" | "person.family" => identity::read(db, m, args).await,
                 "binding.list" | "binding.get" => bindings::read(db, m, args).await,
                 "presence.list" | "presence.get" => presences::read(db, m, args).await,
                 m if m.starts_with("memory.profile.") => {
@@ -532,7 +610,7 @@ pub(crate) async fn apply(
             }
             Request::Discovered(_, body) => plugins::discovered(db, &actor, body).await,
             Request::DiscoverAuth(_, body) => plugins::discovery_request(db, &actor, body).await,
-            Request::Start => unreachable!(),
+            Request::Start | Request::Held(..) => Err("unsupported_control_method".into()),
         }
     }
     .await;
@@ -633,6 +711,16 @@ pub(crate) fn save(
     method: String,
     body: Value,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
+    save_held(store, authority, method, body, Vec::new())
+}
+/// `save`, only while what was seen still holds.
+pub(crate) fn save_held(
+    store: &Store,
+    authority: Authority,
+    method: String,
+    body: Value,
+    seen: Vec<Seen>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
     Box::pin(async move {
         if method == "plugin.discover" {
             return store
@@ -651,11 +739,13 @@ pub(crate) fn save(
         if matches!(method.as_str(), "model.test" | "model.discover") {
             return crate::model::profile_store::probe::run(store, authority, &method, &body).await;
         }
-        let value = invoke(
-            store,
-            Request::Write(authority.clone(), method.clone(), body.clone()),
-        )
-        .await?;
+        let write = Request::Write(authority.clone(), method.clone(), body.clone());
+        let write = if seen.is_empty() {
+            write
+        } else {
+            Request::Held(seen, Box::new(write))
+        };
+        let value = invoke(store, write).await?;
         // The same request, sent again, clears again; its operation stays pending until that worked.
         if method == "person.forget" && crate::privacy::secrets::clear(store).await.is_err() {
             return Err(crate::privacy::secrets::UNAVAILABLE.into());

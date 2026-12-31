@@ -13,10 +13,11 @@ const PAGE: i64 = 20;
 pub(super) fn holds(found: &Found) -> bool {
     match found.family.name.as_str() {
         "automation" | "share" | "computer" | "device" | "route" | "agent" | "delegation"
-        | "trace" | "changes" | "config" | "skill" | "preference" => true,
+        | "trace" | "changes" | "config" | "skill" | "preference" | "group" | "session" => true,
         "update" => !found.command.name.is_empty(),
         "memory" => {
             crate::memory::commands::MORE.contains(&found.command.name.as_str())
+                || crate::memory::commands::FACTS.contains(&found.command.name.as_str())
                 || super::night::holds(found)
         }
         _ => false,
@@ -79,6 +80,37 @@ pub(super) async fn apply(
     }
     if super::night::holds(found) {
         return super::night::apply(conn, who, found, prefix).await;
+    }
+    if found.family.name == "session" {
+        if who.call.is_some() {
+            return super::wishes::make(conn, who, found).await;
+        }
+        // Main runs a typed `session new` and `session compact`; what comes here is not one of them.
+        if found.command.name != "stop" {
+            return Err(said(super::catalog::usage(
+                prefix,
+                found.family,
+                found.command,
+            )));
+        }
+        return own(conn, who, &found.command.name, &found.rest).await;
+    }
+    let facts = &crate::memory::commands::FACTS;
+    if found.family.name == "memory" && facts.contains(&found.command.name.as_str()) {
+        let name = found.command.name.as_str();
+        if who.event == super::NO_MESSAGE
+            && matches!(name, "add" | "update" | "correct" | "restore")
+        {
+            // What they said is the evidence, and a schedule says nothing.
+            return Err(said("需本人当轮发消息要求，定时任务不能执行。"));
+        }
+        // The memory keeps its own history, so its text is not written into the list of changes.
+        let line = format!("{} {}", found.command.name, found.rest);
+        let key = format!("memory-command:{}", who.source());
+        let asked = (who.event, key.as_str());
+        let answer =
+            crate::memory::commands::asked(conn, asked, &who.execution, &who.actor, &line).await?;
+        return pretty(&answer);
     }
     let before = state(conn, who, found).await?;
     let text = perform(conn, who, found, prefix).await?;
@@ -184,6 +216,7 @@ async fn perform(
     match found.family.name.as_str() {
         "automation" => automation(conn, who, name, rest).await,
         "delegation" => delegations(conn, who, name, rest).await,
+        "group" => group(conn, who, name == "enable", rest).await,
         "trace" => trace(conn, who, name, rest).await,
         "changes" => changes::list(conn, who, rest).await,
         "skill" => super::skills::chat(conn, who, found).await,
@@ -306,6 +339,44 @@ async fn automation(
         _ => "任务状态没有改变。",
     }
     .into())
+}
+
+/// The one switch of a group, by the Space it is known by here.
+async fn group(
+    conn: &mut SqliteConnection,
+    who: &Caller,
+    enable: bool,
+    target: &str,
+) -> Result<String> {
+    let here = target.eq_ignore_ascii_case("current");
+    let entry: Option<(String, String)> = sqlx::query_as(
+        "SELECT d.space,e.bot_stage FROM entries d JOIN events e ON e.entry_id=d.id WHERE d.scope='group'
+          AND CASE WHEN ?1 THEN d.id=?2 ELSE d.space=?3 END ORDER BY e.id DESC LIMIT 1",
+    )
+    .bind(here)
+    .bind(&who.entry)
+    .bind(target)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((space, stage)) = entry else {
+        return Err(said(if here {
+            "当前消息不在群聊中。"
+        } else {
+            "没有收到过这个群的消息，核对 Space ID。"
+        }));
+    };
+    match crate::ingress::group_recovery::switch(conn, &space, &stage, enable).await? {
+        Some(true) => Ok(if enable {
+            "群已启用。"
+        } else {
+            "群已停用，之后不再回应。"
+        }
+        .into()),
+        Some(false) => Ok("群的状态没有改变。".into()),
+        None => Err(said(
+            "这个群还没有接收它的机器人账号，请由管理员在群里发 /ai on。",
+        )),
+    }
 }
 
 async fn delegations(
@@ -471,21 +542,21 @@ pub(super) async fn own(
             Ok(format!("绑定码：{code}（10 分钟内有效，使用一次后失效）。"))
         }
         "stop" => {
-            // The sender's own turn in this conversation, then the Work they have open in it.
+            // What runs in this conversation and the Work open in it, whoever asked for them. What came after the
+            // message that stops is not meant by it, however late this runs.
             let stopped = sqlx::query(
                 "UPDATE executions SET cancelled=1,state='held' WHERE NOT cancelled AND work_id IS NULL
-                 AND state IN('pending','running') AND id IN(SELECT t.execution FROM main_turns t
-                  JOIN executions x ON x.id=t.execution JOIN persons p ON p.id=x.original_actor
-                  WHERE t.conversation=? AND coalesce(p.current_root,p.id)=?)",
+                 AND state IN('pending','running') AND source<?
+                 AND id IN(SELECT execution FROM main_turns WHERE conversation=?)",
             )
+            .bind(who.event)
             .bind(&who.entry)
-            .bind(&who.root)
             .execute(&mut *conn)
             .await?
             .rows_affected();
             let key = format!("chat-stop:{}", who.source());
             let works =
-                crate::work::management::stop_open(conn, &who.entry, &who.root, &key).await?;
+                crate::work::management::stop_open(conn, &who.entry, who.event, &key).await?;
             Ok(if stopped > 0 || works > 0 {
                 "已取消当前 AI 请求。"
             } else {

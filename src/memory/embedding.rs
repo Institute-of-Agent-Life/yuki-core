@@ -2,6 +2,7 @@ pub(crate) mod profile;
 mod writer;
 use crate::{
     Result,
+    operator::config::Authority,
     store::{Mutation, Store},
 };
 use profile::Profile;
@@ -57,10 +58,21 @@ pub enum Change {
     Dispatch(Arc<Profile>, String),
     Settle(Arc<Profile>, String, Outcome),
     Retry(String),
-    /// Ask for every vector of the profile again, once for each request.
-    Rebuild(String, String),
+    /// Something a person asked to be done with the stored vectors, once for each request.
+    Managed {
+        profile: Arc<Profile>,
+        authority: Authority,
+        request: String,
+        task: Task,
+    },
+}
+pub(crate) enum Task {
+    /// Ask again for what failed.
+    Retry,
+    /// Ask for every vector again.
+    Rebuild,
     /// Drop the vectors of every profile that nothing uses.
-    Purge(String),
+    Purge,
 }
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
@@ -72,17 +84,13 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         }
         Change::Dispatch(p, id) => writer::dispatch(conn, p, id).await,
         Change::Settle(p, id, out) => writer::settle(conn, p, id, out).await,
-        Change::Retry(profile) => {
-            let n=sqlx::query("UPDATE embedding_items SET state='released' WHERE state='missing' AND logical IN(SELECT logical FROM embedding_requests WHERE profile=? AND state IN('partial','failed','erased'))").bind(profile).execute(&mut *conn).await?.rows_affected();
-            // Memories an upgrade took over wait for exactly this request.
-            let held = sqlx::query("DELETE FROM upgrade_vector_holds")
-                .execute(conn)
-                .await?
-                .rows_affected();
-            Ok(json!({"released_missing":n+held}))
-        }
-        Change::Rebuild(profile, request) => writer::rebuild(conn, profile, request).await,
-        Change::Purge(profile) => writer::purge(conn, profile).await,
+        Change::Retry(profile) => writer::retry(conn, profile).await,
+        Change::Managed {
+            profile,
+            authority,
+            request,
+            task,
+        } => writer::managed(conn, profile, authority, request, task).await,
     }
 }
 /// End the requests an erasure fenced, in the erasure's own transaction.
@@ -114,22 +122,72 @@ pub async fn status(store: &Store) -> Result<Value> {
 pub async fn retry_missing(store: &Store) -> Result<Value> {
     write(store, Change::Retry(engine(store)?.profile.identity())).await
 }
-/// What asking for every vector again comes to: memories, requests at least, and those left alone.
-pub(crate) async fn rebuild_cost(store: &Store) -> Result<(i64, i64, i64)> {
-    let p = &engine(store)?.profile;
-    let (all, left) = writer::rebuildable(store, &p.identity()).await?;
-    let batch = i64::try_from(p.batch_size)?.max(1);
-    Ok((all, (all + batch - 1) / batch, left))
+pub(crate) async fn manage(
+    store: &Store,
+    authority: Authority,
+    request: String,
+    task: Task,
+) -> Result<Value> {
+    let change = Change::Managed {
+        profile: engine(store)?.profile.clone(),
+        authority,
+        request,
+        task,
+    };
+    write(store, change).await
 }
-pub(crate) async fn rebuild(store: &Store, request: String) -> Result<Value> {
-    write(
-        store,
-        Change::Rebuild(engine(store)?.profile.identity(), request),
-    )
-    .await
-}
-pub(crate) async fn purge_old(store: &Store) -> Result<Value> {
-    write(store, Change::Purge(engine(store)?.profile.identity())).await
+/// One real request for one vector, outside the ledger of vectors as a model's trial is outside the
+/// ledger of turns. What it finds is a category, never the provider's words.
+pub(crate) async fn doctor(store: &Store) -> Result<Value> {
+    let engine = engine(store)?;
+    let p = &engine.profile;
+    let failed = |category: &str| json!({"ok":false,"error_category":category});
+    let key = match (&p.credential, &p.credential_hash, &p.key_env) {
+        (Some(key), ..) => Some(key.as_str().to_owned()),
+        (None, Some(_), _) => return Ok(failed("configuration")),
+        (None, None, Some(name)) => match std::env::var(name) {
+            Ok(key) => Some(key),
+            Err(_) => return Ok(failed("configuration")),
+        },
+        (None, None, None) => None,
+    };
+    let _permit = match REQUESTS.as_ref() {
+        Some(requests) => Some(requests.acquire().await?),
+        None => None,
+    };
+    let text = "Fixed provider health check text.".to_owned();
+    let mut request = engine
+        .client
+        .post(p.endpoint())
+        .json(&p.wire(std::slice::from_ref(&text), true));
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+    use crate::model::profile_store::probe;
+    let mut response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => return Ok(failed(probe::transport_error(&error))),
+    };
+    let status = response.status().as_u16();
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= 2 * 1024 * 1024 - bytes.len() => {
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(Some(_)) => return Ok(failed("protocol")),
+            Ok(None) => break,
+            Err(error) => return Ok(failed(probe::transport_error(&error))),
+        }
+    }
+    if let Some(category) = probe::status_error(status, &bytes, false) {
+        return Ok(failed(category));
+    }
+    let answer: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    Ok(match p.rows(&answer, 1).remove(0) {
+        Some(vector) => json!({"ok":true,"dimensions":vector.len()}),
+        None => failed("protocol"),
+    })
 }
 pub async fn query(store: &Store, exec: &str, actor: &str, op: &str, text: &str) -> Result<Value> {
     let engine = engine(store)?;

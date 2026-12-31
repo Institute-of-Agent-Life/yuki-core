@@ -67,7 +67,7 @@ async fn asker(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Result<A
 }
 
 /// The sender of the same command typed in chat.
-async fn caller(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<Caller> {
+pub(super) async fn caller(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<Caller> {
     let turn = turn(conn, exec).await?;
     let (actor, root, admin) = turn
         .person
@@ -82,6 +82,7 @@ async fn caller(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<Cal
         private: turn.private,
         entry: turn.entry,
         confirmed: false,
+        seen: super::Preview::default(),
     })
 }
 
@@ -163,7 +164,9 @@ fn admit(who: &Asker, found: &Found) -> Result<()> {
             ),
         ));
     }
-    if command.who == Who::Superuser && !who.admin {
+    // A group's session is everyone's; stopping one's own work in it is not.
+    let shared = found.family.name == "session" && command.name != "stop" && !who.private;
+    if (command.who == Who::Superuser || shared) && !who.admin {
         return Err(refused(
             "superuser_required",
             format!("“{name}”只限超级管理员。"),
@@ -242,10 +245,7 @@ fn undone(error: super::Failure) -> super::Failure {
 /// comes back with its answer and the change to record.
 async fn elsewhere(store: &Store, who: &Caller, found: Found) -> Result<Value> {
     if found.command.irreversible {
-        let (affects, line) = run::impact(store, who, &found).await.map_err(undone)?;
-        let written = format!("{} {}", found.title(), found.rest);
-        let line = line.unwrap_or_else(|| format!("admin {}", written.trim()));
-        return Ok(json!({"affects":affects,"line":line}));
+        return preview(store, who, &found).await;
     }
     match super::way(store, who, found, "").await {
         Way::Inside => Ok(Value::Null),
@@ -257,6 +257,14 @@ async fn elsewhere(store: &Store, who: &Caller, found: Found) -> Result<Value> {
             Ok(json!({"text":text,"ran":ran}))
         }
     }
+}
+
+async fn preview(store: &Store, who: &Caller, found: &Found) -> Result<Value> {
+    let shown = run::impact(store, who, found).await.map_err(undone)?;
+    let line = shown
+        .line
+        .unwrap_or_else(|| super::written(&found.title(), &found.rest));
+    Ok(json!({"affects":shown.affects,"line":line,"seen":shown.preview}))
 }
 
 /// Settings a command changed are read again once its receipt is committed, and a deleted secret leaves its files.
@@ -313,7 +321,12 @@ pub(crate) async fn execute(
             let detail = &prepared["ran"]["detail"];
             changes::answered(conn, &who, &parse(line)?, text, detail).await?;
         }
-        return Ok(json!({"output":text}));
+        // What it answers is only for who may still ask. A refusal here would take the record back.
+        return Ok(if admit(&who, &found).is_ok() {
+            json!({"output":text})
+        } else {
+            json!({"output":"命令已经执行。对方现在没有查看结果的权限，结果不显示。"})
+        });
     }
     // Whoever asked may have lost the role since the command was prepared.
     admit(&who, &found)?;
@@ -331,7 +344,8 @@ pub(crate) async fn execute(
             (prepared["affects"].as_str(), prepared["line"].as_str())
         {
             let event = who.event.ok_or("state_mismatch")?;
-            wait(conn, exec, event, line, Some(line)).await?;
+            let seen = prepared["seen"].to_string();
+            wait(conn, exec, event, line, Some((line, &seen))).await?;
             let shown = line.strip_prefix("admin ").unwrap_or(line);
             return Ok(waiting(event, shown, affects));
         }
@@ -407,7 +421,7 @@ async fn wait(
     exec: &str,
     event: i64,
     line: &str,
-    kept: Option<&str>,
+    kept: Option<(&str, &str)>,
 ) -> Result<()> {
     let earlier: Option<Option<String>> = sqlx::query_scalar(
         "SELECT CASE WHEN c.state='asked' THEN coalesce(c.line,r.line) END FROM chat_commands c
@@ -423,11 +437,13 @@ async fn wait(
         ));
     }
     sqlx::query(
-        "INSERT INTO chat_commands(event,execution,state,line) VALUES(?,?,'asked',?) ON CONFLICT(event) DO NOTHING",
+        "INSERT INTO chat_commands(event,execution,state,line,seen) VALUES(?,?,'asked',?,?)
+         ON CONFLICT(event) DO UPDATE SET seen=excluded.seen WHERE state='asked'",
     )
     .bind(event)
     .bind(exec)
-    .bind(kept)
+    .bind(kept.map(|(line, _)| line))
+    .bind(kept.map(|(_, seen)| seen))
     .execute(conn)
     .await?;
     Ok(())
@@ -513,6 +529,12 @@ mod tests {
             Some("superuser_required")
         );
         assert_eq!(code(&schedule, "model test head"), own);
+        assert_eq!(code(&schedule, "session new"), own);
+        assert_eq!(code(&member, "session compact 重点"), None);
+        assert_eq!(code(&group, "session stop"), None);
+        for line in ["session new", "session compact"] {
+            assert_eq!(code(&group, line).as_deref(), Some("superuser_required"));
+        }
         assert_eq!(code(&nobody, "model show"), None);
         assert!(parse("Skill list").is_ok() && parse("nonsense").is_err());
     }

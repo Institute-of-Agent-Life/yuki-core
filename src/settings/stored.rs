@@ -12,7 +12,7 @@ use std::{
     collections::HashMap,
     future::Future,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, RwLock},
+    sync::{LazyLock, Mutex, OnceLock, RwLock},
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -89,6 +89,8 @@ type Narrow = (Option<String>, Option<String>);
 struct Layer {
     base: Env,
     data: Option<PathBuf>,
+    /// What `yuki.toml` gave this start, by the variable that would replace it, and where it came from.
+    file: HashMap<&'static str, (String, &'static str)>,
     stored: Vec<Stored>,
     /// What was stored when the process started. Of these, only what needs a restart is read.
     started: Vec<Stored>,
@@ -131,7 +133,154 @@ fn environment(base: &Env, rows: &[&Stored]) -> Env {
     base.with(names.iter().map(|(name, value)| (name.as_str(), *value)))
 }
 
+/// The settings `yuki.toml` has a place for, as their variables would write them.
+fn written(config: &Config) -> HashMap<&'static str, String> {
+    let mut found = HashMap::new();
+    let mut put = |name, value: Option<String>| {
+        if let Some(value) = value {
+            found.insert(name, value);
+        }
+    };
+    put("APP_HOST", Some(config.listen.ip().to_string()));
+    put("APP_PORT", Some(config.listen.port().to_string()));
+    if let Some(main) = &config.main {
+        let number = |value: Option<usize>| value.map(|value| value.to_string());
+        put(
+            "CONTEXT_COMPACT_TRIGGER_TOKENS",
+            main.compact_trigger_tokens.map(|value| value.to_string()),
+        );
+        put(RESULT_BUDGET, number(main.result_page_budget));
+        put(
+            "VISION_MAX_FRAMES_PER_TURN",
+            number(main.vision_max_frames_per_turn),
+        );
+        put("VISION_MAX_PREPARED_BYTES", number(main.media_max_bytes));
+    }
+    if let Some(search) = &config.search {
+        put(
+            "WEB_SEARCH_MAX_RESULTS",
+            Some(search.max_results.to_string()),
+        );
+    }
+    if let Some(qq) = &config.qq {
+        put(
+            "MAX_QQ_MESSAGE_CHARS",
+            Some(qq.reply.max_qq_message_chars.to_string()),
+        );
+        put(
+            "REPLY_HARD_MAX_MESSAGES",
+            Some(qq.reply.hard_max_messages.to_string()),
+        );
+    }
+    if let Some(budget) = &config.reflection_budget {
+        let (timezone, calls) = budget.bounds();
+        put("MEMORY_SELF_REFLECTION_TIMEZONE", Some(timezone.into()));
+        put(
+            "MEMORY_SELF_REFLECTION_MAX_DAILY_CALLS",
+            Some(calls.to_string()),
+        );
+        put(
+            "MEMORY_SELF_REFLECTION_QUIET_SECONDS",
+            budget.quiet_seconds().map(|value| value.to_string()),
+        );
+    }
+    let vectors = config.memory.mode == crate::memory::embedding::Mode::Hybrid;
+    put("MEMORY_EMBEDDING_ENABLED", Some(vectors.to_string()));
+    put(SEMANTIC, Some(vectors.to_string()));
+    if let Some(profile) = &config.memory.embedding {
+        put(
+            "MEMORY_EMBEDDING_MAX_TEXT_CHARACTERS",
+            Some(profile.max_characters.to_string()),
+        );
+        put(
+            "MEMORY_EMBEDDING_WORKER_CLAIM_LIMIT",
+            Some(profile.batch_size.to_string()),
+        );
+    }
+    found
+}
+
+/// What this start took from `yuki.toml`, once the variables that change it have.
+fn file(data: &Path, settings: &Settings) -> Result<HashMap<&'static str, (String, &'static str)>> {
+    let mut config = Config::parse(&std::fs::read_to_string(data.join("yuki.toml"))?)?;
+    let raw = written(&config);
+    settings.apply(&mut config, data)?;
+    Ok(written(&config)
+        .into_iter()
+        .map(|(name, value)| {
+            let source = if raw.get(name) == Some(&value) {
+                "yuki.toml"
+            } else {
+                "env"
+            };
+            (name, (value, source))
+        })
+        .collect())
+}
+
+const RESULT_BUDGET: &str = "TOOLING_RESULT_TOKEN_BUDGET";
+const RESULT_CHARACTERS: &str = "AGENT_TOOL_RESULT_MAX_CHARACTERS";
+const SEMANTIC: &str = "MEMORY_SEMANTIC_ENABLED";
+
+/// Whether this start opened the vector index. It does so once, and no setting opens it later.
+static VECTORS: OnceLock<bool> = OnceLock::new();
+
+pub(crate) fn vectors(open: bool) {
+    let _ = VECTORS.set(open);
+}
+
 impl Layer {
+    /// What a setting is where nothing is stored for it, and what says so.
+    fn below(&self, spec: &Spec) -> Option<(String, &'static str)> {
+        let name = spec.variable()?;
+        if let Some(value) = self.base.text(&name).ok().flatten() {
+            return Some((value, "env"));
+        }
+        // One place of the file is behind both ways to say how long a result is.
+        let place = if name == RESULT_CHARACTERS {
+            RESULT_BUDGET
+        } else {
+            name.as_str()
+        };
+        self.file.get(place).cloned()
+    }
+    /// The settings this start was made of.
+    fn of_start(&self) -> Result<Settings> {
+        let rows = self
+            .started
+            .iter()
+            .filter(|row| spec(&row.key).is_some_and(Spec::restarts));
+        Settings::read(&environment(&self.base, &chosen(rows, None, None)))
+    }
+    /// The value in force for these people, and where it comes from.
+    fn value(
+        &self,
+        spec: &Spec,
+        group: Option<&str>,
+        person: Option<&str>,
+    ) -> Option<(String, &'static str)> {
+        // A result budget replaces the character limit wherever either was set.
+        if spec.variable().as_deref() == Some(RESULT_CHARACTERS) {
+            let budget = CATALOG
+                .iter()
+                .find(|other| other.variable().as_deref() == Some(RESULT_BUDGET))?;
+            let set = self.active().any(|row| row.key == budget.key)
+                || matches!(self.base.text(RESULT_BUDGET), Ok(Some(_)));
+            if set && let Some((value, _)) = self.value(budget, group, person) {
+                return Some((value, "tooling.result_token_budget"));
+            }
+        }
+        let rows = self.active().filter(|row| row.key == spec.key);
+        if let Some(row) = chosen(rows, group, person).last() {
+            let source = match row.scope.as_str() {
+                "user" => "runtime:user",
+                "group" => "runtime:group",
+                _ => "runtime:global",
+            };
+            return Some((row.value.clone(), source));
+        }
+        self.below(spec)
+    }
     /// The rows in force now: of the settings that need a restart, those of the last start.
     fn active(&self) -> impl Iterator<Item = &Stored> {
         let restarts = |row: &&Stored| spec(&row.key).is_some_and(Spec::restarts);
@@ -180,6 +329,7 @@ pub(super) fn load(read: impl FnOnce() -> Env) -> Result<()> {
         *layer = Some(Layer {
             base,
             data: None,
+            file: HashMap::new(),
             stored: Vec::new(),
             started: Vec::new(),
             everybody,
@@ -206,12 +356,7 @@ pub(crate) fn of_start() -> Result<&'static Settings> {
     let Some(layer) = guard.as_ref() else {
         return Ok(super::get());
     };
-    let rows = layer
-        .started
-        .iter()
-        .filter(|row| spec(&row.key).is_some_and(Spec::restarts));
-    let env = environment(&layer.base, &chosen(rows, None, None));
-    Ok(Box::leak(Box::new(Settings::read(&env)?)))
+    Ok(Box::leak(Box::new(layer.of_start()?)))
 }
 
 /// The settings a group has, whoever speaks in it.
@@ -236,12 +381,19 @@ pub(crate) async fn of_entry(
     Ok(of_group(space.flatten().as_deref()))
 }
 
-/// Where a turn takes place and who it is for.
+/// Where something runs and whose settings it runs with: who sent its message, else the owner of its
+/// schedule or of its Work. That gives nobody a right: who may do what is asked elsewhere.
 pub(crate) async fn scope(conn: &mut SqliteConnection, execution: &str) -> Result<Scope> {
     let row = sqlx::query(
-        "SELECT e.space,x.original_actor,coalesce(p.current_root,p.id) AS root FROM main_turns t
-         JOIN executions x ON x.id=t.execution JOIN entries e ON e.id=t.conversation
-         LEFT JOIN persons p ON p.id=x.original_actor WHERE t.execution=?",
+        "SELECT e.space,p.id AS person,coalesce(p.current_root,p.id) AS root FROM executions x
+         LEFT JOIN main_turns t ON t.execution=x.id LEFT JOIN events v ON v.id=x.source
+         LEFT JOIN schedule_occurrences o ON o.id=x.source_occurrence
+         LEFT JOIN work_nodes w ON w.id=x.work_id LEFT JOIN work_nodes top ON top.id=w.root
+         LEFT JOIN executions first ON first.id=top.owner_execution
+         LEFT JOIN schedule_occurrences due ON due.id=first.source_occurrence
+         JOIN entries e ON e.id=coalesce(t.conversation,v.entry_id,w.entry)
+         LEFT JOIN persons p ON p.id=coalesce(x.original_actor,o.owner,first.original_actor,due.owner)
+         WHERE x.id=?",
     )
     .bind(execution)
     .fetch_optional(conn)
@@ -251,7 +403,7 @@ pub(crate) async fn scope(conn: &mut SqliteConnection, execution: &str) -> Resul
     };
     let persons = [
         row.try_get::<Option<String>, _>("root")?,
-        row.try_get::<Option<String>, _>("original_actor")?,
+        row.try_get::<Option<String>, _>("person")?,
     ];
     Ok(Scope {
         group: row.try_get("space")?,
@@ -318,6 +470,11 @@ pub(crate) async fn start(data: &Path) -> Result<Vec<String>> {
     layer.data = Some(data.into());
     layer.started.clone_from(&stored);
     layer.stored = stored;
+    // A file that cannot be read is refused where the start reads it.
+    layer.file = layer
+        .of_start()
+        .and_then(|settings| file(data, &settings))
+        .unwrap_or_default();
     layer.everybody = layer.build(None, None)?;
     layer.narrow.lock().unwrap().clear();
     Ok(notices)
@@ -370,37 +527,20 @@ pub(crate) fn effective(spec: &Spec, group: Option<&str>, person: Option<&str>) 
             source: if set { "env" } else { "default" },
         };
     }
-    let rows = layer.active().filter(|row| row.key == spec.key);
-    if let Some(row) = chosen(rows, group, person).last() {
-        return Effective {
-            configured: None,
-            value: Some(row.value.clone()),
-            source: match row.scope.as_str() {
-                "user" => "runtime:user",
-                "group" => "runtime:group",
-                _ => "runtime:global",
-            },
-        };
-    }
-    let value = spec
-        .variable()
-        .and_then(|name| layer.base.text(&name).ok().flatten());
+    let found = layer.value(spec, group, person);
     Effective {
         configured: None,
-        source: if value.is_some() { "env" } else { "default" },
-        value,
+        source: found.as_ref().map_or("default", |(_, source)| *source),
+        value: found.map(|(value, _)| value),
     }
 }
 
 /// Whether the next start reads another value than this one did, when `stored` is what is kept.
 pub(crate) fn differs(spec: &Spec, stored: Option<&str>) -> bool {
     let guard = LAYER.read().unwrap();
-    let declared = guard.as_ref().and_then(|layer| {
-        let name = spec.variable()?;
-        layer.base.text(&name).ok().flatten()
-    });
+    let below = guard.as_ref().and_then(|layer| layer.below(spec));
     drop(guard);
-    let next = stored.map(str::to_owned).or(declared);
+    let next = stored.map(str::to_owned).or(below.map(|(value, _)| value));
     let now = effective(spec, None, None).value;
     !same(next.as_deref(), now.as_deref())
 }
@@ -450,19 +590,28 @@ pub(crate) fn objection(spec: &Spec, next: &[Stored], changed: &Stored) -> Optio
         Err(error) => return Some(plain(error.to_string())),
     };
     let data = layer.data.as_deref()?;
-    let config = |settings: &Settings| -> Result<Config> {
-        let mut config: Config = toml::from_str(&std::fs::read_to_string(data.join("yuki.toml"))?)?;
+    // What another program says of a file may quote it: only our own reasons are repeated.
+    let file = || -> Result<Config> {
+        let mut config = Config::parse(&std::fs::read_to_string(data.join("yuki.toml"))?)?;
         settings.apply(&mut config, data)?;
-        if let Some(main) = &config.main {
-            main.validate()?;
-        }
-        config.memory.validate()?;
         Ok(config)
     };
-    let after = match config(&settings) {
+    let after = match file() {
         Ok(after) => after,
-        Err(error) => return Some(plain(error.to_string())),
+        Err(error) => return Some(plain(crate::said(error.as_ref()))),
     };
+    // These reasons are fixed sentences of the validation itself.
+    let valid = after
+        .main
+        .as_ref()
+        .map_or(Ok(()), |main| main.validate())
+        .and_then(|()| after.memory.validate());
+    if let Err(error) = valid {
+        return Some(plain(error.to_string()));
+    }
+    if name == RESULT_CHARACTERS && settings.context.result_page.is_some() {
+        return Some("has no effect while tooling.result_token_budget is set".into());
+    }
     if let Some(notice) = settings
         .notices(&after, data)
         .into_iter()
@@ -471,12 +620,9 @@ pub(crate) fn objection(spec: &Spec, next: &[Stored], changed: &Stored) -> Optio
     {
         return Some(plain(notice));
     }
-    // The vector index opens at the start; without one there is nothing to turn on.
-    (spec.key == "memory.semantic_enabled"
-        && changed.value == "true"
-        && config(layer.everybody)
-            .is_ok_and(|now| now.memory.mode == crate::memory::embedding::Mode::LexicalOnly))
-    .then(|| "has no effect until the memory embedding connection is configured".into())
+    // Without the vector index there is nothing to turn on. An earlier false does not close it.
+    (name == SEMANTIC && changed.value == "true" && VECTORS.get() == Some(&false))
+        .then(|| "has no effect until the memory embedding connection is configured".into())
 }
 
 #[cfg(test)]
@@ -498,6 +644,7 @@ mod tests {
         let mut layer = Layer {
             base,
             data: None,
+            file: HashMap::new(),
             stored,
             started,
             everybody,
@@ -551,6 +698,56 @@ mod tests {
         }
         assert!(read_here(spec("reply.delay_min_seconds").unwrap()));
         assert!(!read_here(spec("vision.thinking_budget").unwrap()));
-        assert!(!read_here(spec("memory.dream_enabled").unwrap()));
+        assert!(read_here(spec("memory.dream_enabled").unwrap()));
+    }
+
+    #[test]
+    fn the_value_in_force_is_shown_with_what_says_so() {
+        let text = "format_version=1\nlisten='127.0.0.1:0'\n[memory]\nmode='lexical-only'\n\
+                    [reflection_budget]\nmax_daily_calls=5\n";
+        let mut layer = layer(
+            &[(RESULT_BUDGET, "900"), (RESULT_CHARACTERS, "700")],
+            Vec::new(),
+            Vec::new(),
+        );
+        layer.file = written(&Config::parse(text).unwrap())
+            .into_iter()
+            .map(|(name, value)| (name, (value, "yuki.toml")))
+            .collect();
+        let shown = |key: &str| layer.value(spec(key).unwrap(), None, None);
+        let file = |value: &str| Some((value.to_owned(), "yuki.toml"));
+        assert_eq!(shown("memory.self_reflection_max_daily_calls"), file("5"));
+        assert_eq!(shown("memory.semantic_enabled"), file("false"));
+        assert_eq!(
+            shown("agent.tool_result_max_characters"),
+            Some(("900".into(), "tooling.result_token_budget"))
+        );
+        assert_eq!(shown("reply.delay_min_seconds"), None);
+    }
+
+    #[tokio::test]
+    async fn a_schedule_and_a_work_run_with_their_owners_settings() {
+        use crate::commands::tests::{ALICE, opened};
+        opened("owner-settings", async |db| {
+            let due = scope(db, "due").await?;
+            assert_eq!(due.group.as_deref(), Some(r#"["qq","qq","700"]"#));
+            assert_eq!(due.persons.last().map(String::as_str), Some(ALICE));
+            let worker = scope(db, "worker").await?;
+            assert_eq!(worker.group, None);
+            assert_eq!(worker.persons.last().map(String::as_str), Some(ALICE));
+            Ok(())
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_by_its_line_alone() {
+        let error = Config::parse("format_version=1\nkey = private-value\n")
+            .err()
+            .unwrap();
+        assert_eq!(
+            crate::said(error.as_ref()),
+            "yuki.toml cannot be read: see line 2"
+        );
     }
 }

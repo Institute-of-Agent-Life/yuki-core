@@ -10,12 +10,14 @@ import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from tests.harness.compact import Owner, call
+from tests.harness.compact import Owner, call, reply
 from tests.harness.layer_nodes import Lab
 
 NODE = "tests/integration/test_skills_e2e.py::test_"
+OPS = "tests/integration/test_yuki_ops_e2e.py::test_"
 WHEN = "主人要每周总结时"
 BODY = "1. 先看这一周的任务记录。\n2. 按项目分段，每段三句话。"
 LINE = f"- 周报「{WHEN}」"
@@ -739,6 +741,167 @@ def secrets(ctx, c):
               ["密钥已保存。请撤回平台上的原消息。", [member]])
 
 
+def managed(ctx, c):
+    """A command the tool offers runs there as the typed one does; one it cannot run is not offered."""
+    member = c.people["member"]
+    body = "SELECT v.body,f.status FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision" \
+           " WHERE f.person=? ORDER BY f.number DESC LIMIT 1"
+    added, twice = c.yuki("member", "记住我喜欢蓝色的灯", ["memory add 喜欢蓝色的灯", "memory add 喜欢绿色的灯"])
+    fact = json.loads(out(twice))["fact"]
+    shown, changed = c.yuki("member", "改成红色", [f"memory show {fact}", f"memory correct {fact} 喜欢红色的灯"])
+    after = c.o.rows(body, member)
+    removed, = c.yuki("member", "算了，删掉", [f"memory delete {fact}"])
+    ctx.equal("commands: the tool adds, shows, corrects and deletes a memory as the typed command does",
+              [bool(out(added)), json.loads(out(added))["fact"] != fact, "喜欢绿色的灯" in out(shown), bool(out(changed)),
+               after, bool(out(removed)), c.o.rows(body, member)[0][1] != "active"],
+              [True, True, True, True, [("喜欢红色的灯", "active")], True, True])
+    group = c.group()
+    c.said("owner", "在吗", group)
+    space = c.o.rows("SELECT space FROM entries WHERE scope='group' ORDER BY rowid DESC LIMIT 1")[0][0]
+    unknown, unrouted = c.yuki("owner", "关掉那个群", ["group disable no-such-group", f"group disable {space}"])
+    ctx.equal("commands: a group switch from the tool names what it cannot find",
+              [errors([unknown]), "没有收到过这个群的消息" in json.dumps(unknown, ensure_ascii=False), errors([unrouted])],
+              [["not_done"], True, ["not_done"]])
+
+
+def sessions(ctx, c):
+    """What the tool is asked to do with the session comes after the answer that promises it."""
+    def generation(entry):
+        return c.o.rows("SELECT generation FROM main_windows WHERE conversation=?", entry)[0][0]
+
+    def settled(turn):
+        return c.o.until(lambda: c.o.rows("SELECT action,state FROM session_wishes WHERE execution=? AND state<>'waiting'",
+                                          turn.execution))
+
+    def ask(who, text, command, group=None):
+        t = c.turn(who, text, group)
+        c.calls += 1
+        answer, = t.tools(call("session-call-%d" % c.calls, "yuki", {"command": command}))
+        return t, answer
+
+    first, _ = ask("member", "第一条", "help")
+    first.done()
+    start = generation(first.entry)
+    turn, requested = ask("member", "开始新会话", "session new")
+    during = generation(first.entry)
+    turn.done()
+    ended = settled(turn)
+    boundary = c.o.rows("SELECT event FROM session_starts WHERE generation=? AND event=?", start + 1, turn.event)
+    ledger = c.o.rows("SELECT json_extract(e.envelope,'$.segments[0].text') FROM events e JOIN history_items h"
+                      " ON h.source_event=e.id AND h.visible WHERE e.id=?", first.event)
+    later = c.said("member", "接下来呢")
+    kept = "commands: a session asked for in a turn starts once it has ended, and the ledger stays"
+    ctx.equal(kept, ["会话" in out(requested), during, ended, generation(first.entry), ledger, len(boundary), first.event < turn.event,
+                     "第一条" in json.dumps(later.wire["messages"][1:], ensure_ascii=False),
+                     c.o.rows("SELECT command,before,after FROM chat_changes WHERE source LIKE ?||':%'", turn.execution)],
+              [True, start, [("new", "done")], start + 1, [("第一条",)], 1, True, False,
+               [("session new", str(start), str(start + 1))]])
+    c.typed("member", "/ai admin session new")
+    typed = "commands: the same command typed starts the next session"
+    ctx.equal(typed, generation(first.entry), start + 2)
+    ctx.witness(OPS + "session_new_is_applied_after_the_turn_and_keeps_the_ledger[True]", kept, typed)
+
+    ask("owner", "我正在收拾材料", "help")[0].done()
+    began = time.monotonic()
+    t = c.turn("owner", "请压缩")
+    c.calls += 1
+    name = "session-call-%d" % c.calls
+    reply(t.q, calls=[call(name, "yuki", {"command": "session compact 保留材料"})])
+    request, q = c.o.wire(c.model)
+    reply(q, "材料要保留的检查点。")
+    wire, t.q = c.o.wire(c.model)
+    asked, = [json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id") == name]
+    t.done()
+    took = time.monotonic() - began
+    after = c.said("owner", "还在吗")
+    compacted = "commands: a compaction asked for in a turn does not wait for that turn, and holds nothing private of it"
+    ctx.equal(compacted, ["压缩" in out(asked), took < 12, "整理重点：保留材料" in request["messages"][-1]["content"],
+                          name in json.dumps(request["messages"]), settled(t),
+                          c.o.rows("SELECT state,focus FROM compact_jobs WHERE execution=?", t.execution),
+                          "材料要保留的检查点。" in json.dumps(after.wire["messages"], ensure_ascii=False)],
+              [True, True, True, False, [("compact", "done")], [("published", "保留材料")], True])
+    t, stopped = ask("owner", "停一下", "session stop")
+    t.done()
+    stop = "commands: a stop asked for in a turn lets that turn end"
+    ctx.equal(stop, ["停止" in out(stopped), settled(t), c.o.rows("SELECT state,cancelled FROM executions WHERE id=?", t.execution)],
+              [True, [("stop", "done")], [("completed", 0)]])
+    ctx.witness(OPS + "session_compact_can_finish_outside_the_running_turn[True]", compacted, stop)
+
+    group = c.group()
+    refused = c.yuki("member", "改群", ["session new", "session compact"], group=group)
+    ctx.equal("commands: a member does not reset or compact a group's session from the tool",
+              [errors(refused), c.o.rows("SELECT count(*) FROM session_wishes w JOIN entries d ON d.id=w.conversation"
+                                         " WHERE d.scope='group'")], [["superuser_required"] * 2, [(0,)]])
+
+
+def boundaries(ctx, c):
+    """A new session and a stop end what is open in their conversation, whoever asked for it, and nothing else."""
+    group = c.group()
+
+    def accepted(who, place):
+        """A Work of this person that waits for a far moment, so that no message wakes it."""
+        t = c.turn(who, "这件事慢慢做", place)
+        c.calls += 1
+        name = "boundary-%d" % c.calls
+        shown, = t.tools(call(name, "manage_task", {"action": "start", "goal": name}))
+        reply(t.q, calls=[call(name + "-wait", "wait", {"for": [{"seconds": 86400}]})])
+        c.o.until(lambda: c.o.rows("SELECT 1 FROM work_waits WHERE work=? AND state='armed'", shown["work_id"]))
+        c.o.until(lambda: c.o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", t.execution))
+        return shown["work_id"], t.entry
+
+    def work(identity):
+        return c.o.rows("SELECT w.status,m.reason,r.revision FROM work_nodes w JOIN personal_work_revisions r ON r.work=w.id"
+                        " LEFT JOIN work_admin_metadata m ON m.work=w.id WHERE w.id=?", identity)[0]
+
+    def armed(*works):
+        return sum(c.o.rows("SELECT count(*) FROM work_waits WHERE work=? AND state='armed'", one)[0][0] for one in works)
+
+    def generation(entry):
+        return c.o.rows("SELECT generation FROM main_windows WHERE conversation=?", entry)[0][0]
+
+    far, _ = accepted("member", None)
+    untouched = work(far)
+    ways = {"a typed new session": ("/ai new", 1), "a typed stop": ("/ai stop", 0),
+            "a new session from the tool": ("session new", 1), "a stop from the tool": ("session stop", 0)}
+    over = []
+    for way, (line, step) in ways.items():
+        (own, entry), (other, _) = accepted("owner", group), accepted("member", group)
+        start, before = generation(entry), [work(one) for one in (own, other)]
+        if line.startswith("/ai"):
+            c.typed("owner", line, group)
+            asking = [("completed", 0)]
+        else:
+            t = c.turn("owner", "到此为止", group)
+            c.calls += 1
+            t.tools(call("boundary-%d" % c.calls, "yuki", {"command": line}))
+            ctx.equal(f"boundary: {way} waits for the answer that promises it", [work(own), work(other)], before)
+            t.done()
+            c.o.until(lambda: c.o.rows("SELECT 1 FROM session_wishes WHERE execution=? AND state='done'", t.execution))
+            asking = c.o.rows("SELECT state,cancelled FROM executions WHERE id=?", t.execution)
+        ctx.equal(f"boundary: {way} ends the open Work of everyone in the group and none elsewhere",
+                  [[work(one) for one in (own, other)], armed(own, other), generation(entry) - start, asking,
+                   work(far), armed(far), [work(one) for one, _ in over] == [kept for _, kept in over]],
+                  [[("cancelled", "hard_boundary", was[2] + 1) for was in before], 0, step, [("completed", 0)],
+                   untouched, 1, True])
+        over += [(one, work(one)) for one in (own, other)]
+
+    event = c.frame("owner", "/ai new", group, source="boundary-again")
+    c.answer(event)
+    later, entry = accepted("member", group)
+    start, before = generation(entry), work(later)
+    again = c.frame("owner", "/ai new", group, source="boundary-again")
+    c.said("owner", "在吗", group)
+    ctx.equal("boundary: a new session delivered again ends nothing of the session it began",
+              [again, generation(entry), work(later), armed(later),
+               c.o.rows("SELECT count(*) FROM operations WHERE operation_id=?", "memory-reply:%d" % event)],
+              [event, start, before, 1, [(1,)]])
+    # Nothing of this scene is left open for the ones that follow.
+    c.typed("owner", "/ai stop", group)
+    c.typed("member", "/ai stop")
+    ctx.equal("boundary: a member's own stop ends what they have open in their own chat",
+              [work(later)[0], work(far)[0]], ["cancelled", "cancelled"])
+
+
 def resumed(ctx, c):
     """The process stopped after the file changed and before the answer was stored, so the command runs again."""
     kept = "SELECT result FROM chat_trials WHERE source=?"
@@ -883,7 +1046,7 @@ def run(ctx, model):
             c.member("other")
             first = tool(c), directory(c.system("owner"))
             for part in (teach, versions, names, approval, ownership, groups, stable, shared, uses, deletion, renamed, withdrawn, preferences,
-                         secrets, resumed, everywhere, forms, authority):
+                         secrets, managed, sessions, boundaries, resumed, everywhere, forms, authority):
                 part(ctx, c)
             install(ctx, c, site)
             reviewed(ctx, c, site)

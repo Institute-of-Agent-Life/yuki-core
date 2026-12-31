@@ -6,14 +6,14 @@ use crate::{
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-/// `trial` is a request shaped like a chat turn: the profile keeps its own parameters, with the given
-/// ones laid over it.
+/// `trial` is the request of a chat turn: the profile keeps its own parameters, protocol and search, with
+/// the given ones laid over it. The answer names the revision of the file it was read from.
 fn connection(
     service: &Service,
     input: &Value,
     discover: bool,
     trial: Option<&Value>,
-) -> Result<Config> {
+) -> Result<(Config, u64)> {
     let saved = input.get("profile_id").is_some();
     catalog::validate(
         if saved {
@@ -73,8 +73,8 @@ fn connection(
         fields.remove("thinking_mode");
         fields.remove("reasoning_effort_env");
         fields.insert("thinking_enabled".into(), json!(false));
+        fields.insert("search_mode".into(), Value::Null);
     }
-    fields.insert("search_mode".into(), Value::Null);
     fields.insert("max_retries".into(), json!(0));
     fields
         .entry("protocol")
@@ -116,10 +116,11 @@ fn connection(
         fallbacks: Default::default(),
     };
     runtime::validate_profiles(&catalog, &keys)?;
-    runtime::compile_connection(service, &catalog, &keys, &id, false)
+    let cfg = runtime::compile_connection(service, &catalog, &keys, &id, false)?;
+    Ok((cfg, bundle.revision))
 }
 
-fn status_error(status: u16, raw: &[u8], discover: bool) -> Option<&'static str> {
+pub(crate) fn status_error(status: u16, raw: &[u8], discover: bool) -> Option<&'static str> {
     if (200..300).contains(&status) {
         return None;
     }
@@ -137,7 +138,7 @@ fn status_error(status: u16, raw: &[u8], discover: bool) -> Option<&'static str>
         _ => "protocol",
     })
 }
-fn transport_error(error: &(dyn std::error::Error + 'static)) -> &'static str {
+pub(crate) fn transport_error(error: &(dyn std::error::Error + 'static)) -> &'static str {
     if error
         .downcast_ref::<reqwest::Error>()
         .is_some_and(reqwest::Error::is_timeout)
@@ -208,12 +209,11 @@ async fn discover(
 async fn test(
     client: &reqwest::Client,
     cfg: &Config,
-    tools: bool,
+    tools: Option<Vec<Value>>,
 ) -> std::result::Result<Value, &'static str> {
     let mut layout = json!({"model":cfg.model,"max_tokens":cfg.max_output,
         "messages":[{"role":"user","content":"Reply OK."}],"stream":false});
-    if tools {
-        let tools = crate::tools::registry::Manifest::core(cfg.bridge_search).declarations();
+    if let Some(tools) = tools {
         crate::model::chat::configure(&mut layout, None, tools);
     }
     let body = cfg
@@ -254,35 +254,60 @@ pub(crate) async fn run(
     method: &str,
     input: &Value,
 ) -> Result<Value> {
-    ask(store, authority, method, input, None).await
-}
-
-/// One real request with every tool, as a chat turn on this saved profile would make it.
-pub(crate) async fn trial(
-    store: &Store,
-    authority: Authority,
-    profile: &str,
-    changes: &Value,
-) -> Result<Value> {
-    let input = json!({"profile_id":profile});
-    ask(store, authority, "model.test", &input, Some(changes)).await
-}
-
-async fn ask(
-    store: &Store,
-    authority: Authority,
-    method: &str,
-    input: &Value,
-    trial: Option<&Value>,
-) -> Result<Value> {
     let discover_models = method == "model.discover";
     invoke(store, Request::ProbeAuth(authority.clone())).await?;
     let service = store
         .profile_files
         .as_ref()
         .ok_or("configuration_unavailable")?;
+    let (cfg, _) = connection(service, input, discover_models, None)?;
+    ask(store, authority, &cfg, discover_models, None).await
+}
+
+/// One real request a chat turn on a saved profile would make: only its input and its retries differ.
+pub(crate) struct Trial {
+    cfg: Config,
+    /// The exact configuration, with the fingerprint of its key and headers.
+    pub of: String,
+}
+impl Trial {
+    /// Read from the revision of the file its caller goes by.
+    pub(crate) fn of(
+        store: &Store,
+        profile: &str,
+        changes: &Value,
+        revision: &Value,
+    ) -> Result<Self> {
+        let service = store
+            .profile_files
+            .as_ref()
+            .ok_or("configuration_unavailable")?;
+        let input = json!({"profile_id":profile});
+        let (cfg, read) = connection(service, &input, false, Some(changes))?;
+        if json!(read) != *revision {
+            return Err("version_conflict".into());
+        }
+        let of = crate::memory::scope::hash(&json!(cfg));
+        Ok(Self { cfg, of })
+    }
+    pub(crate) async fn send(&self, store: &Store, authority: Authority) -> Result<Value> {
+        let mut reader = store.readers().acquire().await?;
+        let tools = crate::tools::registry::current(&mut reader, &self.cfg)
+            .await?
+            .declarations();
+        drop(reader);
+        ask(store, authority, &self.cfg, false, Some(tools)).await
+    }
+}
+
+async fn ask(
+    store: &Store,
+    authority: Authority,
+    cfg: &Config,
+    discover_models: bool,
+    tools: Option<Vec<Value>>,
+) -> Result<Value> {
     let started = Instant::now();
-    let cfg = connection(service, input, discover_models, trial)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
@@ -290,9 +315,9 @@ async fn ask(
     // Revoke wins immediately before dispatch and again before publishing the result.
     invoke(store, Request::ProbeAuth(authority.clone())).await?;
     let result = if discover_models {
-        discover(&client, &cfg).await
+        discover(&client, cfg).await
     } else {
-        test(&client, &cfg, trial.is_some()).await
+        test(&client, cfg, tools).await
     };
     invoke(store, Request::ProbeAuth(authority)).await?;
     let mut result = result.unwrap_or_else(|category| {

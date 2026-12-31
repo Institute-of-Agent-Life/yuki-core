@@ -233,7 +233,7 @@ pub(crate) async fn authorize(
             execution,
             operation,
         } => {
-            let actor: String = sqlx::query_scalar("SELECT x.original_actor FROM operations o JOIN executions x ON x.id=o.namespace WHERE o.namespace=? AND o.operation_id=? AND o.target='yuki' AND o.state='intent'")
+            let actor: String = sqlx::query_scalar("SELECT coalesce(x.original_actor,x.origin) FROM operations o JOIN executions x ON x.id=o.namespace WHERE o.namespace=? AND o.operation_id=? AND o.target='yuki' AND o.state='intent'")
                 .bind(execution).bind(operation).fetch_optional(&mut *db).await?.ok_or("unauthenticated")?;
             crate::runtime::effects::authorize(db, execution, &actor, true).await?;
             let person = crate::commands::model::person(db, execution).await?;

@@ -33,16 +33,33 @@ pub(crate) struct Credentials {
     pub headers: BTreeMap<String, String>,
 }
 
+/// A field as it takes effect: the variable it names, else what the file says.
+fn in_effect(profile: &Value, field: &str) -> Result<Value> {
+    let Some(name) = profile[format!("{field}_env")].as_str() else {
+        return Ok(profile[field].clone());
+    };
+    let value = std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or("profile_environment_unavailable")?;
+    Ok(json!(value))
+}
+
+/// Where a connection sends its requests, and with them its key.
+pub(crate) fn address(connection: &Value) -> Result<Option<String>> {
+    let address = in_effect(connection, "base_url")?;
+    Ok(address
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned))
+}
+
 pub(super) fn resolve(profile: &Value) -> Result<Value> {
     let mut resolved = profile.clone();
     for field in ["base_url", "model"] {
         let alias = format!("{field}_env");
-        if let Some(name) = profile[&alias].as_str() {
-            let value = std::env::var(name)
-                .ok()
-                .filter(|value| !value.is_empty())
-                .ok_or("profile_environment_unavailable")?;
-            resolved[field] = json!(value);
+        if profile[&alias].is_string() {
+            resolved[field] = in_effect(profile, field)?;
         }
         resolved
             .as_object_mut()
@@ -688,6 +705,22 @@ pub(crate) async fn original(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_is_the_one_in_effect_and_a_missing_variable_is_no_address() {
+        let shown = "https://shown.example/v1";
+        let plain = json!({"base_url":shown});
+        assert_eq!(address(&plain).unwrap().as_deref(), Some(shown));
+        // Any variable every process has stands for the address the file does not show.
+        let named = json!({"base_url":shown,"base_url_env":"PATH"});
+        assert_eq!(address(&named).unwrap(), std::env::var("PATH").ok());
+        assert_eq!(
+            resolve(&named).unwrap()["base_url"].as_str(),
+            address(&named).unwrap().as_deref()
+        );
+        let missing = json!({"base_url":shown,"base_url_env":"YUKI_NO_SUCH_ADDRESS"});
+        assert!(address(&missing).is_err());
+    }
 
     fn profile(id: &str, model: &str, port: u16, temperature: f64) -> Config {
         serde_json::from_value(json!({"model":model,"endpoint":format!("http://127.0.0.1:{port}/v1/chat/completions"),

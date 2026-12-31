@@ -322,12 +322,8 @@ def vectors(ctx):
             fill()
             first = sum(bought)
             equal("each memory's vector is bought once", first, active)
-            number, text = command(PREFIX + "embedding rebuild")
-            check("a rebuild says what it costs and waits", f"为 {active} 条记忆重新请求" in text and "付费" in text
-                  and text.endswith(f"请单独回复“确认 {number}”后执行。"))
-            equal("nothing is dropped or sent before the second message", (dict(covered())[current], peer.wires.empty()), (active, True))
-            _, text = command(f"确认 {number}")
-            check("the second message queues every memory", f"重新排队 {active} 条" in text)
+            _, text = command(PREFIX + "embedding rebuild")
+            equal("one message queues every memory", text, f"已为当前 Profile 重新排队 {active} 条 active facts。")
             fill()
             equal("the rebuild buys each vector once", sum(bought) - first, active)
         with closing(sqlite3.connect(o.svc.data / "core.sqlite")) as db:

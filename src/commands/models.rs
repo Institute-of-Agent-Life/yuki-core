@@ -7,7 +7,7 @@ mod input;
 mod parameters;
 
 use super::{
-    Caller, Change, Failure,
+    Caller, Failure,
     catalog::word,
     run::{Answer, Call, need, pretty},
     said, unavailable,
@@ -15,7 +15,6 @@ use super::{
 use crate::{
     Result,
     model::profile_store::{self, Request, images, probe, task_supported},
-    store::Mutation,
 };
 use serde_json::{Map, Value, json};
 use sqlx::Row;
@@ -200,34 +199,47 @@ impl Plan {
         self
     }
     async fn save(self, call: &Call<'_>, file: &File) -> Result<Answer> {
+        // A route or a connection goes back by its own command, as its answer says.
+        let detail = if matches!(self.undo.as_str(), UNDO | ROLLBACK) {
+            json!(self.edits)
+        } else {
+            Value::Null
+        };
         if self.edits.is_empty() && self.keys.is_empty() {
             return Ok(Answer::said(format!("{} 没有改变，没有修改。", self.what)));
         }
-        let mut body = json!({"request_id":call.who.request(),"expected_revision":file.view["revision"],
-            "edits":self.edits});
-        if !self.keys.is_empty() {
-            body["api_keys"] = Value::Object(self.keys);
-        }
-        let result = profile_store::edit(call.store, call.authority(), body).await?;
         let mut change = json!({"what":self.what,"from":self.from,"to":self.to,
-            "effective":if result["effective_state"]["apply_mode"] == "restart" {"重启后生效"} else {"已立即生效"},
             "undo":if self.reversible {call.undo(&self.undo)} else {self.undo.clone()}});
         if !self.note.is_empty() {
             change["note"] = json!(self.note);
         }
-        Ok(Answer {
-            text: pretty(&json!({"change":change,"result":result}))?,
-            // A route or a connection goes back by its own command, as its answer says.
-            detail: if matches!(self.undo.as_str(), UNDO | ROLLBACK) {
-                json!(self.edits)
-            } else {
-                Value::Null
-            },
-        })
+        // The answer is kept with the save: a start in between answers from there.
+        let answer = json!({"change":change,"detail":detail});
+        let mut body = json!({"request_id":call.who.request(),"expected_revision":file.view["revision"],
+            "edits":self.edits,"answer":answer});
+        if !self.keys.is_empty() {
+            body["api_keys"] = Value::Object(self.keys);
+        }
+        let result = profile_store::edit(call.store, call.authority(), body).await?;
+        saved(answer, &result)
     }
 }
 
-fn failure(category: &str) -> &'static str {
+/// What a saved change answers.
+fn saved(mut answer: Value, result: &Value) -> Result<Answer> {
+    let mut change = answer["change"].take();
+    change["effective"] = json!(if result["effective_state"]["apply_mode"] == "restart" {
+        "重启后生效"
+    } else {
+        "已立即生效"
+    });
+    Ok(Answer {
+        text: pretty(&json!({"change":change,"result":result}))?,
+        detail: answer["detail"].take(),
+    })
+}
+
+pub(super) fn failure(category: &str) -> &'static str {
     match category {
         "authentication" => "认证失败，密钥无效或没有权限",
         "rate_limit" => "请求太频繁，服务商限流",
@@ -241,42 +253,42 @@ fn failure(category: &str) -> &'static str {
 }
 
 /// Send one real request with every tool to a profile. It is on record before it leaves, so the
-/// message that asked for it never pays twice.
-async fn attempt(call: &Call<'_>, name: &str, changes: Value) -> Result<Value> {
-    // Asked for twice in one message, it is still the same trial.
-    let source = match call.who.event {
-        super::NO_MESSAGE => call.who.source(),
-        event => event.to_string(),
-    };
+/// message that asked for it never pays twice, and its outcome counts for exactly what was tried.
+async fn attempt(call: &Call<'_>, file: &File, name: &str, changes: Value) -> Result<Value> {
+    let trial = probe::Trial::of(call.store, name, &changes, &file.view["revision"])?;
     let tried = if changes == json!({}) {
         name.to_owned()
     } else {
         format!("{name} {changes}")
     };
-    let record = |result: Option<Value>| {
-        Mutation::Command(Box::new(Change::Trial {
-            source: source.clone(),
-            profile: tried.clone(),
-            result,
-        }))
-    };
-    let earlier = call.store.write(record(None)).await?;
+    let record = |result| super::attempted(call.store, call.who, &tried, result);
+    let mut earlier = record(None).await?;
     if earlier["new"] != true {
-        return if earlier["result"].is_object() {
-            Ok(earlier["result"].clone())
-        } else {
-            Err(said(format!(
+        let mut result = earlier["result"].take();
+        if !result["ok"].is_boolean() {
+            return Err(said(format!(
                 "{name} 的试连已经发出过，结果未知，没有再发，也没有修改。要再试请另发一条消息。"
-            )))
-        };
+            )));
+        }
+        if result["of"] != json!(trial.of) {
+            return Err(said(format!(
+                "{name} 的配置或密钥在试连之后变过，那次结果不算数，没有再发，也没有修改。要再试请另发一条消息。"
+            )));
+        }
+        if let Some(fields) = result.as_object_mut() {
+            fields.remove("of");
+        }
+        return Ok(result);
     }
-    let result = probe::trial(call.store, call.authority(), name, &changes).await?;
-    call.store.write(record(Some(result.clone()))).await?;
+    let result = trial.send(call.store, call.authority()).await?;
+    let mut kept = result.clone();
+    kept["of"] = json!(trial.of);
+    record(Some(kept)).await?;
     Ok(result)
 }
 
-async fn answers(call: &Call<'_>, name: &str, changes: Value) -> Result<()> {
-    let result = attempt(call, name, changes).await?;
+async fn answers(call: &Call<'_>, file: &File, name: &str, changes: Value) -> Result<()> {
+    let result = attempt(call, file, name, changes).await?;
     if result["ok"] == true {
         return Ok(());
     }
@@ -298,6 +310,17 @@ pub(super) async fn run(call: &Call<'_>, name: &str, rest: &str) -> Result<Answe
         ("provider", []) => return Answer::shown(&parameters::providers()),
         _ => {}
     }
+    if !matches!(
+        name,
+        "show" | "list" | "keys" | "inspect" | "options" | "test" | "discover" | "inventory"
+    ) {
+        // Asked again after its save, the file already is as this message wanted it.
+        let mut earlier =
+            profile_store::resume(call.store, call.authority(), call.who.request()).await?;
+        if !earlier.is_null() {
+            return saved(earlier["answer"].take(), &earlier["receipt"]);
+        }
+    }
     let file = File::read(call).await?;
     match (name, words.as_slice()) {
         ("show", _) => show(call, &file).await,
@@ -311,7 +334,7 @@ pub(super) async fn run(call: &Call<'_>, name: &str, rest: &str) -> Result<Answe
         ("inspect" | "options", _) => Err(said("要写一个模型配置名。")),
         ("test", [name]) => {
             file.chats(name)?;
-            let mut result = attempt(call, name, json!({})).await?;
+            let mut result = attempt(call, &file, name, json!({})).await?;
             result["note"] = json!(if result["ok"] == true {
                 format!("{name} 可用：带全部工具的请求得到了正常回答。没有修改任何配置。")
             } else {
@@ -347,11 +370,7 @@ pub(super) async fn run(call: &Call<'_>, name: &str, rest: &str) -> Result<Answe
 }
 
 /// What deleting a profile would do, or why it cannot be.
-pub(super) async fn delete_impact(call: &Call<'_>, rest: &str) -> Result<(String, String)> {
-    let (name, more) = word(rest);
-    if !more.is_empty() {
-        return Err(usage("delete <模型配置名>"));
-    }
+pub(super) async fn delete_impact(call: &Call<'_>, name: &str) -> Result<(String, String)> {
     let file = File::read(call).await?;
     parameters::deletable(&file, name)?;
     Ok((
@@ -631,7 +650,7 @@ async fn switch(call: &Call<'_>, file: &File, name: &str) -> Result<Answer> {
             Some(why) => refused.push(why),
         }
     }
-    answers(call, name, json!({})).await?;
+    answers(call, file, name, json!({})).await?;
     let mut plan = Plan::new(
         "主模型",
         json!(old),
@@ -673,7 +692,7 @@ async fn fallback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
     }
     let known = file.spares(CHAT);
     for name in names.iter().filter(|name| !known.contains(name)) {
-        answers(call, name, json!({})).await?;
+        answers(call, file, name, json!({})).await?;
     }
     let mut plan = Plan::new(
         "兜底",
@@ -684,6 +703,10 @@ async fn fallback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
     .undo(ROLLBACK);
     spareless(&mut plan, names);
     plan.save(call, file).await
+}
+
+fn path(edit: &Value) -> Option<Vec<&str>> {
+    edit["path"].as_array()?.iter().map(Value::as_str).collect()
 }
 
 /// Back over a recorded change: the one `undo` named, else the latest change of who answers. It asks
@@ -704,11 +727,18 @@ async fn rollback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
     .await?
     .ok_or_else(|| said("还没有用命令切换过模型，没有可撤回的。"))?;
     let made: Vec<Value> = serde_json::from_str(row.try_get("model")?)?;
-    let edits = made
+    let edits: Vec<Value> = made
         .iter()
         .rev()
         .map(|edit| json!({"path":edit["path"],"before":edit["after"],"after":edit["before"]}))
         .collect();
+    // Taking an addition back deletes the configuration, unless something came to use it since.
+    if let [edit] = edits.as_slice()
+        && let Some(["profiles", name]) = path(edit).as_deref()
+        && edit["after"].is_null()
+    {
+        parameters::deletable(file, name)?;
+    }
     let value =
         |name: &str| -> Result<Value> { Ok(serde_json::from_str(row.try_get::<&str, _>(name)?)?) };
     let command: &str = row.try_get("command")?;

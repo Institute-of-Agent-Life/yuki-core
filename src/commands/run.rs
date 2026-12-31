@@ -1,10 +1,10 @@
 //! Commands of the shared management domain, and reads that need no writer.
-use super::{Caller, Found, catalog::word, said, unavailable};
+use super::{Caller, Found, Impact, Preview, catalog::word, said, unavailable};
 use crate::{
     Result,
     operator::{
-        config::Authority,
-        domain::{self, Request},
+        config::{self, Authority},
+        domain::{self, Request, Seen},
     },
     store::Store,
 };
@@ -16,6 +16,8 @@ pub(super) struct Call<'a> {
     pub store: &'a Store,
     pub who: &'a Caller,
     prefix: &'a str,
+    /// What the write compares before it writes: a confirmed preview, or what an undone change left.
+    seen: Vec<Seen>,
 }
 
 /// What a command answers, and what going back over its change needs beyond that.
@@ -58,7 +60,22 @@ impl Call<'_> {
     /// The write is keyed to the command's event, so a second run returns the first one's result.
     async fn write(&self, method: &str, mut body: Value) -> Result<Value> {
         body["request_id"] = json!(self.who.request());
-        domain::save(self.store, self.authority(), method.into(), body).await
+        let seen = self.seen.clone();
+        domain::save_held(self.store, self.authority(), method.into(), body, seen).await
+    }
+    /// A confirmed write names what its sender was shown, or it is shown to them first.
+    fn reviewed(&self) -> Result<()> {
+        if self.seen.is_empty() {
+            return Err("version_conflict".into());
+        }
+        Ok(())
+    }
+    /// Whoever asked may still ask. Read right before something leaves the Host, and before what came of it
+    /// is told.
+    pub async fn may(&self, capability: &str) -> Result<()> {
+        let mut reader = self.store.readers().begin().await?;
+        config::authorize(&mut reader, None, &self.authority(), capability).await?;
+        Ok(())
     }
     pub fn undo(&self, line: impl std::fmt::Display) -> String {
         format!("{}{line}", self.prefix)
@@ -122,34 +139,24 @@ pub(super) async fn status(store: &Store) -> String {
     )
 }
 
-/// What an irreversible command would do, before its sender confirms it.
-///
-/// The line it runs then may name what was reviewed.
-pub(super) async fn impact(
-    store: &Store,
-    who: &Caller,
-    found: &Found,
-) -> Result<(String, Option<String>)> {
+/// What an irreversible command would do, and what that was read from.
+pub(super) async fn impact(store: &Store, who: &Caller, found: &Found) -> Result<Impact> {
     let call = Call {
         store,
         who,
         prefix: super::ADMIN,
+        seen: Vec::new(),
     };
     let (first, second) = word(&found.rest);
     let title = found.title();
-    if title == "model delete" {
-        let (affects, line) = super::models::delete_impact(&call, &found.rest).await?;
-        return Ok((affects, Some(line)));
-    }
+    let mut preview = Preview::default();
+    let mut line = None;
     let affects = match title.as_str() {
-        "memory embedding rebuild" => {
-            if store.vectors.is_none() {
-                return Err(unavailable());
-            }
-            let (facts, calls, left) = crate::memory::embedding::rebuild_cost(store).await?;
-            format!(
-                "会丢弃当前 Profile 的向量，为 {facts} 条记忆重新请求，至少 {calls} 次付费调用。完成前这些记忆只按文字检索。\n另有 {left} 条的请求还没有结果或结果未知，不会重发。"
-            )
+        "model delete" => {
+            // A second preview is of the same configuration, at the revision it has now.
+            let (affects, reviewed) = super::models::delete_impact(&call, first).await?;
+            line = Some(reviewed);
+            affects
         }
         "environment restore" => super::ops::restore_impact(&call, &found.rest).await?,
         "person forget" => {
@@ -159,25 +166,32 @@ pub(super) async fn impact(
             if !who.admin {
                 return Err(super::others());
             }
-            let name = person_name(&call, first).await?;
+            let name = shown_person(&call, first, &mut preview).await?;
             format!(
                 "将删除“{name}”的人物资料、关联账号绑定、记忆、群成员关系和可归属的聊天记录，并停止任务及定时安排。不能撤回。"
             )
         }
         "person grant" => {
-            let name = person_name(&call, need(first, " Person ID")?).await?;
+            let name = shown_person(&call, need(first, " Person ID")?, &mut preview).await?;
             format!("“{name}”将成为超级管理员，可以查看和修改所有人的资料与全局设置。")
         }
         "person merge" => {
-            let from = person_name(&call, need(first, " Person ID")?).await?;
-            let to = person_name(&call, need(word(second).0, "目标 Person ID")?).await?;
+            let from = shown_person(&call, need(first, " Person ID")?, &mut preview).await?;
+            let to = need(word(second).0, "目标 Person ID")?;
+            let to = shown_person(&call, to, &mut preview).await?;
             format!("“{from}”的账号、记忆和任务将并入“{to}”。合并后不能拆开。")
         }
         "binding transfer" => {
-            let binding = call
-                .read("binding.get", json!({"id":need(first, " Binding ID")?}))
-                .await?;
-            let to = person_name(&call, need(word(second).0, " Person ID")?).await?;
+            let args = json!({"id":need(first, " Binding ID")?});
+            let binding = call.read("binding.get", args.clone()).await?;
+            preview.domain.push(Seen::of(
+                "binding.get",
+                args,
+                &binding,
+                &["current_person_id", "status", "revision"],
+            ));
+            let to = need(word(second).0, " Person ID")?;
+            let to = shown_person(&call, to, &mut preview).await?;
             format!(
                 "{} 账号 {} 将转给“{to}”，之后的消息按“{to}”处理。",
                 binding["platform"].as_str().unwrap_or(""),
@@ -185,10 +199,16 @@ pub(super) async fn impact(
             )
         }
         "presence transfer" => {
-            let presence = call
-                .read("presence.get", json!({"id":need(first, " Presence ID")?}))
-                .await?;
-            let to = person_name(&call, need(word(second).0, " Person ID")?).await?;
+            let args = json!({"id":need(first, " Presence ID")?});
+            let presence = call.read("presence.get", args.clone()).await?;
+            preview.domain.push(Seen::of(
+                "presence.get",
+                args,
+                &presence,
+                &["status", "revision"],
+            ));
+            let to = need(word(second).0, " Person ID")?;
+            let to = shown_person(&call, to, &mut preview).await?;
             format!(
                 "{} 账号 {} 将不再代表 Yuki，改归“{to}”。",
                 presence["platform"].as_str().unwrap_or(""),
@@ -198,30 +218,21 @@ pub(super) async fn impact(
         _ if found.family.name == "skill" => super::skills::impact(store, who, found).await?,
         _ => return Err(unavailable()),
     };
-    Ok((affects, None))
+    Ok(Impact {
+        affects,
+        line,
+        preview,
+    })
 }
 
-/// Whether what a change left is still so. It is asked in the words of the domain the change was in.
-pub(super) async fn unchanged(
-    store: &Store,
-    who: &Caller,
-    reverse: &super::changes::Reverse,
-) -> Result<()> {
-    let Some((method, args, still)) = &reverse.still else {
-        return Ok(());
-    };
-    let call = Call {
-        store,
-        who,
-        prefix: super::ADMIN,
-    };
-    let now = call.read(method, args.clone()).await?;
-    if still.iter().any(|(field, value)| now[*field] != *value) {
-        return Err(said(
-            "操作未完成：version_conflict。归属或状态已变化，没有覆盖。",
-        ));
-    }
-    Ok(())
+/// The name a preview shows for a person. Who that is, with everybody merged into them, goes with it.
+async fn shown_person(call: &Call<'_>, id: &str, preview: &mut Preview) -> Result<String> {
+    let args = json!({"id":id});
+    let family = call.read("person.family", args.clone()).await?;
+    preview
+        .domain
+        .push(Seen::of("person.family", args, &family, &["id", "members"]));
+    person_name(call, id).await
 }
 
 async fn person_name(call: &Call<'_>, id: &str) -> Result<String> {
@@ -238,8 +249,14 @@ pub(super) async fn run(
     who: &Caller,
     found: &Found,
     prefix: &str,
+    seen: Vec<Seen>,
 ) -> Result<Answer> {
-    let call = Call { store, who, prefix };
+    let call = Call {
+        store,
+        who,
+        prefix,
+        seen,
+    };
     if found.command.changes {
         let first = {
             let mut reader = store.readers().acquire().await?;
@@ -353,6 +370,9 @@ async fn person(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
         ),
         "grant" | "revoke" => {
             let grant = name == "grant";
+            if grant {
+                call.reviewed()?;
+            }
             (
                 if grant {
                     "person.superuser.grant"
@@ -369,6 +389,7 @@ async fn person(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
             )
         }
         "merge" => {
+            call.reviewed()?;
             let to = need(word(after).0, "目标 Person ID")?;
             (
                 "person.merge",
@@ -378,13 +399,16 @@ async fn person(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
                 "不能撤回".into(),
             )
         }
-        "forget" => (
-            "person.forget",
-            json!({"id":id}),
-            "id",
-            Value::Null,
-            "不能撤回".into(),
-        ),
+        "forget" => {
+            call.reviewed()?;
+            (
+                "person.forget",
+                json!({"id":id}),
+                "id",
+                Value::Null,
+                "不能撤回".into(),
+            )
+        }
         _ => return Err(unavailable()),
     };
     // A forgotten person's name is not repeated in the reply to their erasure.
@@ -424,7 +448,7 @@ async fn binding(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
         let (platform, after) = word(after);
         let (account, label) = word(after);
         let before = call.read("person.get", json!({"id":person})).await?;
-        let mut result = call
+        let result = call
             .write(
                 "binding.attach",
                 json!({"id":person,"expected_revision":before["revision"],"platform":need(platform,"平台")?,
@@ -434,9 +458,6 @@ async fn binding(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
         let undo = result["resource_id"].as_str().map_or(String::new(), |id| {
             call.undo(format!("binding unbind {id}"))
         });
-        // Only a new binding advanced its owner's revision.
-        let after = call.read("person.get", json!({"id":person})).await?;
-        result["new"] = json!(after["revision"].as_i64() > before["revision"].as_i64());
         return done(
             Changed {
                 what: format!("{platform} 账号 {account}"),
@@ -473,6 +494,7 @@ async fn binding(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
             call.undo("binding attach <Person ID> <平台> <账号>"),
         ),
         "transfer" => {
+            call.reviewed()?;
             let to = need(word(after).0, " Person ID")?;
             body = json!({"id":id,"to_person":to});
             (
@@ -573,6 +595,7 @@ async fn presence(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
             call.undo("presence register <平台> <账号>"),
         ),
         "transfer" => {
+            call.reviewed()?;
             let to = need(word(after).0, " Person ID")?;
             body["to_person"] = json!(to);
             (
@@ -918,6 +941,42 @@ async fn health_row(call: &Call<'_>, name: &str) -> Result<String> {
     pretty(row)
 }
 
+async fn vectors(call: &Call<'_>, task: crate::memory::embedding::Task) -> Result<Value> {
+    let request = call.who.request();
+    crate::memory::embedding::manage(call.store, call.authority(), request, task).await
+}
+
+/// Ask the embedding service for one vector now. It is on record before it leaves, so the message that
+/// asked never pays twice; what is stored and queued is `embedding status`.
+async fn doctor(call: &Call<'_>) -> Result<String> {
+    const COST: &str = "这是一次真实请求，可能产生费用。";
+    let earlier = super::attempted(call.store, call.who, "memory embedding doctor", None).await?;
+    let result = if earlier["new"] == true {
+        call.may("control.memory.rebuild").await?;
+        let result = crate::memory::embedding::doctor(call.store).await?;
+        let kept = Some(result.clone());
+        super::attempted(call.store, call.who, "memory embedding doctor", kept).await?;
+        call.may("control.memory.rebuild").await?;
+        result
+    } else if earlier["result"].is_object() {
+        earlier["result"].clone()
+    } else {
+        return Err(said(
+            "这条消息的试连已经发出过，结果未知，没有再发。要再试请另发一条消息。",
+        ));
+    };
+    if result["ok"] == true {
+        return Ok(format!(
+            "Embedding Provider 检查通过：{} 维 dense vector。{COST}",
+            result["dimensions"]
+        ));
+    }
+    Err(said(format!(
+        "Embedding Provider 检查失败：{}。{COST}",
+        super::models::failure(result["error_category"].as_str().unwrap_or_default())
+    )))
+}
+
 async fn memory(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
     use crate::memory::{embedding, layers};
     match name {
@@ -933,30 +992,25 @@ async fn memory(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
             row["runs"] = crate::memory::upkeep::manual::list(&mut reader, "dream").await?;
             return pretty(&row);
         }
-        "embedding status" | "embedding doctor" => {
-            return pretty(&embedding::status(call.store).await?);
+        "embedding status" => return pretty(&embedding::status(call.store).await?),
+        "embedding doctor" | "embedding retry" | "embedding rebuild" | "embedding purge-old"
+            if call.store.vectors.is_none() =>
+        {
+            return Err(unavailable());
         }
+        "embedding doctor" => return doctor(call).await,
         "embedding retry" => {
-            if call.store.vectors.is_none() {
-                return Err(unavailable());
-            }
-            return pretty(&embedding::retry_missing(call.store).await?);
+            return pretty(&vectors(call, embedding::Task::Retry).await?);
         }
         "embedding rebuild" => {
-            if call.store.vectors.is_none() {
-                return Err(unavailable());
-            }
-            let done = embedding::rebuild(call.store, call.who.request()).await?;
+            let done = vectors(call, embedding::Task::Rebuild).await?;
             return Ok(format!(
                 "已为当前 Profile 重新排队 {} 条 active facts。",
                 done["queued"]
             ));
         }
         "embedding purge-old" => {
-            if call.store.vectors.is_none() {
-                return Err(unavailable());
-            }
-            let done = embedding::purge_old(call.store).await?;
+            let done = vectors(call, embedding::Task::Purge).await?;
             return Ok(format!(
                 "已清理 {} 个非当前 Embedding Profile。",
                 done["purged"]

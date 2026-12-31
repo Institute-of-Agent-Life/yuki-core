@@ -178,25 +178,30 @@ pub(crate) async fn read(db: &mut SqliteConnection, method: &str, args: &Value) 
     };
     Ok(json!({"items":items,"next_cursor":next}))
 }
-/// Cancel what a person has open in one conversation, with everything under it. Returns how many.
+/// The hard boundary of a conversation, a new session or a stop: every Work in it that was open when the message
+/// `before` came is cancelled with everything under it, whoever it belongs to. Returns how many.
 pub(crate) async fn stop_open(
     db: &mut SqliteConnection,
     entry: &str,
-    root: &str,
+    before: i64,
     key: &str,
 ) -> Result<usize> {
-    const OPEN: &str = "status NOT IN('completed','cancelled','failed')";
-    let open: Vec<(String, String)> = sqlx::query_as(&format!(
-        "SELECT w.id,w.owner_execution FROM work_nodes w JOIN persons p ON p.id=w.principal
-         WHERE w.entry=? AND coalesce(p.current_root,p.id)=? AND w.{OPEN}
-          AND NOT EXISTS(SELECT 1 FROM work_nodes above WHERE above.id=w.parent AND above.{OPEN})
-         ORDER BY w.id"
-    ))
+    let open: Vec<(String, String, bool)> = sqlx::query_as(
+        "WITH RECURSIVE branch(id) AS(
+          SELECT w.id FROM work_nodes w LEFT JOIN executions x ON x.id=w.owner_execution
+           LEFT JOIN work_admin_metadata m ON m.work=w.id
+           WHERE w.entry=?1 AND w.status NOT IN('completed','cancelled','failed')
+            AND coalesce(x.source<?2,m.created_ms<=(SELECT observed_at FROM events WHERE id=?2),1)
+          UNION SELECT under.id FROM branch JOIN work_nodes under ON under.parent=branch.id)
+         SELECT w.id,w.owner_execution,w.parent IS NULL OR w.parent NOT IN(SELECT id FROM branch)
+         FROM branch CROSS JOIN work_nodes w ON w.id=branch.id
+         WHERE w.status NOT IN('completed','cancelled','failed') ORDER BY w.id",
+    )
     .bind(entry)
-    .bind(root)
+    .bind(before)
     .fetch_all(&mut *db)
     .await?;
-    for (id, manager) in &open {
+    for (id, manager, _) in open.iter().filter(|(.., top)| *top) {
         super::control::halt(
             db,
             None,
@@ -208,14 +213,15 @@ pub(crate) async fn stop_open(
             false,
         )
         .await?;
-        sqlx::query("UPDATE personal_work_revisions SET revision=revision+1 WHERE work=?")
-            .bind(id)
-            .execute(&mut *db)
-            .await?;
-        sqlx::query("UPDATE work_admin_metadata SET reason='hard_boundary' WHERE work=?")
-            .bind(id)
-            .execute(&mut *db)
-            .await?;
+    }
+    for (id, ..) in &open {
+        sqlx::query(
+            "UPDATE work_admin_metadata SET reason='hard_boundary' WHERE work=?1
+             AND EXISTS(SELECT 1 FROM work_nodes WHERE id=?1 AND status='cancelled')",
+        )
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
     }
     Ok(open.len())
 }

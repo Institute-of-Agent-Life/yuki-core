@@ -43,17 +43,21 @@ pub struct Config {
 }
 
 impl Config {
+    /// The file as it is written, before any variable replaces a part of it.
+    pub(crate) fn parse(text: &str) -> Result<Self> {
+        // The parser's own message quotes the line, which may hold a credential.
+        toml::from_str(text).map_err(|error| {
+            let before = error.span().and_then(|span| text.get(..span.start));
+            let line = before.map_or(1, |before| before.matches('\n').count() + 1);
+            crate::refused(format!("yuki.toml cannot be read: see line {line}"))
+        })
+    }
     pub fn read(data: &Path) -> Result<Self> {
         if data.join("plugin-base-1.0").try_exists()? != crate::host::grants::stable_base() {
             return Err("plugin base changed while opening the data directory".into());
         }
         let text = fs::read_to_string(data.join("yuki.toml"))?;
-        // The parser's own message quotes the line, which may hold a credential.
-        let mut config: Self = toml::from_str(&text).map_err(|error| {
-            let before = error.span().and_then(|span| text.get(..span.start));
-            let line = before.map_or(1, |before| before.matches('\n').count() + 1);
-            format!("yuki.toml cannot be read: see line {line}")
-        })?;
+        let mut config = Self::parse(&text)?;
         if config.format_version != 1 {
             return Err("unsupported configuration format".into());
         }
