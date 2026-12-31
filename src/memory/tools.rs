@@ -390,26 +390,14 @@ async fn act(
         Request::Correct { fact, .. } | Request::Invalidate { fact } => (*fact, change),
     };
     let id = fact(conn, number).await?;
-    let paid: Option<(i64, String)> = sqlx::query_as(
+    let (revision, proof) = sqlx::query_as::<_, (i64, String)>(
         "SELECT revision,proof FROM memory_paid_reads WHERE execution=? AND fact=?",
     )
     .bind(exec)
     .bind(&id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    // An edit is held to the version this turn read. Without a read it names the fact as it stands,
-    // which must still be one the reader may see and change.
-    let (revision, proof) = match paid {
-        Some(read) => read,
-        None => {
-            let now = facts::read(conn, r, Some(&id), "", 1, false, false).await?;
-            let row = &now["items"][0];
-            (
-                row["revision"].as_i64().ok_or("missing revision")?,
-                row["proof"].as_str().ok_or("missing proof")?.to_owned(),
-            )
-        }
-    };
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|_| "read the original fact before changing it")?;
     let edit = match edit {
         Request::Correct {
             content, evidence, ..
