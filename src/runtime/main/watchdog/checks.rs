@@ -63,10 +63,11 @@ impl Observation {
     }
 }
 
-/// Whether an error of the program stopped the Work this names where it is, a worker included.
+/// Whether an error of the program stopped the Work this names where it is, a worker included. `id` is read where
+/// the statement around this one reads it, also when that names its own Work `w`.
 pub(crate) fn stopped_work(id: &str) -> String {
     format!(
-        "EXISTS(SELECT 1 FROM work_nodes w {LATEST} WHERE w.id={id} AND {STOPPED} AND t.diagnostic NOT IN({NO_FAILURE}))"
+        "EXISTS(SELECT 1 FROM (SELECT {id} AS id) named JOIN work_nodes w ON w.id=named.id {LATEST} WHERE {STOPPED} AND t.diagnostic NOT IN({NO_FAILURE}))"
     )
 }
 pub(crate) async fn stopped(db: &mut SqliteConnection, id: &str) -> Result<bool> {
