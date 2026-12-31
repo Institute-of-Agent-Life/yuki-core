@@ -259,6 +259,21 @@ def resident_rows(ctx, s):
     s.badminton, s.group_principle = badminton, group_principle
     s.group_episode = s.fact(g, group(s.space), "本群第一次约羽毛球", "episode", "2026-11-03")
     whispered_episode = s.fact(g, group(s.space), "群里传开蓝色鲸鱼", "episode", "2026-11-04")
+    listed = s.mem("conversations")
+    ctx.equal("the owner lists every conversation with its kind and owner", [listed["through"], listed["conversations"]],
+              [0, [{"id": i, "kind": "private" if scope == "private" else "space", "person": who, "space": where}
+                   for i, scope, who, where in o.rows(
+                       "SELECT n.id,n.scope,coalesce(p.current_root,p.id),n.space FROM entries n LEFT JOIN assignments a"
+                       " ON a.id=n.actor_stage LEFT JOIN persons p ON p.id=a.original_person ORDER BY n.id")]])
+    ctx.equal("the owner reads facts' text by number, and no other fact",
+              s.mem("content", "%d,%d,%d" % (badminton, s.group_episode, 10 ** 9)),
+              {"facts": {str(badminton): {"text": "本群周五晚上一起打羽毛球", "title": None},
+                         str(s.group_episode): {"text": "本群第一次约羽毛球", "title": None}}})
+    ctx.equal("a shown set names the facts its group asked to have remembered, and SELF has none",
+              [s.mem("resident", "show", "--space", s.space)["explicit"], s.mem("resident", "show", "--self")["explicit"]],
+              [[n for n, in o.rows("SELECT f.number FROM memory_facts f JOIN memory_attributions a ON a.fact=f.id WHERE"
+                                   " f.space=? AND f.kind='group' AND a.authority='explicit' ORDER BY f.number", s.space)],
+               []])
     members, s.members = [], {}
     for k in range(20):
         pid = "00000000-0000-4000-8000-%012d" % (680 + k)

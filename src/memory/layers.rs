@@ -282,7 +282,17 @@ pub async fn resident(store: &Store, command: Resident) -> Result<Value> {
         Resident::Show { space, own } => {
             let owner = owner_of(space, own)?;
             let mut tx = store.readers().begin().await?;
-            Ok(json!({"owner":owner_label(&owner),"core_set":load_set(&mut tx, &owner).await?}))
+            // The facts the group asked to have remembered; a set may name none of them.
+            let explicit: Vec<i64> = sqlx::query_scalar(&format!(
+                "SELECT f.number FROM memory_facts f LEFT JOIN memory_attributions a ON a.fact=f.id
+                 WHERE f.status='active' AND f.kind='group' AND f.space=? AND {EXPLICIT} ORDER BY f.number"
+            ))
+            .bind(&owner)
+            .fetch_all(&mut *tx)
+            .await?;
+            Ok(
+                json!({"owner":owner_label(&owner),"explicit":explicit,"core_set":load_set(&mut tx, &owner).await?}),
+            )
         }
         Resident::Render { entry } => {
             let mut tx = store.readers().begin().await?;
@@ -308,6 +318,32 @@ pub async fn resident(store: &Store, command: Resident) -> Result<Value> {
             resident_status(&mut tx, &due).await
         }
     }
+}
+
+/// Every conversation there is, closed ones too, and the watermark of the last finished Dream run.
+pub async fn conversations(store: &Store) -> Result<Value> {
+    let mut tx = store.readers().begin().await?;
+    let through = watermark(&mut tx).await?;
+    let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT n.id,n.scope,coalesce(p.current_root,p.id),n.space FROM entries n
+         LEFT JOIN assignments s ON s.id=n.actor_stage LEFT JOIN persons p ON p.id=s.original_person ORDER BY n.id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    Ok(
+        json!({"through":through,"conversations":rows.iter().map(|(id,scope,person,space)|json!({
+        "id":id,"kind":if scope=="private" {"private"} else {"space"},"person":person,"space":space})).collect::<Vec<_>>()}),
+    )
+}
+
+/// The text and title of each listed fact that exists, by its number.
+pub async fn fact_content(store: &Store, facts: &str) -> Result<Value> {
+    let mut tx = store.readers().begin().await?;
+    let found = load(&mut tx, DEFAULT_ZONE, Scope::Numbers(numbers(facts)?)).await?;
+    Ok(
+        json!({"facts":found.values().map(|f|(f.number.to_string(),json!({"text":f.body,"title":f.title})))
+        .collect::<BTreeMap<_, _>>()}),
+    )
 }
 
 pub async fn episodes(store: &Store, command: Episodes) -> Result<Value> {
