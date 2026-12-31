@@ -81,8 +81,12 @@ class Scene:
         self.o.op("person", "set-admin", self.o.actor, str(may).lower())
 
     def reset(self):
-        """The file as it was first written, and a vendor that answers everything."""
+        """The file as it was first written, for the next start, and a vendor that answers everything."""
         self.studio.profiles(self.profiles)
+        self.calm()
+
+    def calm(self):
+        """A vendor that answers everything and has not been asked yet."""
         self.models.clear()
         self.vendor.bodies.clear()
 
@@ -114,11 +118,6 @@ class Scene:
 
 def shown(answer):
     return json.loads(answer["output"])
-
-
-def words(change, side):
-    """One side of a change of route: Rust writes the order as one line, upstream as a list."""
-    return change[side].split()
 
 
 def switching(ctx, s, seen):
@@ -164,9 +163,10 @@ FAILED = {
 
 def refusals(ctx, s, seen):
     """T4820, T4823, T4829 and T4832: nothing is saved unless the check passed for someone who still may."""
-    for case, (answer, reason) in FAILED.items():
-        s.reset()
-        with s.running():
+    s.reset()
+    with s.running():
+        for case, (answer, reason) in FAILED.items():
+            s.calm()
             before = s.file.read_bytes()
             s.models["second-model"] = answer
             (refused,) = s.say("换成 second", "model use second")
@@ -178,27 +178,11 @@ def refusals(ctx, s, seen):
             s.say("你好")
             still = f"after that refusal ({case}) the original main model answers"
             ctx.equal(still, (s.state, s.chats[-1]["model"], len(s.probes)), ("completed", "main-model", 1))
-        seen[f"refused-{case}"] = refused["message"]
-        ctx.witness(f"{E2E}test_a_failed_check_saves_nothing[{case}-<lambda>-"
-                    f"{reason.encode('unicode_escape').decode()}]", told, kept, still)
+            seen[f"refused-{case}"] = refused["message"]
+            ctx.witness(f"{E2E}test_a_failed_check_saves_nothing[{case}-<lambda>-"
+                        f"{reason.encode('unicode_escape').decode()}]", told, kept, still)
 
-    s.reset()
-
-    def edited(_):
-        with s.file.open("a", encoding="utf-8") as file:
-            file.write("\n# edited elsewhere\n")
-        return chat("OK")
-
-    with s.running():
-        s.models["second-model"] = edited
-        (refused,) = s.say("换成 second", "model use second")
-        name = "a model file changed while the new model was asked is kept, and the switch refused"
-        ctx.equal(name, (refused.get("error"), s.file.read_text(encoding="utf-8").endswith("# edited elsewhere\n"),
-                         s.routing()), ("version_conflict", True, ("main", [])))
-        ctx.witness(E2E + "test_a_file_changed_during_the_check_is_kept", name)
-
-    s.reset()
-    with s.running():
+        s.calm()
         s.owner(False)
         before = s.file.read_bytes()
         (refused,) = s.say("换成 second", "model use second")
@@ -219,30 +203,44 @@ def refusals(ctx, s, seen):
         ctx.witness(E2E + "test_role_lost_while_the_model_test_was_running", name)
         s.owner()
 
+        # Last, for the file is no longer the one that was loaded.
+        def edited(_):
+            with s.file.open("a", encoding="utf-8") as file:
+                file.write("\n# edited elsewhere\n")
+            return chat("OK")
+
+        s.models["second-model"] = edited
+        (refused,) = s.say("换成 second", "model use second")
+        name = "a model file changed while the new model was asked is kept, and the switch refused"
+        ctx.equal(name, (refused.get("error"), s.file.read_text(encoding="utf-8").endswith("# edited elsewhere\n"),
+                         s.routing()), ("version_conflict", True, ("main", [])))
+        ctx.witness(E2E + "test_a_file_changed_during_the_check_is_kept", name)
+
 
 def answering(ctx, s, seen):
     """T4825 to T4827: which failures of the new main its fallback answers, and the way back without a model."""
     gone = {"404-404": (404, "model_not_found"), "400-400": (400, "1211"),
             "403-no-access-403": (403, "Project does not have access to model `second-model`")}
-    for case, (status, code) in gone.items():
-        s.reset()
-        with s.running():
-            s.say("换成 second", "model use second")
+    key = "model_fallback:chat_agent"
+    s.reset()
+    with s.running():
+        s.say("换成 second", "model use second")
+        for case, (status, code) in gone.items():
+            s.models.clear()
+            s.say("先正常答一次")
+            well = s.o.op("profiles", "fallbacks")[key]["healthy"]
             s.models["second-model"] = lambda _, answer=(status, {"error": {"code": code}}): answer
             before = len(s.chats)
             s.say("你好")
             answered = f"a main model that is gone ({case}) is answered for by the old one"
             ctx.equal(answered, (s.state, [body["model"] for body in s.chats[before:]]),
                       ("completed", ["second-model", "main-model"]))
-            fact = s.o.op("profiles", "fallbacks")["model_fallback:chat_agent"]
-            named = f"the fallback fact then names who answers ({case})"
-            ctx.equal(named, (fact["state"], fact["healthy"]), ("main", False))
-        ctx.witness(f"{E2E}test_a_main_model_that_disappeared_is_answered_by_the_fallback[{case}-{code}]",
-                    answered, named)
+            fact = s.o.op("profiles", "fallbacks")[key]
+            named = f"the fallback fact, healthy until then, names who answers ({case})"
+            ctx.equal(named, (well, fact["state"], fact["healthy"]), (True, "main", False))
+            ctx.witness(f"{E2E}test_a_main_model_that_disappeared_is_answered_by_the_fallback[{case}-{code}]",
+                        answered, named)
 
-    s.reset()
-    with s.running():
-        s.say("换成 second", "model use second")
         for message in ("模型输入中引用的附件不存在", "You have access to the model, but input must be a string",
                         "This model does not support image input", "messages: text content blocks must be non-empty",
                         "tool_choice is not supported for this model",
@@ -291,15 +289,14 @@ def ordering(ctx, s, seen):
                   (("main", ["third", "second"]), ["second-model", "third-model"]))
         ctx.witness(E2E + "test_fallback_order_and_connection_check", tried, wrong, one, only)
 
-    s.reset()
-    with s.running():
+        s.calm()
         before = s.routing()
         dream, drawing, current = map(shown, s.say(
             "设置梦和画图", "model route memory_dream second third", "model route image_generation third second",
             "model show"))
         chosen = "a purpose gets its own order, a picture route too, and chat keeps its own"
-        ctx.equal(chosen, (words(dream["change"], "from"), words(drawing["change"], "to"),
-                           current["chains"]["memory_dream"], current["chains"]["image_generation"],
+        ctx.equal(chosen, (dream["change"]["from"], drawing["change"]["to"],
+                           current["routes"]["memory_dream"], current["routes"]["image_generation"],
                            s.routing(), s.probes),
                   (["main"], ["third", "second"], ["second", "third"], ["third", "second"], before, []))
         file = s.file.read_bytes()
@@ -310,7 +307,7 @@ def ordering(ctx, s, seen):
         ctx.equal(bad, refused, [(True, True)] * 4)
         auto = shown(s.say("恢复自动", "model route image_generation auto")[0])
         reset = "the picture route goes back to automatic, and no model was asked for any of it"
-        ctx.equal(reset, (words(auto["change"], "to"), "image_generation" in s.saved()["routes"], s.probes),
+        ctx.equal(reset, (auto["change"]["to"], "image_generation" in s.saved()["routes"], s.probes),
                   (["auto"], False, []))
         ctx.witness(E2E + "test_route_edits_only_one_purpose_and_never_buys_a_picture", chosen, bad, reset)
     seen["routes"] = {"dream": dream["change"], "automatic": auto["change"]}
@@ -318,13 +315,13 @@ def ordering(ctx, s, seen):
 
 def editing(ctx, s, seen):
     """T4835: the model of a profile that answers chats is tried before it is saved."""
-    for target in ("main", "second"):
-        s.reset()
-        with s.running():
-            s.admin("model fallback second")
+    s.reset()
+    with s.running():
+        s.admin("model fallback second")
+        s.models["broken"] = lambda _: refusal(400, "tools are not supported")
+        for target in ("main", "second"):
             s.vendor.bodies.clear()
             before = s.file.read_bytes()
-            s.models["broken"] = lambda _: refusal(400, "tools are not supported")
             (failed,) = s.say("换成不可用型号", f"model edit {target} model broken")
             kept = f"a model {target} cannot chat with is refused and the file kept"
             ctx.equal(kept, (failed.get("error"), s.file.read_bytes() == before), ("model_test_failed", True))
@@ -338,7 +335,8 @@ def editing(ctx, s, seen):
             s.admin("undo")
             undone = f"the edit of {target} is undone without asking a model"
             ctx.equal(undone, (there, "available" in s.admin("model list"), len(s.probes)), (True, False, 2))
-        ctx.witness(f"{E2E}test_editing_a_live_chat_model_probes_candidate_before_save[{target}]", kept, saved, undone)
+            ctx.witness(f"{E2E}test_editing_a_live_chat_model_probes_candidate_before_save[{target}]",
+                        kept, saved, undone)
 
 
 def unusual(ctx, seen):

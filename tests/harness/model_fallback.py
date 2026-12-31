@@ -4,6 +4,7 @@ what a chain never does. The assertions follow upstream's tests/integration/test
 Every model is a local vendor that answers by itself; nothing here reaches a real provider."""
 
 import json
+import os
 import queue
 import socket
 import sqlite3
@@ -12,13 +13,18 @@ import threading
 import time
 import uuid
 from contextlib import closing
+from urllib.request import Request, urlopen
 
+from tests.harness.compact import call
 from tests.harness.drawing import Studio, base, profile
 from tests.peers.chat.recorder import Recorder
 
 E2E = "tests/integration/test_model_fallback_chain_e2e.py::"
 NATIVE = ["tools", "native_web_search", "reasoning"]
 HOLD, CUT = "hold", "cut"
+# Names a key that is nowhere: neither in the secrets file nor in the environment.
+KEYLESS = {"api_key_env": "FALLBACK_KEY_NOBODY_SET"}
+READER = "fixture-fallback-usage-0000000000000000000"
 
 
 def chat(text="ok", calls=None, **usage):
@@ -72,6 +78,11 @@ class Vendor(Recorder):
     def requests(self):
         return len(self.bodies)
 
+    def play(self, *script):
+        """The next scene's script, with nothing asked yet."""
+        self.script = list(script)
+        self.bodies.clear()
+
     def step(self, path, body):
         if self.reply:
             return self.reply(path, body)
@@ -115,6 +126,20 @@ def spoken(protocol):
     return {"protocol": protocol, "provider": provider}
 
 
+def hop(index, profile, outcome, physical=None, category=None):
+    """One hop as a request records it. A hop passed over has only its outcome."""
+    told = {"hop": index, "profile_id": profile, "outcome": outcome}
+    if physical is not None:
+        told["physical"] = physical
+    if category:
+        told["category"] = category
+    return told
+
+
+def failure(profile, category, status=None):
+    return {"profile_id": profile, "category": category, "status_code": status}
+
+
 class Chain:
     """One owner whose model file is written anew for each scene. The first profile is the head."""
 
@@ -123,6 +148,11 @@ class Chain:
         self.placeholder = Recorder()
         self.studio = Studio(ctx, name, self.placeholder, {"head": spare(refused_url(), "head")})
         self.o = self.studio.o
+        settings = self.studio.data / "yuki.toml"
+        settings.write_text('operator_registry_file="operators.toml"\n' + settings.read_text())
+        (self.studio.data / "operators.toml").write_text(
+            '[[operators]]\nprincipal_id="00000000-0000-4000-8000-000000000652"\ntoken_env="FALLBACK_READER"\n'
+            'capabilities=["control.config.file.content.read"]\n')
 
     def write(self, profiles, chain=None, task="chat_agent"):
         chain = list(profiles)[1:] if chain is None else chain
@@ -130,7 +160,7 @@ class Chain:
 
     def running(self, profiles, chain=None, task="chat_agent"):
         self.write(profiles, chain, task)
-        return self.o.svc.running()
+        return self.o.svc.running(environment={**os.environ, "FALLBACK_READER": READER})
 
     def turn(self, text="ping"):
         """One message, followed to the end of its turn: its execution and how that ended."""
@@ -145,6 +175,21 @@ class Chain:
             "JOIN model_requests q ON q.id=t.logical JOIN activations a ON a.id=q.activation "
             "WHERE a.execution=? ORDER BY q.rowid,t.ordinal", execution)
 
+    def walked(self, execution):
+        """How each model request of a turn went: its hops, in order, and the failure it ended with."""
+        requests = self.o.rows("SELECT q.id FROM model_requests q JOIN activations a ON a.id=q.activation "
+                               "WHERE a.execution=? ORDER BY q.rowid", execution)
+        shown = [self.o.op("model", "inspect", logical, name="command operator model inspect <request> succeeds")
+                 for logical, in requests]
+        return [(one["route_hops"], one["error"]) for one in shown]
+
+    def invocations(self):
+        """How many model invocations the usage page counts."""
+        request = Request("http://" + self.o.svc.address + "/admin/v1/models/stats?range=24h&timezone=UTC",
+                          headers={"Authorization": "Bearer " + READER})
+        with urlopen(request, timeout=10) as answer:
+            return json.load(answer)["summary"]["invocations"]
+
     def result(self, execution):
         found = self.o.rows("SELECT result FROM main_turns WHERE execution=?", execution)[0][0]
         return json.loads(found) if found else None
@@ -153,81 +198,164 @@ class Chain:
         return self.o.op("profiles", "fallbacks")
 
 
-def switches(ctx, chain, seen):
-    """T1182: a head that certainly never accepted the request is left once, after its own one resend."""
-    cases = {"refused": (None, "connect_failed", 2), "http429": (429, "rate_limited", 1),
-             "http503": (503, "unavailable", 2), "http401": (401, "authentication", 1)}
-    for case, (status, refusal, sends) in cases.items():
-        with Vendor(status) as head, Vendor(chat()) as fallback:
-            url = base(head) if status else refused_url()
-            with chain.running({"head": spare(url, "head", max_retries=1), "fallback": spare(base(fallback))}):
-                execution, state = chain.turn()
-                rows = chain.attempts(execution)
-                answered = chain.result(execution)
-            seen[f"switch-{case}"] = [row[:5] for row in rows]
-            moved = f"a head that did not accept the request ({case}) is left for the fallback, asked once"
-            ctx.equal(moved, (state, "ok" in answered.values(), [b["model"] for b in fallback.bodies],
-                              head.requests if status else sends),
-                      ("completed", True, ["model-fallback"], sends))
-            kept = f"each request of that turn ({case}) is recorded under the profile it was sent to"
-            ctx.equal(kept, [row[:5] for row in rows],
-                      [("head", 0, "rejected", refusal, 1)] * sends + [("fallback", 1, "response", None, 0)])
-            ctx.witness(f"{E2E}test_not_accepted_head_failure_switches_once[{case}]", moved, kept)
+def switched(ctx, chain, seen, case, fallback, category, physical):
+    """One turn whose head certainly never took the request: the fallback is asked once."""
+    execution, state = chain.turn()
+    (hops, error), = chain.walked(execution)
+    answered = chain.result(execution)
+    seen[f"switch-{case}"] = hops
+    moved = f"a head that did not accept the request ({case}) is left for the fallback, asked once"
+    ctx.equal(moved, (state, "ok" in answered.values(), [b["model"] for b in fallback.bodies]),
+              ("completed", True, ["model-fallback"]))
+    kept = f"the request ({case}) records the head's failure with its kind and sends, then the fallback's success"
+    ctx.equal(kept, (hops, error), ([hop(0, "head", "failed_not_accepted", physical, category),
+                                     hop(1, "fallback", "success", 1)], None))
+    ctx.witness(f"{E2E}test_not_accepted_head_failure_switches_once[{case}]", moved, kept)
 
 
-# case: (what the head does, the state and refusal its one attempt keeps)
-UNKNOWN = {"cut_reply": (CUT, "unknown", None), "read_timeout": (HOLD, "unknown", None),
-           "http400": (400, "rejected", "invalid_request"), "http404": (404, "rejected", "rejected"),
-           "http504": (504, "rejected", "gateway_timeout")}
+# case: (what the head does, its status, the kind of failure the request records)
+UNKNOWN = {"cut_reply": (CUT, 200, "body_interrupted"), "read_timeout": (HOLD, None, "timeout"),
+           "http400": (400, 400, "invalid_request"), "http404": (404, 404, "rejected"),
+           "http504": (504, 504, "gateway_timeout")}
 
 
-def stays(ctx, chain, seen):
-    """T1183: a request whose outcome is unknown, or that is itself wrong, never reaches the fallback."""
-    for case, (step, state, refusal) in UNKNOWN.items():
-        with Vendor(step) as head, Vendor(chat()) as fallback:
-            with chain.running({"head": spare(base(head), "head", timeout_seconds=0.5 if step == HOLD else 10.0),
-                                "fallback": spare(base(fallback))}):
+def served(ctx, chain, seen):
+    """T1182, T1183 and T1186 on one owner: which answers of the head move on, and which never do."""
+    with Vendor(chat()) as head, Vendor(chat()) as fallback:
+        with chain.running({"head": spare(base(head), "head", max_retries=1, timeout_seconds=3.0),
+                            "fallback": spare(base(fallback))}):
+            for case, status, category, sends in (("http429", 429, "rate_limited", 1),
+                                                  ("http503", 503, "unavailable", 2),
+                                                  ("http401", 401, "authentication", 1)):
+                head.play(status)
+                fallback.play(chat())
+                switched(ctx, chain, seen, case, fallback, category, sends)
+                ctx.equal(f"the head really got that many requests ({case})", head.requests, sends)
+            for case, (step, status, category) in UNKNOWN.items():
+                head.play(step)
+                fallback.play(chat())
                 execution, ended = chain.turn()
-                rows = chain.attempts(execution)
-            seen[f"stay-{case}"] = [row[:5] for row in rows]
-            name = f"a head whose request may have been taken or was wrong ({case}) is the last one asked"
-            ctx.equal(name, (ended, head.requests, fallback.requests, [row[:5] for row in rows]),
-                      ("held", 1, 0, [("head", 0, state, refusal, 0)]))
-            ctx.witness(f"{E2E}test_unknown_or_request_shaped_failure_never_switches[{case}]", name)
+                (hops, error), = chain.walked(execution)
+                seen[f"stay-{case}"] = {"hops": hops, "error": error}
+                name = f"a head whose request may have been taken or was wrong ({case}) is the last one asked"
+                ctx.equal(name, (ended, head.requests, fallback.requests), ("held", 1, 0))
+                told = f"that request ({case}) records one failed hop and which kind of failure it was"
+                ctx.equal(told, (hops, error), ([hop(0, "head", "failed", 1, category)],
+                                                failure("head", category, status)))
+                ctx.witness(f"{E2E}test_unknown_or_request_shaped_failure_never_switches[{case}]", name, told)
+            head.play(503, 503, chat())
+            fallback.play(chat())
+            turns = [chain.turn(text) for text in ("first", "second")]
+            asked = [[row["profile_id"] for row in chain.walked(execution)[0][0]] for execution, _ in turns]
+            name = "the next turn starts at the head again, which answers once it is back"
+            ctx.equal(name, ([state for _, state in turns], asked, head.requests, fallback.requests),
+                      (["completed"] * 2, [["head", "fallback"], ["head"]], 3, 1))
+            ctx.witness(E2E + "test_next_chain_starts_at_the_recovered_head", name)
+
+
+def refusing(ctx, chain, seen):
+    """T1182 and T1192 on one owner: a head nobody listens for, and a turn that keeps the chain it began with."""
+    with Vendor(chat()) as old, Vendor(chat()) as new:
+        with chain.running({"head": spare(refused_url(), "head", max_retries=1), "fallback": spare(base(old))}):
+            switched(ctx, chain, seen, "refused", old, "connect_failed", 2)
+            # The turn is held at its first answer, which asks for a second request after the change.
+            old.play(HOLD, chat())
+            event = chain.o.human("pinned")
+            answer = old.held.get(timeout=12)
+            view = chain.o.op("profiles", "read")
+            view["document"]["profiles"]["fallback"].update(base_url=base(new), model="model-new")
+            chain.o.svc.command("operator", "profiles", "apply", json.dumps(
+                {"request_id": str(uuid.uuid4()), "expected_revision": view["revision"],
+                 "document": view["document"]}), name="command operator profiles apply <new fallback> succeeds")
+            answer.put((chat(calls=[call("pinned-1", "yuki", {"command": "help"})]), 0, 200))
+            chain.o.finished(event)
+            execution, = chain.o.rows("SELECT id FROM executions WHERE source=?", event)[0]
+            later = [row["profile_id"] for row in chain.walked(execution)[-1][0]]
+            during = (old.requests, new.requests)
+            _, state = chain.turn("after the change")
+        seen["pinned"] = {"during": during, "after": (old.requests, new.requests)}
+        name = "a turn begun before a change asks its head and then its own fallback, and the next turn the new one"
+        ctx.equal(name, (later, during, state, old.requests, new.requests),
+                  (["head", "fallback"], (2, 0), "completed", 2, 1))
+        ctx.witness(E2E + "test_pinned_activation_keeps_its_chain", name)
+
+
+def keyless(ctx, chain, seen):
+    """T1181, T1182 and T1200: a missing key fails at first use, unsent, and only a chain records that."""
+    with Vendor(chat()) as head, Vendor(chat()) as fallback:
+        with chain.running({"head": spare(base(head), "head", max_retries=1, **KEYLESS),
+                            "fallback": spare(base(fallback))}):
+            switched(ctx, chain, seen, "missing_key", fallback, "credential_missing", 0)
+            ctx.equal("a head without its key is never asked", head.requests, 0)
+        head.play(503)
+        with chain.running({"head": spare(base(head), "head"), "nokey": spare(base(head), "nokey", **KEYLESS)}):
+            execution, state = chain.turn()
+            (hops, error), = chain.walked(execution)
+        seen["last-hop-keyless"] = {"hops": hops, "error": error}
+        name = "a last hop that could send nothing leaves the failure of the one that was asked"
+        ctx.equal(name, (state, error, head.requests), ("held", failure("head", "unavailable", 503), 1))
+        both = "both hops are recorded, the second without a request"
+        ctx.equal(both, hops, [hop(0, "head", "failed_not_accepted", 1, "unavailable"),
+                               hop(1, "nokey", "failed_not_accepted", 0, "credential_missing")])
+        ctx.witness(E2E + "test_a_zero_request_last_hop_keeps_the_dispatched_error", name, both)
+    with chain.running({"head": spare(refused_url(), "head")}):
+        before = chain.invocations()
+        execution, state = chain.turn()
+        (hops, error), = chain.walked(execution)
+        rows = [row[:4] for row in chain.attempts(execution)]
+        counted = chain.invocations()
+    alone = "a route without a chain fails as it always did: one request, counted once, and no hops"
+    ctx.equal(alone, (state, hops, error, rows, counted - before),
+              ("held", None, failure("head", "connect_failed"), [("head", 0, "rejected", "connect_failed")], 1))
+    with chain.running({"head": spare(refused_url(), "head", **KEYLESS)}):
+        execution, state = chain.turn()
+        (hops, error), = chain.walked(execution)
+        after = chain.invocations()
+    unset = "without a chain a missing key is a failure of its own kind and no invocation"
+    ctx.equal(unset, (state, hops, error, after), ("held", None, failure("head", "credential_missing"), counted))
+    seen["no-chain"] = {"refused": rows, "keyless": error}
+    ctx.witness(E2E + "test_empty_chain_keeps_todays_failure", alone, unset)
 
 
 def resends(ctx, chain, seen):
     """T1184: with two retries, only a request the transport certainly refused is sent again, in any protocol."""
-    cases = {"read_timeout": (HOLD, 1, "unknown", None), "cut_reply": (CUT, 1, "unknown", None),
-             "http504": (504, 1, "rejected", "gateway_timeout"), "http503": (503, 3, "rejected", "unavailable"),
-             "refused": (None, 3, "rejected", "connect_failed")}
+    cases = {"read_timeout": (HOLD, 1, "failed", "timeout", None),
+             "cut_reply": (CUT, 1, "failed", "body_interrupted", 200),
+             "http504": (504, 1, "failed", "gateway_timeout", 504),
+             "http503": (503, 3, "failed_not_accepted", "unavailable", 503),
+             "refused": (None, 3, "failed_not_accepted", "connect_failed", None)}
     for protocol in ("chat_completions", "responses", "anthropic_messages", "gemini"):
-        for case, (step, sends, state, refusal) in cases.items():
-            with Vendor(step) as head:
-                fields = {**spoken(protocol), "max_retries": 2, "timeout_seconds": 0.5 if step == HOLD else 10.0}
-                with chain.running({"head": spare(base(head) if step else refused_url(), "head", **fields)}):
-                    execution, ended = chain.turn()
-                    rows = chain.attempts(execution)
-                seen[f"resend-{protocol}-{case}"] = [row[:4] for row in rows]
-                name = f"{protocol}: a request that met {case} is sent {sends} time(s) in all"
-                ctx.equal(name, (ended, head.requests if step else sends, [row[:4] for row in rows]),
-                          ("held", sends, [("head", 0, state, refusal)] * sends))
-                same = f"{protocol}: every send after {case} carries the same request"
-                ctx.check(same, all(body == head.bodies[0] for body in head.bodies))
-                ctx.witness(f"{E2E}test_transport_retry_resends_only_unaccepted_requests[{case}-{protocol}]",
-                            name, same)
+        fields = {**spoken(protocol), "max_retries": 2, "timeout_seconds": 3.0}
+
+        def sent(case, head):
+            step, sends, outcome, category, status = cases[case]
+            if step:
+                head.play(step)
+            execution, ended = chain.turn()
+            (_, error), = chain.walked(execution)
+            rows = [(row[0], row[2] == "rejected" and row[4] == 1) for row in chain.attempts(execution)]
+            seen[f"resend-{protocol}-{case}"] = {"error": error, "sends": len(rows)}
+            name = f"{protocol}: a request that met {case} is sent {sends} time(s) in all"
+            ctx.equal(name, (ended, head.requests if step else sends, rows),
+                      ("held", sends, [("head", outcome == "failed_not_accepted")] * sends))
+            kind = f"{protocol}: the request that met {case} fails with that kind of failure"
+            ctx.equal(kind, error, failure("head", category, status))
+            same = f"{protocol}: every send after {case} carries the same request"
+            ctx.check(same, all(body == head.bodies[0] for body in head.bodies))
+            ctx.witness(f"{E2E}test_transport_retry_resends_only_unaccepted_requests[{case}-{protocol}]",
+                        name, kind, same)
+
+        with Vendor(503) as head:
+            with chain.running({"head": spare(base(head), "head", **fields)}):
+                for case in list(cases)[:4]:
+                    sent(case, head)
+            head.bodies.clear()
+            with chain.running({"head": spare(refused_url(), "head", **fields)}):
+                sent("refused", head)
 
 
-def order(ctx, chain, seen):
-    """T1186 and T1188: every new turn begins at the head, and hops that cannot carry a request are passed over."""
-    with Vendor(503, chat()) as head, Vendor(chat()) as fallback:
-        with chain.running({"head": spare(base(head), "head"), "fallback": spare(base(fallback))}):
-            turns = [chain.turn(text) for text in ("first", "second")]
-            asked = [[row[0] for row in chain.attempts(execution)] for execution, _ in turns]
-        name = "the next turn starts at the head again, which answers once it is back"
-        ctx.equal(name, ([state for _, state in turns], asked, head.requests, fallback.requests),
-                  (["completed"] * 2, [["head", "fallback"], ["head"]], 2, 1))
-        ctx.witness(E2E + "test_next_chain_starts_at_the_recovered_head", name)
+def prechecks(ctx, chain, seen):
+    """T1188: hops that cannot carry a request are passed over, and the request says why."""
     with Vendor(DONE) as capable, Vendor(DONE) as never:
         native = {"protocol": "responses", "capabilities": NATIVE, "search_mode": "native"}
         with chain.running({"head": spare(refused_url(), "head", **native),
@@ -235,12 +363,14 @@ def order(ctx, chain, seen):
                             "small": spare(base(never), "small", max_input_tokens=1, **native),
                             "capable": spare(base(capable), "capable", **native)}):
             execution, state = chain.turn("search the news " * 20)
-            rows = [row[:4] for row in chain.attempts(execution)]
+            (hops, _), = chain.walked(execution)
             answered = chain.result(execution)
-        seen["prechecks"] = rows
-        passed = "a fallback without native search and one too small are passed over unsent"
-        ctx.equal(passed, (never.requests, rows),
-                  (0, [("head", 0, "rejected", "connect_failed"), ("capable", 3, "response", None)]))
+        seen["prechecks"] = hops
+        passed = "a fallback without native search and one too small are passed over unsent, each with its reason"
+        ctx.equal(passed, (never.requests, hops),
+                  (0, [hop(0, "head", "failed_not_accepted", 1, "connect_failed"),
+                       hop(1, "plain", "skipped_capability"), hop(2, "small", "skipped_capacity"),
+                       hop(3, "capable", "success", 1)]))
         used = "the capable fallback gets the search request and answers it"
         ctx.equal(used, (state, "done" in answered.values(), capable.requests,
                          any(tool.get("type") == "web_search" for tool in capable.bodies[0]["tools"])),
@@ -267,7 +397,7 @@ def budget(ctx, chain, seen):
 
 
 def interrupted(ctx, chain, seen):
-    """T1190 and T1192: a cancelled turn walks no further, and one already begun keeps its own chain."""
+    """T1190: a cancelled turn walks no further."""
     with Vendor(HOLD) as head, Vendor(chat()) as fallback:
         with chain.running({"head": spare(base(head), "head"), "fallback": spare(base(fallback))}):
             event = chain.o.human("cancel me")
@@ -283,23 +413,6 @@ def interrupted(ctx, chain, seen):
         name = "a turn cancelled while its head is asked never reaches the fallback"
         ctx.equal(name, (head.requests, fallback.requests, asked), (1, 0, ["head"]))
         ctx.witness(E2E + "test_cancel_while_the_head_waits_stops_the_chain", name)
-    with Vendor(HOLD, 503) as head, Vendor(chat()) as old, Vendor(chat()) as new:
-        with chain.running({"head": spare(base(head), "head"), "fallback": spare(base(old))}):
-            event = chain.o.human("pinned")
-            answer = head.held.get(timeout=12)
-            view = chain.o.op("profiles", "read")
-            view["document"]["profiles"]["fallback"].update(base_url=base(new), model="model-new")
-            chain.o.svc.command("operator", "profiles", "apply", json.dumps(
-                {"request_id": str(uuid.uuid4()), "expected_revision": view["revision"],
-                 "document": view["document"]}), name="command operator profiles apply <new fallback> succeeds")
-            answer.put(({"error": {"code": "synthetic"}}, 0, 503))
-            chain.o.finished(event)
-            during = (old.requests, new.requests)
-            _, state = chain.turn("after the change")
-        seen["pinned"] = {"during": during, "after": (old.requests, new.requests)}
-        name = "a turn already begun keeps the fallback it began with, and the next one uses the new"
-        ctx.equal(name, (during, state, old.requests, new.requests), ((1, 0), "completed", 1, 1))
-        ctx.witness(E2E + "test_pinned_activation_keeps_its_chain", name)
 
 
 def invalid(ctx, chain, seen):
@@ -347,7 +460,8 @@ def invalid(ctx, chain, seen):
 
 
 def structured(ctx, chain, seen):
-    """T1196: a fallback is asked in the head's output mode, and a repair starts at the head again."""
+    """A fallback is asked in the head's output mode, and a repair starts at the head again. This is Main's own
+    structured task; T1196 asks it of the dream's runner, so it is no witness for that one."""
     schema = {"type": "object", "required": ["value"], "properties": {"value": {"type": "string"}}}
     with Vendor(503) as head, Vendor(emitted(1, 1), emitted("x", 2)) as fallback:
         with chain.running({
@@ -371,7 +485,6 @@ def structured(ctx, chain, seen):
         mode = "the fallback is asked in the head's output mode, not in its own"
         ctx.equal(mode, [([tool["function"]["name"] for tool in body["tools"]], "response_format" in body)
                          for body in fallback.bodies], [(["emit_result"], False)] * 2)
-        ctx.witness(E2E + "test_structured_task_sends_the_head_mode_to_the_fallback", again, mode)
 
 
 def watched(ctx, seen):
@@ -421,42 +534,61 @@ def watched(ctx, seen):
 def worked_on(ctx, chain, seen):
     """T1198, T1199, T1201 and T1202: a refusal that reports any usage was worked on, and state stays with its
     owner; neither is sent again anywhere."""
-    def refused(title, step, fields, expected):
+    def refused(title, step, expected, head, fallback):
         """One turn on a head that answers `step`, and what its one attempt keeps."""
-        with Vendor(step) as head, Vendor(503) as fallback:
+        head.play(step)
+        fallback.play(503)
+        execution, state = chain.turn()
+        (hops, error), = chain.walked(execution)
+        rows = chain.attempts(execution)
+        usage = json.loads(rows[0][5]) or {}
+        seen[title] = {"hops": hops, "error": error, "usage": usage}
+        once = f"a refusal that reports {title} is neither sent again nor passed to the fallback"
+        ctx.equal(once, (state, head.requests, fallback.requests, [row[4] for row in rows], hops, error),
+                  ("held", 1, 0, [0], [hop(0, "head", "failed", 1, "unavailable")],
+                   failure("head", "unavailable", 503)))
+        kept = f"what that refusal reports ({title}) is kept as it is, and no total is made up"
+        ctx.equal(kept, {name: usage.get(name) for name in expected}, expected)
+        return once, kept
+
+    def private(protocol, detail):
+        return 503, {"usageMetadata" if protocol == "gemini" else "usage": detail, "error": {"message": "private body"}}
+
+    generated = (503, {"error": {"code": "overloaded"}, "usage": {
+        "prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}})
+    uncached = (503, {"type": "error", "usage": {"input_tokens": 12, "output_tokens": 0}})
+    # One start for each kind of head: (its fields, [(test, what the refusal reports, the answer, what is kept)]).
+    partial = "test_partial_usage_blocks_resend_and_switch"
+    heads = (
+        (spoken("chat_completions"), [
+            ("test_usage_reported_by_a_rejection_never_switches", "generated tokens", generated,
+             {"input": 3, "output": 5, "total": 8}),
+            (partial + "[chat-cache]", "only a detail (chat-cache)",
+             private("chat_completions", {"prompt_tokens_details": {"cached_tokens": 7}}),
+             {"cache": 7, "total": None})]),
+        (spoken("responses"), [
+            (partial + "[responses-reasoning]", "only a detail (responses-reasoning)",
+             private("responses", {"output_tokens_details": {"reasoning_tokens": 7}}),
+             {"reasoning": 7, "total": None})]),
+        ({**spoken("responses"), "capabilities": NATIVE, "search_mode": "native"}, [
+            (partial + "[native-cache]", "only a detail (native-cache)",
+             private("responses", {"input_tokens_details": {"cached_tokens": 7}}), {"cache": 7, "total": None})]),
+        (spoken("anthropic_messages"), [
+            ("test_partial_native_usage_on_rejection_never_switches", "uncached input alone", uncached,
+             {"uncached_input": 12, "input": None, "total": None}),
+            (partial + "[claude-write]", "only a detail (claude-write)",
+             private("anthropic_messages", {"cache_creation": {"ephemeral_1h_input_tokens": 7}}),
+             {"cache_creation_1h": 7, "total": None})]),
+        (spoken("gemini"), [
+            (partial + "[gemini-thinking]", "only a detail (gemini-thinking)",
+             private("gemini", {"thoughtsTokenCount": 7}), {"reasoning": 7, "total": None})]),
+    )
+    for fields, cases in heads:
+        with Vendor(503) as head, Vendor(503) as fallback:
             with chain.running({"head": spare(base(head), "head", max_retries=2, **fields),
                                 "fallback": spare(base(fallback), **fields)}):
-                execution, state = chain.turn()
-                rows = chain.attempts(execution)
-            usage = json.loads(rows[0][5]) or {}
-            seen[title] = {"rows": [row[:5] for row in rows], "usage": usage}
-            once = f"a refusal that reports {title} is neither sent again nor passed to the fallback"
-            ctx.equal(once, (state, head.requests, fallback.requests, [row[:5] for row in rows]),
-                      ("held", 1, 0, [("head", 0, "rejected", "unavailable", 0)]))
-            kept = f"what that refusal reports ({title}) is kept as it is, and no total is made up"
-            ctx.equal(kept, {name: usage.get(name) for name in expected}, expected)
-            return once, kept
-
-    names = refused("generated tokens", (503, {"error": {"code": "overloaded"}, "usage": {
-        "prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}}), {}, {"input": 3, "output": 5, "total": 8})
-    ctx.witness(E2E + "test_usage_reported_by_a_rejection_never_switches", *names)
-    names = refused("uncached input alone", (503, {"type": "error", "usage": {"input_tokens": 12, "output_tokens": 0}}),
-                    spoken("anthropic_messages"), {"uncached_input": 12, "input": None, "total": None})
-    ctx.witness(E2E + "test_partial_native_usage_on_rejection_never_switches", *names)
-    partial = {
-        "chat-cache": ("chat_completions", {"prompt_tokens_details": {"cached_tokens": 7}}, "cache", {}),
-        "responses-reasoning": ("responses", {"output_tokens_details": {"reasoning_tokens": 7}}, "reasoning", {}),
-        "native-cache": ("responses", {"input_tokens_details": {"cached_tokens": 7}}, "cache",
-                         {"capabilities": NATIVE, "search_mode": "native"}),
-        "claude-write": ("anthropic_messages", {"cache_creation": {"ephemeral_1h_input_tokens": 7}},
-                         "cache_creation_1h", {}),
-        "gemini-thinking": ("gemini", {"thoughtsTokenCount": 7}, "reasoning", {}),
-    }
-    for case, (protocol, detail, field, fields) in partial.items():
-        body = {"usageMetadata" if protocol == "gemini" else "usage": detail, "error": {"message": "private body"}}
-        names = refused(f"only a detail ({case})", (503, body), {**spoken(protocol), **fields},
-                        {field: 7, "total": None})
-        ctx.witness(f"{E2E}test_partial_usage_blocks_resend_and_switch[{case}]", *names)
+                for test, title, step, expected in cases:
+                    ctx.witness(E2E + test, *refused(title, step, expected, head, fallback))
 
     owned = responses({"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "head-owned"},
                       {"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "get",
@@ -474,7 +606,8 @@ def worked_on(ctx, chain, seen):
 
 def run(ctx):
     seen, chain = {}, Chain(ctx, "model-fallback")
-    for scene in (switches, stays, resends, order, budget, interrupted, invalid, structured, worked_on):
+    for scene in (served, refusing, keyless, resends, prechecks, budget, interrupted, invalid, structured,
+                  worked_on):
         scene(ctx, chain, seen)
     watched(ctx, seen)
     ctx.write("model-fallback.json", seen)

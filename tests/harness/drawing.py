@@ -937,7 +937,7 @@ def commanded(ctx, evidence):
             same = "a drawing model switched in a turn draws in that same turn"
             ctx.equal(same, (switched["change"]["to"], got.result["status"], [b["model"] for b in asked(got)],
                              studio.file(got.result["images"][0]["path"]).read_bytes() == blue, http.wires.empty()),
-                      ("backup", "succeeded", ["backup-image"], True, True))
+                      (["backup"], "succeeded", ["backup-image"], True, True))
             ctx.witness(MODEL_E2E + "test_same_turn_switch_reaches_the_real_drawing_request", same)
 
             typed("model route image_generation main")
