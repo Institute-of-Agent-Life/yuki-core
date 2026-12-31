@@ -534,10 +534,14 @@ pub(super) async fn own(
             if !who.private {
                 return Err(said("请在私聊中使用 /ai link。"));
             }
-            if !rest.is_empty() {
-                return Err(unavailable());
-            }
             let request = who.request();
+            if !rest.is_empty() {
+                // Only a person types a code: Yuki never claims one for them.
+                if who.call.is_some() {
+                    return Err(unavailable());
+                }
+                return claim(conn, &sender(who, &request), rest).await;
+            }
             let code = chat::link(conn, &sender(who, &request)).await?;
             Ok(format!("绑定码：{code}（10 分钟内有效，使用一次后失效）。"))
         }
@@ -586,6 +590,26 @@ pub(super) async fn own(
             whoami(conn, who).await
         }
         _ => Err(unavailable()),
+    }
+}
+
+/// `/ai link <code>`: the account it is sent from proves itself, the code proves the other side.
+async fn claim(conn: &mut SqliteConnection, from: &chat::Sender<'_>, code: &str) -> Result<String> {
+    if code.split_whitespace().count() > 1 {
+        return Err(said("用法：/ai link，或 /ai link <绑定码>。"));
+    }
+    match chat::claim(conn, from, code.trim()).await {
+        Ok(true) => Ok("身份已合并，原入口、会话和执行记录继续保留。".into()),
+        Ok(false) => Ok("账号已绑定到目标身份。".into()),
+        Err(e) if e.to_string() == "unauthenticated" => {
+            Err(said("绑定码或当前身份不可用；码只可使用一次，过期后失效。"))
+        }
+        Err(e) if e.to_string() == "superuser_merge_direction" => Err(said(
+            "当前账号的身份有超管资格，绑定码所属身份没有，不能把超管身份并入对方。\
+             请在超管一侧签发绑定码（私聊发送 /ai link 或在 App 中获取），\
+             再用另一个账号发送 /ai link <绑定码>。",
+        )),
+        Err(e) => Err(e),
     }
 }
 

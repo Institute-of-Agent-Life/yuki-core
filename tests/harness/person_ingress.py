@@ -1,0 +1,270 @@
+"""Who a message is from, through the QQ gateway of a deployment that meets its people by itself: names, accounts that
+change hands, are paused, end or are forgotten, and messages that come late or twice."""
+import json
+import time
+import uuid
+from contextlib import closing
+
+from tests.harness.adopted_bot import Deployment, prove
+
+OBSERVED = "tests/integration/test_ingress_person_observation.py::"
+IDENTITY = "tests/unit/test_person_identity.py::"
+AUTHORITY = "tests/unit/test_person_authority.py::"
+HISTORY = "tests/unit/test_account_author_history.py::"
+NAMES = "tests/unit/test_account_name_observations.py::"
+GROUP = json.dumps(["qq", "qq", "700"], separators=(",", ":"))
+MINUTE = 60_000
+
+
+class Ingress:
+    def __init__(self, ctx, deployment):
+        self.ctx, self.d, self.rows, self.peer = ctx, deployment, deployment.rows, None
+        # The accounts of these scenes began an hour ago, on a whole second as QQ tells time.
+        self.began = (int(time.time()) - 3600) * 1000
+
+    def op(self, *args, name=None):
+        return self.d.svc.command("operator", *map(str, args), name=name)
+
+    def person(self, name=""):
+        who = str(uuid.uuid4())
+        self.op("person", "create", who, "--name", name, name="a person is created")
+        return who
+
+    def account(self, native, person=None, platform="qq", namespace="qq"):
+        of = ["--person", person] if person else []
+        return self.op("account", "open", platform, namespace, native, self.began, *of, "--start", self.began,
+                       name="an account is opened")
+
+    def twice(self, native):
+        """An account that was one person's for ten minutes and is another's since."""
+        source, target = self.person("Before"), self.person("Since")
+        old = self.account(native, source)["assignment"]
+        at = self.began + 10 * MINUTE
+        new = self.op("account", "transfer", old, at, at, "--person", target, name="the account changes hands")["assignment"]
+        return source, target, old, new
+
+    def packet(self, user, text, *, at=None, group=None, **changes):
+        frame = self.d.packet(text, group)
+        frame["user_id"] = int(user)
+        if at is not None:
+            frame["time"] = at // 1000
+        frame.update(changes)
+        return frame
+
+    def heard(self, packet):
+        """Send it and something behind it: the first is dealt with once the second is stored."""
+        self.peer.send(packet)
+        behind = self.packet("555", "behind it")
+        self.peer.send(behind)
+        self.d.until(lambda: self.d.event(behind))
+        return self.event(packet)
+
+    def event(self, packet):
+        """The one stored event of a packet: its ID, person, binding, conversation and account."""
+        found = self.rows("SELECT id,raw_actor,actor_stage,entry_id,account_id FROM events WHERE source_key=?", str(packet["message_id"]))
+        if len(found) > 1:
+            raise AssertionError("one message became several events")
+        return found[0] if found else None
+
+    def stages(self, native, platform="qq"):
+        return self.rows("SELECT s.id,s.original_person,s.status FROM assignments s JOIN accounts a ON a.id=s.account_id"
+                         " WHERE a.native=? AND a.platform=? ORDER BY s.rowid", native, platform)
+
+    def people(self):
+        return self.rows("SELECT id FROM persons ORDER BY id")
+
+
+def names(ctx, i):
+    """The first name anybody is heard under stays the person's; the account goes by its latest one."""
+    who = i.person()
+    account = i.account("61073", who)
+
+    def said(text, nickname):
+        packet = i.packet("61073", text, group=700, group_name="Event group title", sender={"nickname": nickname, "card": "Event card"})
+        return packet, i.heard(packet)
+
+    first, original = said("first", "First name")
+    said("second", "Renamed account")
+    kept = "a person without a name gets the one their first message carries, and a later one renames only the account"
+    ctx.equal(kept, (i.rows("SELECT name FROM persons WHERE id=?", who), i.rows("SELECT display_name,revision FROM assignments WHERE id=?",
+                                                                              account["assignment"]),
+                     i.rows("SELECT name FROM person_names WHERE person=?", who)), ([("First name",)], [("Renamed account", 1)], []))
+    known = "every name the account was heard under is on record, and the person is a member of the group it names"
+    ctx.equal(known, ({name for name, in i.rows("SELECT name FROM qq_social_names WHERE account=? AND name<>''", account["account"])},
+                      i.rows("SELECT count(*) FROM memory_group_relations WHERE person=?", who),
+                      i.rows("SELECT name FROM contact_spaces WHERE space_key=?", GROUP)),
+              ({"First name", "Renamed account", "Event card"}, [(1,)], [("Event group title",)]))
+    message = "the first message keeps its person and the names it came with"
+    ctx.equal(message, (original[1], i.rows("SELECT json_extract(envelope,'$.sender.nickname'),json_extract(envelope,'$.sender.card')"
+                                            " FROM events WHERE id=?", original[0])), (who, [("First name", "Event card")]))
+    ctx.witness(OBSERVED + "test_first_message_fills_empty_person_name_without_following_platform_renames", kept, known, message)
+
+    def stored():
+        return [i.rows(sql) for sql in (
+            "SELECT * FROM persons ORDER BY id", "SELECT * FROM assignments ORDER BY id", "SELECT * FROM person_names ORDER BY person,name",
+            "SELECT * FROM contact_spaces ORDER BY id", "SELECT * FROM qq_social_names WHERE entry='%s'" % original[3],
+            "SELECT * FROM events WHERE entry_id='%s' ORDER BY id" % original[3])]
+
+    before = stored()
+    again = i.heard({**first, "group_name": "Late title", "sender": {"nickname": "Late nickname", "card": ""}})
+    same = "a redelivery under other names is the same event and changes no name of anybody or anything"
+    ctx.equal(same, (again, stored()), (original, before))
+    ctx.witness(OBSERVED + "test_duplicate_metadata_is_readonly_and_does_not_touch_observation", same)
+
+    people = i.people()
+    i.heard(i.packet("555", "who is this", group=700, message=[{"type": "at", "data": {"qq": "90002", "name": "Unknown"}}]))
+    seen = "an account that is only named is on record under that name, as nobody's"
+    ctx.equal(seen, (i.people(), i.rows("SELECT count(*) FROM accounts WHERE native='90002'"), i.stages("90002"),
+                     i.rows("SELECT json_extract(m.value,'$.label'),json_extract(m.value,'$.assignment'),json_extract(m.value,'$.account')"
+                            "=(SELECT id FROM accounts WHERE native='90002') FROM events e,json_each(e.mentions) m ORDER BY e.id DESC LIMIT 1")),
+              (people, [(1,)], [], [("Unknown", None, 1)]))
+    ctx.witness(NAMES + "test_unknown_native_mention_records_account_without_creating_person", seen)
+
+
+def renamed(ctx, i):
+    """Yuki's former account becomes a person's; a chosen name outlasts what platforms call them."""
+    own = i.account("8001")["assignment"]
+    i.op("account", "enabled", own, "false", i.began + MINUTE, name="Yuki's other account is paused")
+    people = i.people()
+    i.heard(i.packet("8001", "while it is Yuki's"))
+    nobody = "a paused account of Yuki's is met as nobody"
+    ctx.equal(nobody, (i.people(), i.stages("8001")), (people, [(own, None, "disabled")]))
+    who, at = i.person(), i.began + 2 * MINUTE
+    binding = i.op("account", "transfer", own, at, at, "--person", who, name="it is given to a person")["assignment"]
+    i.heard(i.packet("8001", "as somebody", sender={"nickname": "Ordinary account"}))
+    called = "once it is a person's, the person is called what the account is called, and Yuki's time with it is over"
+    ctx.equal(called, (i.rows("SELECT name FROM persons WHERE id=?", who), i.stages("8001")),
+              ([("Ordinary account",)], [(own, None, "ended"), (binding, who, "active")]))
+    ctx.witness(IDENTITY + "test_profile_observation_of_retired_presence_requires_and_uses_person_binding", nobody, called)
+
+    who = i.person()
+    account, bot = i.account("name-test", who, "telegram", "telegram"), i.account("name-bot", None, "telegram", "telegram")
+
+    def said(nickname):
+        now = int(time.time() * 1000)
+        i.op("ingress", "record", json.dumps(dict(
+            source=str(uuid.uuid4()), account=account["account"], bot_stage=bot["assignment"], occurred=now, observed=now, kind="message",
+            sender=dict(nickname=nickname), segments=[dict(type="text", text="hello")])), name="a Telegram message is recorded")
+
+    said("First")
+    said("Platform rename")
+    first = "the first name stays the person's while Telegram renames the account"
+    ctx.equal(first, i.rows("SELECT name FROM persons WHERE id=?", who), [("First",)])
+    i.op("control", "write", "person.rename", json.dumps(dict(id=who, display_name="Chosen", request_id=str(uuid.uuid4()))),
+         name="the person is renamed")
+    i.op("account", "enabled", account["assignment"], "false", int(time.time() * 1000) + 1, name="the binding is paused")
+    chosen = "a chosen name stays with the person, the name before it still finds them, and the account keeps its own"
+    ctx.equal(chosen, (i.rows("SELECT name FROM persons WHERE id=?", who), i.rows("SELECT name FROM person_names WHERE person=?", who),
+                       i.rows("SELECT display_name FROM assignments WHERE id=?", account["assignment"])),
+              ([("Chosen",)], [("First",)], [("Platform rename",)]))
+    ctx.witness(IDENTITY + "test_initial_name_is_person_owned_and_rename_survives_platform_observation", first, chosen)
+
+
+def hands(ctx, i):
+    """An account that changed hands: late messages are whoever's it was, unproven ones nobody's."""
+    source, target, old, new = i.twice("92001")
+    late = i.packet("92001", "said in the first person's time", at=i.began + 5 * MINUTE)
+    event = i.heard(late)
+    theirs = "a message from the first person's time is theirs, under their binding, though it is the first ever heard of them"
+    ctx.equal(theirs, (event[1:3], i.rows("SELECT actor_stage,scope FROM entries WHERE id=?", event[3])),
+              ((source, old), [(old, "private")]))
+    apart = "it opens no conversation of the account's present owner, who stays who they are"
+    ctx.equal(apart, (i.rows("SELECT count(*) FROM entries WHERE actor_stage=?", new), i.stages("92001")),
+              ([(0,)], [(old, source, "ended"), (new, target, "active")]))
+    once = "the same message again is the same event"
+    ctx.equal(once, i.heard(late), event)
+    ctx.witness(HISTORY + "test_first_late_event_uses_original_person_and_stage_without_new_owner_entry", theirs, apart, once)
+
+    source, target, old, new = i.twice("92002")
+    early = i.packet("92002", "original account fact", at=i.began - MINUTE)
+    event = i.heard(early)
+    account = i.rows("SELECT id FROM accounts WHERE native='92002'")[0][0]
+    fact = "a message from before anybody is known to have had the account is the account's and in no conversation"
+    ctx.equal(fact, event[1:], (None, None, None, account))
+    stored = i.rows("SELECT envelope FROM events WHERE id=?", event[0])[0][0]
+    other = "different payload under the old native ID"
+    forged = {**json.loads(stored), "text": other, "segments": [dict(type="text", text=other)]}
+    i.d.svc.command("operator", "ingress", "record", json.dumps(forged), accepted=False, name="another text under its ID is refused")
+    stays = "the same message again is the same event, and another text under its ID changes nothing"
+    ctx.equal(stays, (i.heard(early), i.rows("SELECT envelope FROM events WHERE id=?", event[0])), (event, [(stored,)]))
+    none = "neither of the two people got a conversation from it"
+    ctx.equal(none, (i.rows("SELECT count(*) FROM entries WHERE actor_stage IN(?,?)", old, new), i.stages("92002")[1][1]), ([(0,)], target))
+    ctx.witness(HISTORY + "test_unproved_private_author_is_one_account_fact_and_payload_conflict_stays_conflict[before_first_seen]",
+                fact, stays, none)
+
+
+def ends(ctx, i):
+    """After an account's last person ended or was forgotten, whoever speaks from it is somebody new."""
+    source, target, old, new = i.twice("92003")
+    i.op("account", "end", new, i.began + 20 * MINUTE, name="the account is nobody's")
+    event = i.heard(i.packet("92003", "after every known end"))
+    stages = i.stages("92003")
+    fresh = "a message after an account's last known end is somebody new's, under a binding of their own"
+    ctx.equal(fresh, (event[1] in (source, target, None), event[2] in (old, new, None), stages[:2], stages[2]),
+              (False, False, [(old, source, "ended"), (new, target, "ended")], (event[2], event[1], "active")))
+    ctx.witness(HISTORY + "test_known_ended_stage_does_not_permanently_block_a_new_normal_person", fresh)
+
+    source, target, old, new = i.twice("92004")
+    i.op("account", "enabled", new, "false", i.began + 20 * MINUTE, name="the binding is paused")
+    people = i.people()
+    dropped = "a message of a paused account is dropped, and the account stays its person's"
+    ctx.equal(dropped, (i.heard(i.packet("92004", "while it is paused")), i.people(), i.stages("92004")[1]),
+              (None, people, (new, target, "disabled")))
+    ctx.witness(HISTORY + "test_current_disabled_stage_does_not_create_another_owner", dropped)
+
+    hello = i.packet("92005", "before the forget", sender={"nickname": "Leaving"})
+    before = i.heard(hello)
+    i.op("person", "set-admin", before[1], "true", name="the person is made a superuser")
+    i.op("privacy", "forget", "met-again", before[1], name="the person is forgotten")
+    left = i.packet("92005", "sent before the forget, heard after it", at=hello["time"] * 1000)
+    lost = i.heard(left)
+    # QQ tells whole seconds: the next one is after the forget.
+    time.sleep(1.1)
+    after = i.heard(i.packet("92005", "after the forget", sender={"nickname": "Newcomer"}))
+    new = "an account of somebody forgotten is met again as a new person who is no superuser"
+    ctx.equal(new, (after[1] in (before[1], None), i.rows("SELECT name,admin,enabled,current_root FROM persons WHERE id=?", after[1])),
+              (False, [("Newcomer", 0, 1, None)]))
+    ctx.witness(AUTHORITY + "test_forget_then_same_account_is_new_unprivileged_person", new)
+    ctx.equal("nothing the forgotten person sent is stored, and nothing new is tied to them",
+              (lost, after[2] == before[2], after[3] == before[3], i.rows("SELECT name,admin,enabled FROM persons WHERE id=?", before[1])),
+              (None, False, False, [("", 0, 0)]))
+
+
+def bot_again(ctx, i):
+    """Yuki's own number was a person's for a moment; what it heard before is not heard again."""
+    d, sent = i.d, i.packet("555", "heard before the Bot changed")
+    d.until(lambda: not d.state()[1]["connected"])
+    with closing(d.connect()) as i.peer:
+        prove(i.peer, "100")
+        event = i.heard(sent)
+    before = i.stages("100")
+    now = int(time.time() * 1000)
+    lent = i.op("account", "transfer", before[0][0], now, now, "--person", i.person("Borrower"), name="Yuki's number is a person's")
+    back = i.op("account", "transfer", lent["assignment"], now + 1, now + 1, name="it is Yuki's again")["assignment"]
+    return sent, event, back
+
+
+def heard_again(ctx, i, sent, event, back):
+    with closing(i.d.connect()) as i.peer:
+        prove(i.peer, "100")
+        same = "a message heard before Yuki's number changed hands is the same event when it comes again"
+        ctx.equal(same, (i.heard(sent), i.stages("100")[-1]), (event, (back, None, "active")))
+        kept = "it keeps the binding of Yuki's that heard it, and only the account is the same"
+        ctx.equal(kept, i.rows("SELECT e.bot_stage=?,h.account_id=n.account_id FROM events e JOIN assignments h ON h.id=e.bot_stage"
+                               " JOIN assignments n ON n.id=? WHERE e.id=?", back, back, event[0]), [(0, 1)])
+        ctx.witness(HISTORY + "test_yuki_role_replacement_deduplicates_by_stable_receiver_account", same, kept)
+
+
+def run(ctx):
+    d = Deployment(ctx, "person-ingress", ENABLED_GROUPS="700")
+    i = Ingress(ctx, d)
+    with d.running():
+        with closing(d.connect()) as i.peer:
+            prove(i.peer, "100")
+            d.until(lambda: d.state()[1]["online"])
+            i.heard(i.packet("555", "somebody is here"))
+            for scene in (names, renamed, hands, ends):
+                scene(ctx, i)
+        sent, event, back = bot_again(ctx, i)
+    with d.running():
+        heard_again(ctx, i, sent, event, back)

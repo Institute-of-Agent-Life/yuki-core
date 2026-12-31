@@ -839,7 +839,7 @@ fn reversal(line: &str, who: &Caller, prefix: &'static str) -> Result<Found> {
 
 /// Settings changed in this store are read again once the change is committed.
 async fn reread(store: &Store, found: &'static str) -> Result<()> {
-    if matches!(found, "config" | "undo") {
+    if matches!(found, "config" | "undo" | "link") {
         crate::settings::stored::reread(store).await?;
     }
     Ok(())
@@ -926,7 +926,10 @@ async fn step(store: &Store, event: i64) -> Result<()> {
             let result = secrets::receive(store, &who, &rest).await;
             Change::Settle(event, worded(&who, "secret", result), None)
         }
-        Plan::Own(name, _) if name != "status" => Change::Perform(event),
+        Plan::Own(name, _) if name != "status" => {
+            family = name;
+            Change::Perform(event)
+        }
         Plan::Run(found, prefix) => {
             family = &found.family.name;
             let title = found.title();
