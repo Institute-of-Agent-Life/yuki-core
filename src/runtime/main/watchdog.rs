@@ -17,7 +17,7 @@ use crate::{
     },
     store::Store,
 };
-pub(crate) use checks::stopped;
+pub(crate) use checks::{stopped, stopped_work};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::{

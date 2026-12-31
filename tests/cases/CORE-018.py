@@ -590,7 +590,7 @@ def run(ctx):
             answer(q, calls=[("late-send", "send", {"text": "wrong recipient"})])
             s.until(
                 lambda: s.rows(
-                    "SELECT id FROM schedule_occurrences WHERE schedule=? AND status='blocked'",
+                    "SELECT id FROM schedule_occurrences WHERE schedule=? AND status='uncertain'",
                     old["id"],
                 )
             )

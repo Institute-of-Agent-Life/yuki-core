@@ -63,14 +63,17 @@ impl Observation {
     }
 }
 
-/// Whether an error of the program stopped this Work where it is, a worker included.
+/// Whether an error of the program stopped the Work this names where it is, a worker included.
+pub(crate) fn stopped_work(id: &str) -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM work_nodes w {LATEST} WHERE w.id={id} AND {STOPPED} AND t.diagnostic NOT IN({NO_FAILURE}))"
+    )
+}
 pub(crate) async fn stopped(db: &mut SqliteConnection, id: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar(&format!(
-        "SELECT EXISTS(SELECT 1 FROM work_nodes w {LATEST} WHERE w.id=? AND {STOPPED} AND t.diagnostic NOT IN({NO_FAILURE}))"
-    ))
-    .bind(id)
-    .fetch_one(db)
-    .await?)
+    Ok(sqlx::query_scalar(&format!("SELECT {}", stopped_work("?")))
+        .bind(id)
+        .fetch_one(db)
+        .await?)
 }
 
 /// A Work an error of the program stopped.
@@ -332,7 +335,7 @@ async fn automations(store: &Store, found: &mut Observation) -> Result<()> {
           JOIN schedule_versions v ON v.schedule=s.id AND v.version=s.version AND v.goal IS NOT NULL
           LEFT JOIN schedule_occurrences o ON o.id=(SELECT max(id) FROM schedule_occurrences WHERE schedule=s.id)
           WHERE s.status NOT IN('cancelled','completed')
-           AND (s.status IN('failed','blocked') OR coalesce(o.status IN('failed','blocked'),0)) ORDER BY s.id",
+           AND (s.status IN('failed','blocked') OR coalesce(o.status IN('failed','uncertain','blocked'),0)) ORDER BY s.id",
     )
     .fetch_all(store.readers())
     .await?;
