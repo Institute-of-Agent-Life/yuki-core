@@ -683,6 +683,7 @@ pub(crate) async fn keep_in_flight(
          SELECT part.namespace,part.child,x.source,
           NOT (p.entry IN(SELECT id FROM theirs) OR p.actor IN(SELECT id FROM family)
            OR coalesce(x.original_actor,'') IN(SELECT id FROM family) OR coalesce(x.source,0) IN(SELECT id FROM gone)
+           OR coalesce(json_extract(part.params,'$.answers'),0) IN(SELECT id FROM gone)
            OR EXISTS(SELECT 1 FROM main_turns t WHERE t.execution=x.id AND t.conversation IN(SELECT id FROM theirs))
            OR EXISTS(SELECT 1 FROM json_each(part.params,'$.message') m JOIN event_locators l
              ON l.receiver=p.stage AND l.native_id=CAST(json_extract(m.value,'$.data.id') AS TEXT)
