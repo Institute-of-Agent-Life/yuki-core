@@ -559,7 +559,10 @@ pub(super) async fn own(
                 crate::work::management::stop_open(conn, &who.entry, who.event, &key).await?;
             // A message from before that has no turn yet is ended where Main would admit it.
             let unheard: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM accepted_sources s JOIN events e ON e.id=s.event_id WHERE e.entry_id=?1 AND e.id<?2
+                "SELECT EXISTS(SELECT 1 FROM accepted_sources s JOIN events e ON e.id=s.event_id
+                  JOIN assignments a ON a.id=e.actor_stage AND a.status='active' JOIN assignments b ON b.id=e.bot_stage AND b.status='active'
+                  JOIN persons p ON p.id=e.raw_actor AND p.enabled JOIN persons r ON r.id=coalesce(p.current_root,p.id) AND r.enabled
+                  WHERE e.entry_id=?1 AND e.id<?2
                   AND NOT EXISTS(SELECT 1 FROM main_inputs WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM executions WHERE source=e.id)
                   AND NOT EXISTS(SELECT 1 FROM work_wait_routed WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM work_explicit_answers WHERE event=e.id)
                   AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM host_command_events WHERE event=e.id)
