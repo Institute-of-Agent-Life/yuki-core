@@ -840,7 +840,7 @@ mod tests {
         let read = Config::stored(&raw, &plain.contract()).unwrap();
         assert_eq!(serde_json::to_string(&read).unwrap(), raw);
         // One pinned while it was a part goes on under the contract it has.
-        let whole = format!("chat-v1:{:x}", Sha256::digest(raw.as_bytes()));
+        let whole = format!("chat-v1:{}", super::super::digest(raw.as_bytes()));
         assert_eq!(Config::stored(&raw, &whole).unwrap().contract(), whole);
         let other = raw.replace("head-model", "other-model");
         assert!(Config::stored(&other, &plain.contract()).is_err());
