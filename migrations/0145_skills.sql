@@ -27,9 +27,18 @@ CREATE TABLE skill_versions(
  author TEXT REFERENCES persons(id),
  source INTEGER REFERENCES events(id),
  created INTEGER NOT NULL,
+ -- Whether it was ever the current text of a common skill. Only such a one may take over for everybody.
+ public INTEGER NOT NULL DEFAULT 0 CHECK(public IN(0,1)),
  PRIMARY KEY(skill,version),
  CHECK((purpose IS NULL)=(body IS NULL))
 );
+CREATE TRIGGER skill_version_public AFTER INSERT ON skill_versions
+WHEN EXISTS(SELECT 1 FROM skills WHERE id=NEW.skill AND common AND version=NEW.version) BEGIN
+ UPDATE skill_versions SET public=1 WHERE skill=NEW.skill AND version=NEW.version;
+END;
+CREATE TRIGGER skill_approved AFTER UPDATE OF common ON skills WHEN NEW.common AND NOT OLD.common BEGIN
+ UPDATE skill_versions SET public=1 WHERE skill=NEW.id AND version=NEW.version;
+END;
 -- Every message whose words a version holds: the one that wrote it, and those of the version it took a part from.
 CREATE TABLE skill_version_sources(
  skill INTEGER NOT NULL,
@@ -81,8 +90,9 @@ WHEN EXISTS(SELECT 1 FROM person_forgets WHERE watermark=NEW.watermark AND reque
  UPDATE skill_versions SET source=NULL WHERE source=NEW.source;
  DELETE FROM skill_version_sources WHERE source=NEW.source;
 END;
--- One message withdrawn by a person who stays: the versions with its words lose them and leave the directory, the
--- latest version left takes over, and a skill without one goes.
+-- One message withdrawn by a person who stays: the versions with its words lose them and leave the directory.
+-- When the current one is among them, the latest version left takes over: for a common skill the latest that was
+-- public before, and without one it is its teacher's own again. A skill nothing can take over for goes.
 CREATE TRIGGER withdraw_skill_source AFTER INSERT ON invalidated_sources
 WHEN NOT EXISTS(SELECT 1 FROM person_forgets WHERE watermark=NEW.watermark AND requested=NEW.subject)
  AND EXISTS(SELECT 1 FROM skill_version_sources WHERE source=NEW.source) BEGIN
@@ -92,8 +102,14 @@ WHEN NOT EXISTS(SELECT 1 FROM person_forgets WHERE watermark=NEW.watermark AND r
  UPDATE skill_versions SET purpose=NULL,body=NULL,source=nullif(source,NEW.source)
   WHERE (skill,version) IN(SELECT skill,version FROM skill_version_sources WHERE source=NEW.source);
  DELETE FROM skills WHERE id IN(SELECT skill FROM skill_version_sources WHERE source=NEW.source)
-  AND NOT EXISTS(SELECT 1 FROM skill_versions v WHERE v.skill=skills.id AND v.body IS NOT NULL);
- UPDATE skills SET version=(SELECT max(v.version) FROM skill_versions v WHERE v.skill=skills.id AND v.body IS NOT NULL)
-  WHERE id IN(SELECT skill FROM skill_version_sources WHERE source=NEW.source);
+  AND NOT EXISTS(SELECT 1 FROM skill_versions v WHERE v.skill=skills.id AND v.body IS NOT NULL
+   AND (v.public OR v.version=skills.version OR skills.teacher IS NOT NULL));
+ UPDATE skills SET
+  common=common AND EXISTS(SELECT 1 FROM skill_versions v WHERE v.skill=skills.id AND v.body IS NOT NULL AND v.public),
+  version=coalesce(
+   (SELECT max(v.version) FROM skill_versions v WHERE v.skill=skills.id AND v.body IS NOT NULL AND v.public AND skills.common),
+   (SELECT max(v.version) FROM skill_versions v WHERE v.skill=skills.id AND v.body IS NOT NULL))
+  WHERE id IN(SELECT skill FROM skill_version_sources WHERE source=NEW.source)
+   AND EXISTS(SELECT 1 FROM skill_versions v WHERE v.skill=skills.id AND v.version=skills.version AND v.body IS NULL);
  DELETE FROM skill_version_sources WHERE source=NEW.source;
 END;
