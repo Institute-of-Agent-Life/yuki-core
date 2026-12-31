@@ -171,7 +171,7 @@ fn storage(error: &Failure) -> bool {
 }
 
 /// What a failure is called in the picture's own record.
-fn code(error: &Failure, otherwise: &str) -> String {
+pub(super) fn code(error: &Failure, otherwise: &str) -> String {
     let said = error.to_string();
     if !said.is_empty()
         && said.len() <= 64
