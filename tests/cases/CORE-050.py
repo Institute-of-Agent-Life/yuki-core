@@ -18,7 +18,7 @@ from tests.harness.compact import Owner, reply, call
 from tests.harness.crash import kill_writer
 from concurrent.futures import ThreadPoolExecutor
 from tests.peers.chat.recorder import Recorder
-from tests.harness import main_audio
+from tests.harness import main_audio, night_commands
 from tests.harness.cargo_target import cargo_binary
 
 
@@ -281,6 +281,7 @@ def run(ctx):
         "media": measured("media", media_input, ctx, sdk),
         "main_audio": measured("main_audio", main_audio.run, ctx, sdk, install, Peer),
         "changed_profile": measured("changed_profile", changed_profile, ctx, sdk),
+        "night_commands": measured("night_commands", night_commands.run, ctx, sdk),
         "reflection_budget": measured("reflection_budget", reflection_budget, ctx, sdk),
     }
     proofs["binary_sha256"] = hashlib.sha256(

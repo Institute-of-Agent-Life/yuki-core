@@ -1019,6 +1019,357 @@ token_env="CLI_CHAT_QQ"
 
 
 @contextmanager
+def night_model():
+    """The model of the night on loopback. It joins what it is shown; a held or broken call is chosen by the scene."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    state = dict(calls=[], hold=False, broken=0, vectors=0)
+    accepted, release = threading.Event(), threading.Event()
+
+    class Peer(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path.endswith("/embeddings"):
+                state["vectors"] += len(body["input"])
+                return self.reply(dict(data=[dict(index=n, embedding=[1, 0]) for n in range(len(body["input"]))],
+                                       usage=dict(prompt_tokens=1)))
+            data, _ = json.JSONDecoder().raw_decode(body["messages"][-1]["content"])
+            broken = False
+            if "events" in data:
+                kind, answer = "reflect", dict(episodes=[dict(title="a talk", importance=3, passages=[
+                    dict(evidence_refs=[row["ref"]], content="I heard: " + row["rendered"]) for row in data["events"]])])
+            elif "memories" in data:
+                refs = [row["ref"] for row in data["memories"]]
+                kind, answer = "cluster", dict(actions=[dict(operation="merge", source_refs=refs, anchor_ref=refs[0])])
+            elif "facts" in data:
+                kind, answer = "profile", dict(entries=[], topics=[])
+            else:
+                kind, answer = "select", dict(selected=[])
+            state["calls"].append((kind, data))
+            if kind in ("reflect", "cluster") and state["broken"]:
+                state["broken"] -= 1
+                broken = True
+            if kind == "cluster" and state["hold"]:
+                accepted.set()
+                release.wait(40)
+            self.reply(dict(choices=[dict(index=0, finish_reason="tool_calls", message=dict(role="assistant", content=None,
+                tool_calls=[dict(id="call-1", type="function", function=dict(name=body["tools"][0]["function"]["name"],
+                    arguments=json.dumps(dict(actions="broken", episodes="broken") if broken else answer)))]))],
+                usage=dict(prompt_tokens=9, completion_tokens=3, total_tokens=12)))
+
+        def reply(self, value):
+            raw = json.dumps(value).encode()
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            except ConnectionError:
+                pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/v1", state, accepted, release
+        finally:
+            release.set()
+            server.shutdown()
+
+
+NIGHT_PAIRS = dict(tea=("drinks green tea mornings", "drinks green tea evenings"),
+                   boat=("repairs wooden sailboat lisbon", "repairs wooden sailboat porto"),
+                   maps=("collects railway maps vienna", "collects railway maps prague"),
+                   chess=("studies endgame puzzles breakfast", "studies endgame puzzles supper"))
+
+
+def night_memories(scene, actor, event):
+    """What an extraction would have made of one private message, written while the Host is down."""
+    rows = [(f"{key}-{n}", key, body) for key, pair in NIGHT_PAIRS.items() for n, body in enumerate(pair)]
+    with closing(sqlite3.connect(scene.host.data / "core.sqlite")) as db:
+        entry, = db.execute("SELECT entry_id FROM events WHERE id=?", (event,)).fetchone()
+        db.execute("INSERT INTO executions(id,source,original_actor,state) VALUES('night-seed',?,?,'completed')", (event, actor))
+        for name, key, body in [*rows, ("past", "visit", "stays until yesterday")]:
+            until = "2020-01-01T00:00:00Z" if name == "past" else None
+            db.execute("""INSERT INTO memory_facts(id,kind,person,visibility,fact_key,created_execution,status)
+                          VALUES(?,'person',?,'subject',?,'night-seed','active')""", (name, actor, key))
+            db.execute("""INSERT INTO memory_versions(fact,revision,body,confidence,execution)
+                          VALUES(?,1,?,0.8,'night-seed')""", (name, body))
+            db.execute("""INSERT INTO extract_fact_details(fact,category,kind,importance,temporal_mode,valid_until)
+                          VALUES(?,'preference','preference',3,?,?)""", (name, "temporary" if until else "persistent", until))
+            db.execute("""INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote)
+                          VALUES(?,'event',?,?,?,?,'night-seed',?,'a talk')""", (name, str(event), "v" + name, entry, actor, event))
+        db.commit()
+    return {name: number for number, name in scene.rows("SELECT number,id FROM memory_facts")}
+
+
+def night(trial, scene, ext):
+    """The memory's own work steered from chat, with the image's upkeep plugin and a loopback model."""
+    import re
+    import time
+    import tomllib
+    from peer import Peer
+    from backend_lifecycle import wait
+
+    host, actor = scene.host, scene.actor
+    memory = "/ai admin memory "
+    host.env["CLI_CHAT_QQ"] = key()
+    jobs = host.work / "upkeep"
+    jobs.mkdir(mode=0o700)
+    text = (ext / "plugins/env/python/deploy/yuki-plugins.toml").read_text()
+    spec, = [row for row in tomllib.loads(text)["plugins"] if row["id"] == "memory-upkeep"]
+    check(spec.pop("maintenance") == {"automatic": True}, "the image's upkeep is not automatic")
+    spec["program"] = sys.executable
+    for name in ("args", "erasure_args"):
+        spec[name] = [*spec[name][:-1], str(ext / "plugins/memory-maintenance/python/worker.py")]
+    declared = host.work / "bundled.toml"
+    declared.write_text("[[plugins]]\n" + "\n".join(f"{k}={json.dumps(v)}" for k, v in spec.items())
+                        + "\n[plugins.maintenance]\nautomatic=true\n")
+    host.env.update(YUKI_BUNDLED_PLUGINS=str(declared), YUKI_MEMORY_WORKFLOW_JOBS=str(jobs),
+                    MEMORY_SELF_REFLECTION_QUIET_SECONDS="0")
+
+    def run(identity):
+        return scene.rows("SELECT state,phase,calls FROM memory_upkeep_runs WHERE id=?", identity)[0]
+
+    def status(*names):
+        found = dict(scene.rows("SELECT f.id,s.status FROM memory_facts f JOIN memory_fact_states s ON s.id=f.id"))
+        return [found[name] for name in names]
+
+    def talk(words):
+        return host.op("ingress", "record", json.dumps(dict(source=key(), account=scene.users[0], bot_stage=scene.bot,
+            observed=200, occurred=200, kind="message", segments=[dict(type="text", text=words)])))["event"]
+
+    def ended(identity, seconds=90):
+        until = time.monotonic() + seconds
+        while run(identity)[0] == "running":
+            check(time.monotonic() < until, "the run does not end")
+            time.sleep(.1)
+        return run(identity)[0]
+
+    @contextmanager
+    def online(**kw):
+        with host.running(**kw), closing(Peer(f"127.0.0.1:{host.port}", "100", host.env["CLI_CHAT_QQ"])) as peer:
+            wait(lambda: host.op("qq", "status", "100")["online"], "OneBot offline")
+            chat = Chat(trial, scene, peer)
+            chat.number += online.used
+            online.used += 200
+            yield chat
+    online.used = 0
+
+    with night_model() as (url, state, accepted, release):
+        calls = state["calls"]
+        clusters = lambda: [data for kind, data in calls if kind == "cluster"]
+        host.config.write_text(host.base + f"""
+[main]
+endpoint="{url}/chat/completions"
+model="fixture"
+name="Yuki"
+merge_ms=0
+root_slots=8
+max_input_units=4000000
+max_output=4096
+[qq]
+namespace="compact"
+designated_ingress="100"
+[[qq.bots]]
+self_id="100"
+stage={json.dumps(scene.bot)}
+token_env="CLI_CHAT_QQ"
+""")
+        # Tonight's own runs come first: there is nothing to do yet, and what follows was asked for by a person.
+        with host.running():
+            host.op("person", "set-admin", actor, "true")
+            first = talk("a talk")
+            wait(lambda: len(scene.rows("SELECT 1 FROM memory_upkeep_runs WHERE completed_at IS NOT NULL")) == 2,
+                 "tonight's own runs")
+        calls.clear()
+        numbers = night_memories(scene, actor, first)
+        entries = scene.rows("SELECT kind,count(*) FROM memory_upkeep_runs GROUP BY kind ORDER BY kind")
+
+        with online() as chat:
+            with trial.run("night refusals"):
+                some = key()
+                for text in ("merge 1 2", "resolve 1 2", "index rebuild", "embedding rebuild", "embedding purge-old",
+                             "maintenance run", "self-reflection run", "self-reflection retry 1", "dream status " + some,
+                             "dream show " + some, "dream plan", "dream preview " + some + " 1", "dream start " + some,
+                             "dream cancel " + some, "dream resume " + some, "dream retry " + some, "dream rollback run " + some):
+                    check("只限超级管理员" in chat.ask(memory + text, 201), "a member steered the memory")
+                check(scene.rows("SELECT kind,count(*) FROM memory_upkeep_runs GROUP BY kind ORDER BY kind") == entries
+                      and set(status(*numbers)) == {"active"} and not calls, "a refused command did something")
+                for text in ("dream status " + some, "dream show " + some, "dream cancel " + some, "dream start " + some):
+                    check("Dream 任务" in chat.ask(memory + text), "an unknown run was not refused")
+                check("用法：" in chat.ask(memory + "dream rollback"), "a rollback without a name was accepted")
+
+            with trial.run("memory joining"):
+                left, right = numbers["chess-0"], numbers["chess-1"]
+                check("失效 1 条" in chat.ask(memory + f"resolve {left} {right}")
+                      and status("chess-0", "chess-1") == ["active", "retracted"], "contradiction not settled")
+                chat.proved(memory + "resolve", retracted=1)
+                chat.data(memory + f"restore {right}")
+                check(status("chess-1") == ["active"], "a settled memory does not come back")
+                proofs = "SELECT count(*) FROM memory_evidence WHERE fact='chess-0'"
+                check(f"已合并到事实 #{left}" in chat.ask(memory + f"merge {right} {left}")
+                      and status("chess-0", "chess-1") == ["active", "superseded"]
+                      and scene.rows(proofs) == [(2,)], "memories not joined with their evidence")
+                chat.proved(memory + "merge", evidence=2)
+                chat.post(memory + f"merge {right} {left}", 200, chat.number)
+                check(chat.ask("/ai ping").startswith("pong") and scene.rows(proofs) == [(2,)], "repeated message joined twice")
+                foreign = chat.data(memory + f"add user {scene.other} fixture blue bicycle")["fact"]
+                other, = scene.rows("SELECT number FROM memory_facts WHERE id=?", foreign)[0]
+                check("不同" in chat.ask(memory + f"merge {left} {other}")
+                      and "不同" in chat.ask(memory + f"resolve {left} {other}")
+                      and status("chess-0", foreign) == ["active", "active"], "two people's memories were joined")
+
+            with trial.run("memory maintenance"):
+                check(chat.ask(memory + "maintenance run") == "记忆生命周期维护完成，更新 1 条事实。"
+                      and status("past") == ["retracted"], "past memory kept")
+                chat.proved(memory + "maintenance run", expired=1)
+                check("更新 0 条" in chat.ask(memory + "maintenance run"), "maintenance is not settled")
+                count, = scene.rows("SELECT count(*) FROM memory_facts WHERE status='active'")[0]
+                check(chat.ask(memory + "index rebuild") == f"记忆索引已重建：事实 {count}，索引 {count}，缺失 0，孤儿 0。",
+                      "index not rebuilt")
+                chat.proved(memory + "index rebuild", indexed=count)
+
+            with trial.run("dream plan"):
+                before = status(*numbers)
+                text = chat.ask(memory + "dream plan")
+                identity, found = re.match(r"Dream 计划 (\S+)：正式记忆 \d+，候选簇 (\d+)", text).groups()
+                check(found == "3" and run(identity) == ("planned", "clusters", 0) and not clusters(), "wrong plan")
+                chat.post(memory + "dream plan", 200, chat.number)
+                check(chat.ask("/ai ping").startswith("pong")
+                      and scene.rows("SELECT count(*) FROM memory_upkeep_runs WHERE state='planned'") == [(1,)], "planned twice")
+                chat.proved(memory + "dream plan", groups=3, calls=0)
+                groups = [n for n, in scene.rows("SELECT number FROM memory_upkeep_items WHERE run=? ORDER BY ordinal", identity)]
+
+            with trial.run("dream preview"):
+                asked = memory + f"dream preview {identity} {groups[0]}"
+                scene.answer(scene.send(asked, group="700")["event"])
+                check(scene.rows("SELECT 1 FROM memory_upkeep_items WHERE preview IS NOT NULL") == [], "previewed in a group")
+                text = chat.ask(asked)
+                check("尚未写入" in text and "merge" in text and len(clusters()) == 1, "wrong preview")
+                check(chat.ask(asked) == text and len(clusters()) == 1, "the same preview was bought twice")
+                check(status(*numbers) == before and run(identity)[0] == "planned", "a preview changed memory")
+                chat.proved(memory + "dream preview", calls=1, group_refused=True)
+
+            with trial.run("dream start and cancel"):
+                state["hold"] = True
+                check(chat.ask(memory + "dream start " + identity).startswith(f"Dream 任务 {identity} 已进入 running。"), "not started")
+                wait(accepted.is_set, "the second group was not asked about")
+                check(len(clusters()) == 2 and status(*numbers).count("superseded") == 2, "the preview was not used")
+                chat.proved(memory + "dream start", paid_again=0)
+                check(chat.ask(memory + "dream cancel " + identity).startswith("Dream 任务已取消。"), "not cancelled")
+                state["hold"] = False
+                release.set()
+                time.sleep(7)
+                check(run(identity)[0] == "cancelled" and len(clusters()) == 2, "a cancelled run asked again")
+                chat.proved(memory + "dream cancel", later_calls=0)
+                check("[cancelled]" in chat.ask(memory + "dream status " + identity), "wrong status")
+                chat.proved(memory + "dream status")
+                accepted.clear()
+                release.clear()
+
+        with online(interrupt=True) as chat:
+            with trial.run("dream resume"):
+                check(run(identity)[0] == "cancelled" and len(clusters()) == 2, "a restart went on by itself")
+                state["hold"] = True
+                check("已进入 running" in chat.ask(memory + "dream resume " + identity), "not resumed")
+                chat.proved(memory + "dream resume")
+                wait(accepted.is_set, "the third group was not asked about")
+                check(len(clusters()) == 3 and status(*numbers).count("superseded") == 3, "a known answer was bought again")
+        state["hold"] = False
+        release.set()
+
+        with online() as chat:
+            with trial.run("dream retry"):
+                check(ended(identity) == "partial_failed" and len(clusters()) == 3, "an interrupted call was bought again")
+                check("结果未知 1" in chat.ask(memory + "dream status " + identity), "unknown call not shown")
+                check("没有可以重试的组" in chat.ask(memory + "dream retry " + identity)
+                      and len(clusters()) == 3, "an unknown call was retried")
+
+            with trial.run("dream history"):
+                rows = chat.data(memory + "dream list")["runs"]
+                check([r["state"] for r in rows if r["id"] == identity] == ["partial_failed"], "run not listed")
+                text = chat.ask(memory + "dream show " + identity)
+                check("operation " in text and not any(body in text for pair in NIGHT_PAIRS.values() for body in pair),
+                      "a run was shown with its text")
+                chat.proved(memory + "dream show", private_text=False)
+
+            with trial.run("dream rollback"):
+                newest, oldest = [n for n, in scene.rows("SELECT id FROM memory_upkeep_operations ORDER BY id DESC")]
+                check(chat.ask(memory + f"dream rollback operation {newest}") == "Dream operation 已回滚。"
+                      and status(*numbers).count("superseded") == 2, "operation not taken back")
+                kept, = scene.rows("""SELECT f.id FROM memory_equivalences q JOIN memory_facts f ON f.id=q.target
+                                      WHERE q.execution IN(SELECT execution FROM memory_upkeep_items)""")[0]
+                chat.data(memory + f"update {kept} fixture correction")
+                standing = scene.rows("SELECT id,revision,status FROM memory_facts ORDER BY id")
+                check(f"停在 operation {oldest}" in chat.ask(memory + "dream rollback run " + identity)
+                      and scene.rows("SELECT id,revision,status FROM memory_facts ORDER BY id") == standing,
+                      "a rollback went over a later change")
+                chat.proved(memory + "dream rollback", stopped_by_later_change=True)
+
+            with trial.run("dream known failure"):
+                # Of a second plan the model answers one group twice in no usable form: that one is asked again.
+                state["broken"] = 2
+                text = chat.ask(memory + "dream plan")
+                second = re.match(r"Dream 计划 (\S+)：", text).group(1)
+                chat.ask(memory + "dream start " + second)
+                check(ended(second) == "partial_failed", "an unusable answer was applied")
+                bought = len(clusters())
+                check("已进入 running" in chat.ask(memory + "dream retry " + second), "not retried")
+                check(ended(second) == "completed" and len(clusters()) == bought + 1, "wrong retry")
+                chat.proved(memory + "dream retry", bought=1, unknown_retried=False)
+
+            with trial.run("self-reflection"):
+                talk("fixture talk about lighthouses")
+                state["broken"] = 2
+                text = chat.ask(memory + "self-reflection run")
+                third = re.match(r"Self Reflection (\S+) 已开始", text).group(1)
+                check(ended(third) == "partial_failed", "an unusable reflection was applied")
+                chat.proved(memory + "self-reflection run")
+                text = chat.ask(memory + "self-reflection status " + third)
+                check("[partial_failed]" in text and "lighthouses" not in text, "wrong reflection status")
+                batch, = scene.rows("SELECT number FROM memory_upkeep_items WHERE run=? AND state='failed'", third)[0]
+                check(chat.ask(memory + f"self-reflection retry {batch}") == "已登记原批次重试，保留预算和回执。", "not retried")
+                check(ended(third) == "completed" and scene.rows(
+                    "SELECT count(*) FROM memory_versions v JOIN memory_facts f ON f.id=v.fact WHERE f.kind='self' AND v.body LIKE '%lighthouses%'")
+                      != [(0,)], "the batch was not read")
+                chat.proved(memory + "self-reflection retry", batch=batch)
+                check("没有可重试" in chat.ask(memory + f"self-reflection retry {batch}"), "retried what was read")
+
+        # The vectors of the same memories: asking for them all again is confirmed first.
+        plain = host.config.read_text()
+        hybrid = re.sub(r'mode\s*=\s*"lexical-only"', 'mode="hybrid"\n[memory.embedding]\nprovider="openai_compatible"\n'
+                        f'model="fixture"\nbase_url="{url}"\ndimensions=2', plain)
+        check(hybrid != plain, "no memory mode to change")
+        host.config.write_text(hybrid)
+        active, = scene.rows("SELECT count(*) FROM memory_facts WHERE status='active'")[0]
+        covered = lambda: dict(scene.rows("SELECT profile,count(*) FROM fact_vectors GROUP BY profile"))
+        with online() as chat:
+            with trial.run("embedding rebuild"):
+                wait(lambda: list(covered().values()) == [active], "vectors missing")
+                bought = state["vectors"]
+                number = chat.confirm(memory + "embedding rebuild")
+                check(state["vectors"] == bought and list(covered().values()) == [active], "rebuilt before confirmation")
+                check(f"重新排队 {active} 条" in chat.ask(f"确认 {number}"), "not queued")
+                wait(lambda: list(covered().values()) == [active], "vectors not rebuilt")
+                check(state["vectors"] == bought + active, "vectors bought more than once")
+                chat.proved(memory + "embedding rebuild", confirmed=number, vectors=active)
+            current, = covered()
+        with closing(sqlite3.connect(host.data / "core.sqlite")) as db:
+            db.execute("""INSERT INTO fact_vectors SELECT fact,?,purpose,dimension,content_hash,revision,vector
+                          FROM fact_vectors WHERE profile=?""", ("a" * 64, current))
+            db.commit()
+        with online() as chat, trial.run("embedding purge"):
+            check(chat.ask(memory + "embedding purge-old") == "已清理 1 个非当前 Embedding Profile。"
+                  and covered() == {current: active}, "wrong vectors dropped")
+            chat.proved(memory + "embedding purge-old", kept=active)
+
+
+@contextmanager
 def loopback_models():
     """A model endpoint on loopback: a fixed answer and a fixed model list."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1990,6 +2341,7 @@ def scenarios(root, source, lease):
                            ("settings", settings), ("operations", operations),
                            ("plugins", plugins), ("work", work),
                            ("groups", groups), ("forget", forget),
+                           ("night", lambda t, s: night(t, s, root / "ext")),
                            ("memory", lambda t, s: memory(t, s, False)),
                            ("admin-memory", lambda t, s: memory(t, s, True))):
             with trial.run(name):

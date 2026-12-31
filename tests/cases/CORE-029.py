@@ -9,7 +9,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from tests.harness import memory_settings, outcome
+from tests.harness import memory_settings, night_commands, outcome
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -448,6 +448,7 @@ def run(ctx):
         decision["selected"] == "exact"
         and decision["matches"] == decision["cases"] == 36,
     )
+    night_commands.vectors(ctx)
     return {
         "corpus": gold["source_commit"],
         "original": main["source_commit"],
