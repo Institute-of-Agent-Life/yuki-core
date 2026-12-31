@@ -540,7 +540,7 @@
    "agent_tool_result_max_characters"
   ],
   "category": "agent",
-  "default": "32000"
+  "default": "64000"
  },
  {
   "key": "web.search_max_results",

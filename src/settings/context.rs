@@ -37,9 +37,9 @@ impl Family for Settings {
                 .map(u64::try_from)
                 .transpose()?,
             timezone: timezone(env, "DEFAULT_TIMEZONE")?,
-            // The Host's own bounds, narrower than upstream's: a page outside them is refused
-            // by `Config::validate` too, which cannot name the variable.
-            result_page: count("TOOLING_RESULT_TOKEN_BUDGET", 512..=32000)?,
+            // A page is counted in characters, four to a token.
+            result_page: count("TOOLING_RESULT_TOKEN_BUDGET", 1..=i64::MAX / 4)?
+                .map(|tokens| tokens * 4),
             frames: count("VISION_MAX_FRAMES_PER_TURN", 1..=i64::MAX)?,
             search_results: count("WEB_SEARCH_MAX_RESULTS", 1..=20)?,
         })

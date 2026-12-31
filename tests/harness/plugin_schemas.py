@@ -96,7 +96,29 @@ def exercise(ctx, Manager):
             reply(answer, "done")
             owner.finished(event)
             stored(ctx, owner, event)
+            disabled(ctx, owner, peer, model)
     return {"frames": len(frames)}
+
+
+def disabled(ctx, owner, peer, model):
+    """A plugin is disabled between a read and the same read asked again in the next answer."""
+    event = owner.human("读一下现在的样例")
+    _, answer = owner.wire(model)
+    reply(answer, calls=[call("read-1", "read_fixture", {"value": "same"})])
+    peer.answer(peer.take(), {"value": "same"})
+    before, answer = owner.wire(model)
+    ran = len((peer.folder / "frames.jsonl").read_text(encoding="utf-8").splitlines())
+    owner.op("host", "enable", "manager", "false")
+    reply(answer, calls=[call("read-2", "read_fixture", {"value": "same"})])
+    after, answer = owner.wire(model)
+    seen = {m["tool_call_id"]: json.loads(m["content"]) for m in after["messages"] if m.get("tool_call_id", "").startswith("read-")}
+    name = "a read asked again after its plugin was disabled is refused, not given the earlier result, by the same tool table"
+    ctx.equal(name, (seen["read-1"].get("data", seen["read-1"]), "error" in seen["read-1"], seen["read-2"]["ok"], seen["read-2"]["error"],
+                     len((peer.folder / "frames.jsonl").read_text(encoding="utf-8").splitlines()) - ran, after["tools"] == before["tools"]),
+              ({"value": "same"}, False, False, "plugin_tool_denied", 0, True))
+    ctx.witness("tests/integration/test_new_call_read_facts.py::test_runner_does_not_reuse_a_different_read_call[False]", name)
+    reply(answer, "done")
+    owner.finished(event)
 
 
 def stored(ctx, owner, event):

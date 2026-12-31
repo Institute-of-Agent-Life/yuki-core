@@ -8,11 +8,26 @@ const VALIDATION: &str = "tool_input_validation_failed";
 
 pub(crate) type Rejection = Refusal;
 
-pub(crate) fn undeclared() -> Rejection {
-    Refusal::new("undeclared_tool", "本轮没有声明这个工具，未执行。")
+const NOT_DECLARED: &str = "tool_not_declared";
+const CHOICE: &str = "tool_choice_mismatch";
+
+pub(crate) fn undeclared(name: &str) -> Rejection {
+    Refusal::new(
+        NOT_DECLARED,
+        format!("没有名为 {name} 的工具；只调用当前声明的工具。"),
+    )
+}
+/// The stored result of a refused call. Arguments that break a declared tool's schema are answered with
+/// executed:false, as upstream's coordinator does; an unknown name only with that there is no such tool.
+pub(crate) fn stored(error: &str, message: String) -> Value {
+    let mut out = Refusal::new(error, message).result();
+    if [VALIDATION, CHOICE].contains(&error) {
+        out["invalid_call"] = json!(true);
+    }
+    out
 }
 pub(crate) fn choice_mismatch() -> Rejection {
-    Refusal::new("tool_choice_mismatch", "本轮只允许调用指定的工具，未执行。")
+    Refusal::new(CHOICE, "本轮只允许调用指定的工具，未执行。")
 }
 pub(crate) fn malformed() -> Rejection {
     Refusal::new(VALIDATION, "参数必须是 JSON 对象。")
@@ -28,7 +43,7 @@ pub(crate) fn validate(
     allowed: bool,
 ) -> Result<Option<Rejection>> {
     let Some(schema) = schema else {
-        return Ok(Some(undeclared()));
+        return Ok(Some(undeclared(name)));
     };
     if !allowed {
         return Ok(Some(choice_mismatch()));
@@ -157,7 +172,7 @@ mod tests {
         assert_eq!(old.message, "不接受参数 topic");
         assert_eq!(
             validate("x", None, &json!({}), true).unwrap().unwrap(),
-            undeclared()
+            undeclared("x")
         );
     }
 }

@@ -24,6 +24,25 @@ pub(crate) async fn request(conn: &mut SqliteConnection, work: &str) -> Result<O
     Ok(text.filter(|text| !text.trim().is_empty()))
 }
 
+/// The same for a turn that looks at the Work: what it is shown leaves with the message.
+pub(super) async fn shown(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    work: &str,
+) -> Result<Option<String>> {
+    let Some(text) = request(conn, work).await? else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "INSERT OR IGNORE INTO quoted_requests SELECT ?,event FROM work_accept_sources WHERE work=?",
+    )
+    .bind(exec)
+    .bind(work)
+    .execute(conn)
+    .await?;
+    Ok(Some(excerpt(&text)))
+}
+
 pub(crate) fn excerpt(text: &str) -> String {
     text.chars().take(EXCERPT).collect()
 }
@@ -130,8 +149,8 @@ pub(super) async fn recent(conn: &mut SqliteConnection, exec: &str) -> Result<Va
         .await?;
         let mut item = json!({"work_id":id,"state":status});
         let place = if goal.is_empty() {
-            if let Some(text) = request(conn, &id).await? {
-                item["request"] = json!(excerpt(&text));
+            if let Some(text) = shown(conn, exec, &id).await? {
+                item["request"] = json!(text);
             }
             "recent_execution"
         } else {
