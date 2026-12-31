@@ -584,6 +584,20 @@ pub async fn reconcile(conn: &mut SqliteConnection, id: &str, now: i64) -> Resul
         .await?;
     Ok(true)
 }
+/// A plugin may no longer tell this conversation anything: what waits there for its events, whatever else it
+/// waits for, waits no more, and the Work stays open for whoever resumes it (upstream `revoke_target`).
+pub(crate) async fn revoked(conn: &mut SqliteConnection, plugin: &str, entry: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE work_waits SET state='cancelled' WHERE state IN('proposed','armed')
+          AND work IN(SELECT id FROM work_nodes WHERE entry=?2)
+          AND id IN(SELECT wait FROM work_wait_terms WHERE kind='plugin_event' AND target=?1)",
+    )
+    .bind(plugin)
+    .bind(entry)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
 /// The turn does not wait after all: something new for it came with the call.
 pub async fn forgo(conn: &mut SqliteConnection, exec: &str, logical: &str) -> Result<()> {
     sqlx::query("UPDATE work_waits SET state='cancelled' WHERE execution=? AND logical=? AND state='proposed'")

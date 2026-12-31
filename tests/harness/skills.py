@@ -73,7 +73,7 @@ class Cast(Lab):
     def __init__(self, ctx, model, site):
         self.ctx, self.model, self.live, self.site = ctx, model, None, site
         self.o = Owner(ctx, "skill-nodes", 66)
-        self.o.config(model, "root_tool_calls=96\n[media]\ndownload_origins=" + json.dumps([site.origin]) + "\n")
+        self.o.config(model, "root_tool_calls=96\nresult_page_budget=8000\n[media]\ndownload_origins=" + json.dumps([site.origin]) + "\n")
         self.people, self.accounts, self.keys, self.groups, self.calls = {}, {}, 0, 5000, 0
         self.moments = {}
         self.secrets = self.o.svc.data / "command.secrets.json"

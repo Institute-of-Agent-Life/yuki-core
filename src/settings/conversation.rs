@@ -1,5 +1,6 @@
-//! How conversations open, wait and wake. Unset, Yuki pauses between the parts of a reply, lets an
-//! open group fall quiet before she answers it, and wakes only for what a person or a plugin starts.
+//! How conversations open, wait and wake. Unset, Yuki answers a person after `merge_ms` and an open
+//! group once it has been quiet for three seconds, pauses between the parts of a reply, and wakes
+//! only for what a person or a plugin starts.
 use super::{Env, Family, Unsupported};
 use crate::{Result, config::Config};
 use std::{collections::HashSet, path::Path, time::Duration};
@@ -13,8 +14,8 @@ pub(crate) struct Settings {
     proactive: bool,
     /// Seconds between two wakes of her own.
     interval: Option<f64>,
-    /// Milliseconds an open group has to be quiet before an answer nobody asked for. None, it is not waited for.
-    pub(crate) quiet_ms: Option<i64>,
+    /// Milliseconds an open group has to be quiet before an answer nobody asked for.
+    pub(crate) quiet_ms: i64,
     /// Whether a new message ends a turn Yuki began herself.
     pub(crate) interrupts: bool,
     /// Messages on each side of the one read_chat reads around.
@@ -100,11 +101,8 @@ impl Family for Settings {
                 .unwrap_or(true),
             interval: seconds("CONVERSATION_SELF_WAKEUP_INTERVAL_SECONDS")?
                 .filter(|interval| *interval > 0.0),
-            quiet_ms: Some(
-                (seconds("CONVERSATION_AUTONOMOUS_DEBOUNCE_SECONDS")?.unwrap_or(3.0) * 1000.0)
-                    as i64,
-            )
-            .filter(|quiet| *quiet > 0),
+            quiet_ms: (seconds("CONVERSATION_AUTONOMOUS_DEBOUNCE_SECONDS")?.unwrap_or(3.0) * 1000.0)
+                as i64,
             interrupts: env
                 .boolean("CONVERSATION_INTERRUPT_AUTONOMOUS_ON_NEW_MESSAGE")?
                 .unwrap_or(true),
@@ -139,7 +137,7 @@ mod tests {
         let unset = given(&[]).unwrap().conversation;
         assert_eq!(
             (unset.pause, unset.quiet_ms, unset.interrupts),
-            ((1.0, 2.0), Some(3000), true)
+            ((1.0, 2.0), 3000, true)
         );
         let none = given(&[
             ("DAILY_CHAT_MESSAGE_DELAY_MIN_SECONDS", "0"),
@@ -148,7 +146,7 @@ mod tests {
         ])
         .unwrap()
         .conversation;
-        assert!(none.pause().unwrap().is_none() && none.quiet_ms.is_none());
+        assert!(none.pause().unwrap().is_none() && none.quiet_ms == 0);
         for (min, max) in [("0.25", "0.5"), ("0.5", "0.25")] {
             let set = given(&[
                 ("DAILY_CHAT_MESSAGE_DELAY_MIN_SECONDS", min),
@@ -163,6 +161,15 @@ mod tests {
         let one = given(&[("DAILY_CHAT_MESSAGE_DELAY_MIN_SECONDS", "2")]).unwrap();
         let pause = one.conversation.pause().unwrap().unwrap().as_secs_f64();
         assert!((1.999..=2.001).contains(&pause));
+    }
+
+    #[test]
+    fn an_open_group_is_quiet_for_three_seconds_unless_a_setting_says_so() {
+        let quiet = |set: &[(&str, &str)]| given(set).unwrap().conversation.quiet_ms;
+        assert_eq!(quiet(&[]), 3000);
+        let name = "CONVERSATION_AUTONOMOUS_DEBOUNCE_SECONDS";
+        assert_eq!(quiet(&[(name, "0")]), 0);
+        assert_eq!(quiet(&[(name, "1.5")]), 1500);
     }
 
     #[test]

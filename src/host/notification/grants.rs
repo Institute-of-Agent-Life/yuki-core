@@ -156,6 +156,7 @@ pub(super) async fn mutate(db: &mut SqliteConnection, call: &Call) -> Result<Val
         for (publication, ordinal) in waiting {
             super::retry::refused(db, &publication, ordinal, "target_grant_revoked").await?;
         }
+        crate::work::wait::revoked(db, &call.plugin, &target.entry).await?;
     }
     let result = if enabled {
         json!({"target_type":call.params["target"]["target_type"],

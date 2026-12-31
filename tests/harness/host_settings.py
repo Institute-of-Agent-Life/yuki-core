@@ -17,7 +17,7 @@ REFUSED = {"APP_HOST": CANARY + ".example", "APP_PORT": "65536", "DATABASE_URL":
            "SOUL_FILE": f"/srv/{CANARY}.md", "PLATFORMS_FILE": f"/srv/{CANARY}.toml", "DEFAULT_TIMEZONE": CANARY,
            "MEMORY_SELF_REFLECTION_TIMEZONE": CANARY, "MEMORY_SELF_REFLECTION_QUIET_SECONDS": "-1",
            "MEMORY_SELF_REFLECTION_MAX_DAILY_CALLS": "0", "CONTEXT_COMPACT_TRIGGER_TOKENS": "0",
-           "TOOLING_RESULT_TOKEN_BUDGET": "511", "WEB_SEARCH_MAX_RESULTS": "21", "VISION_MAX_FRAMES_PER_TURN": "0",
+           "TOOLING_RESULT_TOKEN_BUDGET": "0", "WEB_SEARCH_MAX_RESULTS": "21", "VISION_MAX_FRAMES_PER_TURN": "0",
            "MAX_QQ_MESSAGE_CHARS": CANARY, "REPLY_HARD_MAX_MESSAGES": "0", "ENABLED_GROUPS": "700," + CANARY,
            "OBSERVE_ENABLED_GROUPS": CANARY, "PLUGIN_SYSTEM_ENABLED": CANARY, "MEMORY_SEMANTIC_ENABLED": CANARY,
            "ONEBOT_RECONNECT_CATCHUP_MAX_AGE_SECONDS": "-1", "WATCHDOG_CHECK_INTERVAL_SECONDS": "-1",
@@ -42,6 +42,17 @@ REFUSED = {"APP_HOST": CANARY + ".example", "APP_PORT": "65536", "DATABASE_URL":
            "COMPUTER_SCREENSHOT_MAX_DIMENSION": "0", "COMPUTER_SCREENSHOT_MAX_PIXELS": CANARY,
            "SUBAGENTS_ENABLED": CANARY, "SUBAGENT_CONCURRENCY": "0", "WEB_TIMEOUT_SECONDS": "0",
            "MAX_OUTPUT_CHARACTERS": "0"}
+
+
+def kept(ctx, owner, doctor):
+    """A Host that ran an added plugin before the switch was off by default, as its store says once it is migrated."""
+    with closing(sqlite3.connect(owner.data / "core.sqlite")) as db, db:
+        db.execute("INSERT INTO core_meta(key,value) VALUES('setting-kept:PLUGIN_SYSTEM_ENABLED','true')")
+    ctx.equal("a deployment that had plugins on goes on with them, until it turns them off",
+              ("notices" in doctor()[1], doctor(PLUGIN_SYSTEM_ENABLED="false")[1]["notices"]),
+              (False, ["PLUGIN_SYSTEM_ENABLED turns plugin added off"]))
+    with closing(sqlite3.connect(owner.data / "core.sqlite")) as db, db:
+        db.execute("DELETE FROM core_meta WHERE key LIKE 'setting-kept:%'")
 
 
 def decided_plugins(ctx, owner, clean):
@@ -120,8 +131,11 @@ def scenes(ctx):
         "grants=[]\n" for name, namespace in (("added", "someone.added"), ("env", "official.env"))), encoding="utf-8")
     ctx.equal("PLUGIN_SYSTEM_ENABLED turns off what a person added and nothing official",
               doctor(PLUGIN_SYSTEM_ENABLED="false")[1]["notices"], ["PLUGIN_SYSTEM_ENABLED turns plugin added off"])
+    off = "and one it says nothing of keeps them off too, and says how they run"
+    ctx.equal(off, doctor()[1]["notices"], ["PLUGIN_SYSTEM_ENABLED is not set, so plugin added is off"])
+    kept(ctx, owner, doctor)
     file.write_text(original, encoding="utf-8")
-    decided_plugins(ctx, owner, clean)
+    decided_plugins(ctx, owner, {**clean, "PLUGIN_SYSTEM_ENABLED": "true"})
 
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))

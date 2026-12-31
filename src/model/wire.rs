@@ -267,7 +267,7 @@ mod tests {
         let answer = json!({"choices":[{"message":{"tool_calls":[{"id":"original","function":{"name":"history_query","arguments":"{}"}}]}}]});
         assert_eq!(
             Protocol::Chat.check_declarations(&answer, &paid).unwrap()["original"],
-            tool_rejection::undeclared()
+            tool_rejection::undeclared("history_query")
         );
     }
     #[test]
@@ -294,6 +294,6 @@ mod tests {
         assert!(turn.intents[0].get("rejected").is_none());
         assert_eq!(turn.intents[0]["payload"]["max_results"], 7);
         assert_eq!(turn.intents[1]["rejected"], "tool_input_validation_failed");
-        assert_eq!(turn.intents[2]["rejected"], "undeclared_tool");
+        assert_eq!(turn.intents[2]["rejected"], "tool_not_declared");
     }
 }

@@ -25,7 +25,7 @@ pub(crate) fn active() -> bool {
     ACTIVE.load(Ordering::Acquire) != 0
 }
 
-pub(super) fn configured() -> bool {
+pub(crate) fn configured() -> bool {
     std::env::var("SNOWLUMA_VNC_HOST").is_ok_and(|s| !s.trim().is_empty())
 }
 

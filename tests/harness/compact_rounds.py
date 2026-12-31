@@ -5,6 +5,7 @@ and the Host's own estimate of it, and the soft trigger is set in chat, relative
 import json
 import queue
 import re
+import sqlite3
 import threading
 import time
 from contextlib import closing, contextmanager
@@ -239,14 +240,27 @@ class Rounds:
         else:
             packet = self._said(text, group)
         self.said = str(packet["message_id"])
-        facts, deadline = [], time.monotonic() + 60
         ended = ("SELECT 1 FROM events e JOIN executions x ON x.source=e.id WHERE e.source_key=? "
                  "AND x.state IN('completed','held')")
+        return self.serve(first, lambda: self.d.rows(ended, self.said), respond, usage, private)
+
+    def wake(self, work, respond):
+        """The time this Work waits for has come. Answer the model until the Work waits again."""
+        first = self.d.rows("SELECT coalesce(max(rowid),0) FROM model_requests")[0][0]
+        armed = "SELECT id FROM work_waits WHERE work=? AND state='armed'"
+        (before,), = self.d.rows(armed, work)
+        with closing(sqlite3.connect(self.d.svc.data / "core.sqlite", timeout=10)) as db, db:
+            db.execute("UPDATE work_wait_terms SET due=1 WHERE wait=?", (before,))
+        return self.serve(first, lambda: self.d.rows(armed, work) not in ([], [(before,)]), respond)
+
+    def serve(self, first, over, respond, usage=None, private=EXECUTION_CHECKPOINT):
+        """Answer the model until it is `over`. Returns what each request after `first` was."""
+        facts, deadline = [], time.monotonic() + 60
         while True:
             try:
                 raw, q = self.model.receive(timeout=0.05)
             except queue.Empty:
-                if self.d.rows(ended, self.said) and self.model.wires.empty():
+                if over() and self.model.wires.empty():
                     break
                 if time.monotonic() > deadline:
                     raise AssertionError(f"the turn did not end after {[f['kind'] for f in facts]}") from None

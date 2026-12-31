@@ -39,6 +39,13 @@ pub(super) async fn read(store: &Store, service: &Service) -> Result<Value> {
             rows.push(row);
         }
     }
+    for (name, platform) in crate::gateway::health::platforms(store).await? {
+        let mut row = platform.summary();
+        row["name"] = json!(name);
+        row["last_error_category"] = json!(platform.error());
+        row["checked_at"] = json!(now);
+        rows.push(row);
+    }
     let mut state = crate::host::maintenance_state(store).await?;
     let mut reflection = state["reflection"].take();
     reflection["name"] = json!("memory_self_reflection");
@@ -232,6 +239,7 @@ pub(crate) async fn assert_history_isolation(store: &Store) {
             let health = timeout(Duration::from_secs(3), crate::health(State(store.clone())))
                 .await
                 .expect("public health waited for history")
+                .unwrap()
                 .0;
             assert_eq!(health["status"], "ok", "{phase}");
             assert_eq!(health["memory_maintenance_last_success_at"], Value::Null);
