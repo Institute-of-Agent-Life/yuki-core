@@ -458,6 +458,9 @@ def run(ctx):
         ctx.write("sdk-failure.json", {"stderr": built.stderr})
     ctx.equal("candidate SDK distributions build and cross-verify", built.returncode, 0)
     schema = json.loads((ctx.root / "protocol/baseline-v4/admin-openapi.json").read_bytes())
+    # The fixture is older than the chains, which 4.2.1 gives with the document (admin_api/model_models.py).
+    schema["components"]["schemas"]["ModelDocument"]["properties"]["fallbacks"] = {
+        "type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}}
     results = {}
     with Recorder() as original, Recorder() as changed:
         owner, environment = setup(ctx, "profile-normal", original)
