@@ -384,7 +384,8 @@ fn refused(status: u16, bytes: &[u8]) -> Option<&'static str> {
 
 async fn ask(input: &str) -> std::result::Result<(bool, Value), &'static str> {
     let cfg = draft(input).map_err(|_| "LLMConfigurationError")?;
-    let client = reqwest::Client::builder()
+    let client = crate::https::client()
+        .map_err(|_| "LLMConfigurationError")?
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(chain::CONNECT_TIMEOUT)

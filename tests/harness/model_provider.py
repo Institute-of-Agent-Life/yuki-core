@@ -13,10 +13,12 @@ import threading
 import time
 import tomllib
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tests.harness.certificates import trusted
 from tests.harness.compact import call
 from tests.harness.drawing import base
 from tests.harness.model_fallback import (CUT, E2E, HOLD, KEYLESS, NATIVE, Vendor, chat, hop, refused_url, responses, spare,
@@ -728,11 +730,11 @@ def paid(ctx, live, seen):
 
 class Silent:
     """A place that takes every connection and then says nothing; as a proxy it opens each tunnel first, and refuses
-    those it has a status in `refusing` for."""
+    those it has a status in `refusing` for. With a port in `onward` a tunnel leads there."""
 
     def __init__(self, proxy=False):
         self.proxy, self.count, self.open = proxy, 0, []
-        self.refusing, self.connects = [], []
+        self.refusing, self.connects, self.onward = [], [], None
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self.accept, daemon=True).start()
@@ -758,10 +760,26 @@ class Silent:
                     elif head.startswith(b"CONNECT model.test:443 "):
                         peer.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
                         self.count += 1
+                        if self.onward:
+                            self.connects.append("tunnel")
+                            far = socket.create_connection(("127.0.0.1", self.onward))
+                            self.open.append(far)
+                            peer.settimeout(None)
+                            for ends in ((peer, far), (far, peer)):
+                                threading.Thread(target=self.carry, args=ends, daemon=True).start()
                 except OSError:
                     pass
             else:
                 self.count += 1
+
+    @staticmethod
+    def carry(source, target):
+        try:
+            while data := source.recv(65536):
+                target.sendall(data)
+            target.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
 
     def close(self):
         self.listener.close()
@@ -769,11 +787,42 @@ class Silent:
             peer.close()
 
 
+@contextmanager
+def behind_tls(context, answer):
+    """A provider that is reached over TLS alone: its port, and the requests it got."""
+    asked = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            asked.append(self.path)
+            body = json.dumps(answer).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield server.server_port, asked
+        finally:
+            server.shutdown()
+
+
 def transport(ctx, live, seen):
-    """T1220 to T1223, T1225 and T1226: connecting has a time of its own, and what follows it has not."""
+    """T1220 to T1223, T1225, T1226 and T1228: connecting has a time of its own, and what follows it has not."""
     file = "tests/integration/test_model_transport_failure_e2e.py::test_"
-    with closing(Silent()) as silent, closing(Silent(proxy=True)) as proxy:
-        environment = {**live.environment(), "HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}", "NO_PROXY": "127.0.0.1"}
+    authority, tls = trusted(live.studio.data.parent, "model.test")
+    with closing(Silent()) as silent, closing(Silent(proxy=True)) as proxy, \
+            behind_tls(tls, DONE["responses"]) as (port, reached):
+        environment = {**live.environment(), "HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}", "NO_PROXY": "127.0.0.1",
+                       "SSL_CERT_FILE": str(authority)}
         with live.o.svc.running(environment=environment):
             def hung(place, url, sends, **fields):
                 live.point(url, timeout_seconds=fields.pop("timeout_seconds", 30.0), **fields)
@@ -806,6 +855,14 @@ def transport(ctx, live, seen):
                 "JOIN activations a ON a.id=q.activation WHERE a.execution=?", execution)),
                 ("held", None, [502, 403, 502], 0, [("rejected", "connect_failed", None)] * 3))
             ctx.witness(file + "responses_retries_a_refused_proxy_connect[exhausted]", name)
+            proxy.refusing, proxy.connects, proxy.onward = [502, 403], [], port
+            live.point("https://model.test/v1", max_retries=2, **spoken("responses"))
+            execution, state, _ = live.lasted()
+            name = "a tunnel that opens at the third try leads to a model whose authority the environment names"
+            ctx.equal(name, (state, live.result(execution)["text"], proxy.connects, reached),
+                      ("completed", "done", [502, 403, "tunnel"], ["/v1/responses"]))
+            ctx.witness(file + "responses_retries_a_refused_proxy_connect[recovers]", name)
+            proxy.onward = None
             got, expected, took = hung(silent, address, 1, max_retries=0, timeout_seconds=600.0, **spoken("responses"))
             name = "without a connect timeout of its own a profile of 600 seconds connects within the 10 of the default"
             ctx.equal(name, (got, 9.5 < took < 15), (expected, True))

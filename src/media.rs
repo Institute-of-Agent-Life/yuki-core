@@ -105,7 +105,7 @@ impl Runtime {
             shared,
             gateway: cfg.gateway_transfer_directory,
             origins,
-            client: reqwest::Client::builder()
+            client: crate::https::client()?
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,

@@ -118,7 +118,7 @@ pub fn start(cfg: Option<Config>) -> Result<Option<Arc<Engine>>> {
         cfg.validate()?;
         Ok(Arc::new(Engine {
             cfg,
-            client: reqwest::Client::builder()
+            client: crate::https::client()?
                 .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
                 .timeout(crate::settings::get().web.timeout)
                 .redirect(reqwest::redirect::Policy::none())

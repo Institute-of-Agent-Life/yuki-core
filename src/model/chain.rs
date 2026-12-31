@@ -180,7 +180,7 @@ pub(crate) fn client_for<'a>(
         return Ok(Cow::Borrowed(client));
     }
     Ok(Cow::Owned(
-        reqwest::Client::builder()
+        crate::https::client()?
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(connect)

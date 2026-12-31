@@ -472,7 +472,7 @@ pub fn start(
         return Ok(None);
     };
     cfg.validate()?;
-    let client = reqwest::Client::builder()
+    let client = crate::https::client()?
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)

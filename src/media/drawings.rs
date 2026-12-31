@@ -342,7 +342,7 @@ pub(crate) async fn fetch(
         {
             return Err("picture address is not public".into());
         }
-        let client = reqwest::Client::builder()
+        let client = crate::https::client()?
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(url.host_str().ok_or("picture address host")?, &found)

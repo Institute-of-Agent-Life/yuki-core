@@ -20,6 +20,44 @@ struct Request {
     timeout_seconds: f64,
 }
 
+/// What every client of this program is built from. Where the environment names certificate authorities, they are the
+/// only ones trusted, a file before a directory (oracle http_environment.py).
+pub(crate) fn client() -> Result<reqwest::ClientBuilder> {
+    let named = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    authorities(named("SSL_CERT_FILE"), named("SSL_CERT_DIR"))
+}
+fn authorities(
+    file: Option<std::ffi::OsString>,
+    folder: Option<std::ffi::OsString>,
+) -> Result<reqwest::ClientBuilder> {
+    const UNREADABLE: &str = "SSL_CERT_FILE or SSL_CERT_DIR names no readable certificates";
+    let read = |path: &std::path::Path| -> Result<Vec<reqwest::Certificate>> {
+        let bytes = std::fs::read(path).map_err(|_| UNREADABLE)?;
+        Ok(reqwest::Certificate::from_pem_bundle(&bytes).map_err(|_| UNREADABLE)?)
+    };
+    let found = if let Some(file) = file {
+        let found = read(file.as_ref())?;
+        if found.is_empty() {
+            return Err(UNREADABLE.into());
+        }
+        found
+    } else if let Some(folder) = folder {
+        // What is no certificate there is passed over, as OpenSSL does.
+        std::fs::read_dir(folder)
+            .map_err(|_| UNREADABLE)?
+            .flatten()
+            .filter_map(|entry| read(&entry.path()).ok())
+            .flatten()
+            .collect()
+    } else {
+        return Ok(reqwest::Client::builder());
+    };
+    Ok(found.into_iter().fold(
+        reqwest::Client::builder().tls_built_in_root_certs(false),
+        reqwest::ClientBuilder::add_root_certificate,
+    ))
+}
+
 /// Up to 1 MiB of standard input.
 pub fn input() -> Result<String> {
     let mut text = String::new();
@@ -50,7 +88,7 @@ pub async fn send(input: &str) -> Result<Value> {
         "POST" => reqwest::Method::POST,
         _ => return Err("unsupported HTTPS method".into()),
     };
-    let client = reqwest::Client::builder()
+    let client = client()?
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
@@ -93,6 +131,19 @@ pub async fn send(input: &str) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_authorities_have_to_be_there() {
+        let folder = std::env::temp_dir().join(format!("yuki-ca-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("ca.pem");
+        assert!(authorities(Some(file.clone().into()), None).is_err());
+        std::fs::write(&file, "no certificate").unwrap();
+        assert!(authorities(Some(file.into()), None).is_err());
+        assert!(authorities(None, Some(folder.clone().into())).is_ok());
+        assert!(authorities(None, None).is_ok());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[tokio::test]
     async fn only_https_is_sent_and_a_refusal_repeats_nothing() {
