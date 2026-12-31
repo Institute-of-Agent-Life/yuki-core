@@ -15,11 +15,12 @@ import tomllib
 import uuid
 import zlib
 from collections import namedtuple
-from contextlib import closing
+from contextlib import closing, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, urlopen
 
 from tests.harness.compact import Owner, call, reply
+from tests.harness.tool_call_isolation import answer as native_answer, receipts
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
@@ -152,13 +153,14 @@ class Files:
 class Studio:
     """An owner whose Main answers at `chat`, and whose model file says who draws. The first profile chats."""
 
-    def __init__(self, ctx, name, chat, profiles, route=None, origins=(), extra="", schema=20):
+    def __init__(self, ctx, name, chat, profiles, route=None, origins=(), extra="", schema=20, remote=False):
         self.ctx, self.chat, self.calls = ctx, chat, 0
         self.o = Owner(ctx, name, schema)
         self.data = self.o.svc.data
         self.o.config(chat, binding=False)
         settings = self.data / "yuki.toml"
-        text = settings.read_text().replace("root_slots=8\n", "root_slots=60\n")
+        text = settings.read_text().replace(
+            "root_slots=8\n", "root_slots=60\n" + "allow_remote=true\n" * remote)
         settings.write_text('model_profiles_file="model_profiles.toml"\n' + text
                             + "\n[media]\ndownload_origins=" + json.dumps(list(origins)) + "\n" + extra)
         secret = self.data / "model_profiles.secrets.json"
@@ -168,8 +170,8 @@ class Studio:
         self.workspace.mkdir(exist_ok=True)
         self.profiles(profiles, route)
 
-    def profiles(self, profiles, route=None):
-        """`route` is an explicit image_generation chain; None leaves the purpose unset."""
+    def profiles(self, profiles, route=None, extra=()):
+        """`route` is an explicit image_generation chain; None leaves the purpose unset. `extra` ends the file."""
         lines = ["schema_version = 3"]
         for name, fields in profiles.items():
             lines += [f"[profiles.{name}]", *(f"{key} = {json.dumps(value)}" for key, value in fields.items())]
@@ -179,6 +181,7 @@ class Studio:
             lines.append(f'image_generation = "{route[0]}"')
             if route[1:]:
                 lines += ["[fallbacks]", "image_generation = " + json.dumps(route[1:])]
+        lines += extra
         (self.data / "model_profiles.toml").write_text("\n".join(lines) + "\n")
 
     def open(self, text):
@@ -258,6 +261,156 @@ WORKED = {
 }
 
 
+# An error that shows a picture, says it succeeded or cannot be read proves nothing about the picture.
+UNPROVEN = {
+    "a picture": (503, {"error": {"code": "server_is_overloaded"},
+                        "data": [{"b64_json": base64.b64encode(b"late").decode()}]}),
+    "an address": (429, {"error": {"code": "rate_limit_exceeded"}, "images": [{"url": "http://127.0.0.1:1/a.png"}]}),
+    "a success": (529, {"status": "succeeded"}),
+    "no JSON": (503, b"<html>busy</html>"),
+}
+# T4537: a failed answer that was worked on, its named error, and its (input tokens, reported cost).
+SPENT = {
+    "rate": (429, {"error": {"code": "rate_limit_exceeded"}}, "rate_limited", (None, 12345)),
+    "tokens": (503, {"usage": {"input_tokens": 12}}, "provider_overloaded", (12, None)),
+    "gemini": (429, {"usageMetadata": {"promptTokenCount": 12}}, "rate_limited", (12, None)),
+    "thinking": (429, {"usageMetadata": {"thoughtsTokenCount": 7}}, "rate_limited", (None, None)),
+    "detail": (503, {"usage": {"input_tokens_details": {"image_tokens": 3}}}, "provider_overloaded", (None, None)),
+    "embedded": (200, {"data": [{"error": {"code": "1008"}}]}, "quota_exhausted", (None, 12345)),
+    "empty": (200, {"data": []}, "no_image", (None, 12345)),
+    "timeout": (504, {}, "draw_outcome_unknown", (None, 12345)),
+}
+
+
+def spent(ctx, evidence):
+    """A failed drawing keeps what its vendor said it used, and buys no second picture."""
+    seen = {}
+    with Recorder() as chat, Recorder("/") as vendor, Recorder("/v1/images/generations") as spare:
+        origin = f"http://127.0.0.1:{vendor.server.server_port}"
+        studio = Studio(ctx, "draw-spent", chat, {"main": profile(base(chat))})
+        for case, (status, body, error, (tokens, cost)) in SPENT.items():
+            body, gemini = dict(body), "usageMetadata" in body
+            if "usage" not in body and not gemini:
+                body["usage"] = {"cost": 0.012345}
+            art = (profile(origin + "/v1beta", "gemini", "spent-" + case, protocol="gemini") if gemini else
+                   profile(origin + "/v1", "minimax" if case == "embedded" else "openai", "spent-" + case))
+            studio.profiles({"main": profile(base(chat)), "art": art, "spare": profile(base(spare))}, ["art", "spare"])
+            with studio.o.svc.running():
+                studio.open("只画一次 " + case)
+                got = studio.draw({"prompt": "只画一次"}, (vendor, answered(status, body))).result
+                again = studio.call("read_command", {"id": got["id"]})
+                rows, line = studio.attempts(got), usage_line(studio, model="spent-" + case)
+                seen[case] = {"error": got.get("error"), "attempts": rows, "line": line}
+                once = f"a failed drawing ({case}) is asked once, never of the spare, and read again as it ended"
+                ctx.equal(once, (len(rows), vendor.wires.empty(), spare.wires.empty(), got.get("error"),
+                                 again.get("error")), (1, True, True, error, error))
+                kept = f"a failed drawing ({case}) keeps exactly what its vendor reported"
+                ctx.equal(kept, (rows[0]["usage"]["total"], rows[0]["usage"]["input"], rows[0]["usage"]["billed_microusd"]),
+                          (None, tokens, cost))
+                summed = f"the usage line counts the failed drawing ({case}) as failed, with its cost or as unpriced"
+                ctx.equal(summed, ("请求 1 次，失败 1 次" in line, "1 次用量不全" in line, "画图费用 0.012345" in line,
+                                   "1 次未报费用" in line), (True, True, cost is not None, cost is None))
+                ctx.witness(f"{E2E}test_failed_drawing_keeps_its_usage_without_buying_a_second_picture[{case}-{status}-"
+                            f"response{list(SPENT).index(case)}-{error}]", once, kept, summed)
+                studio.close()
+    evidence["spent"] = seen
+
+
+class Refusing:
+    """An HTTPS proxy that writes down which host each connection asks for and opens none."""
+
+    def __enter__(self):
+        self.asked, owner = [], self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_CONNECT(self):
+                owner.asked.append(self.path)
+                self.send_response(502)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def addresses(ctx, evidence):
+    """The public address each configuration draws at. The proxy opens no connection, so no vendor is reached."""
+    workspace = "fixture.cn-beijing.maas.aliyuncs.com"
+    compatible = f"https://{workspace}/compatible-mode/v1"
+    ark = "https://ark.cn-beijing.volces.com/api/v3"
+    openai = "https://api.openai.com/v1"
+    seen = {}
+    with Recorder() as chat, Refusing() as proxy:
+        studio = Studio(ctx, "draw-addresses", chat, {"main": profile(base(chat), "deepseek")}, remote=True)
+        environment = {**os.environ, "HTTPS_PROXY": f"http://127.0.0.1:{proxy.server.server_port}", "NO_PROXY": ""}
+        environment.pop("https_proxy", None)
+        environment.pop("no_proxy", None)
+        studio.file("/workspace/a.png").write_bytes(picture(RED))
+        edit = {"prompt": "雪", "references": [{"what": "原图", "path": "/workspace/a.png"}]}
+
+        def draws(title, *requests):
+            """Each request's error, the host its connection asked for, and the address it was written for."""
+            found = []
+            with studio.o.svc.running(environment=environment):
+                studio.open(title)
+                for args in requests:
+                    before = len(proxy.asked)
+                    got = studio.draw(args).result
+                    row = studio.o.rows("SELECT request_json FROM model_requests WHERE id=?",
+                                        "drawing:" + got["id"]) if "id" in got else []
+                    found.append((got.get("error"), proxy.asked[before:],
+                                  json.loads(row[0][0])["url"] if row else None))
+                studio.close()
+            seen[title] = found
+            return found
+
+        for label, address, provider, path in (("ark", ark, "doubao", "generations"),
+                                               ("workspace", compatible, "qwen", "generations")):
+            studio.profiles({"main": profile(base(chat), "openai_compatible"),
+                             "art": profile(address, provider, capabilities=[])}, ["art"])
+            host = address.split("/")[2] + ":443"
+            kept = f"a configured {label} address is kept for drawing and editing"
+            ctx.equal(kept, draws(label, {"prompt": "雨"}, edit),
+                      [("provider_unreachable", [host], address + "/images/generations"),
+                       ("provider_unreachable", [host], address + "/images/" + path)])
+            ctx.witness(f"{E2E}test_configured_roots_for_generation_and_edit[{label}-{address}-{provider}-"
+                        "chat_completions-generations]", kept,
+                        f"{provider} is sent its documented drawing request and shows its picture",
+                        f"{provider} is sent its documented editing request, or refused before any")
+
+        # The workspace's own key draws without a route, at the workspace's own host. Its Main is answered here.
+        studio.profiles({"main": profile(base(chat), "deepseek"), "own": profile(compatible, "openai_compatible")})
+        own = "a Qwen workspace address draws at its own host"
+        ctx.equal(own, draws("own workspace", {"prompt": "天空"}),
+                  [("provider_unreachable", [workspace + ":443"], compatible + "/images/generations")])
+        ctx.witness(E2E + "test_workspace_endpoint_keeps_the_configured_host", own,
+                    "qwen is sent its documented drawing request and shows its picture")
+
+        for role in ("vision", "embedding", "asr"):
+            outcomes = []
+            for enabled, address in ((True, openai + "/different"), (False, openai), (True, openai)):
+                fields = {"enabled": enabled, "base_url": address, "model": "auxiliary", "api_key_env": "DRAW_FIXTURE_KEY"}
+                if role == "embedding":
+                    fields["provider"] = "openai_compatible"
+                studio.profiles({"main": profile(base(chat), "deepseek")}, extra=[
+                    f"[{role}]", *(f"{key} = {json.dumps(value)}" for key, value in fields.items())])
+                outcomes += draws(f"{role} {enabled} {address}", {"prompt": "海"})
+            only = f"a {role} key draws only while it is enabled and only at its own vendor's address"
+            ctx.equal(only, outcomes, [("no_image_model", [], None)] * 2 + [
+                ("provider_unreachable", ["api.openai.com:443"], openai + "/images/generations")])
+            ctx.witness(f"{E2E}test_auxiliary_key_only_draws_at_its_own_provider[{role}]", only,
+                        "openai is sent its documented drawing request and shows its picture")
+    evidence["addresses"] = seen
+
+
 def usage_line(studio, **chosen):
     """What `/ai admin usage` says of the calls these filters choose."""
     return studio.o.op("control", "read", "model.stats", json.dumps(
@@ -301,6 +454,13 @@ def failures(ctx, evidence):
                 ctx.equal(f"a drawing refusal that reports {case} never buys a second picture",
                           (got.result.get("error"), len(rows), rows[0]["not_accepted"], second.wires.empty()),
                           (error, 1, 0, True))
+            for case, (status, body) in UNPROVEN.items():
+                got = studio.draw({"prompt": "只画一次"}, (first, answered(status, body)))
+                rows = studio.attempts(got.result)
+                seen["unproven-" + case] = {"error": got.result.get("error"), "attempts": rows}
+                ctx.equal(f"a drawing error with {case} is unknown and never buys a second picture",
+                          (got.result.get("error"), [row["state"] for row in rows], second.wires.empty()),
+                          ("draw_outcome_unknown", ["unknown"], True))
             ctx.equal("a refused drawing keeps the cost its vendor reported",
                       seen["worked-cost"]["attempts"][0]["usage"]["billed_microusd"], 12345)
 
@@ -376,6 +536,20 @@ def references(ctx, evidence):
             ctx.equal("the path a drawing gives is one view_file reads",
                       (viewed.get("sha256"), shown(studio.body, "view-drawn")),
                       (hashlib.sha256(blue).hexdigest(), [blue]))
+            # Another run's picture already has the short name this one would get.
+            taken = []
+
+            def occupied():
+                ((run,),) = studio.o.rows("SELECT id FROM drawings WHERE state='running'")
+                taken.append(studio.workspace / "drawings" / f"{run[:8]}-1.png")
+                taken[0].write_bytes(b"an earlier picture")
+                return drawn(green)
+
+            got_beside = studio.draw({"prompt": "一只猫"}, (http, occupied)).result
+            ctx.equal("a drawing whose short name is taken is kept under its whole id beside the other",
+                      (got_beside["images"][0]["path"], studio.file(got_beside["images"][0]["path"]).read_bytes() == green,
+                       taken[0].read_bytes()),
+                      (f"/workspace/drawings/{got_beside['id']}-1.png", True, b"an earlier picture"))
             # A drawn file is itself a reference for the next drawing.
             edit = studio.draw({"prompt": "加一只鸟", "references": [{"what": "刚画的图", "path": image["path"]}]},
                                (http, drawn(green)))
@@ -432,8 +606,15 @@ def references(ctx, evidence):
             ctx.equal("a drawing is priced only by its vendor's own receipt", prices,
                       {"drawing:" + priced["id"]: ("reported", 12345), "drawing:" + unpriced["id"]: ("unpriced", None)})
             line = usage_line(studio, provider="openrouter")
-            ctx.check("the usage line sums what the vendor charged and counts what it did not price",
-                      "openrouter 画图费用 0.012345（供应商计费单位）" in line and "画图 1 次未报费用" in line)
+            summed = "the usage line sums what the vendor charged and counts what it did not price"
+            ctx.check(summed, "openrouter 画图费用 0.012345（供应商计费单位）" in line and "画图 1 次未报费用" in line)
+            # Read again, the first drawing is neither bought nor counted a second time.
+            again = studio.call("read_command", {"id": priced["id"]})
+            repeated = "a drawing read again is charged once"
+            ctx.equal(repeated, (again.get("status"), usage_line(studio, provider="openrouter"), http.wires.empty()),
+                      ("succeeded", line, True))
+            ctx.witness(E2E + "test_drawing_billing_is_only_the_amount_reported", summed, repeated,
+                        "a drawing is priced only by its vendor's own receipt")
             studio.close()
         # Yuki's own environment does not answer: there is nowhere to keep a picture.
         studio.profiles({"main": profile(base(http))})
@@ -506,6 +687,33 @@ def routes(ctx, evidence):
                           (False, "no_image_model", True, True, 0))
                 ctx.witness(f"{E2E}test_without_a_key_that_draws_she_is_told_what_is_missing[{case}]", missing)
                 studio.close()
+
+        # A plan login may chat and never draws, whatever vendor its address names.
+        for case, chats in (("chatgpt_plan", {**profile(base(http)), "oauth_account": "main"}),
+                            ("anthropic", profile(None, "anthropic", protocol="anthropic_messages"))):
+            native = case == "anthropic"
+            with Recorder("/v1/messages") if native else nullcontext(http) as wire:
+                studio.profiles({"main": {**chats, "base_url": base(wire)}})
+                with studio.o.svc.running():
+                    before = studio.requests()
+                    studio.event = studio.o.human("画不了的 key " + case)
+                    body, q = studio.o.wire(wire)
+                    if native:
+                        q.put((native_answer("anthropic_messages", [("draw-native", "draw", '{"prompt": "一只猫"}')]), 0))
+                        body, q = studio.o.wire(wire)
+                        result = dict(receipts("anthropic_messages", body))["draw-native"]
+                        q.put((native_answer("anthropic_messages"), 0))
+                    else:
+                        reply(q, calls=[call("draw-plan", "draw", {"prompt": "一只猫"})])
+                        body, q = studio.o.wire(wire)
+                        result = answer_of(body, "draw-plan")
+                        reply(q, "done")
+                    studio.o.finished(studio.event)
+                    missing = f"with only a chat model that cannot draw ({case}) Yuki is told what is missing"
+                    ctx.equal(missing, (result.get("ok"), result.get("error"), "OpenAI" in result["message"],
+                                        "key" in result["message"], studio.requests() - before),
+                              (False, "no_image_model", True, True, 0))
+                    ctx.witness(f"{E2E}test_without_a_key_that_draws_she_is_told_what_is_missing[{case}]", missing)
 
         plan = {**profile(base(other)), "oauth_account": "main"}
         studio.profiles({"main": profile(base(http)), "art": plan}, ["art"])
@@ -747,10 +955,12 @@ def in_flight(ctx, evidence):
         with svc.running():
             studio.body, studio.answer = studio.o.wire(http)
             again = answer_of(studio.body, f"draw-{studio.calls}")
-            ctx.equal("a drawing already paid is read again after a crash, not drawn again",
+            same = "a drawing already paid is read again after a crash, not drawn again"
+            ctx.equal(same,
                       (again["id"], shown(studio.body, f"draw-{studio.calls}"), art.wires.empty(), studio.requests(),
                        sorted((studio.workspace / "drawings").iterdir())),
                       (got.result["id"], [blue], True, before, files))
+            ctx.witness(E2E + "test_the_same_call_twice_pays_once", same)
             studio.close()
         evidence["in_flight"] = {"cancelled": row, "killed": told["error"]}
 
@@ -962,7 +1172,7 @@ def vendors(ctx, evidence):
 def accounting(ctx):
     """The paid side, for the card that owns physical attempts."""
     evidence = {}
-    for scene in (failures, references, routes, own_defaults, in_flight, vendors):
+    for scene in (failures, references, routes, own_defaults, in_flight, vendors, spent, addresses):
         scene(ctx, evidence)
     ctx.write("drawing-attempts.json", evidence)
 
