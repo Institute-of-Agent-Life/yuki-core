@@ -12,6 +12,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
+from tests.harness import layer_nodes
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -55,6 +56,9 @@ def run(ctx):
         counts = migration(ctx, s)
         ctx.write("dream-publication-boundary.json", publication_boundary(ctx, s))
         s.stop()
+    # Upstream's own resident and episode-index scenes, on a store of their own.
+    with Recorder() as model:
+        layer_nodes.run(ctx, model)
     ctx.write("resident-prefix-by-audience.json", prefix)
     ctx.write("memory-migration-counts.json", counts)
     ctx.write("domain-source-review.json", review)
