@@ -32,3 +32,10 @@ DROP VIEW memory_distill_pending;
 CREATE VIEW memory_distill_pending AS
  SELECT f.id,f.number,f.revision FROM memory_distill_unread u JOIN memory_facts f ON f.id=u.fact
  JOIN extract_fact_details d ON d.fact=f.id AND d.kind='episode' WHERE f.status='active';
+
+-- What an upkeep call was given to read goes when a message in it is cleaned, as it does when one is erased.
+CREATE TRIGGER forget_upkeep_mention AFTER INSERT ON participation_mention_redactions BEGIN
+ UPDATE memory_upkeep_items SET state='failed',reason='source_erased',input=NULL,aliases=NULL WHERE state='open' AND execution=NEW.execution;
+END;
+UPDATE memory_upkeep_items SET state='failed',reason='source_erased',input=NULL,aliases=NULL
+ WHERE state='open' AND execution IN(SELECT execution FROM participation_mention_redactions);

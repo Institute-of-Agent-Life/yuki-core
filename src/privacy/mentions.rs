@@ -208,7 +208,21 @@ async fn rewrite(
         .execute(&mut *db)
         .await?;
     for (position, segment) in frame.segments.iter().enumerate() {
-        if let Segment::Media { reference, .. } = segment {
+        if let Segment::Media {
+            reference, sticker, ..
+        } = segment
+        {
+            if let Some(sticker) = sticker {
+                sqlx::query(
+                    "UPDATE sticker_sources SET summary=? WHERE event=? AND summary!=''
+                     AND slot=(SELECT slot FROM media_sources WHERE event=sticker_sources.event AND segment=?)",
+                )
+                .bind(&sticker.summary)
+                .bind(event)
+                .bind(i64::try_from(position)?)
+                .execute(&mut *db)
+                .await?;
+            }
             sqlx::query("UPDATE media_sources SET origin=? WHERE event=? AND segment=? AND origin IS NOT NULL AND origin!=?")
                 .bind(reference)
                 .bind(event)
@@ -666,3 +680,6 @@ pub(crate) async fn transcript(
 ) -> Result<String> {
     Ok(clean(text, &names_taken(db, event).await?))
 }
+
+#[cfg(test)]
+mod tests;
