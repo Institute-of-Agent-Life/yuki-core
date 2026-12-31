@@ -245,6 +245,50 @@ pub fn render(path: &Path, bundled: bool) -> Result<()> {
     save(&root, name, &data, owner)
 }
 
+/// Upstream 4.2.1's own bytes (src/yuki/deployment_setup/snowluma_runtime.py). They run inside the
+/// SnowLuma container and ask this server only for its lifecycle state, over HTTP.
+const SCRIPTS: [(&str, &[u8]); 4] = [
+    ("entrypoint.sh", include_bytes!("snowluma/entrypoint.sh")),
+    (
+        "qq_supervise.py",
+        include_bytes!("snowluma/qq_supervise.py"),
+    ),
+    ("healthcheck.py", include_bytes!("snowluma/healthcheck.py")),
+    (
+        "lifecycle_watchdog.py",
+        include_bytes!("snowluma/lifecycle_watchdog.py"),
+    ),
+];
+
+/// Each script is replaced whole: a container that starts meanwhile reads the old or the new one.
+pub fn write_scripts(directory: &Path) -> Result<()> {
+    fs::create_dir_all(directory)?;
+    executable(directory)?;
+    for (name, content) in SCRIPTS {
+        let staged = directory.join(format!(".{name}.{}.tmp", nonce()?));
+        let result = fs::write(&staged, content)
+            .and_then(|()| executable(&staged))
+            .and_then(|()| fs::rename(&staged, directory.join(name)));
+        if let Err(error) = result {
+            let _ = fs::remove_file(&staged);
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
+/// Mode 0755, whatever the umask is: the SnowLuma container reads these as another user.
+fn executable(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 pub fn start() -> Result<()> {
     if setting("COMPOSE_PROFILES").is_some_and(|s| s.split(',').any(|p| p.trim() == "snowluma"))
         && let Some(output) = setting("SNOWLUMA_CONFIG_OUTPUT")

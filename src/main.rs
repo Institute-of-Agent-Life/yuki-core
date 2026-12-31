@@ -64,6 +64,11 @@ enum Action {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Write the scripts the SnowLuma container runs into the volume it shares with this server.
+    RenderSnowlumaRuntime {
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Resolve gateway paths and ports without opening an external session.
     SnowlumaRuntime,
     Init {
@@ -197,6 +202,9 @@ async fn execute(args: Args) -> Result<()> {
     match &args.command {
         Action::Setup { command } => return gateway::snowluma::setup(command),
         Action::RenderSnowlumaConfig { output } => return gateway::snowluma::render(output, false),
+        Action::RenderSnowlumaRuntime { output } => {
+            return gateway::snowluma::write_scripts(output);
+        }
         Action::SnowlumaRuntime => {
             println!("{}", gateway::snowluma::runtime()?);
             return Ok(());
@@ -216,6 +224,7 @@ async fn execute(args: Args) -> Result<()> {
         Action::PluginSurface
         | Action::Setup { .. }
         | Action::RenderSnowlumaConfig { .. }
+        | Action::RenderSnowlumaRuntime { .. }
         | Action::SnowlumaRuntime => unreachable!("handled before acquiring data"),
         Action::Init { memory_mode } => {
             let owner = config::init(&data, memory_mode)?;
