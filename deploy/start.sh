@@ -108,6 +108,11 @@ chown -R "$yuki_uid:$yuki_gid" "$app/webui-config"
 chmod 750 "$app/character"
 chown "$yuki_uid:$yuki_gid" "$app/workspace" "$app/social-transfer"
 chmod 755 "$app/social-transfer"
+# The memory plugin keeps its job files here and refuses a directory anyone else can read.
+if [ -n "${YUKI_MEMORY_WORKFLOW_JOBS:-}" ]; then
+    mkdir -p "$YUKI_MEMORY_WORKFLOW_JOBS"
+    chmod 700 "$YUKI_MEMORY_WORKFLOW_JOBS"
+fi
 chown -R "$yuki_uid:$yuki_gid" "$data"
 
 if [ -d "$gateway_scripts" ]; then
