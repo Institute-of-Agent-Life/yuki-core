@@ -481,11 +481,21 @@ pub async fn settle(
         JOIN executions x ON x.id=p.namespace WHERE p.namespace=? AND p.operation_id=? AND part.ordinal=?")
         .bind(exec).bind(id).bind(ordinal).fetch_one(&mut *conn).await?;
     let prior: String = row.try_get("state")?;
-    let reported_locator =
-        reply.and_then(|v| crate::gateway::qq::native_id(&v["data"]["message_id"]));
     let file = row
         .try_get::<String, _>("wire_action")?
         .starts_with("upload_");
+    // Upstream's `parse_onebot_send_receipt`: a message sent may be numbered by `id` alone.
+    let reported_locator = reply
+        .and_then(|v| {
+            let data = &v["data"];
+            crate::gateway::qq::native_id(if file || data.get("message_id").is_some() {
+                &data["message_id"]
+            } else {
+                &data["id"]
+            })
+        })
+        .map(|number| number.trim().to_owned())
+        .filter(|number| !number.is_empty());
     let state = match reply {
         Some(v)
             if v["status"] == "ok" && v["retcode"] == 0 && (file || reported_locator.is_some()) =>

@@ -11,14 +11,18 @@ NATIVE = "tests/integration/test_native_social_delivery.py::"
 IDENTITY = "tests/unit/test_message_transport_identity.py::"
 GROUPS = {name: str(840 + n) for n, name in enumerate(
     ("unknown", "time", "same", "explicit", "target", "invoking", "moved", "split", "wait", "partial", "files", "moving",
-     "keys"))}
+     "keys", "longest", "nested", "none", "arrived", "outsider", "physical", "silent", "all", "acks", "twice", "slow", "calm",
+     "both"))}
+QUERIES = "tests/unit/test_social_content_queries.py::"
+PLATFORMS = "tests/integration/test_social_mention_platforms.py::"
+LONG = "tests/integration/test_long_text_split_delivery.py::"
 LOST = object()
 FAILED = {"status": "failed", "retcode": 100}
 
 
 class Talk(Room):
     def __init__(self, ctx):
-        super().__init__(ctx, "social-delivery", dict.fromkeys(GROUPS.values(), "open"))
+        super().__init__(ctx, "social-delivery", {**dict.fromkeys(GROUPS.values(), "open"), GROUPS["calm"]: "mention"})
         self.sent, self.epoch = 0, 1_700_000_000
         fixtures = self.o.svc.data / "media-inputs/fixtures"
         fixtures.mkdir(parents=True)
@@ -133,8 +137,17 @@ def scenes(ctx):
         names(ctx, talk)
         parts(ctx, talk)
         files(ctx, talk)
+        choices(ctx, talk)
+        receipts(ctx, talk)
         identity(ctx, talk)
         merged(ctx, talk)
+    settings = talk.o.svc.data / "yuki.toml"
+    settings.write_text(settings.read_text(encoding="utf-8").replace(
+        "max_qq_message_chars=16\nhard_max_messages=20", "max_qq_message_chars=200\nhard_max_messages=2"), encoding="utf-8")
+    with talk.o.svc.running(environment=talk.environment), ExitStack() as stack:
+        stack.callback(talk.close)
+        talk.connect("100")
+        long(ctx, talk)
     return {"sends": talk.o.rows("SELECT operation_id,state,result FROM operations WHERE target='send' ORDER BY rowid")}
 
 
@@ -330,6 +343,192 @@ def files(ctx, talk):
     ctx.witness(MENTIONS + "test_recipient_transfer_after_preparation_does_not_block_the_real_source", name)
 
 
+def choices(ctx, talk):
+    """Which member a name in a send is."""
+    def mentions(name, where, payload, expected, test, execution=None):
+        """A send of these words mentions these accounts, by their numbers, and leaves as these segments."""
+        execution = execution or talk.turn(where)[0]
+        frames, receipt = talk.send(execution, name, {"text": payload})
+        result = talk.result(execution, name)
+        found = (set(states(receipt)), targets(frames), named(result))
+        meant = "a send mentions who is meant: " + name
+        ctx.equal(meant, found,
+                  ({"confirmed"}, expected, list(dict.fromkeys(talk.account(native) for native in expected))))
+        ctx.witness(test, meant)
+        return frames
+
+    talk.say("longest", "201", "Ice")
+    talk.say("longest", "10055", "Iceberg")
+    mentions("the longest name", "longest", "@Iceberg 看这里", ["10055"],
+             QUERIES + "test_longest_name_selects_the_complete_recipient")
+    talk.say("nested", "10055", "A@B")
+    talk.say("nested", "201", "B")
+    talk.say("nested", "10056", "B")
+    mentions("a name with an @ in it", "nested", "@A@B 看这里", ["10055"],
+             QUERIES + "test_at_inside_a_longest_name_selects_only_that_recipient")
+
+    equal = QUERIES + "test_real_equal_names_choose_latest_message_then_id_then_account[%s]"
+    for native in ("10061", "10062"):
+        talk.say("none", "200", "Owner", at(native, "Same"))
+    first = min(("10061", "10062"), key=talk.account)
+    mentions("nobody of the name has spoken", "none", "@Same 和@Same，再@ Same", [first] * 3, equal % "none")
+    for native in ("10061", "10062"):
+        talk.say("arrived", native, "Same", at=7)
+    mentions("two of the name spoke in one second", "arrived", "@Same 和@Same，再@ Same", ["10062"] * 3, equal % "id")
+    talk.say("both", "10062", "Same", at=8)
+    talk.say("both", "10061", "Same", at=7)
+    mentions("the later of the name came in first", "both", "@Same 和@Same，再@ Same", ["10062"] * 3, equal % "time")
+
+    talk.say("outsider", "201", "Hermit", at=9)
+    talk.mid += 1
+    talk.peers["100"].send({"post_type": "message", "message_type": "private", "sub_type": "friend", "self_id": 100,
+                            "user_id": 200, "message_id": talk.mid, "time": talk.epoch, "sender": {"nickname": "Hermit"},
+                            "message": [text("hello")]})
+    event = talk.o.until(lambda: talk.event(talk.mid))[0][0]
+    private = talk.o.op("ingress", "claim", event, name="claim the message")["execution"]
+    mentions("the other one of a private chat", None, "@Hermit", ["200"],
+             QUERIES + "test_private_names_only_come_from_original_participant_accounts", execution=private)
+
+    person = "00000000-0000-4000-8000-000000000729"
+    talk.o.op("person", "create", person)
+    talk.o.op("account", "open", "qq", "compact", "10003", 1, "--person", person, "--start", 1)
+    talk.say("silent", "200", "Owner", at("10003", "未发言成员"))
+    talk.edit(("UPDATE persons SET enabled=0 WHERE id=?", (person,)),
+              ("UPDATE assignments SET status='disabled' WHERE original_person=?", (person,)))
+    frames = mentions("somebody who never spoke and is switched off", "silent", "@未发言成员你好", ["10003"],
+                         PLATFORMS + "test_target_with_no_inbound_history_and_disabled_person_can_be_mentioned")
+    ctx.equal("the platform is asked nothing about whom a send mentions", frames,
+              [("send_group_msg", {"group_id": int(GROUPS["silent"]), "message": [at("10003"), text("你好")]})])
+
+    execution, _ = talk.turn("all")
+    for number, (words, everyone) in enumerate((
+            ("thanks @allen", False), ("@all_hands 已结束", False), ("@all2 的结果", False), ("@all 今晚开会", True),
+            ("@all今晚开会", True), ("今晚开会 @all", True), ("@全体成员 今晚开会", True))):
+        frames, _ = talk.send(execution, "everyone-%d" % number, {"text": words})
+        (_, params), = frames
+        shown = "".join(part["data"]["text"] if part["type"] == "text" else "@全体成员" for part in params["message"])
+        name = "only the whole word mentions everybody: " + words
+        ctx.equal(name, (targets(frames), shown),
+                  (["all"], words.replace("@all", "@全体成员")) if everyone else ([], words))
+        ctx.witness(PLATFORMS + "test_qq_everyone_mention_needs_the_whole_word[%s-%s]"
+                    % (words.encode("unicode_escape").decode(), everyone), name)
+
+
+def receipts(ctx, talk):
+    """One call is one send, whatever else is under way and however the platform answers."""
+    execution, _ = talk.turn("acks")
+    unclear = ({}, {"message_id": ""}, {"message_id": "  "}, {"message_id": False}, {"message_id": True},
+               {"message_id": {}}, {"message_id": []})
+    lost, again = [], []
+    for number, data in enumerate(unclear):
+        frames, receipt = talk.send(execution, "unclear-%d" % number, {"text": "不确定"}, {"data": data or {"note": 1}})
+        lost.append((len(frames), states(receipt), talk.kept(execution, receipt)))
+        again.append(talk.deliver(execution, "unclear-%d" % number) == receipt)
+    name = "an answer without a message number leaves the send unknown, and it is not sent again"
+    ctx.equal(name, (lost, again, talk.peers["100"].idle(0.3)), ([(1, ["unknown"], [])] * 7, [True] * 7, True))
+    sure = []
+    for number, data in enumerate(({"message_id": 123}, {"message_id": "456"}, {"id": "789"})):
+        _, receipt = talk.send(execution, "sure-%d" % number, {"text": "#62052>真实正文"}, {"data": data})
+        sure.append((receipt["parts"][0]["locator"], [body["message"] for body in talk.kept(execution, receipt)],
+                     talk.deliver(execution, "sure-%d" % number) == receipt))
+    kept = "a number in either field confirms the send, whose words are kept as they were"
+    ctx.equal(kept, (sure, talk.peers["100"].idle(0.3)),
+              ([(number, [[text("#62052>真实正文")]], True) for number in ("123", "456", "789")], True))
+    talk.o.op("social", "bind-media", execution, talk.o.actor, "doc-unnumbered", "file", "report.txt",
+              "fixtures/report.txt", name="bind the file doc-unnumbered")
+    _, receipt = talk.send(execution, "unnumbered", {"file": {"artifact_id": "doc-unnumbered"}}, {"data": {}})
+    upload = "an uploaded file is confirmed without a message number"
+    ctx.equal(upload, [(part["state"], part["locator"]) for part in receipt["parts"]], [("confirmed", None)])
+    ctx.witness("tests/unit/test_social_delivery_integrity.py::"
+                "test_strict_social_receipt_is_uncertain_without_resend_and_upload_stays_independent", name, kept, upload)
+
+    concurrency = "tests/unit/test_social_concurrency.py::"
+    peer = talk.peers["100"]
+
+    def acknowledge(frame):
+        talk.sent += 1
+        peer.send({"echo": frame["echo"], "status": "ok", "retcode": 0, "data": {"message_id": 880000 + talk.sent}})
+
+    execution, _ = talk.turn("twice")
+    talk.intend(execution, "twice", {"text": "one"})
+    with ThreadPoolExecutor(2) as pool:
+        both = [pool.submit(talk.deliver, execution, "twice") for _ in range(2)]
+        frame = peer.receive()
+        alone = peer.idle(0.4)
+        acknowledge(frame)
+        done = [one.result(timeout=15)["state"] for one in both]
+    name = "two calls of one send at once send it once"
+    ctx.equal(name, (frame["action"], alone, peer.idle(0.3), "confirmed" in done, talk.result(execution, "twice") is not None),
+              ("send_group_msg", True, True, True, True))
+    ctx.witness(concurrency + "test_concurrent_same_operation_dispatches_once", name)
+
+    slow, _ = talk.turn("slow")
+    current, _ = talk.turn("twice")
+    talk.intend(slow, "slow", {"text": "other"})
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(talk.deliver, slow, "slow")
+        held = peer.receive()
+        _, receipt = talk.send(current, "current", {"text": "current"})
+        waited = not waiting.done()
+        acknowledge(held)
+        finished = states(waiting.result(timeout=15))
+    name = "a send another group's platform is slow to answer holds up no send of this group"
+    ctx.equal(name, (held["params"]["group_id"], states(receipt), waited, finished),
+              (int(GROUPS["slow"]), ["confirmed"], True, ["confirmed"]))
+    ctx.witness(concurrency + "test_slow_cross_space_send_does_not_block_current_group_reply", name)
+
+    event = talk.say("calm", "200", "Owner", at("100"), text(" report"))
+    execution = talk.o.op("ingress", "claim", event, name="claim the message")["execution"]
+    frames, receipt = talk.send(execution, "explicit-report", {"text": "explicit report"})
+    name = "a group she only speaks in when spoken to takes a send, and the platform is asked nothing first"
+    ctx.equal(name, ([action for action, _ in frames], states(receipt)), (["send_group_msg"], ["confirmed"]))
+    ctx.witness(concurrency + "test_explicit_group_send_does_not_require_autonomous_participation[True]", name)
+    ctx.witness("tests/unit/test_social_prepared_delivery.py::"
+                "test_known_group_route_sends_without_remote_membership_preflight[True]", name)
+
+
+def long(ctx, talk):
+    """A long text on its own limits: 200 characters a message, lines in at most two."""
+    body = "".join("%04d" % index for index in range(250))
+    account = talk.account("200")
+
+    def words(message):
+        return "".join(part["data"]["text"] for part in message if part["type"] == "text")
+
+    execution, _ = talk.turn("time")
+    for mention in (False, True):
+        frames, receipt = talk.send(execution, "body-%s" % mention,
+                                    {"text": ("@{account:%s} " % account if mention else "") + body})
+        messages = [params["message"] for _, params in frames]
+        ats = [[part for part in message if part["type"] == "at"] for message in messages]
+        name = "a long text takes as many messages as it needs, each within the limit: mention %s" % mention
+        ctx.equal(name, (set(states(receipt)), len(messages) > 2, max(len(words(message)) for message in messages) <= 200,
+                         "".join(words(message) for message in messages).strip() == body, ats[0], any(ats[1:])),
+                  ({"confirmed"}, True, True, True, [at("200")] if mention else [], False))
+        ctx.witness(LONG + "test_text_beyond_hard_max_still_respects_the_message_limit[%s]" % mention, name)
+    lines = ["第%d行" % index for index in range(9)]
+    frames, _ = talk.send(execution, "lines", {"text": "\n".join(lines)})
+    messages = [params["message"] for _, params in frames]
+    name = "short lines are grouped into as many messages as are allowed"
+    ctx.equal(name, (len(messages), "\n".join(words(message) for message in messages).split("\n")), (2, lines))
+    ctx.witness(LONG + "test_short_lines_are_still_grouped_into_hard_max_messages", name)
+
+    talk.say("physical", "10056", "\tIce\nOld\x00 ")
+    elsewhere = talk.o.op("account", "open", "telegram", "elsewhere", "71002", 1, "--start", 1)["account"]
+    unknown, physical = "00000000-0000-4000-8000-0000000007ff", talk.account("10056")
+    execution, _ = talk.turn("physical")
+    literal = "@{account:%s} @{account:%s}" % (unknown, elsewhere)
+    frames, receipt = talk.send(execution, "physical", {"text": "@{account:%s} %s" % (physical, literal)})
+    result = talk.result(execution, "physical")
+    said = [segment for body in talk.kept(execution, receipt) for segment in body["message"]]
+    name = "an account named outright is this platform's or stays as it was written, and the receipt says which"
+    ctx.equal(name, (targets(frames), said[0]["mention"]["text"], "".join(part["data"]["text"] for part in said[1:]).strip(),
+                     named(result), result["unresolved_mentions"]),
+              (["10056"], "@IceOld", literal, [physical],
+               [{"text": part, "error": "account_unavailable"} for part in literal.split()]))
+    ctx.witness(QUERIES + "test_explicit_accounts_are_physical_and_unknown_references_keep_at", name)
+
+
 def identity(ctx, talk):
     where = GROUPS["moving"]
     original = talk.say("moving", "200", "Owner", native=777)
@@ -370,3 +569,21 @@ def merged(ctx, talk):
                          " WHERE a.native IN('200','201') AND s.status='active'")
     ctx.equal("the two accounts with one name are one person's", owners, [(talk.o.actor,)])
     same_name(ctx, talk, "same", "True")
+    execution, _ = talk.turn("wait")
+    for native in ("200", "201"):
+        frames, _ = talk.send(execution, "exact-" + native, {"text": "前@{account:%s}后" % talk.account(native)})
+        name = "of one person's two accounts the one named is mentioned, whoever is speaking: " + native
+        ctx.equal(name, [params["message"] for _, params in frames], [[text("前"), at(native), text("后")]])
+        ctx.witness(PLATFORMS + "test_same_person_exact_account_does_not_follow_current_speaker[%s]"
+                    % {"200": "10001", "201": "10002"}[native], name)
+    talk.say("both", "201", "同名", at=20)
+    event = talk.say("both", "200", "同名", at=21)
+    execution = talk.o.op("ingress", "claim", event, name="claim the message")["execution"]
+    frames, _ = talk.send(execution, "recent", {"text": "@同名看看"})
+    result, account = talk.result(execution, "recent"), talk.account("200")
+    name = "of one person's two accounts with one name the one that spoke last is mentioned"
+    ctx.equal(name, ([params["message"] for _, params in frames], result["mentioned_accounts"],
+                     "unresolved_mentions" in result),
+              ([[at("200"), text("看看")]],
+               [{"account_id": account, "display_name": "同名", "reference": "@{account:%s}" % account}], False))
+    ctx.witness(PLATFORMS + "test_same_person_two_accounts_default_to_the_recent_speaking_account", name)

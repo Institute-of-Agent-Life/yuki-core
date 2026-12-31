@@ -513,6 +513,9 @@ def disabled(s):
         s.intent(execution, "after-off", {"text": "关群后的新消息"})
         s.refuse("a new send to the closed group is refused", "social", "deliver", execution, "after-off", o.actor)
         ctx.check("nothing reaches the closed group's wire", quiet(peer))
+        ctx.witness("tests/unit/test_social_concurrency.py::"
+                    "test_explicit_group_send_does_not_require_autonomous_participation[False]",
+                    "a new send to the closed group is refused", "nothing reaches the closed group's wire")
         ctx.equal("the refused send never left its intent",
                   s.rows("SELECT state FROM operations WHERE namespace=? AND operation_id='after-off'", execution),
                   [("intent",)])

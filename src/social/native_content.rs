@@ -242,7 +242,8 @@ impl Members {
 
     pub(crate) fn name(&self, text: &str) -> Named {
         let positions = positions(text);
-        let (body, mentions) = render(text, &positions, &self.names, &self.accounts);
+        let known = (&self.names, &self.accounts);
+        let (body, mentions) = render(text, &positions, known, everyone);
         let unresolved = positions
             .iter()
             .filter_map(|item| {
@@ -262,11 +263,23 @@ impl Members {
     }
 }
 
+/// How much of this text, which begins with an @, is QQ's mention of a whole group (upstream's
+/// `adapters/onebot/social.py:35`).
+fn everyone(text: &str) -> Option<usize> {
+    if text.starts_with("@全体成员") {
+        return Some("@全体成员".len());
+    }
+    let rest = text.strip_prefix("@all")?;
+    (!rest.starts_with(|next: char| next.is_ascii_alphanumeric() || next == '_'))
+        .then_some("@all".len())
+}
+
+/// `everyone` says how much of a text that begins with an @ nobody's name follows mentions the whole group.
 fn render(
     text: &str,
     positions: &[Position],
-    names: &BTreeMap<String, Target>,
-    accounts: &BTreeMap<String, Target>,
+    (names, accounts): (&BTreeMap<String, Target>, &BTreeMap<String, Target>),
+    everyone: fn(&str) -> Option<usize>,
 ) -> (String, Vec<Mention>) {
     let mut body = String::new();
     let mut mentions = Vec::new();
@@ -315,6 +328,19 @@ fn render(
                 source: target.source,
             });
             cursor = end;
+        } else if let Some(length) = everyone(&text[item.at..]).filter(|_| item.end.is_none()) {
+            let start = body.len();
+            cursor = item.at + length;
+            body.push_str(&text[item.at..cursor]);
+            mentions.push(Mention {
+                start,
+                end: body.len(),
+                account: String::new(),
+                native: "all".into(),
+                label: "全体成员".into(),
+                assignment: None,
+                source: 0,
+            });
         } else {
             cursor = item.end.unwrap_or(item.at + 1);
             body.push_str(&text[item.at..cursor]);
@@ -334,7 +360,8 @@ pub(crate) async fn prepare(
     let positions = positions(text);
     let (requested_names, requested_accounts) = requested(&positions, text);
     if requested_names.is_empty() && requested_accounts.is_empty() {
-        return Ok(render(text, &positions, &BTreeMap::new(), &BTreeMap::new()));
+        let nobody = (&BTreeMap::new(), &BTreeMap::new());
+        return Ok(render(text, &positions, nobody, |_| None));
     }
     // The immutable event facts also cover data created before this reader was added.
     // Match physical entries within the same receiving stage and original Space.
@@ -425,7 +452,7 @@ pub(crate) async fn prepare(
             );
         }
     }
-    Ok(render(text, &positions, &names, &accounts))
+    Ok(render(text, &positions, (&names, &accounts), |_| None))
 }
 
 pub(crate) async fn check(
@@ -535,7 +562,7 @@ mod tests {
         let accounts = BTreeMap::from([(first.account.clone(), first)]);
         for case in oracle["cases"].as_array().unwrap() {
             let raw = case["input"].as_str().unwrap();
-            let (body, mentions) = render(raw, &positions(raw), &names, &accounts);
+            let (body, mentions) = render(raw, &positions(raw), (&names, &accounts), |_| None);
             assert_eq!(body, case["text"], "{raw}");
             assert_eq!(
                 serde_json::to_value(mentions).unwrap(),

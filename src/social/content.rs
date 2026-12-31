@@ -258,24 +258,55 @@ pub fn outbound_text(raw: &str) -> String {
 fn text_segment(text: &str) -> Value {
     json!({"type":"text","data":{"text":text}})
 }
-/// A line as OneBot segments. Each mention keeps whom it names and how it reads, for the ledger and the receipt; the
-/// platform gets neither (`wire`).
-fn segments(line: &str, members: &Members) -> (Vec<Value>, Vec<String>) {
-    let named = members.name(line);
-    let mut segments = Vec::new();
+/// A text as the messages it leaves as, each a list of OneBot segments, and the accounts it named that are none here.
+/// Each mention keeps whom it names and how it reads, for the ledger and the receipt; the platform gets neither
+/// (`wire`). It counts as one character of its message, and no cut falls inside it.
+fn bodies(
+    text: &str,
+    members: &Members,
+    limits: super::split::Limits,
+) -> (Vec<Vec<Value>>, Vec<String>) {
+    // A plane of private characters no text of a person has.
+    const PLACE: u32 = 0xF0000;
+    let named = members.name(text);
+    let mut marked = String::new();
     let mut last = 0;
-    for mention in &named.mentions {
-        if last < mention.start {
-            segments.push(text_segment(&named.text[last..mention.start]));
-        }
-        segments.push(json!({"type":"at","data":{"qq":mention.native},"mention":{
-            "account":mention.account,"name":mention.label,"text":&named.text[mention.start..mention.end]}}));
+    for (place, mention) in (PLACE..).zip(&named.mentions) {
+        marked.push_str(&named.text[last..mention.start]);
+        marked.extend(char::from_u32(place));
         last = mention.end;
     }
-    if last < named.text.len() {
-        segments.push(text_segment(&named.text[last..]));
-    }
-    (segments, named.unresolved)
+    marked.push_str(&named.text[last..]);
+    let bodies = super::split::plain(&marked, limits)
+        .into_iter()
+        .map(|part| {
+            let mut segments = Vec::new();
+            let mut words = String::new();
+            for letter in part.chars() {
+                let mention = u32::from(letter)
+                    .checked_sub(PLACE)
+                    .and_then(|place| named.mentions.get(place as usize));
+                let Some(mention) = mention else {
+                    words.push(letter);
+                    continue;
+                };
+                if !words.is_empty() {
+                    segments.push(text_segment(&std::mem::take(&mut words)));
+                }
+                let written = &named.text[mention.start..mention.end];
+                let mut kept = json!({"name":mention.label,"text":written});
+                if !mention.account.is_empty() {
+                    kept["account"] = json!(mention.account);
+                }
+                segments.push(json!({"type":"at","data":{"qq":mention.native},"mention":kept}));
+            }
+            if !words.is_empty() {
+                segments.push(text_segment(&words));
+            }
+            segments
+        })
+        .collect();
+    (bodies, named.unresolved)
 }
 
 /// What the platform is sent of a planned part: nothing the plan keeps for itself.
@@ -348,64 +379,18 @@ pub async fn plan(
 ) -> Result<Vec<Part>> {
     msg.validate()?;
     let (entry, group, target) = (&route.entry, route.group, route.target);
-    let mut unresolved = Vec::new();
     let dest = if group { "group_id" } else { "user_id" };
     let send = if group {
         "send_group_msg"
     } else {
         "send_private_msg"
     };
-    let mut bodies = Vec::<Vec<Value>>::new();
-    if !msg.text.contains('@') {
-        bodies = super::split::plain(&msg.text, limits)
-            .into_iter()
-            .map(|s| vec![text_segment(&s)])
-            .collect();
+    let members = if msg.text.contains('@') {
+        Members::read(conn, entry, &route.stage, &msg.text).await?
     } else {
-        let members = Members::read(conn, entry, &route.stage, &msg.text).await?;
-        for section in super::split::sections(&msg.text, limits.hard_max_messages) {
-            if section.is_empty() {
-                continue;
-            }
-            let (marked, unknown) = segments(&section, &members);
-            unresolved.extend(unknown);
-            let mut current = Vec::new();
-            let mut length = 0;
-            for part in marked {
-                if part["type"] == "text" {
-                    let mut chunk = String::new();
-                    for c in part["data"]["text"].as_str().unwrap().chars() {
-                        if length >= limits.max_qq_message_chars
-                            && bodies.len() + 1 < limits.hard_max_messages
-                        {
-                            if !chunk.is_empty() {
-                                current.push(text_segment(&chunk));
-                                chunk.clear();
-                            }
-                            bodies.push(std::mem::take(&mut current));
-                            length = 0;
-                        }
-                        chunk.push(c);
-                        length += 1;
-                    }
-                    if !chunk.is_empty() {
-                        current.push(text_segment(&chunk));
-                    }
-                } else {
-                    current.push(part);
-                    length += 1;
-                }
-            }
-            if !current.is_empty() {
-                if bodies.len() >= limits.hard_max_messages {
-                    bodies[limits.hard_max_messages - 1].push(text_segment("\n"));
-                    bodies[limits.hard_max_messages - 1].extend(current);
-                } else {
-                    bodies.push(current);
-                }
-            }
-        }
-    }
+        Members::default()
+    };
+    let (bodies, unresolved) = bodies(&msg.text, &members, limits);
     let mut parts = Vec::new();
     let mut image = None;
     if let Some(asset) = msg.artifact() {
@@ -502,9 +487,9 @@ mod tests {
         );
         let members = Members::of(&[(bot, "100", "Yuki"), (alice, "200", "Alice")], bot);
         let sent = |line: &str| {
-            let (message, unresolved) = segments(line, &members);
+            let (messages, unresolved) = bodies(line, &members, Default::default());
             (
-                wire(json!({"message":message}))["message"].take(),
+                wire(json!({"message":messages[0]}))["message"].take(),
                 unresolved,
             )
         };
@@ -526,6 +511,26 @@ mod tests {
                 json!([{"type":"text","data":{"text":"@{account:nobody} hi"}}]),
                 vec!["@{account:nobody}".to_owned()]
             )
+        );
+    }
+
+    #[test]
+    fn a_long_text_with_a_mention_is_cut_like_any_other() {
+        let alice = "00000000-0000-4000-8000-000000000200";
+        let members = Members::of(&[(alice, "200", "Alice")], "");
+        let limits = crate::social::split::Limits {
+            max_qq_message_chars: 4,
+            hard_max_messages: 2,
+        };
+        let (messages, _) = bodies("@Alice 0123456789", &members, limits);
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0][0]["data"]["qq"], "200");
+        assert_eq!(messages[1], vec![text_segment("2345")]);
+        assert_eq!(messages[2], vec![text_segment("6789")]);
+        let (messages, _) = bodies("@all 今晚 @allen", &members, Default::default());
+        assert_eq!(
+            wire(json!({"message":messages[0]}))["message"],
+            json!([{"type":"at","data":{"qq":"all"}},{"type":"text","data":{"text":" 今晚 @allen"}}])
         );
     }
 
