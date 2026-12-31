@@ -249,9 +249,9 @@ impl Import {
         }
     }
 
-    /// Whether the words of a memory may come with it. Withdrawn or expired ones do not, and neither do words
-    /// that no message has any more: somebody may have been taken out of it since. Yuki's own thoughts were never
-    /// quotations, so they only have to rest on a message nobody was taken out of.
+    /// Whether the words of a memory may come with it. Withdrawn or expired ones do not, and where somebody was
+    /// taken out of a message, neither do words that are not proven to be still in it. A quotation that is
+    /// not found anywhere else costs only the quotation.
     async fn stands(
         &mut self,
         db: &mut SqliteConnection,
@@ -274,12 +274,15 @@ impl Import {
             let Some(event) = ground.message else {
                 continue;
             };
-            let thought = ground.reflected && !self.withheld.contains_key(&event);
-            if !thought
-                && (ground.quote.trim().is_empty()
-                    || !super::holds(&mut *db, event, &ground.quote).await?)
+            if self.withheld.contains_key(&event)
+                && evidence::quoted_before(db, event, &ground.quote, self.character.as_deref())
+                    .await?
+                    .is_none()
             {
-                self.count("memory_facts", "also_rested_on_words_no_message_has");
+                self.count(
+                    "memory_facts",
+                    "also_kept_no_word_its_quotation_left_with_somebody_forgotten",
+                );
                 return Ok(false);
             }
         }
@@ -435,12 +438,20 @@ impl Import {
                 .execute(&mut *db)
                 .await?;
         }
+        let mut whole = true;
         for ground in grounds {
             if words {
-                self.evidence(db, &id, &execution, ground).await?;
+                whole &= self.evidence(db, &id, &execution, ground).await?;
             } else {
                 self.count("memory_evidence", "left_out_with_a_withdrawn_memory");
             }
+        }
+        if !whole {
+            self.leave(
+                "memory_facts",
+                "also_lost_a_quotation_no_message_has",
+                number,
+            );
         }
         if let Some(authority) = authority(row) {
             sqlx::query("INSERT INTO memory_attributions(fact,authority) VALUES(?,?)")
@@ -518,12 +529,13 @@ impl Import {
         fact: &str,
         execution: &str,
         ground: &Ground,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut proof = None;
         if let Some(event) = ground.event
-            && !ground.quote.trim().is_empty()
+            && let Some(words) =
+                evidence::quoted_before(db, event, &ground.quote, self.character.as_deref()).await?
         {
-            proof = evidence::find_quote(db, event, &ground.quote).await?;
+            proof = evidence::find_quote(db, event, &words).await?;
         }
         let (kind, key, version, event) = match (ground.event, &proof) {
             (Some(event), Some(proof)) => (
@@ -564,13 +576,13 @@ impl Import {
         .bind(&self.places[ground.place as usize].entry)
         .bind(&ground.author)
         .bind(event)
-        .bind(proof.as_ref().map(|_| &ground.quote))
+        .bind(proof.as_ref().map(|proof| &proof.quote))
         .bind(ground.explicit)
         .bind(ground.group.then_some("group_statement"))
         .execute(db)
         .await?;
         self.count("memory_evidence", what);
-        Ok(())
+        Ok(proof.is_some() || ground.event.is_none() || ground.reflected)
     }
 
     /// A correction points at what it replaced.

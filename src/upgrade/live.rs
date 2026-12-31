@@ -12,7 +12,6 @@ mod schedules;
 mod skills;
 mod tables;
 
-use chats::holds;
 pub(crate) use recalls::taken_back;
 pub(super) use schedules::overdue;
 
@@ -209,6 +208,8 @@ struct Import {
     /// Numbers of accounts that belong to nobody any more.
     abandoned: HashSet<(String, String)>,
     facts: HashMap<i64, Fact>,
+    /// What Yuki was called, and so what a quotation of her own mention says.
+    character: Option<String>,
 }
 
 /// Whether rows of a table are followed from one to the next.
@@ -279,6 +280,7 @@ pub(crate) async fn import(
     .execute(&mut *db)
     .await?;
     let mut run = Import::new(open(copy).await?, mark.accepted);
+    run.character.clone_from(&found.character);
     let result = async {
         run.columns = columns(&mut run.source).await?;
         if mark.carried {
@@ -321,6 +323,7 @@ impl Import {
             withheld: HashMap::new(),
             abandoned: HashSet::new(),
             facts: HashMap::new(),
+            character: None,
         }
     }
 

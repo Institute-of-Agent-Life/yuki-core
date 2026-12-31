@@ -1259,18 +1259,6 @@ impl Import {
     }
 }
 
-/// Whether words are in a message as it stands here. Upstream kept a quotation on one line.
-pub(super) async fn holds(db: &mut SqliteConnection, event: i64, words: &str) -> Result<bool> {
-    let texts: Vec<String> = sqlx::query_scalar(
-        "SELECT coalesce(json_extract(envelope,'$.text'),'') FROM events WHERE id=?1
-         UNION ALL SELECT text FROM history_transcripts WHERE source=?1",
-    )
-    .bind(event)
-    .fetch_all(db)
-    .await?;
-    Ok(fold(&texts.join(" ")).contains(&fold(words)))
-}
-
 /// Its number on the platform, its window, what it answers and its words as they stand here.
 type Sent = (Option<String>, i64, [Option<i64>; 2], Option<String>);
 /// The number, the period or account of the receiving Bot, the message and when it was sent and seen.
