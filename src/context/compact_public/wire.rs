@@ -186,7 +186,7 @@ pub(crate) fn start(cfg: &crate::runtime::main::Config, body: &Value) -> Count {
             .map(|v| {
                 json!(
                     v.iter()
-                        .filter(|t| t["type"] == "web_search")
+                        .filter(|t| crate::model::responses::searches(t))
                         .collect::<Vec<_>>()
                 )
             })

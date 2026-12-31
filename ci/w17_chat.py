@@ -1607,7 +1607,7 @@ merge_ms=2
                 proved("options")
                 before = document.read_bytes()
                 for text in ("edit head base_url http://127.0.0.1/", "edit head timeout_seconds soon",
-                             "edit head tool_image_detail high", "unset head model", "edit missing model x",
+                             "edit head tool_image_media_resolution high", "unset head model", "edit missing model x",
                              "edit head capabilities none"):
                     check(ask(text)[:1] != "{", "wrong edit accepted")
                 check(document.read_bytes() == before, "refused edit had an effect")

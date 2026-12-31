@@ -63,7 +63,7 @@ pub(super) async fn run(
         };
         // Upkeep reads and writes far more than a plugin's question does, and nobody waits for it.
         let patience = if permit["upkeep"] == true { 180 } else { 30 };
-        let client = reqwest::Client::builder()
+        let client = crate::https::client()?
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(chain::CONNECT_TIMEOUT)

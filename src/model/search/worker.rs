@@ -184,7 +184,8 @@ async fn finish(
                 },
             )
             .await?;
-            json!({"status":"rejected","sources":[]})
+            // Without its key nothing was asked: a search that cannot be made, not one that was refused.
+            json!({"status":if *refusal == "credential_missing" {"search_unavailable"} else {"rejected"},"sources":[]})
         }
         Reply::Response(code, bytes, complete) => {
             let raw = String::from_utf8_lossy(bytes);
@@ -323,10 +324,8 @@ pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> 
             .as_deref()
             .map(|s| format!("{:x}", Sha256::digest(s.as_bytes())))
     ]));
-    let stripe =
-        usize::from(Sha256::digest(json!([&namespace, &q, actor]).to_string().as_bytes())[0])
-            % eng.locks.len();
-    let _lock = eng.locks[stripe].lock().await;
+    let same = eng.asking(hash(&json!([&namespace, &q, actor])));
+    let _lock = same.lock().await;
     // Preparing records the attempt in the same transaction.
     let place = chain::place().await;
     let prepared = store

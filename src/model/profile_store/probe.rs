@@ -320,7 +320,7 @@ async fn ask(
     tools: Option<Vec<Value>>,
 ) -> Result<Value> {
     let started = Instant::now();
-    let client = reqwest::Client::builder()
+    let client = crate::https::client()?
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
         .build()?;
