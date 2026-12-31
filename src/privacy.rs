@@ -89,15 +89,18 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
     }
 }
 
-/// Messages an upgrade took over name people who were forgotten here before: clear those names the way
-/// each forget cleared the ones it found.
+/// Messages and memories an upgrade took over name people who were forgotten here before: clear those names the
+/// way each forget cleared the ones it found, in the order they happened. A message then stands as it would had it
+/// arrived after the forget; one cleaned before, and what plugins and turns made of it since, is not touched again.
 pub(crate) async fn scrub_imported(conn: &mut SqliteConnection) -> Result<()> {
     let forgets: Vec<(String, i64)> =
         sqlx::query_as("SELECT members,watermark FROM person_forgets ORDER BY watermark")
             .fetch_all(&mut *conn)
             .await?;
+    let marks: Vec<i64> = forgets.iter().map(|(_, watermark)| *watermark).collect();
+    let due = mentions::due(conn, &marks).await?;
     for (members, watermark) in forgets {
-        mentions::scrub(conn, &members, watermark).await?;
+        mentions::scrub(conn, &members, watermark, &due[&watermark]).await?;
     }
     Ok(())
 }

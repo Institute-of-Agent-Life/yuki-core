@@ -21,8 +21,25 @@ pub struct Event {
 }
 impl Event {
     /// The version this message had with other aliases.
-    pub(crate) fn version_with(&self, aliases: &Value) -> String {
+    pub(crate) fn version_with(&self, aliases: &BTreeMap<String, String>) -> String {
         scope::hash(&json!([self.said[0], self.said[1], aliases]))
+    }
+    /// The message as a request was shown it: with the names of that time, if each still means the same person.
+    /// One that became clear since, because somebody else who used it was forgotten, does not join them.
+    pub(super) fn as_sent(
+        mut self,
+        aliases: BTreeMap<String, String>,
+        version: &str,
+    ) -> Option<Self> {
+        let same = aliases
+            .iter()
+            .all(|(name, person)| self.aliases.get(name) == Some(person));
+        if !same || self.version_with(&aliases) != version {
+            return None;
+        }
+        version.clone_into(&mut self.version);
+        self.aliases = aliases;
+        Some(self)
     }
     pub fn payload(&self) -> Value {
         json!({"source_event_id":self.id,"scope_type":if self.space.is_some(){"group"}else{"private"},"sender_label":self.label,"content":self.content,
