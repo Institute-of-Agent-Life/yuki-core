@@ -18,11 +18,11 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::watch;
+use tokio::{sync::watch, task::JoinSet};
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 /// A sticker waiting to be collected: event, slot, platform, summary.
@@ -267,6 +267,32 @@ async fn open(conn: &mut SqliteConnection, exec: &str, child: &str) -> Result<Va
     Ok(Value::Null)
 }
 
+/// A send as Yuki's history keeps it: a sticker by its tags, since the platform is told none.
+pub(crate) async fn labelled(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    delivery: &str,
+    params: &str,
+) -> Result<String> {
+    let chosen: Option<Option<String>> =
+        sqlx::query_scalar("SELECT chosen FROM social_images WHERE namespace=? AND delivery=?")
+            .bind(exec)
+            .bind(delivery)
+            .fetch_optional(conn)
+            .await?;
+    let Some(chosen) = chosen.flatten() else {
+        return Ok(params.into());
+    };
+    let tags = serde_json::from_str::<Value>(&chosen)?["tags"].take();
+    let mut body: Value = serde_json::from_str(params)?;
+    for segment in body["message"].as_array_mut().into_iter().flatten() {
+        if segment["type"] == "image" {
+            segment["data"]["tags"] = tags.clone();
+        }
+    }
+    Ok(body.to_string())
+}
+
 pub(super) fn serve(hub: &Arc<Hub>, store: &Store, qq: &qq::Hub, end: &watch::Receiver<bool>) {
     tokio::spawn(illustrate(
         hub.clone(),
@@ -279,39 +305,41 @@ pub(super) fn serve(hub: &Arc<Hub>, store: &Store, qq: &qq::Hub, end: &watch::Re
 
 async fn illustrate(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Receiver<bool>) {
     let mut interval = tokio::time::interval(Duration::from_millis(250));
+    // Pictures being worked on, each on its own: a slow choice or receiver holds up no other.
+    let mut busy: HashSet<String> = HashSet::new();
+    let mut steps: JoinSet<(String, bool)> = JoinSet::new();
     let mut missed: HashMap<String, Instant> = HashMap::new();
     loop {
         tokio::select! {_=end.changed()=>break,_=interval.tick()=>{}}
+        while let Some(step) = steps.try_join_next() {
+            let Ok((child, waits)) = step else {
+                // A step that ended without saying which picture was its own frees them all; a
+                // picture's own operation still stops a second send.
+                busy.clear();
+                continue;
+            };
+            if waits {
+                missed.entry(child.clone()).or_insert_with(Instant::now);
+            } else {
+                missed.remove(&child);
+            }
+            busy.remove(&child);
+        }
         let Ok(pictures) = open_pictures(&store).await else {
             continue;
         };
         missed.retain(|child, _| pictures.iter().any(|p| p.child == *child));
         for picture in pictures {
-            let outcome = match hub.advance(&store, &qq, &picture).await {
-                Ok(outcome) => {
-                    missed.remove(&picture.child);
-                    outcome
-                }
-                Err(error) if storage(&error) => {
-                    eprintln!("Sticker delivery pending: {error}");
-                    None
-                }
-                Err(error) => {
-                    let since = missed
-                        .entry(picture.child.clone())
-                        .or_insert_with(Instant::now);
-                    let otherwise = if error.is::<Away>() {
-                        "sticker_library_unavailable"
-                    } else {
-                        "bot_unavailable"
-                    };
-                    (since.elapsed() >= PATIENCE).then(|| ("failed", Some(otherwise.to_owned())))
-                }
-            };
-            if let Some((state, error)) = outcome {
-                let change = Change::Settled(picture.exec, picture.child, state, error);
-                let _ = write(&store, super::Change::Sticker(change)).await;
+            if !busy.insert(picture.child.clone()) {
+                continue;
             }
+            let (hub, store, qq) = (hub.clone(), store.clone(), qq.clone());
+            let since = missed.get(&picture.child).copied();
+            steps.spawn(async move {
+                let child = picture.child.clone();
+                let waits = hub.step(&store, &qq, picture, since).await;
+                (child, waits)
+            });
         }
     }
 }
@@ -322,7 +350,7 @@ async fn open_pictures(store: &Store) -> Result<Vec<Picture>> {
          JOIN host_installations h ON h.plugin=i.owner
          JOIN operations o ON o.namespace=i.namespace AND o.operation_id=i.operation_id
          JOIN assignments b ON b.id=i.stage JOIN accounts a ON a.id=b.account_id
-         WHERE i.state IN('pending','chosen','sending') ORDER BY i.rowid LIMIT 64",
+         WHERE i.state IN('pending','chosen','sending') ORDER BY i.rowid LIMIT 1024",
     )
     .fetch_all(store.readers())
     .await?
@@ -353,6 +381,38 @@ fn refused(error: impl Into<String>) -> Outcome {
 }
 
 impl Hub {
+    /// Moves one picture on and records an outcome. True while it waits for something absent, since
+    /// `since` at the earliest.
+    async fn step(
+        &self,
+        store: &Store,
+        qq: &qq::Hub,
+        picture: Picture,
+        since: Option<Instant>,
+    ) -> bool {
+        let (outcome, waits) = match self.advance(store, qq, &picture).await {
+            Ok(outcome) => (outcome, false),
+            Err(error) if storage(&error) => {
+                eprintln!("Sticker delivery pending: {error}");
+                (None, since.is_some())
+            }
+            Err(error) => {
+                let otherwise = if error.is::<Away>() {
+                    "sticker_library_unavailable"
+                } else {
+                    "bot_unavailable"
+                };
+                let over = since.is_some_and(|at| at.elapsed() >= PATIENCE);
+                (over.then(|| ("failed", Some(otherwise.to_owned()))), true)
+            }
+        };
+        if let Some((state, error)) = outcome {
+            let change = Change::Settled(picture.exec, picture.child, state, error);
+            let _ = write(store, super::Change::Sticker(change)).await;
+        }
+        waits
+    }
+
     /// One step for one picture. An error means it waits: the plugin, the receiver or the store is
     /// not there now.
     async fn advance(&self, store: &Store, qq: &qq::Hub, p: &Picture) -> Result<Outcome> {
@@ -419,7 +479,7 @@ impl Hub {
         {
             return Ok(refused("sticker_index_failed"));
         }
-        let chosen = json!({"id":found["id"],"path":found["path"],"sha256":found["sha256"]});
+        let chosen = json!({"id":found["id"],"path":found["path"],"sha256":found["sha256"],"tags":found["tags"]});
         write(
             store,
             super::Change::Sticker(Change::Chosen(p.exec.clone(), p.child.clone(), chosen)),

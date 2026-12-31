@@ -398,9 +398,14 @@ pub async fn settle(
         let file_id = reply
             .filter(|_| file)
             .and_then(|v| v["data"]["file_id"].as_str());
+        let body = if erased {
+            "{}".to_owned()
+        } else {
+            crate::host::stickers::labelled(conn, exec, id, row.try_get("params")?).await?
+        };
         sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,echo_event,observed_at,file_id) VALUES(?,?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),?)")
             .bind(&stage).bind(&entry).bind(&locator).bind(exec).bind(&child).bind(row.try_get::<String,_>("actor")?)
-            .bind(if erased{"{}"}else{row.try_get("params")?}).bind(echo).bind(file_id).execute(&mut *conn).await?;
+            .bind(body).bind(echo).bind(file_id).execute(&mut *conn).await?;
     }
     if erased && let Some(echo) = echo {
         sqlx::query("UPDATE events SET envelope='{}',mentions='[]' WHERE id=?")
