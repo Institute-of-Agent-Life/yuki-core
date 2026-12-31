@@ -186,6 +186,13 @@ def taken(ctx, post, b):
                 "a person nobody was online for has no first contact, and the one Bot that comes takes it",
                 "a person two Bots can reach stays with the first",
                 "a person goes to the other Bot once the first is gone, under a new revision")
+    ctx.witness("tests/integration/test_main_connection_lifespan.py::"
+                "test_normal_disconnect_reconciles_while_application_is_live",
+                "a person nobody was online for has no first contact, and the one Bot that comes takes it",
+                "a second Bot asks for nothing while the group's own Bot is in the group",
+                "a person two Bots can reach stays with the first",
+                "a person goes to the other Bot once the first is gone, under a new revision",
+                "the group's new Bot hears it")
     ctx.witness(UPSTREAM + "test_space_takeover_zero_one_many_and_membership_probe",
                 "a second Bot asks for nothing while the group's own Bot is in the group",
                 "a group goes to the one other Bot in it once its own is gone",
