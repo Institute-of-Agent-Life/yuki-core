@@ -60,13 +60,25 @@ async fn receipt_scope(db: &mut SqliteConnection, exec: &str, actor: &str) -> Re
 }
 
 /// One planned message of a send, as it stands.
-#[derive(sqlx::FromRow)]
 struct Part {
     operation: String,
     state: String,
     error: Option<String>,
     kinds: Option<String>,
     event: Option<i64>,
+}
+
+type Stored = (String, String, Option<String>, Option<String>, Option<i64>);
+impl From<Stored> for Part {
+    fn from((operation, state, error, kinds, event): Stored) -> Self {
+        Self {
+            operation,
+            state,
+            error,
+            kinds,
+            event,
+        }
+    }
 }
 
 /// The messages of a send QQ was given, in their order.
@@ -132,18 +144,19 @@ pub(crate) async fn view(db: &mut SqliteConnection, exec: &str, op: &str) -> Res
     if result["action"] == "recall_own_message" {
         return Ok(Some(recalled(op, &result)));
     }
-    let mut parts: Vec<Part> = sqlx::query_as(PLANNED)
+    let mut stored: Vec<Stored> = sqlx::query_as(PLANNED)
         .bind(exec)
         .bind(op)
         .fetch_all(&mut *db)
         .await?;
-    if parts.is_empty() {
-        parts = sqlx::query_as(ROUTED)
+    if stored.is_empty() {
+        stored = sqlx::query_as(ROUTED)
             .bind(exec)
             .bind(op)
             .fetch_all(&mut *db)
             .await?;
     }
+    let parts: Vec<Part> = stored.into_iter().map(Part::from).collect();
     let has = |status: &str| parts.iter().any(|part| part.status() == status);
     let status = if !parts.is_empty() {
         if parts.iter().all(|part| part.status() == "not_sent") {
