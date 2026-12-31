@@ -4,6 +4,7 @@ import hashlib
 import json
 import runpy
 
+from tests.harness import compact_nodes
 from tests.harness.compact import Owner, approx, call, reply, sha
 from tests.peers.chat.recorder import Recorder
 
@@ -104,4 +105,5 @@ def run(ctx):
     measured = {key: maintenance(ctx, key) for key in ("P", "E", "neither", "missing")}
     ctx.write("capacity-estimator.json", measured)
     ctx.write("next-main-prefix.json", media_window(ctx))
+    ctx.write("compact-round-scenes.json", compact_nodes.scenes(ctx))
     ctx.write("compact-p-first.json", measured)

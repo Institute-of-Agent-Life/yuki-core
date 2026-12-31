@@ -128,7 +128,7 @@ def fault_cases(ctx):
     return observations
 
 
-# Above the tool declarations and the system text of every request here (about 29k), and below them together with
+# Above the tool declarations and the system text of every request here (about 20k), and below them together with
 # one LARGE signature (about 31k more).
 NATIVE_LIMIT = 40_000
 LARGE = 92_000
