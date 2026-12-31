@@ -108,24 +108,24 @@ async fn upgrade(
         }
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let bot = headers
-        .get("x-self-id")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
+    let bot = super::claimed(&headers).unwrap_or_default();
     // The process token must also belong to the registered Bot. It cannot
     // bypass a per-Bot key or activate a staged credential without proof.
-    let Admission::Current(generation) = inner.credentials.admit(bot, token) else {
+    let Admission::Current(generation) = inner.credentials.admit(&bot, token) else {
         return ws.on_upgrade(|socket| refuse(socket, "unavailable"));
     };
     if headers.get_all("x-self-id").iter().count() != 1 {
         return ws.on_upgrade(|socket| refuse(socket, "invalid self id"));
     }
-    let bot = bot.to_owned();
-    ws.on_upgrade(move |socket| {
+    ws.on_upgrade(move |socket| async move {
+        if inner.adopted {
+            return super::adopt::again(inner, bot, socket, generation).await;
+        }
         let session = inner
             .next
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        super::connection(inner, bot, socket, session, Join::Snow(generation))
+        let join = (session, Join::Snow(generation));
+        super::connection(inner, bot, socket, Vec::new(), join).await;
     })
 }
 
@@ -264,7 +264,7 @@ impl Target {
     fn accepts(&self, packet: &Value, bot: &str, until: i64) -> bool {
         let scope = if self.group { "group" } else { "private" };
         let field = if self.group { "group_id" } else { "user_id" };
-        let Some(sender) = frame::id(&packet["user_id"]) else {
+        let Some(sender) = frame::user(&packet["user_id"]) else {
             return false;
         };
         packet["time"]
@@ -273,10 +273,10 @@ impl Target {
             && sender != bot
             && packet
                 .get("self_id")
-                .is_none_or(|v| frame::id(v).as_deref() == Some(bot))
+                .is_none_or(|v| frame::user(v).as_deref() == Some(bot))
             && packet.get("message_type").is_none_or(|v| v == scope)
             && packet.get("post_type").is_none_or(|v| v == "message")
-            && frame::id(&packet[field]).as_deref() == Some(self.id.to_string().as_str())
+            && frame::user(&packet[field]).as_deref() == Some(self.id.to_string().as_str())
             && frame::id(&packet["message_id"]).is_some()
             && packet.get("topic_id").is_none_or(Value::is_null)
     }

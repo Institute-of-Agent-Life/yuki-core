@@ -648,6 +648,9 @@ async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -
     .await?
     .rows_affected()
         == 1;
+    if !super::limits::admit(conn, event, frame, inserted).await? {
+        return Ok(inserted);
+    }
     if let Some(work) = &frame.answer_work_id {
         crate::work::questions::explicit(conn, event, work).await?;
     } else if !crate::commands::confirm(conn, event, frame).await?

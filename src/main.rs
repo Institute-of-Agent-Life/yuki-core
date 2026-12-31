@@ -410,7 +410,8 @@ async fn execute(args: Args) -> Result<()> {
                 ))
                 .await?;
             let qq = gateway::qq::Hub::new(store.clone(), config.qq, &owner.data).await?;
-            host::Hub::start(&mut store, config.plugins, &owner.data, qq.clone()).await?;
+            let off = config.plugins_off.into_iter().map(|p| p.id).collect();
+            host::Hub::start(&mut store, config.plugins, off, &owner.data, qq.clone()).await?;
             let stop = Arc::new(Notify::new());
             let control = match operator::listen(
                 &owner.data,

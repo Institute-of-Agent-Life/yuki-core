@@ -42,7 +42,14 @@ pub(super) async fn close(conn: &mut SqliteConnection, id: &str, generation: &st
     sqlx::query("UPDATE host_command_events SET state=CASE WHEN EXISTS(SELECT 1 FROM host_calls c WHERE c.execution=host_command_events.execution AND c.method='command.invoke' AND c.state='unknown') THEN 'unknown' ELSE 'unavailable' END WHERE plugin=? AND generation=? AND state='queued'").bind(id).bind(generation).execute(conn).await?;
     Ok(())
 }
-async fn configure(conn: &mut SqliteConnection, installs: &[Install]) -> Result<Value> {
+/// Marks an enabled plugin that PLUGIN_SYSTEM_ENABLED keeps off, until a start that runs it again.
+const PAUSED: &str = "plugin-paused:";
+
+async fn configure(
+    conn: &mut SqliteConnection,
+    installs: &[Install],
+    off: &[String],
+) -> Result<Value> {
     let previous: Vec<(String, String)> = sqlx::query_as(
         "SELECT plugin,generation FROM host_installations WHERE generation IS NOT NULL",
     )
@@ -65,7 +72,24 @@ async fn configure(conn: &mut SqliteConnection, installs: &[Install]) -> Result<
     super::plugin_sessions::start(conn).await?;
     let names: Vec<_> = installs.iter().map(|i| &i.id).collect();
     sqlx::query("DELETE FROM core_meta WHERE key LIKE 'plugin-install:%' AND substr(key,16) NOT IN(SELECT value FROM json_each(?))").bind(serde_json::to_string(&names)?).execute(&mut *conn).await?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO core_meta(key,value) SELECT ?1||plugin,'true' FROM host_installations
+         WHERE enabled AND plugin IN(SELECT value FROM json_each(?2))",
+    )
+    .bind(PAUSED)
+    .bind(serde_json::to_string(off)?)
+    .execute(&mut *conn)
+    .await?;
     sqlx::query("UPDATE host_installations SET enabled=0 WHERE plugin NOT IN(SELECT value FROM json_each(?))").bind(serde_json::to_string(&names)?).execute(&mut *conn).await?;
+    // A plugin that neither runs nor waits was taken out of the configuration.
+    let paused: Vec<String> = sqlx::query_scalar(
+        "DELETE FROM core_meta WHERE key LIKE ?1||'%'
+         AND substr(key,length(?1)+1) NOT IN(SELECT value FROM json_each(?2)) RETURNING substr(key,length(?1)+1)",
+    )
+    .bind(PAUSED)
+    .bind(serde_json::to_string(off)?)
+    .fetch_all(&mut *conn)
+    .await?;
     for install in installs {
         let approved = super::lifecycle::configure(conn, install).await?;
         let enabled =
@@ -73,6 +97,7 @@ async fn configure(conn: &mut SqliteConnection, installs: &[Install]) -> Result<
                 .bind(&install.id)
                 .fetch_optional(&mut *conn)
                 .await?
+                .map(|enabled| enabled || paused.contains(&install.id))
                 .unwrap_or(install.enabled);
         let decision =
             crate::operator::domain::get(conn, &format!("plugin-approval:{}", install.id))
@@ -125,6 +150,21 @@ pub(super) async fn register(
     }
     Ok(())
 }
+/// The path a plugin registered, the plugin, whether it runs, and as which generation.
+type Command = (String, String, bool, Option<String>);
+
+/// The plugin command this text calls.
+pub(crate) async fn command(conn: &mut SqliteConnection, text: &str) -> Result<Option<Command>> {
+    let mut words = text.split_whitespace();
+    let token = words.next().unwrap_or("");
+    if !token.starts_with('/') {
+        return Ok(None);
+    }
+    let alias = (token == "/ai" && words.next() == Some("trace") && words.next() == Some("export"))
+        .then_some("/ai/trace/export");
+    Ok(sqlx::query_as("SELECT c.path,c.plugin,i.online AND i.enabled,i.generation FROM host_commands c JOIN host_installations i ON i.plugin=c.plugin WHERE (c.path=?1 OR substr(?1,1,length(c.path)+1)=c.path||'/' OR c.path=?2) AND EXISTS(SELECT 1 FROM json_each(i.grants) WHERE value='command.invoke') ORDER BY length(c.path) DESC LIMIT 1")
+        .bind(token).bind(alias).fetch_optional(&mut *conn).await?)
+}
 pub async fn route_command(
     conn: &mut SqliteConnection,
     event: i64,
@@ -142,9 +182,7 @@ pub async fn route_command(
             })
             .collect::<String>()
     });
-    let mut words = text.split_whitespace();
-    let token = words.next().unwrap_or("");
-    if !token.starts_with('/') {
+    if !text.trim_start().starts_with('/') {
         return Ok(());
     }
     if sqlx::query_scalar::<_, bool>(
@@ -156,10 +194,7 @@ pub async fn route_command(
     {
         return Ok(());
     }
-    let alias = (token == "/ai" && words.next() == Some("trace") && words.next() == Some("export"))
-        .then_some("/ai/trace/export");
-    let binding:Option<(String,String,bool,Option<String>)>=sqlx::query_as("SELECT c.path,c.plugin,i.online AND i.enabled,i.generation FROM host_commands c JOIN host_installations i ON i.plugin=c.plugin WHERE (c.path=?1 OR substr(?1,1,length(c.path)+1)=c.path||'/' OR c.path=?2) AND EXISTS(SELECT 1 FROM json_each(i.grants) WHERE value='command.invoke') ORDER BY length(c.path) DESC LIMIT 1")
-        .bind(token).bind(alias).fetch_optional(&mut *conn).await?;
+    let binding = command(conn, &text).await?;
     if let Some((path, id, online, generation)) = binding {
         // Claim once under the original human. The Main scheduler excludes this source even when offline.
         let claim = admit::claim(conn, event).await?;
@@ -230,6 +265,7 @@ async fn inbound(
     }
     let media = super::gateway_media::inbound_identity(conn, id, generation, p).await?;
     let account = new_id(conn).await?;
+    let sender = crate::identity::native(&platform, sender);
     sqlx::query("INSERT INTO accounts(id,platform,namespace,native) VALUES(?,?,?,?) ON CONFLICT(platform,namespace,native) DO NOTHING").bind(account).bind(&platform).bind(&namespace).bind(sender).execute(&mut *conn).await?;
     let account: String =
         sqlx::query_scalar("SELECT id FROM accounts WHERE platform=? AND namespace=? AND native=?")
@@ -253,7 +289,7 @@ async fn inbound(
                 )
                 .bind(&platform)
                 .bind(&namespace)
-                .bind(native.as_str())
+                .bind(crate::identity::native(&platform, native))
                 .fetch_optional(&mut *conn)
                 .await?;
             }
@@ -352,9 +388,9 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             gate.check(conn, plugin, generation).await?;
             Ok(Value::Null)
         }
-        Change::Configure(installs) => {
+        Change::Configure(installs, off) => {
             crate::operator::domain::put(conn, "external-search-enabled", &json!(false)).await?;
-            configure(conn, installs).await
+            configure(conn, installs, off).await
         }
         Change::Start(id, cleanup, declaration) => {
             let install = crate::operator::domain::get(conn, &format!("plugin-install:{id}"))
@@ -423,6 +459,10 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             if !enabled && let Some(g) = g {
                 close(conn, id, &g).await?;
             }
+            sqlx::query("DELETE FROM core_meta WHERE key=?")
+                .bind(format!("{PAUSED}{id}"))
+                .execute(&mut *conn)
+                .await?;
             sqlx::query("UPDATE host_installations SET enabled=? WHERE plugin=?")
                 .bind(enabled)
                 .bind(id)

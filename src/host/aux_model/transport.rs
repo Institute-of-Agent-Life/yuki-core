@@ -43,6 +43,7 @@ pub(super) async fn run(
             Ok(permit)
         }
     };
+    let place = &chain::place().await;
     let permit = dispatch(None).await?;
     if permit["dispatch_now"] != true {
         return Ok(());
@@ -81,7 +82,7 @@ pub(super) async fn run(
                 .clone()
                 .zip(permit["foreground_generation"].as_u64());
             async move {
-                let physical = chain::send(client, &hop, &raw);
+                let physical = chain::send_in(place, client, &hop, &raw);
                 match preempted {
                     Some(((active, _), generation)) => tokio::select! {
                         biased;

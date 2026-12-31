@@ -690,7 +690,7 @@ async fn queued_host_part_survives_process_exit_as_proven_unsent() {
         args: json!({}),
     };
     let declaration = crate::memory::scope::hash(&serde_json::to_value(&install).unwrap());
-    domain::apply(conn, &Change::Configure(vec![install]))
+    domain::apply(conn, &Change::Configure(vec![install], vec![]))
         .await
         .unwrap();
     let g = domain::apply(
@@ -1053,7 +1053,7 @@ async fn queued_command(
         args: json!({"text":"/game go"}),
     };
     let declaration = crate::memory::scope::hash(&serde_json::to_value(&install).unwrap());
-    domain::apply(conn, &Change::Configure(vec![install]))
+    domain::apply(conn, &Change::Configure(vec![install], vec![]))
         .await
         .unwrap();
     let generation = domain::apply(conn, &Change::Start("game".into(), false, declaration))
@@ -1071,6 +1071,199 @@ async fn queued_command(
         .await
         .unwrap();
     (request, generation)
+}
+
+/// PLUGIN_SYSTEM_ENABLED=false runs no added plugin, and the start after it finds each as it was.
+#[tokio::test]
+async fn plugins_the_switch_keeps_off_come_back_as_they_were() {
+    use crate::host::{Change, Install, domain};
+    async fn enabled(conn: &mut SqliteConnection) -> Vec<(String, bool)> {
+        sqlx::query_as("SELECT plugin,enabled FROM host_installations ORDER BY plugin")
+            .fetch_all(conn)
+            .await
+            .unwrap()
+    }
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    let installs: Vec<Install> = ["kept", "stopped"]
+        .iter()
+        .map(|id| {
+            serde_json::from_value(json!({
+                "id": id, "namespace": id, "program": std::env::current_exe().unwrap(),
+                "args": [], "grants": [], "tools": []
+            }))
+            .unwrap()
+        })
+        .collect();
+    let off = vec!["kept".to_owned(), "stopped".to_owned()];
+    let before = vec![("kept".to_owned(), true), ("stopped".to_owned(), false)];
+    let none = vec![("kept".to_owned(), false), ("stopped".to_owned(), false)];
+    let on = Change::Configure(installs.clone(), vec![]);
+    domain::apply(conn, &on).await.unwrap();
+    domain::apply(conn, &Change::Enable("stopped".into(), false))
+        .await
+        .unwrap();
+    // Two starts without the plugins forget no more than one does.
+    for _ in 0..2 {
+        domain::apply(conn, &Change::Configure(vec![], off.clone()))
+            .await
+            .unwrap();
+        assert_eq!(enabled(conn).await, none);
+    }
+    domain::apply(conn, &on).await.unwrap();
+    assert_eq!(enabled(conn).await, before);
+    // One that was taken out of the configuration is not remembered.
+    for change in [
+        Change::Configure(vec![], off),
+        Change::Configure(vec![], vec![]),
+        on,
+    ] {
+        domain::apply(conn, &change).await.unwrap();
+    }
+    assert_eq!(enabled(conn).await, none);
+}
+
+/// Two spellings of one QQ number were two accounts of two people. The one that was closed or forgotten
+/// answers for the number; an open number's people become one.
+#[tokio::test]
+async fn two_spellings_of_a_qq_number_become_one_account() {
+    use crate::identity::{assignment::Action, person::Change};
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    let person = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let mut stages = std::collections::BTreeMap::new();
+    for (n, native, label) in [
+        (1, "0200", "closed"),
+        (2, "200", "seen later"),
+        (3, "0300", ""),
+        (4, "300", "Alice"),
+        (5, "0400", "alone"),
+        (6, "label", "no number"),
+    ] {
+        crate::identity::person::apply(conn, &Change::Create(person(n), label.into()))
+            .await
+            .unwrap();
+        // As an operator could write them before numbers had one spelling.
+        let opened = crate::identity::assignment::apply(
+            conn,
+            &Action::Open {
+                platform: "qq".into(),
+                namespace: "spelling".into(),
+                native: format!("before-{n}"),
+                observed: 1,
+                person: Some(person(n)),
+                start: None,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE accounts SET native=? WHERE native=?")
+            .bind(native)
+            .bind(format!("before-{n}"))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        stages.insert(n, opened["assignment"].as_str().unwrap().to_owned());
+    }
+    let close = Action::Enabled {
+        stage: stages[&1].clone(),
+        enabled: false,
+        at: 2,
+    };
+    crate::identity::assignment::apply(conn, &close)
+        .await
+        .unwrap();
+    crate::identity::person::apply(conn, &Change::Admin(person(4), true))
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/0140_qq_account_numbers.sql"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+    let current: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT a.native,s.original_person,s.status FROM accounts a JOIN assignments s ON s.account_id=a.id
+         WHERE a.namespace='spelling' AND a.native NOT LIKE '%#%' ORDER BY a.native",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    let is = |n: u32, native: &str, status: &str| (native.to_owned(), person(n), status.to_owned());
+    // Of two equal accounts either may answer: their people are one.
+    assert_eq!(current[0], is(1, "200", "disabled"));
+    assert_eq!(
+        (current[1].0.as_str(), current[1].2.as_str()),
+        ("300", "active")
+    );
+    assert_eq!(
+        current[2..],
+        [is(5, "400", "active"), is(6, "label", "active")]
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM assignments WHERE id=?")
+        .bind(&stages[&2])
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(status, "disabled", "another spelling opens a closed number");
+    let joined: Vec<(String, Option<String>, bool)> =
+        sqlx::query_as("SELECT id,current_root,admin FROM persons WHERE id IN(?,?,?) ORDER BY id")
+            .bind(person(2))
+            .bind(person(3))
+            .bind(person(4))
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(
+        joined,
+        [
+            (person(2), None, false),
+            (person(3), Some(person(4)), false),
+            (person(4), None, true)
+        ]
+    );
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'qq_account_%' OR name='qq_person_joins'",
+    )
+    .fetch_one(conn)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// A minute's requests are all counted, however many there are; commands and chat are counted apart,
+/// and a refused request takes no place.
+#[tokio::test]
+async fn a_minute_of_requests_is_counted_whole() {
+    use crate::ingress::limits::within;
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    sqlx::raw_sql("INSERT INTO entries(id,scope,space) VALUES('group','group','[\"qq\",\"history\",\"700\"]');
+      WITH RECURSIVE n(i) AS(SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<5005)
+      INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+       SELECT i,'scope','m'||i,'group','a','00000000-0000-4000-8000-000000000088','human','self',
+        CASE i WHEN 5005 THEN 160000 ELSE 100000 END,'{\"kind\":\"message\",\"text\":\"hi\"}','[]' FROM n;
+      INSERT INTO admitted_requests SELECT id,raw_actor,'[\"qq\",\"history\",\"700\"]','chat',observed_at
+       FROM events WHERE id BETWEEN 2 AND 5000;")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    // 4999 were let through. Each limit has one place left, and the refused message takes none.
+    for limits in [[Some(5000), None], [None, Some(5000)]] {
+        assert!(within(conn, 5001, false, limits).await.unwrap());
+        assert!(!within(conn, 5002, false, limits).await.unwrap());
+        assert!(within(conn, 5003, true, limits).await.unwrap());
+        sqlx::query("DELETE FROM admitted_requests WHERE event>5000")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    assert!(within(conn, 5005, false, [Some(1), Some(1)]).await.unwrap());
+    let kept: Vec<i64> = sqlx::query_scalar("SELECT event FROM admitted_requests")
+        .fetch_all(conn)
+        .await
+        .unwrap();
+    assert_eq!(kept, [5005], "requests older than the minute are kept");
 }
 
 async fn close_group(conn: &mut SqliteConnection, group: &str) {

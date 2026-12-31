@@ -1688,6 +1688,7 @@ def run(ctx):
                                     ("snowluma", snowluma, "snowluma-lifecycle.json"),
                                     ("names", lambda _: group_names.messages(ctx), "group-names.json"),
                                     ("adoption", lambda _: adopted_bot.scenes(ctx), "adopted-bot.json"),
+                                    ("called", lambda _: adopted_bot.called(ctx), "called-by-name.json"),
                                     ("limits", lambda _: adopted_bot.limits(ctx), "deployment-limits.json"),
                                     ("conversation", lambda _: conversation_settings.scenes(ctx),
                                      "conversation-settings.json"),

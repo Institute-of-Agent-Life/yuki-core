@@ -336,6 +336,7 @@ impl Driver for SqliteDriver {
                 return crate::ingress::admit::claim(self.connection(), *event).await;
             }
             Mutation::ObserveQqAccount(namespace, native) => {
+                let native = crate::identity::native("qq", native);
                 let conn = self.connection();
                 let id = crate::identity::new_id(conn).await?;
                 sqlx::query(

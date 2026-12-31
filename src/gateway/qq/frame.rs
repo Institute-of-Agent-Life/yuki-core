@@ -24,6 +24,14 @@ pub(super) fn id(value: &Value) -> Option<String> {
     }
 }
 
+/// The account number a frame or a header names, in the one spelling the database has.
+pub(super) fn user(value: &Value) -> Option<String> {
+    let number = id(value)?;
+    let number = number.trim();
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| crate::identity::native("qq", number).to_owned())
+}
+
 async fn account(inner: &Inner, native: &str, observe: bool) -> Result<Option<String>> {
     let existing = sqlx::query_scalar(
         "SELECT id FROM accounts WHERE platform='qq' AND namespace=? AND native=?",
@@ -76,12 +84,13 @@ async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
                 text: data["text"].as_str().unwrap_or("").into(),
             },
             Some("at") => {
-                let Some(native) = id(&data["qq"]) else {
+                let native = if data["qq"] == "all" {
+                    "all".to_owned()
+                } else if let Some(native) = user(&data["qq"]) {
+                    native
+                } else {
                     continue;
                 };
-                if native != "all" && !native.bytes().all(|c| c.is_ascii_digit()) {
-                    continue;
-                }
                 Segment::Mention {
                     account: account(inner, &native, native != "all").await?,
                     label: if native == "all" {
@@ -182,7 +191,7 @@ async fn renamed(inner: &Inner, packet: &Value) -> Result<()> {
 
 /// Whether IGNORED_BOT_USERS names the sender. Nothing of theirs is stored, and no command runs.
 pub(super) fn ignored(packet: &Value) -> bool {
-    id(&packet["user_id"]).is_some_and(|user| crate::settings::get().conversation.ignores(&user))
+    user(&packet["user_id"]).is_some_and(|user| crate::settings::get().conversation.ignores(&user))
 }
 
 pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<()> {
@@ -254,7 +263,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         Kind::Recall => format!("recall:{key}"),
         _ => unreachable!(),
     };
-    let human = id(&packet["user_id"]).ok_or("missing native sender")?;
+    let human = user(&packet["user_id"]).ok_or("missing native sender")?;
     let actor = account(inner, &human, true)
         .await?
         .ok_or("unknown sender account")?;
@@ -275,19 +284,19 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
             _ => None,
         })
         .collect();
-    // Ambiguous multi-target input has no implicit send route.
-    let chat = &crate::settings::get().conversation;
-    let called = !targets.is_empty() || (group && chat.calls(&text));
+    // Outside an open group only what is said to the Bot is answered, as upstream decides it.
     let accept = match group_id.as_ref().and_then(|id| inner.groups.get(id)) {
-        None if group => called,
-        Some(GroupPolicy::Open) if !chat.auto_reply => {
-            let mut reader = inner.store.readers().acquire().await?;
-            called || addressed::is(&mut reader, &inner.bots[bot].stage, &parts, &text).await?
-        }
-        None | Some(GroupPolicy::Open) => true,
+        _ if packet["sender"]["is_bot"] == true => false,
+        None if !group => true,
         Some(GroupPolicy::Observe) => false,
-        Some(GroupPolicy::Paused | GroupPolicy::Mention) => called,
+        Some(GroupPolicy::Open) if crate::settings::get().conversation.auto_reply => true,
+        _ if !targets.is_empty() => true,
+        _ => {
+            let mut reader = inner.store.readers().acquire().await?;
+            addressed::is(&mut reader, &inner.bots[bot].stage, &parts, &text).await?
+        }
     };
+    // Ambiguous multi-target input has no implicit send route.
     let route = if !group || targets.is_empty() {
         Some(bot.into())
     } else if targets.len() == 1 {

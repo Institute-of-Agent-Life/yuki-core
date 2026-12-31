@@ -309,7 +309,16 @@ impl Hub {
 }
 
 impl Inner {
-    async fn build(store: Store, config: Config, data: &Path, adopted: bool) -> Result<Self> {
+    async fn build(store: Store, mut config: Config, data: &Path, adopted: bool) -> Result<Self> {
+        // A Bot is keyed by its number in the spelling its account has.
+        for number in config
+            .bots
+            .iter_mut()
+            .map(|bot| &mut bot.self_id)
+            .chain([&mut config.designated_ingress])
+        {
+            *number = crate::identity::native("qq", number).to_owned();
+        }
         if config.reply.max_qq_message_chars == 0 || config.reply.hard_max_messages == 0 {
             return Err("QQ split limits must be positive".into());
         }
@@ -403,6 +412,7 @@ async fn upgrade(
     let Some(inner) = hub.inner().cloned() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let bot = crate::identity::native("qq", &bot).to_owned();
     if !inner.bots.contains_key(&bot) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -412,7 +422,7 @@ async fn upgrade(
         .and_then(|h| h.strip_prefix("Bearer "))
         .map_or(Admission::Refused, |key| inner.credentials.admit(&bot, key));
     if matches!(admission, Admission::Refused)
-        || headers.get("x-self-id").and_then(|v| v.to_str().ok()) != Some(&bot)
+        || claimed(&headers).as_ref() != Some(&bot)
         || headers.get("x-client-role").and_then(|v| v.to_str().ok()) != Some("Universal")
     {
         return StatusCode::FORBIDDEN.into_response();
@@ -423,15 +433,35 @@ async fn upgrade(
         .on_upgrade(move |socket| admitted(inner, bot, socket, admission, deadline))
 }
 
-/// A connection with a staged key first proves it is the Bot; nothing it sends before that counts.
-async fn identity(bot: &str, session: u64, socket: &mut WebSocket) -> Result<bool> {
+/// The account number a connection says it is, which proves nothing.
+fn claimed(headers: &HeaderMap) -> Option<String> {
+    let name = headers.get("x-self-id")?.to_str().ok()?;
+    frame::user(&Value::String(name.to_owned()))
+}
+
+/// Events a connection sends while it is asked who it is, at most. Catching up asks for later ones.
+const HELD: usize = 64;
+
+/// Ask the account a connection is signed in to, which must be the Bot. The events that come
+/// before the answer are kept in `held`; they count only once the answer is right.
+async fn identity(
+    bot: &str,
+    session: u64,
+    socket: &mut WebSocket,
+    held: &mut Vec<Message>,
+) -> Result<bool> {
     let echo = format!("identity-{session}");
     let ask = json!({"action":"get_login_info","params":{},"echo":echo});
     socket.send(Message::Text(ask.to_string().into())).await?;
-    login(bot, &echo, socket).await
+    login(bot, &echo, socket, held).await
 }
 
-async fn login(bot: &str, echo: &str, socket: &mut WebSocket) -> Result<bool> {
+async fn login(
+    bot: &str,
+    echo: &str,
+    socket: &mut WebSocket,
+    held: &mut Vec<Message>,
+) -> Result<bool> {
     loop {
         match socket.recv().await {
             Some(Ok(Message::Text(raw))) => {
@@ -439,13 +469,32 @@ async fn login(bot: &str, echo: &str, socket: &mut WebSocket) -> Result<bool> {
                 if packet["echo"] == echo {
                     return Ok(packet["status"] == "ok"
                         && packet["retcode"] == 0
-                        && frame::id(&packet["data"]["user_id"]).as_deref() == Some(bot));
+                        && frame::user(&packet["data"]["user_id"]).as_deref() == Some(bot));
+                }
+                if held.len() < HELD {
+                    held.push(Message::Text(raw));
                 }
             }
             Some(Ok(Message::Ping(bytes))) => socket.send(Message::Pong(bytes)).await?,
             Some(Ok(_)) => {}
             _ => return Err("connection closed before its identity".into()),
         }
+    }
+}
+
+/// Whether the account a connection is signed in to is the Bot, or the reason it is refused.
+async fn proved(
+    bot: &str,
+    session: u64,
+    socket: &mut WebSocket,
+    held: &mut Vec<Message>,
+    deadline: tokio::time::Instant,
+) -> std::result::Result<(), &'static str> {
+    // The deadline bounds the question's write as much as the answer's read.
+    match tokio::time::timeout_at(deadline, identity(bot, session, socket, held)).await {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err("identity_mismatch"),
+        _ => Err("identity_unverified"),
     }
 }
 
@@ -464,27 +513,30 @@ async fn admitted(
     deadline: tokio::time::Instant,
 ) {
     let session = inner.next.fetch_add(1, Ordering::Relaxed);
+    let mut held = Vec::new();
     let join = match admission {
-        Admission::Current(generation) => Join::Current(generation),
+        Admission::Current(generation) => {
+            // Nobody named this Bot: only its own word says which account it is.
+            if inner.adopted
+                && let Err(reason) = proved(&bot, session, &mut socket, &mut held, deadline).await
+            {
+                return snowluma::refuse(socket, reason).await;
+            }
+            Join::Current(generation)
+        }
         Admission::Candidate(rotate) => {
-            // The deadline bounds the question's write as much as the answer's read.
-            let proved =
-                tokio::time::timeout_at(deadline, identity(&bot, session, &mut socket)).await;
-            let refused = match proved {
-                Ok(Ok(true)) => None,
-                Ok(Ok(false)) => Some("identity_mismatch"),
-                _ => Some("identity_unverified"),
-            };
-            if let Some(reason) = refused {
+            if let Err(reason) = proved(&bot, session, &mut socket, &mut held, deadline).await {
                 inner.credentials.refuse(&bot, rotate, reason);
                 let _ = tokio::time::timeout_at(deadline, socket.send(Message::Close(None))).await;
                 return;
             }
+            // The Bot is still served by its other connection, so what came early is dropped.
+            held.clear();
             Join::Switch(rotate)
         }
         Admission::Refused => return,
     };
-    connection(inner, bot, socket, session, join).await
+    connection(inner, bot, socket, held, (session, join)).await
 }
 
 /// Answer the waiter of a response on its own connection, live or draining.
@@ -521,8 +573,8 @@ async fn connection(
     inner: Arc<Inner>,
     bot: String,
     mut socket: WebSocket,
-    session: u64,
-    join: Join,
+    held: Vec<Message>,
+    (session, join): (u64, Join),
 ) {
     use futures_util::{SinkExt, StreamExt};
     let (tx, outgoing) = mpsc::channel(32);
@@ -584,7 +636,8 @@ async fn connection(
     // Receipts and writes stop on their own: a write the peer never takes does not keep the
     // reader from settling a receipt that has arrived. At the drain deadline both stop, whatever
     // they are waiting on.
-    let (mut sink, mut stream) = socket.split();
+    let (mut sink, stream) = socket.split();
+    let mut stream = futures_util::stream::iter(held.into_iter().map(Ok)).chain(stream);
     tokio::select! {
         biased;
         _ = drained(cancelled.clone()) => {}
@@ -641,7 +694,7 @@ async fn outbound(
 async fn inbound(
     inner: &Arc<Inner>,
     bot: &str,
-    stream: &mut futures_util::stream::SplitStream<WebSocket>,
+    stream: &mut (impl futures_util::Stream<Item = std::result::Result<Message, axum::Error>> + Unpin),
     session: u64,
     generation: u64,
     mut cancelled: watch::Receiver<Phase>,
@@ -664,7 +717,7 @@ async fn inbound(
                 Some(Ok(Message::Text(raw)))=>{
                     let Ok(packet)=serde_json::from_str::<Value>(&raw)else{break};
                     if packet.get("post_type").is_some(){
-                        if frame::id(&packet["self_id"]).as_deref()!=Some(bot){break}
+                        if frame::user(&packet["self_id"]).as_deref()!=Some(bot){break}
                         if inner.credentials.generation(bot)!=generation{
                             inner.credentials.late(bot);
                             continue;
