@@ -7,7 +7,7 @@ import subprocess
 import sys
 import uuid
 
-from tests.harness import notification_history
+from tests.harness import authority_nodes, notification_history
 from tests.harness.compact import Owner, reply, call
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer as QQ
@@ -198,6 +198,7 @@ def run(ctx):
     proof["media_order_and_expiry"] = media_order_and_expiry(ctx, sdk, aux)
     proof["external_gateway"] = external_gateway(ctx, sdk, aux)
     proof["history"] = notification_history.exercise(ctx, sdk, aux, private_owner, connected, receive)
+    authority_nodes.run(ctx)
     return proof
 
 
