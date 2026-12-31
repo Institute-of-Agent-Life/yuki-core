@@ -1,5 +1,6 @@
 mod actions;
 pub use actions::NotEnqueued;
+pub(crate) use snowluma::PATH as SNOWLUMA_PATH;
 mod activity;
 mod adopt;
 mod card;
@@ -186,6 +187,10 @@ struct Inner {
     topology: tokio::sync::RwLock<()>,
     /// One change of who answers a group at a time.
     routing: tokio::sync::Mutex<()>,
+    /// Goes up by one when a takeover begins to be written, and by one when it has been.
+    takeovers: AtomicU64,
+    /// The commands that were answered with the way to open their group, for a while.
+    hinted: Mutex<HashMap<String, std::time::Instant>>,
     active: Mutex<HashMap<String, Peer>>,
     /// Connections a verified key switch replaced, by session: each settles only its own
     /// in-flight receipts until it closes or drains, and none of its events is accepted.
@@ -401,6 +406,8 @@ impl Inner {
             adopted,
             topology: tokio::sync::RwLock::new(()),
             routing: tokio::sync::Mutex::new(()),
+            takeovers: AtomicU64::new(0),
+            hinted: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
             retired: Mutex::new(HashMap::new()),
             next: AtomicU64::new(first as u64),
@@ -803,12 +810,13 @@ async fn inbound(
                             controls.spawn(async move { let _=received.await; });
                             continue;
                         }
+                        let before=takeover::count(inner);
                         match frame::receive(inner,bot,&packet,true).await {
                             Err(_) => break,
                             Ok(Some(_)) => {}
                             Ok(None) if frame::ignored(&packet) => {}
                             Ok(None) => {
-                                if controls.len()<32 && takeover::orphan(inner,bot,&packet).await {
+                                if controls.len()<32 && takeover::missed(inner,bot,&packet,before).await {
                                     controls.spawn(takeover::late(inner.clone(),bot.to_owned(),packet));
                                 } else if controls.len()<8 && recovery::commanded(&packet,bot) {
                                     controls.spawn(recovery::hint(inner.clone(),bot.to_owned(),session,packet));

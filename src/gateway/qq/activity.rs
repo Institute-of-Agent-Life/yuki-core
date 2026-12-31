@@ -140,6 +140,25 @@ pub(super) async fn change(
     begin: bool,
     session: Option<u64>,
 ) -> Result<Value> {
+    // An operator's holder is of one message. It is let go by what was taken, whatever became of the message since.
+    let holder = match session {
+        Some(_) => lease,
+        None => format!("{event}/{lease}"),
+    };
+    if !begin {
+        let mut active = inner.active.lock().unwrap();
+        for peer in active.values_mut() {
+            let held = peer
+                .leases
+                .iter()
+                .find(|(_, lease)| lease.holders.contains(&holder))
+                .map(|(entry, _)| entry.clone());
+            if let Some(entry) = held {
+                release(peer, &entry, &holder);
+                return Ok(json!({"supported":true,"online":true}));
+            }
+        }
+    }
     let event=sqlx::query("SELECT e.entry_id,e.bot_stage,entry.scope FROM events e JOIN entries entry ON entry.id=e.entry_id WHERE e.id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)")
         .bind(event).fetch_one(inner.store.readers()).await?;
     let stage: String = event.try_get("bot_stage")?;
@@ -162,13 +181,12 @@ pub(super) async fn change(
         return Ok(json!({"supported":true,"online":false}));
     };
     if !begin {
-        release(peer, &entry, &lease);
         return Ok(json!({"supported":true,"online":true}));
     }
     let user = user.ok_or("typing route closed")?;
     match peer.leases.get_mut(&entry) {
         Some(shared) if !shared.holders.is_empty() => {
-            shared.holders.insert(lease);
+            shared.holders.insert(holder);
         }
         earlier => {
             let previous = earlier.and_then(|lease| lease.done.take());
@@ -176,7 +194,7 @@ pub(super) async fn change(
             let (finished, done) = oneshot::channel();
             let status = Status {
                 inner: inner.clone(),
-                bot: bot.clone(),
+                bot: bot.to_owned(),
                 session: peer.session,
                 entry: entry.clone(),
                 user,
@@ -184,7 +202,7 @@ pub(super) async fn change(
             peer.leases.insert(
                 entry,
                 Lease {
-                    holders: HashSet::from([lease]),
+                    holders: HashSet::from([holder]),
                     over,
                     done: Some(done),
                 },
@@ -226,14 +244,9 @@ async fn answered(inner: &Inner, stage: &str, execution: &str) -> Result<Option<
 /// beside the Bot's connection, never returns, and holds up neither the turn nor the messages. A Bot named in
 /// `[qq]` has it when its `typing_private` says so.
 pub(super) async fn follow(inner: &Arc<Inner>, bot: &str, session: u64) {
-    let Some(stage) = inner
-        .bots
-        .get(bot)
-        .filter(|bot| bot.typing_private)
-        .map(|bot| bot.stage.as_str())
-    else {
+    if inner.bots.get(bot).is_none_or(|bot| !bot.typing_private) {
         return std::future::pending().await;
-    };
+    }
     let mut live = inner.store.active_turns.subscribe();
     let mut retry = tokio::time::interval(Duration::from_secs(2));
     retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -265,7 +278,7 @@ pub(super) async fn follow(inner: &Arc<Inner>, bot: &str, session: u64) {
             if known.contains_key(&turn) {
                 continue;
             }
-            let held = match answered(inner, stage, &turn).await {
+            let held = match answered(inner, &inner.stage(bot), &turn).await {
                 Ok(Some((event, entry))) => {
                     match change(inner, event, turn.clone(), true, Some(session)).await {
                         // Not connected yet: the next look tries again.

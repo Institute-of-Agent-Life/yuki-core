@@ -37,9 +37,10 @@ const WORK: &str = ".python-upgrade-";
 const RECORD: &str = "operation.json";
 /// The first file of such a directory. One that holds anything without it was not made by a run.
 const BEGUN: &str = "begun.json";
-/// What a conversion of the model file is about to install, beside it until both files are there.
-/// The names of the model settings a conversion without a database left out. It has no receipt that says them.
+/// The names of the model settings the latest conversion without a database left out. It has no receipt that says
+/// them.
 const LEFT_OUT: &str = "model-settings-left-out.json";
+/// What a conversion of the model file is about to install, beside it until both files are there.
 const CONVERSION: &str = ".python-upgrade-models.json";
 /// What a run makes there, each SQLite file with whatever SQLite puts beside it.
 const DATABASES: [&str; 3] = ["source.sqlite", CORE, HISTORY];
@@ -872,6 +873,33 @@ fn publish(directory: &Path, id: &str, files: &[(&str, &[u8])]) -> Result<()> {
     Ok(())
 }
 
+/// The names an earlier conversion wrote down, or None where it left nothing out. Any other file of this name is
+/// somebody's own.
+fn noted(data: &Path) -> Result<Option<Vec<String>>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Noted {
+        left_out: Vec<String>,
+        #[serde(default, rename = "operation")]
+        _operation: String,
+    }
+    let Some(bytes) = optional(&data.join(LEFT_OUT))? else {
+        return Ok(None);
+    };
+    let noted: Noted = serde_json::from_slice(&bytes).map_err(|_| {
+        crate::refused(format!(
+            "data/{LEFT_OUT} is not a list this upgrade wrote, so it stays as it is and nothing was changed; \
+             move it away and run this again"
+        ))
+    })?;
+    Ok(Some(noted.left_out))
+}
+
+/// The same where no conversion is due: somebody's own file is then in nobody's way.
+fn listed(data: &Path) -> Vec<String> {
+    noted(data).ok().flatten().unwrap_or_default()
+}
+
 /// The operator's model file, and the directory of the one the Host opens and may change. Once the
 /// second is there, an upgrade never writes it again.
 struct Models {
@@ -955,21 +983,22 @@ impl Models {
         converted.fits(&self.source, &self.directory)?;
         Ok(Some(converted))
     }
-    /// Convert and install the file unless its new form is there; what that left out. The names are written in
-    /// `data` first: once the new form is there, nobody can tell them any more.
+    /// Convert and install the file unless its new form is there; what that left out, also when an earlier run did
+    /// it. The names are written in `data` first: once the new form is there, nobody can tell them any more.
     fn bring(&self, data: &Path) -> Result<Vec<String>> {
         self.recover()?;
         let Some(converted) = self.converted()? else {
-            return Ok(Vec::new());
+            return Ok(listed(data));
         };
-        if !converted.left_out.is_empty() {
-            let names = serde_json::to_vec_pretty(&json!({"left_out":converted.left_out}))?;
-            publish(data, "new", &[(LEFT_OUT, names.as_slice())])?;
+        let earlier = noted(data)?;
+        let id = crate::host::personal::credentials::random::<24>()?;
+        // A list of an earlier conversion would otherwise be taken for the one of this.
+        if !converted.left_out.is_empty() || earlier.is_some() {
+            let names = json!({"operation":id,"left_out":converted.left_out});
+            let names = serde_json::to_vec_pretty(&names)?;
+            publish(data, &id, &[(LEFT_OUT, names.as_slice())])?;
         }
-        self.install(
-            &converted,
-            &crate::host::personal::credentials::random::<24>()?,
-        )?;
+        self.install(&converted, &id)?;
         Ok(converted.left_out)
     }
     /// An error without the value of the setting: a path can say who runs this.
@@ -989,9 +1018,9 @@ impl Models {
         let mark = converted.mark();
         let there = self.directory.join(deployment::SECRETS).try_exists()?;
         let record = json!({"operation":id,"mark":mark,"keys_were_there":there});
-        // It has digests and no key, so its own staged name need not be found again.
+        // It has digests and no key, so a staged one need not be found again.
         let record = serde_json::to_vec(&record)?;
-        publish(&self.directory, "new", &[(CONVERSION, record.as_slice())])?;
+        publish(&self.directory, id, &[(CONVERSION, record.as_slice())])?;
         let mut files = Vec::new();
         if let Some(secrets) = &converted.secrets {
             files.push((deployment::SECRETS, secrets.as_slice()));
@@ -1207,8 +1236,6 @@ async fn finished(
     left: &[Operation],
     models: &Models,
 ) -> Result<Value> {
-    let mut left_out = json!([]);
-    let mut names = RECEIPT;
     let mut receipt = match (receipt, unfinished) {
         (Some(receipt), None) => receipt,
         (Some(receipt), Some(operation)) => {
@@ -1220,11 +1247,7 @@ async fn finished(
             operation.clean()?;
             receipt
         }
-        (None, Some(operation)) => {
-            let receipt = operation.place(source, models).await?;
-            left_out = receipt["left_out"].clone();
-            receipt
-        }
+        (None, Some(operation)) => operation.place(source, models).await?,
         (None, None) => return Err("no upgrade to finish".into()),
     };
     stores(data, &receipt).await?;
@@ -1258,12 +1281,20 @@ async fn finished(
         )?;
     }
     models.recover()?;
-    if !models.target().try_exists()? {
-        left_out = json!(models.bring(data)?);
-        names = LEFT_OUT;
+    // The list of a conversion that had no database is of the file that is there; else the receipt has the names.
+    let brought = !models.target().try_exists()?;
+    let names = if brought {
+        models.bring(data)?
+    } else {
+        listed(data)
+    };
+    let mut report = json!({"status":"complete","replayed":true,"left_out":names});
+    if brought || !names.is_empty() {
+        name_file(&mut report, LEFT_OUT);
+    } else {
+        report["left_out"] = json!(receipt["left_out"].as_array().cloned().unwrap_or_default());
+        name_file(&mut report, RECEIPT);
     }
-    let mut report = json!({"status":"complete","replayed":true,"left_out":left_out});
-    name_file(&mut report, names);
     if touched {
         report["the_previous_image_opened_its_database_again"] = json!(true);
     }
@@ -1440,6 +1471,44 @@ plugin_agent_session = "only"
         let held = Owner::vacant(&data).unwrap().unwrap();
         assert_eq!(run().await.unwrap()["status"], BUSY);
         drop(held);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_names_of_what_was_left_out_are_told_again_and_overwrite_no_file() {
+        let folder = format!("yuki-upgrade-names-{}", std::process::id());
+        let root = env::temp_dir().join(folder);
+        fs::create_dir_all(root.join("webui-config")).unwrap();
+        let data = root.join("data");
+        let run = || {
+            let options = Options {
+                deployment_root: root.clone(),
+            };
+            super::run(&data, options)
+        };
+        // A list of what was left out that is not one is somebody's file. So is one beside it.
+        fs::write(
+            root.join("webui-config").join(MODEL_FILE),
+            FOUR.replace("[\"tools\"]", "[\"tools\", \"video_input\"]"),
+        )
+        .unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let beside = data.join(format!(".{LEFT_OUT}.new"));
+        for path in [&data.join(LEFT_OUT), &beside] {
+            fs::write(path, "mine").unwrap();
+        }
+        assert!(run().await.is_err());
+        assert_eq!(fs::read(data.join(LEFT_OUT)).unwrap(), b"mine");
+        assert!(!root.join(MODELS).join(MODEL_FILE).exists());
+        fs::remove_file(data.join(LEFT_OUT)).unwrap();
+        for _ in 0..2 {
+            let report = run().await.unwrap();
+            assert_eq!(report["status"], "no_python_database");
+            assert_eq!(report["left_out"].as_array().unwrap().len(), 1);
+            assert_eq!(report["left_out_in"], format!("data/{LEFT_OUT}"));
+        }
+        assert_eq!(fs::read(beside).unwrap(), b"mine");
+        assert!(root.join(MODELS).join(MODEL_FILE).is_file());
         fs::remove_dir_all(root).unwrap();
     }
 }

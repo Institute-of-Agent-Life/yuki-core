@@ -606,6 +606,13 @@ def k00_refs(ctx, s):
         s.equal("a late event after close is accepted", late["result"]["accepted"], True)
         late_object = o.rows("SELECT object FROM work_delegation_events WHERE work=? AND event_key='p-late'", record)[0][0]
         s.equal("a closed Work takes no new ref", o.rows("SELECT count(*) FROM work_protocol_refs WHERE owner=?", record), [(0,)])
+        # An object nobody owns is kept for a day after it was written (upstream protocol_store.py:42, :528).
+        early = o.op("media", "gc")
+        s.equal("within a day the collector leaves the owner-less objects",
+                (early["protocol_objects_removed"], {row[0] for row in o.rows("SELECT digest FROM work_protocol_objects")}
+                 >= {objects["p-unread"], late_object}), (0, True))
+        with closing(sqlite3.connect(o.svc.data / "core.sqlite", timeout=10)) as db, db:
+            db.execute("UPDATE work_protocol_objects SET prepared=prepared-2*86400000")
         collected = o.op("media", "gc")
         present = {row[0] for row in o.rows("SELECT digest FROM work_protocol_objects")}
         s.check("the collector freed the owner-less objects", collected.get("protocol_objects_removed", 0) >= 2)

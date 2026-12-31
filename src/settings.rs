@@ -90,12 +90,14 @@ macro_rules! families {
         }
     };
 }
-// `directories` comes first: it may add the [main] section the others then change.
+// `directories` comes first: it may add the [main] section the others then change. So may `web` the
+// [search] section, before `context`.
 families!(
     directories,
     app,
     audio,
     automation,
+    web,
     context,
     conversation,
     dream,
@@ -109,7 +111,6 @@ families!(
     retrieval,
     tooling,
     vision,
-    web,
     work,
 );
 

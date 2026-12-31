@@ -137,6 +137,10 @@ async fn consistency(db: &mut SqliteConnection) -> Result<Value> {
     )
 }
 
+/// Every Dream, Yuki's own and the plugins', with when it ended: a failed one was never published.
+pub(crate) const DREAM_RUNS: &str = "SELECT id,status,'resident' AS source,0 AS rolled_back,
+   coalesce(completed_at,started_at) AS stamp,rowid AS ordinal FROM memory_dream_runs
+  UNION ALL SELECT run,status,'plugin',rolled_back,finished_at,rowid FROM maintenance_dream_runs";
 async fn dream_history(db: &mut SqliteConnection, result: &mut Value) -> Result<()> {
     let count: i64 = sqlx::query_scalar(
         "SELECT (SELECT count(*) FROM memory_dream_runs) +
@@ -144,15 +148,10 @@ async fn dream_history(db: &mut SqliteConnection, result: &mut Value) -> Result<
     )
     .fetch_one(&mut *db)
     .await?;
-    let runs = sqlx::query_as::<_, (String, String, String, bool)>(
-        "SELECT id,status,source,rolled_back FROM (
-            SELECT id,status,'resident' AS source,0 AS rolled_back,
-                   coalesce(completed_at,started_at) AS stamp,rowid AS ordinal
-              FROM memory_dream_runs
-            UNION ALL
-            SELECT run,status,'plugin',rolled_back,published_at,rowid FROM maintenance_dream_runs
-         ) ORDER BY (status='running') DESC,julianday(stamp) DESC,ordinal DESC,source LIMIT 20",
-    )
+    let runs = sqlx::query_as::<_, (String, String, String, bool)>(&format!(
+        "SELECT id,status,source,rolled_back FROM({DREAM_RUNS})
+          ORDER BY (status='running') DESC,julianday(stamp) DESC,ordinal DESC,source LIMIT 20"
+    ))
     .fetch_all(db)
     .await?;
     result["name"] = json!("memory_dream_worker");

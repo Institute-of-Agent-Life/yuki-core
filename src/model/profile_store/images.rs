@@ -202,7 +202,11 @@ fn seeing(
     catalog: &Catalog,
     keys: &BTreeMap<String, String>,
 ) -> Result<Option<Sight>> {
-    let vision = &catalog.public["vision"];
+    let mut vision = &catalog.public["vision"];
+    // As the original: a file without the section leaves it to the settings.
+    if let (true, Some(set)) = (vision.is_null(), &crate::settings::get().vision.connection) {
+        vision = set;
+    }
     let text = |field: &str| vision[field].as_str().filter(|text| !text.is_empty());
     let (Some(base), Some(model)) = (text("base_url"), text("model")) else {
         return Ok(None);

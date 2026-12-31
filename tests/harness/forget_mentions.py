@@ -113,6 +113,10 @@ def exercise(ctx):
                       [stored(e)[1][0]["original"] for e in (mentioning, late, undated, newer)], [BOB, BOB, None, ERIN])
             untouched = [o.rows("SELECT envelope,mentions FROM events WHERE id=?", e) for e in (newer, plain)]
 
+            known = "SELECT account,name FROM qq_social_names WHERE source=? AND name IN('Bob','Cai') ORDER BY name"
+            ctx.equal("both people a message mentions are known by the names it calls them",
+                      o.rows(known, mentioning), [(bob["account"], "Bob"), (cai["account"], "Cai")])
+
         # A fixture row stands for a message Yuki sent in this group that mentioned Bob.
         sent = {"group_id": 3076, "message": [{"type": "at", "data": {"qq": "1001"}},
                                               {"type": "text", "data": {"text": " 1001 收到，10012 也在"}}]}
@@ -148,6 +152,8 @@ def exercise(ctx):
                 ctx.equal(f"the {name} column agrees with the segments",
                           [(r["native"], r["account"], frame["text"][r["text_start"]:r["text_end"]]) for r in rows],
                           [(MARKER, None, parts[0]), ("10012", cai["account"], parts[1])])
+            ctx.equal("only the forgotten person is no longer known by a name from that message",
+                      o.rows(known, mentioning), [(cai["account"], "Cai")])
             ctx.equal("a mention of the number's next holder, and a number in a message that mentions nobody, stay",
                       [o.rows("SELECT envelope,mentions FROM events WHERE id=?", e) for e in (newer, plain)], untouched)
             ctx.equal("the search index is rebuilt from the kept message", indexed(mentioning), [(clean,)])
