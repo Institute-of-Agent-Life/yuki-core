@@ -178,6 +178,14 @@ impl Root {
     pub fn file_identity(&self, relative: &str) -> Result<(u64, u64)> {
         platform::identity(&self.file(relative)?)
     }
+    /// `file_identity`, or none when nothing has that name.
+    pub fn file_identity_optional(&self, relative: &str) -> Result<Option<(u64, u64)>> {
+        match self.file_identity(relative) {
+            Ok(found) => Ok(Some(found)),
+            Err(error) if platform::missing(error.as_ref()) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
     #[cfg(unix)]
     pub(crate) fn deployment_owner(&self, name: &str) -> Result<(u32, u32)> {
         use std::os::unix::fs::MetadataExt;
@@ -266,14 +274,30 @@ mod platform {
     }
     pub fn link(parent: &File, staged: &str, destination: &str) -> Result<bool> {
         use rustix::{
-            fs::{AtFlags, linkat, statat},
+            fs::{AtFlags, linkat},
             io::Errno,
         };
         match linkat(parent, staged, parent, destination, AtFlags::empty()) {
             Ok(()) => Ok(true),
             Err(Errno::EXIST) => Ok(false),
-            // A mount without second names: the file moves there, once the name is seen to be free.
+            // A mount without second names: the file moves there.
             Err(Errno::PERM | Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => {
+                moved(parent, staged, destination)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+    /// Renames a file unless the name is taken: false.
+    pub fn moved(parent: &File, staged: &str, destination: &str) -> Result<bool> {
+        use rustix::{
+            fs::{AtFlags, RenameFlags, renameat_with, statat},
+            io::Errno,
+        };
+        match renameat_with(parent, staged, parent, destination, RenameFlags::NOREPLACE) {
+            Ok(()) => Ok(true),
+            Err(Errno::EXIST) => Ok(false),
+            // A mount that cannot refuse to replace: the name is looked at first.
+            Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => {
                 match statat(parent, destination, AtFlags::SYMLINK_NOFOLLOW) {
                     Ok(_) => Ok(false),
                     Err(Errno::NOENT) => rename(parent, staged, destination).map(|()| true),
@@ -559,6 +583,26 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn a_file_moves_to_a_free_name_and_never_over_another() {
+        let dir = std::env::temp_dir().join(format!("yuki-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["one", "two"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let root = Root::open(&dir).unwrap();
+        assert!(!platform::moved(&root.0, "one", "two").unwrap());
+        assert!(platform::moved(&root.0, "one", "free").unwrap());
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+        assert_eq!(
+            ["one", "two", "free"].map(read),
+            [None, Some("two".into()), Some("one".into())]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn rejects_escaped_or_indirect_files_and_keeps_open_source() {
         let dir = std::env::temp_dir().join(format!(

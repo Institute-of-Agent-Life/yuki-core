@@ -622,18 +622,26 @@ pub(super) fn read(connection: &Connection, status: u16, bytes: &[u8]) -> Reply 
     let provider = connection.provider.to_lowercase();
     let whole: Option<Value> = serde_json::from_slice(bytes).ok().filter(Value::is_object);
     let outcome = judge(whole.as_ref(), status, connection.gemini, &provider);
-    let reported = if connection.gemini {
-        "usageMetadata"
+    let (reported, other) = if connection.gemini {
+        ("usageMetadata", "usage")
     } else {
-        "usage"
+        ("usage", "usageMetadata")
     };
-    let given = whole.map_or(Value::Null, |mut answer| answer[reported].take());
+    let whole = whole.unwrap_or(Value::Null);
+    // A gateway may count in the other protocol's words. That is work done too (`attempt::accepted`).
+    let [mut given, beside] = [reported, other].map(|name| whole[name].clone());
     let (pictures, code) = match &outcome {
         Ok((pictures, _)) => (pictures.len(), None),
         Err(failure) => (0, Some(failure.code)),
     };
     let mut receipt = json!({"status":status,"code":code,"pictures":pictures});
     receipt[reported] = counted(&given);
+    if truthy(&beside) {
+        receipt[other] = counted(&beside);
+        if !truthy(&given) {
+            given = beside;
+        }
+    }
     Reply {
         outcome,
         receipt: receipt.to_string(),
@@ -671,6 +679,21 @@ mod tests {
     }
     fn body(connection: &Connection, ask: &Ask) -> Value {
         connection.body(ask, |data| STANDARD.encode(data))
+    }
+
+    #[test]
+    fn a_count_in_the_other_protocols_words_is_kept_with_a_refusal() {
+        for usage in ["usage", "usageMetadata"] {
+            let mut body = json!({"error":{"code":"rate_limit_exceeded","message":"slow down"}});
+            body[usage] = json!({"totalTokenCount":9});
+            let reply = read(&connection(None, "m"), 429, body.to_string().as_bytes());
+            assert!(
+                crate::model::attempt::accepted(&reply.receipt, "null"),
+                "{usage}"
+            );
+            let counts: Value = serde_json::from_str(&reply.usage).unwrap();
+            assert_eq!(counts["total"], 9, "{usage}");
+        }
     }
 
     #[test]

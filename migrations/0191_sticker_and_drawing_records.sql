@@ -35,6 +35,10 @@ CREATE INDEX drawing_files_leaving ON drawing_files(run,name) WHERE doomed OR su
 -- What a sender and a group had described within the last minute, by a number that is theirs only while the Host runs.
 -- It names no person, message or picture, and forgetting does not give the money back.
 CREATE TABLE sticker_description_limits(at INTEGER NOT NULL,sender TEXT NOT NULL,place TEXT);
+-- Which time the picture waits, so that the end of an earlier one settles nothing of this one, and whether this time was
+-- counted in the limits already: looking again for a picture that could not be reached is still the same request.
+ALTER TABLE sticker_descriptions ADD COLUMN round INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE sticker_descriptions ADD COLUMN allowed INTEGER NOT NULL DEFAULT 0 CHECK(allowed IN(0,1));
 -- A picture's last message was forgotten while its request was out: that answer is for nobody, whoever sends the
 -- picture next (`Ended`).
 DROP TRIGGER forget_sticker_description;
