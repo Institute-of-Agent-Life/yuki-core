@@ -119,6 +119,8 @@ pub(super) fn segment(index: usize, item: &Value) -> Result<Option<Named>> {
                     text: text.into(),
                     segments: vec![],
                     attachments: vec![],
+                    // What `quote` read with the text.
+                    media: serde_json::from_value(data["media"].clone()).unwrap_or_default(),
                 }
             }),
         },

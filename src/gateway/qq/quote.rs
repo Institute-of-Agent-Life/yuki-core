@@ -4,7 +4,10 @@
 use super::{Inner, frame, takeover};
 use crate::{
     Result,
-    ingress::{admit::Segment, group_recovery::number},
+    ingress::{
+        admit::{QuotedMedia, Segment},
+        group_recovery::number,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -52,7 +55,8 @@ pub(super) async fn unknown(inner: &Inner, bot: &str, packet: &Value) -> bool {
 async fn known(inner: &Inner, bot: &str, quoted: &str, own: &str) -> Result<bool> {
     let mut reader = inner.store.readers().acquire().await?;
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM event_locators WHERE receiver=?1 AND native_id IN(?2,?3))
+        "SELECT EXISTS(SELECT 1 FROM event_locators l JOIN assignments heard ON heard.id=l.receiver
+           JOIN assignments now ON now.account_id=heard.account_id WHERE now.id=?1 AND l.native_id IN(?2,?3))
           OR EXISTS(SELECT 1 FROM social_outbound WHERE stage=?1 AND locator=?2)",
     )
     .bind(&inner.bots[bot].stage)
@@ -65,10 +69,11 @@ async fn known(inner: &Inner, bot: &str, quoted: &str, own: &str) -> Result<bool
 pub(super) async fn received(inner: Arc<Inner>, bot: String, session: u64, mut packet: Value) {
     if let Some((position, quoted)) = bare(&packet)
         && let Ok(message) = asked(&inner, &bot, session, &quoted).await
-        && let Ok(Some((words, ours))) = said(&inner, &message).await
+        && let Ok(Some((words, media, ours))) = said(&inner, &message).await
     {
         let data = &mut packet["message"][position]["data"];
         data["text"] = json!(words);
+        data["media"] = json!(media);
         data["ours"] = json!(ours);
     }
     if let Ok(None) = frame::receive(&inner, &bot, &packet).await
@@ -118,9 +123,9 @@ async fn asked(inner: &Inner, bot: &str, session: u64, quoted: &str) -> Result<V
     Ok(answer["data"].take())
 }
 
-/// The words of a quoted message, and whether a Bot of this deployment said them. None when it has none, or when
+/// The words of a quoted message, its attachments, and whether a Bot of this deployment said them. None when it has none, or when
 /// somebody forgotten wrote it or is mentioned in it.
-async fn said(inner: &Inner, message: &Value) -> Result<Option<(String, bool)>> {
+async fn said(inner: &Inner, message: &Value) -> Result<Option<(String, Vec<QuotedMedia>, bool)>> {
     let author = frame::user(&message["sender"]["user_id"]);
     let (mut parts, names): (Vec<Segment>, Vec<Option<String>>) =
         match message["message"].as_array() {
@@ -162,11 +167,35 @@ async fn said(inner: &Inner, message: &Value) -> Result<Option<(String, bool)>> 
     if forgotten {
         return Ok(None);
     }
+    let media = attachments(&parts);
     let bots = inner.bots.keys().map(String::as_str).collect();
     let text = super::projection::render(&mut parts, &names, &bots);
     let text = shown(&text, &parts);
     let ours = author.is_some_and(|author| inner.bots.contains_key(&author));
-    Ok((!text.is_empty()).then(|| (text.chars().take(8000).collect(), ours)))
+    Ok((!text.is_empty()).then(|| (text.chars().take(8000).collect(), media, ours)))
+}
+
+/// The attachments of a message, each under the number it has there: what is no text, mention, face or quote counts.
+fn attachments(parts: &[Segment]) -> Vec<QuotedMedia> {
+    parts
+        .iter()
+        .filter(|part| matches!(part, Segment::Media { .. } | Segment::Opaque { .. }))
+        .enumerate()
+        .filter_map(|(slot, part)| match part {
+            Segment::Media {
+                kind,
+                reference,
+                onebot,
+                ..
+            } if kind != "forward" => Some(QuotedMedia {
+                slot,
+                kind: kind.clone(),
+                reference: reference.clone(),
+                onebot: onebot.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The text with each mention that has a name under it.

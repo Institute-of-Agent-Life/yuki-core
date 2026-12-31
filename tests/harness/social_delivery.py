@@ -13,7 +13,7 @@ IDENTITY = "tests/unit/test_message_transport_identity.py::"
 GROUPS = {name: str(840 + n) for n, name in enumerate(
     ("unknown", "time", "same", "explicit", "target", "invoking", "moved", "split", "wait", "partial", "files", "moving",
      "keys", "longest", "nested", "none", "arrived", "outsider", "physical", "silent", "all", "acks", "twice", "slow", "calm",
-     "both"))}
+     "both", "again"))}
 QUERIES = "tests/unit/test_social_content_queries.py::"
 PLATFORMS = "tests/integration/test_social_mention_platforms.py::"
 LONG = "tests/integration/test_long_text_split_delivery.py::"
@@ -49,6 +49,26 @@ class Talk(Room):
         """A turn of the owner of the group, who is called Owner, and the event it answers."""
         event = self.say(where, "200", "Owner", bot=bot)
         return self.o.op("ingress", "claim", event, name="claim the message")["execution"], event
+
+    def pin(self, group, bot):
+        """The group's messages come in through this Bot from now on."""
+        self.edit(("DELETE FROM recovered_groups WHERE native_group=?", (group,)),
+                  ("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES('compact',?,?,1,1)",
+                   (group, self.stages[bot])))
+
+    def reassigned(self, bot, where):
+        """A message that the Bot hears in a group as number 777. Its account gets a new assignment then, which the
+        next start uses."""
+        self.connect(bot)
+        self.pin(GROUPS[where], bot)
+        event = self.say(where, "200", "Owner", native=777, bot=bot)
+        self.leave(bot)
+        old, at = self.stages[bot], (self.epoch + 10) * 1000
+        self.stages[bot] = self.o.op("account", "transfer", old, at, at, name="give the account a new assignment")["assignment"]
+        self.pin(GROUPS[where], bot)
+        settings = self.o.svc.data / "yuki.toml"
+        settings.write_text(settings.read_text(encoding="utf-8").replace(old, self.stages[bot]), encoding="utf-8")
+        return event
 
     def account(self, native):
         return self.o.rows("SELECT id FROM accounts WHERE platform='qq' AND native=?", native)[0][0]
@@ -153,6 +173,17 @@ def scenes(ctx):
             long(ctx, talk)
             from tests.harness import qq_files  # it builds on this module
             qq_files.scenes(ctx, talk, site)
+            original = talk.reassigned("102", "again")
+        with talk.o.svc.running(environment=talk.environment), ExitStack() as stack:
+            stack.callback(talk.close)
+            talk.connect("102")
+            reply = talk.say("again", "200", "Owner", {"type": "reply", "data": {"id": "777"}}, text("hello"), at=11,
+                             bot="102")
+            name = "a reply still names its message after the Bot's account has got a new assignment"
+            ctx.equal(name, talk.o.rows("SELECT l.state,l.target,q.bot_stage=o.bot_stage FROM event_reply_links l"
+                                        " JOIN events q ON q.id=l.event JOIN events o ON o.id=? WHERE l.event=?", original,
+                                        reply), [("linked", original, 0)])
+            ctx.witness(IDENTITY + "test_native_reply_survives_a_new_assignment_of_the_same_receiving_account", name)
     return {"sends": talk.o.rows("SELECT operation_id,state,result FROM operations WHERE target='send' ORDER BY rowid")}
 
 
@@ -538,10 +569,7 @@ def identity(ctx, talk):
     where = GROUPS["moving"]
     original = talk.say("moving", "200", "Owner", native=777)
     talk.connect("101")
-    # The group's messages come in through another Bot from now on.
-    talk.edit(("DELETE FROM recovered_groups WHERE native_group=?", (where,)),
-              ("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES('compact',?,?,1,1)",
-               (where, talk.stages["101"])))
+    talk.pin(where, "101")
     words = "the actual native quote from the new account"
     quoted = talk.say("moving", "200", "Owner", {"type": "reply", "data": {"id": "777", "text": words}}, text("hello"),
                       native=888, bot="101")

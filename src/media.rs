@@ -483,7 +483,8 @@ async fn original_file(store: &Store, proof: &Value) -> Result<(&'static str, Va
     let stage = proof["stage"].as_str().ok_or("missing receiver")?;
     let mut conn = store.readers().acquire().await?;
     let r=sqlx::query(
-        "SELECT d.space,a.native,b.namespace,json_extract(e.envelope,'$.segments['||s.segment||'].onebot') AS locator
+        "SELECT d.space,a.native,b.namespace,coalesce(json_extract(e.envelope,'$.segments['||s.segment||'].onebot'),
+           (SELECT q.onebot FROM quoted_media q WHERE q.event=s.event AND q.slot=s.slot)) AS locator
          FROM media_sources s JOIN events e ON e.id=s.event AND s.stage=e.bot_stage
          JOIN entries d ON d.id=e.entry_id AND d.closed_at IS NULL
          JOIN assignments bot ON bot.id=e.bot_stage AND bot.status='active' AND bot.kind='self'
@@ -507,12 +508,13 @@ async fn original_file(store: &Store, proof: &Value) -> Result<(&'static str, Va
     let mut params = json!({"file_id":file.file_id});
     if let Some(space) = r.try_get::<Option<&str>, _>("space")? {
         let ns: &str = r.try_get("namespace")?;
+        // The Bot that received the file reads it, whichever Bot the group has now.
         let group = Group::parse(space, "qq", ns)?
             .filter(|g| g.namespace == ns)
             .ok_or("invalid original group")?;
         if group_recovery::route(&mut conn, ns, &group.native)
             .await?
-            .is_some_and(|(pin, _, enabled)| !enabled || pin.is_some_and(|p| p != stage))
+            .is_some_and(|(_, _, enabled)| !enabled)
         {
             return Err("original group unavailable".into());
         }

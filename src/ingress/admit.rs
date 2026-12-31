@@ -151,7 +151,7 @@ pub struct Frame {
     pub group_name: Option<String>,
 }
 
-/// The wire snapshot is display-only. It cannot mint media handles or account identifiers.
+/// What a quote says of a message that is not stored. It names no accounts.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ReplySnapshot {
@@ -161,6 +161,20 @@ pub struct ReplySnapshot {
     pub segments: Vec<String>,
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// The attachments of a quoted message that this Host never stored. They are the reply's to read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<QuotedMedia>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct QuotedMedia {
+    /// Which attachment of the quoted message it is.
+    pub slot: usize,
+    pub kind: String,
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onebot: Option<Box<OneBotFile>>,
 }
 
 impl Frame {
@@ -252,11 +266,13 @@ impl Frame {
         if let Some((native, Some(snapshot))) = replies.next() {
             if snapshot.segments.len() > 256
                 || snapshot.attachments.len() > 256
+                || snapshot.media.len() > 256
                 || serde_json::to_vec(snapshot)?.len() > 65536
             {
                 return Err("reply snapshot exceeds display limit".into());
             }
-            let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM event_locators l JOIN events t ON t.id=l.event_id WHERE l.receiver=? AND l.native_id=? AND t.entry_id=?)")
+            let linked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM event_locators l JOIN events t ON t.id=l.event_id JOIN assignments heard ON heard.id=l.receiver
+                  JOIN assignments now ON now.account_id=heard.account_id WHERE now.id=? AND l.native_id=? AND t.entry_id=?)")
                 .bind(&self.bot_stage).bind(native).bind(entry).fetch_one(conn).await?;
             if linked || replies.next().is_some() || entry.is_none() {
                 return Ok(serde_json::to_string(&self.without_reply_snapshot())?);
