@@ -376,11 +376,11 @@ def administrator_grants(ctx, sdk, aux):
             # Upstream refuses nothing here: it waits for the Bot, and that is no attempt
             # (plugin_host/notification_delivery.py:368-405, tests/unit/test_notification_preparation_sources.py:87-103).
             time.sleep(1.5)
-            ctx.equal("offline receiver is a settled predispatch refusal",owner.rows("SELECT d.state,c.attempts,c.error_category FROM notification_outbox_control c JOIN notification_deliveries d USING(publication,ordinal) WHERE publication=?",pending["notification_id"]),[("pending",0,None)])
+            ctx.equal("a notification whose receiver is offline stays pending, without an attempt",owner.rows("SELECT d.state,c.attempts,c.error_category FROM notification_outbox_control c JOIN notification_deliveries d USING(publication,ordinal) WHERE publication=?",pending["notification_id"]),[("pending",0,None)])
             ctx.equal("offline refusal has not created a physical social attempt",owner.rows("SELECT count(*) FROM social_plans"),[(0,)])
             revoke = {"handle":handle,"key":"revoke-original","target":target}
             ctx.equal("real administrator revokes the original target", peer.call("notification.revoke_target", revoke), True)
-            owner.until(lambda:owner.rows("SELECT state FROM notification_deliveries WHERE publication=?",pending["notification_id"])==[("failed",)])
+            owner.until(lambda:owner.rows("SELECT state FROM notification_deliveries WHERE publication=?",pending["notification_id"])==[("cancelled",)])
             ctx.equal("a waiting notification whose target is revoked ends with why, and without an attempt",
                       owner.rows("SELECT attempts,error_category FROM notification_outbox_control WHERE publication=?",pending["notification_id"]),[(0,"target_grant_revoked")])
             peer.call("notification.read", {"notification_id":pending["notification_id"]}, False)
@@ -397,7 +397,7 @@ def administrator_grants(ctx, sdk, aux):
                 ctx.equal("revoked predispatch refusal stays unsent while another target succeeds",
                           owner.rows("SELECT count(*) FROM social_outbound"), [(1,)])
                 ctx.equal("status exposes actual scoped durable delivery states",
-                          peer.call("notification.status", {}), {"outbox_failed":1,"outbox_confirmed":1})
+                          peer.call("notification.status", {}), {"outbox_cancelled":1,"outbox_confirmed":1})
             finally:
                 qq.close()
             (folder / ("finish-" + handle + ".json")).write_text(json.dumps({"ok":True,"data":{"grants":[first,second]}}))
