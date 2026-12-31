@@ -44,12 +44,15 @@ if [ -n "$asked" ]; then
     taken=$(yuki-core --data "$data" upgrade --deployment-root "$app")
     # Going on would give this directory a new, empty Host that every later upgrade leaves alone.
     # The answer also holds names and settings of the deployment, so the log gets its status and how much there
-    # was. The whole of it is in data/.python-upgrade.json, which only the Host's account reads.
+    # was. The names are in the file it gives as left_out_in, which only the Host's account reads.
     state=$(printf '%s' "$taken" | python -P -c '
 import json, re, sys
 answer = json.load(sys.stdin)
 status = str(answer.get("status", ""))
 shown = {"status": status if re.fullmatch("[a-z_]+", status) else "", "left_out": len(answer.get("left_out") or [])}
+named = str(answer.get("left_out_in", ""))
+if re.fullmatch("data/[a-z.-]+", named):
+    shown["left_out_in"] = named
 if answer.get("replayed") is True:
     shown["replayed"] = True
 live = answer.get("live")
