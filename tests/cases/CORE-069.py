@@ -856,6 +856,28 @@ def signatures(ctx, s):
               [stale[0], "signature_changed" in str(stale[1])], [False, True])
     fresh = s.write("memory.profile.apply", body)
     ctx.equal("an apply after a fresh read goes through", fresh["version"], 1)
+
+    def head():
+        return s.o.rows("SELECT version,locked,signature FROM memory_profiles WHERE person=? AND audience='private'",
+                        D)[0]
+
+    def planned(text, version, **how):
+        return s.write("memory.profile.apply", {**body, "expected_version": version,
+                                                "entries": [entry("兴趣", text, cooking)], **how})
+    recorded = head()[2]
+    kept = planned("在学做家常菜", 1, keep_lock=True)
+    ctx.equal("an unedited plan's apply leaves a locked profile locked", [kept["locked"], head()[:2]], [True, (2, 1)])
+    s.write("memory.profile.unlock", {"person_id": D, "audience": "private"})
+    t = s.turn("我还学了游泳。", None, D)
+    s.fact(t, D, "学了游泳")
+    s.done(t)
+    partial = planned("在学做川菜", 2, keep_lock=True, incomplete=True)
+    ctx.equal("an unfinished, unedited plan writes its version, takes no lock and records no signature",
+              [partial["locked"], head()], [False, (3, 0, recorded)])
+    whole = planned("在学做粤菜", 3, keep_lock=True)
+    ctx.equal("the same apply of a finished plan records the signature it read",
+              [whole["locked"], head()[:2], head()[2] != recorded], [False, (4, 0), True])
+    ctx.equal("an edited plan's apply locks the profile", planned("在学做淮扬菜", 4)["locked"], True)
     return {"voided": voided, "offered_again": again is not None, "stale_apply": stale[1]}
 
 
