@@ -581,15 +581,24 @@ def references(ctx, evidence):
                              [row["state"] for row in studio.attempts(gone.result)]),
                       ("image_download_failed", True, True, ["response"]))
             ctx.witness(E2E + "test_a_result_by_address_is_fetched_at_once_and_named_by_its_bytes", by_bytes, kept)
-            signed = studio.draw({"prompt": "一片草地"}, (http, (
-                {"data": [{"url": address + "?signature=drawing-secret"}]}, 0)))
-            ctx.equal("a signed address is reported without what signs it and is kept nowhere",
-                      (signed.result.get("error"), address in signed.result["message"],
-                       "drawing-secret" in json.dumps(signed.result),
-                       studio.o.rows("SELECT (SELECT count(*) FROM drawings WHERE instr(result,'drawing-secret'))"
-                                     "+(SELECT count(*) FROM model_attempts WHERE instr(response,'drawing-secret'))"
-                                     "+(SELECT count(*) FROM operations WHERE instr(result,'drawing-secret'))")),
-                      ("image_download_failed", True, False, [(0,)]))
+            signed = address + "?Expires=1&Signature=what%2Fopens%2Bit"
+            given = studio.draw({"prompt": "一片草地"}, (http, ({"data": [{"url": signed}]}, 0)))
+            ctx.equal("a signed address of a paid picture is given whole, so that it can still be saved",
+                      (given.result.get("error"), signed in given.result["message"]), ("image_download_failed", True))
+            told = {}
+            for case, repeats in (("its key", address + "?key=draw-key-synthetic"),
+                                  ("its key encoded", address + "?key=draw%2Dkey%2dsynthetic"),
+                                  ("a user", address.replace("://", "://somebody:word@"))):
+                got = studio.draw({"prompt": "一片草地"}, (http, ({"data": [{"url": repeats}]}, 0)))
+                told[case] = got.result.get("error"), "/files/a.png" in got.result["message"]
+            ctx.equal("an address that repeats the deployment's key, or names a user, is not given",
+                      told, dict.fromkeys(told, ("image_download_failed", False)))
+            ctx.equal("no stored result holds the deployment's key",
+                      studio.o.rows("SELECT (SELECT count(*) FROM drawings WHERE instr(lower(result),'draw-key')"
+                                    " OR instr(lower(result),'draw%2d'))+(SELECT count(*) FROM model_attempts"
+                                    " WHERE instr(lower(response),'draw-key') OR instr(lower(response),'draw%2d'))"
+                                    "+(SELECT count(*) FROM operations WHERE instr(lower(result),'draw-key')"
+                                    " OR instr(lower(result),'draw%2d'))"), [(0,)])
             studio.close()
 
         studio.profiles({"main": profile(base(http), "minimax")})

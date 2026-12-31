@@ -530,44 +530,91 @@ async fn request(store: &Store, job: &Job) -> Result<Drawn> {
     }
 }
 
-fn drawn_but(code: &'static str, problem: &str, address: &str) -> Failure {
+fn drawn_but(code: &'static str, problem: &str, address: Option<&str>) -> Failure {
     let mut message = format!("图已经画好并计费，但{problem}；不要直接重画，先告诉对方");
-    // The query of such an address is what opens it, so it stays out of anything that is kept.
-    if let Ok(mut bare) = reqwest::Url::parse(address) {
-        let signed =
-            bare.query().is_some() || !bare.username().is_empty() || bare.password().is_some();
-        bare.set_query(None);
-        bare.set_fragment(None);
-        let _ = (bare.set_username(""), bare.set_password(None));
-        message += &if signed {
-            format!("。原图的地址要带签名才打得开，签名没有保存：{bare}")
-        } else {
-            format!("。原图临时地址，可用 run_command 下载：{bare}")
-        };
+    if let Some(address) = address {
+        message += &format!("。原图临时地址，可用 run_command 下载：{address}");
     }
     Failure { code, message }
 }
 
+/// Whether an address may be repeated: whole, since what signs it is what opens it, but not when it carries a
+/// credential of this deployment, as it stands or encoded, or names a user.
+fn repeatable(address: &str, secrets: &[String]) -> bool {
+    let Ok(url) = reqwest::Url::parse(address) else {
+        return false;
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let mut plain = Vec::with_capacity(address.len());
+    let mut rest = address.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        let byte = (first == b'%')
+            .then(|| after.get(..2))
+            .flatten()
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        plain.push(byte.unwrap_or(first));
+        rest = if byte.is_some() { &after[2..] } else { after };
+    }
+    let plain = String::from_utf8_lossy(&plain);
+    !secrets
+        .iter()
+        .any(|secret| address.contains(secret.as_str()) || plain.contains(secret.as_str()))
+}
+
+/// The keys the run's connections send, those kept in a header of the deployment's own included.
+fn secrets(store: &Store, job: &Job) -> Vec<String> {
+    let secret = |name: &str| {
+        let name = name.to_lowercase();
+        ["auth", "key", "token", "secret"]
+            .iter()
+            .any(|word| name.contains(word))
+    };
+    let mut found = vec![];
+    for connection in &job.connections {
+        let Some(held) = images::credentials(store, connection) else {
+            continue;
+        };
+        found.extend(held.key.clone());
+        for (name, value) in &held.headers {
+            if secret(name) {
+                // What follows "Bearer" is the credential.
+                found.extend(value.split_whitespace().next_back().map(str::to_owned));
+            }
+        }
+    }
+    found.retain(|secret| !secret.is_empty());
+    found
+}
+
 async fn keep(
     store: &Store,
-    run: &str,
+    job: &Job,
     number: usize,
     drawn: Picture,
 ) -> std::result::Result<(Value, (String, Arc<Snapshot>)), Failure> {
+    let run = job.run.as_str();
     let (data, address) = match drawn {
-        Picture::Bytes(data) => (data, String::new()),
-        Picture::Url(address) => match drawings::fetch(store, &address).await {
-            Ok(data) => (data, address),
-            Err(_) => {
-                return Err(drawn_but("image_download_failed", "没能下载下来", &address));
+        Picture::Bytes(data) => (data, None),
+        Picture::Url(address) => {
+            let data = drawings::fetch(store, &address).await;
+            let told = repeatable(&address, &secrets(store, job)).then_some(address);
+            match data {
+                Ok(data) => (data, told),
+                Err(_) => {
+                    let problem = "没能下载下来";
+                    return Err(drawn_but("image_download_failed", problem, told.as_deref()));
+                }
             }
-        },
+        }
     };
     let read = tokio::task::spawn_blocking(move || (picture::facts(&data), data)).await;
     let Ok((Some((format, width, height)), data)) = read else {
         return Err(Failure::new("invalid_image"));
     };
-    let lost = || drawn_but("image_not_stored", "没能存进工作区", &address);
+    let lost = || drawn_but("image_not_stored", "没能存进工作区", address.as_deref());
     let name = |run: &str| {
         let suffix = if format == "jpeg" { "jpg" } else { format };
         format!("{run}-{number}.{suffix}")
@@ -600,7 +647,7 @@ async fn draw(store: &Store, job: &Job) -> Result<()> {
         Ok((drawn, missing)) => {
             let (mut images, mut pictures, mut lost) = (vec![], vec![], vec![]);
             for (n, picture) in drawn.into_iter().enumerate() {
-                match keep(store, &job.run, n + 1, picture).await {
+                match keep(store, job, n + 1, picture).await {
                     Ok((image, kept)) => {
                         images.push(image);
                         pictures.push(kept);
