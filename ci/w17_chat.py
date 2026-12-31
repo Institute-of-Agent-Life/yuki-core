@@ -158,15 +158,21 @@ class Trial:
         self.guard = guard
         self.failures = {}
         self.actions = {}
-        self.nodes = {}  # upstream nodeid -> what the scene that answers it saw
+        self.nodes = {}  # upstream nodeid -> the scene that answers it and what that saw; ci/upstream_nodes.py reads them
+        self.running = None
 
     def observe(self, name, layer, **observed):
         self.actions.setdefault(name, []).append(dict(layer=layer, **observed))
 
+    def witness(self, node, **seen):
+        """The last word of a scene that shows what this upstream test shows."""
+        check(node not in self.nodes, "a test witnessed twice")
+        self.nodes[node] = dict(scene=self.running, **seen)
+
     @contextmanager
     def run(self, name):
         self.guard()
-        before = set(self.actions)
+        before, outer, self.running = set(self.actions), self.running, name
         try:
             yield
         except Exception as exc:
@@ -177,6 +183,8 @@ class Trial:
                                        line=tb.tb_lineno)
             for path in self.actions.keys() - before:
                 del self.actions[path]
+        finally:
+            self.running = outer
         self.guard()
 
 
@@ -2574,10 +2582,11 @@ def collection(trial, scene, ext):
 
     host, python = scene.host, ext / "plugins/env/python"
     libs = host.work / "libs"
-    # The locked packages the extension's own case of this plugin uses, by their digests.
+    # The locked packages the extension's own case of this plugin uses, by their digests. This container has no network:
+    # who starts it puts the wheels there.
     subprocess.run([sys.executable, "-B", "-m", "pip", "--isolated", "--disable-pip-version-check", "install", "--no-deps",
-                    "--require-hashes", "--only-binary=:all:", "--no-compile", "--target", str(libs), "--index-url",
-                    "https://pypi.tuna.tsinghua.edu.cn/simple",
+                    "--require-hashes", "--only-binary=:all:", "--no-compile", "--no-cache-dir", "--target", str(libs),
+                    "--no-index", "--find-links", os.environ["YUKI_WHEELS"],
                     "-r", str(ext / "plugins/client/python/requirements-linux-amd64.txt"),
                     "-r", str(ext / "plugins/media/inspection-requirements.txt")],
                    check=True, capture_output=True, timeout=300)
@@ -2700,8 +2709,8 @@ def collected(trial, scene, room, turns, described, workspace, env, python, resu
         check(entry(content)[1]["tags"] == ["开心", "反应"], "tags not written")
         check([one["id"] for one in terminal("search", "--platform", "qq", "开心")["items"]] == [asset["id"]], "not found")
         check(room.fetched == ["by-hand"] and not described, "the picture was fetched again or looked at")
-        trial.nodes[nodes + "active_collection.py::test_save_original_then_terminal_update_collects_without_inspection"] = \
-            dict(asset=asset["id"], fetched=1)
+        trial.witness(nodes + "active_collection.py::test_save_original_then_terminal_update_collects_without_inspection",
+                      asset=asset["id"], fetched=1)
 
     with trial.run("sticker sent after it was saved"):
         check(entry(content)[1]["is_sticker"] is False, "a saved picture is called a sticker")
@@ -2712,7 +2721,8 @@ def collected(trial, scene, room, turns, described, workspace, env, python, resu
         now = entry(content)[1]
         check(now["id"] == asset["id"] and now["is_sticker"] is True and now["tags"] == ["开心", "反应"], "tags changed")
         check(sorted(files.iterdir()) == paths and not described, "copied again or looked at")
-        trial.nodes[library + "test_native_repeat_updates_only_real_sticker_fact"] = dict(asset=asset["id"], described=0)
+        trial.witness(library + "test_native_repeat_updates_only_real_sticker_fact",
+                      asset=asset["id"], described=0)
 
     with trial.run("sticker found from the turn and the history"):
         old, photo, new = png(1, 100, 1), png(1, 1, 100), png(100, 100, 1)
@@ -2745,8 +2755,8 @@ def collected(trial, scene, room, turns, described, workspace, env, python, resu
         history, = [one for one in page["events"] if one["event_id"] == events["photo"]]
         check("sticker_index_candidate" not in history["attachments"][0], "a photo is called a sticker in the history")
         check(len(list(files.iterdir())) == before + 1, "more or fewer files than the one new sticker")
-        trial.nodes[nodes + "collection_source.py::test_native_collection_discoverable_from_turn_and_one_history_page"] = \
-            dict(events=events)
+        trial.witness(nodes + "collection_source.py::test_native_collection_discoverable_from_turn_and_one_history_page",
+                      events=events)
 
     with trial.run("sticker whose file is gone"):
         import base64
@@ -2772,8 +2782,8 @@ def collected(trial, scene, room, turns, described, workspace, env, python, resu
         (files / "loud.png").unlink()
         check(illustrate("再来一个") == ("failed", "emoji_no_candidate") and pictures() == [loud], "chose a missing file")
         check(scene.rows(versions, sha(loud)) == published, "what was published changed")
-        trial.nodes[library + "test_missing_file_cannot_be_selected_but_published_original_survives"] = \
-            dict(version=published[0][0])
+        trial.witness(library + "test_missing_file_cannot_be_selected_but_published_original_survives",
+                      version=published[0][0])
 
 
 def skills(trial, binary, ext, folder):

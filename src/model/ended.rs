@@ -27,7 +27,7 @@ pub(crate) async fn reason(
     .bind(logical)
     .fetch_all(conn)
     .await?;
-    let mut last = None;
+    let mut last: Option<(&sqlx::sqlite::SqliteRow, bool)> = None;
     for row in &attempts {
         let refusal: Option<&str> = row.try_get("refusal")?;
         let sent = !matches!(refusal, Some("not_sent" | "credential_missing"));
