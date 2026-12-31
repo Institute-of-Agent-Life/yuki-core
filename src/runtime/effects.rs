@@ -449,3 +449,6 @@ pub async fn apply(conn: &mut SqliteConnection, command: &Action) -> Result<Valu
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -118,10 +118,12 @@ def reached(o, account):
                   " WHERE a.account_id=?1)", account)
 
 
+# How many subtasks run side by side, and the subtask that a handed-over one starts.
+PLACES, SECOND = 4, "the second part"
 # What became of the person or their account while the subtask was in the queue, and whether it runs all the same.
 CHANGES = {
     "source_disabled": False, "root_disabled": False, "paused": False, "ended": False, "disabled once given away": False,
-    "given away, then a new session": False, "merge": True, "transfer": True, "given away in a group": True,
+    "given away, then a new session": False, "given away, then closed for another reason": False, "merge": True, "transfer": True, "given away in a group": True,
     "given away in the App": True,
 }
 
@@ -135,15 +137,15 @@ def queued(ctx, make):
         o.config(model, binding=False)
         app, above = make(ctx, o, model), None
         try:
-            with o.svc.running(environment={**os.environ, "SUBAGENT_CONCURRENCY": "1"}):
+            with o.svc.running(environment={**os.environ, "SUBAGENT_CONCURRENCY": str(PLACES)}):
                 # The Bot could write to anybody in QQ: whoever is not written to is refused for another reason.
                 fixture(o, ("INSERT OR IGNORE INTO participation_qq_receivers VALUES(?)", (o.bot["assignment"],)))
-                # Somebody else's subtask takes the only place.
-                o.human("keep the only place")
-                reply(o.wire(model)[1], calls=[call("first", "manage_task", dict(action="start", goal="keep the only place")),
-                                               call("holder", "start_subtask", dict(goal="hold the place"))])
-                parent, holder = sorted([o.wire(model) for _ in range(2)],
-                                        key=lambda one: not any(m.get("tool_call_id") == "holder" for m in one[0]["messages"]))
+                # Somebody else's subtasks take every place.
+                o.human("keep every place")
+                reply(o.wire(model)[1], calls=[call("first", "manage_task", dict(action="start", goal="keep every place")), *(
+                    call("holder-%d" % place, "start_subtask", dict(goal="hold place %d" % place)) for place in range(PLACES))])
+                parent, *holders = sorted([o.wire(model) for _ in range(PLACES + 1)],
+                                          key=lambda one: not any(m.get("tool_call_id") == "holder-0" for m in one[0]["messages"]))
                 above, children, moved = parent[1], {}, {}
                 for number, change in enumerate(CHANGES):
                     who, other, goal = app.person("Asker"), app.person("Current"), "internal calculation: " + change
@@ -184,6 +186,8 @@ def queued(ctx, make):
                         elif change == "given away, then a new session":
                             fixture(o, ("UPDATE main_windows SET generation=generation+1 WHERE conversation="
                                         "(SELECT entry FROM work_nodes WHERE id=?)", (child,)))
+                        elif change == "given away, then closed for another reason":
+                            fixture(o, ("UPDATE entries SET closed_at=closed_at+1 WHERE id=(SELECT entry FROM work_nodes WHERE id=?)", (child,)))
                 # The new holder in the group has written to Yuki in private, so she knows them.
                 to, other, _ = moved["given away in a group"]
                 event = asks(o, to, "hello from the new holder")
@@ -192,17 +196,22 @@ def queued(ctx, make):
                 moved["given away in a group"] = to, other, reached(o, to["account"])
 
                 done = [("finish", "manage_task", dict(action="finish", result="internal result"))]
-                steps = {"merge": [done], "transfer": [done],
+                rest = [("rest", "wait", {"for": [dict(message=True)]})]
+                # The one that was handed over has a subtask of its own do a part of it.
+                steps = {SECOND: [done], "merge": [done], "transfer": [[("more", "start_subtask", dict(goal="internal calculation: " + SECOND))], rest, done],
                          "given away in a group": [[("told", "send", dict(target=dict(person_id=other), text="internal result"))], done],
                          "given away in the App": [[("told", "send", dict(text="internal result")),
                                                     ("back", "recall_message", dict(event_id=said))],
                                                    [("rest", "wait", {"for": [dict(seconds=1)]})], done]}
                 first, bought = {}, {change: len(turns) for change, turns in steps.items()}
-                reply(holder[1], calls=[call("free", "manage_task", dict(action="finish", result="held"))])
+                for _, answer in holders:
+                    reply(answer, calls=[call("free", "manage_task", dict(action="finish", result="held"))])
                 while any(steps.values()):
                     body, answer = o.wire(model)
                     text = json.dumps(body["messages"])
-                    change = next(c for c in steps if "internal calculation: " + c in text)
+                    asker = next((c for c in list(steps)[1:] if "internal calculation: " + c in text), SECOND)
+                    # Both the second part and the subtask that started it name its goal; only the latter made the call.
+                    change = SECOND if "internal calculation: " + SECOND in text and '"id": "more"' not in text else asker
                     first.setdefault(change, body)
                     # What came of the sends is in the request after them.
                     for name in ("told", "back"):
@@ -220,6 +229,11 @@ def queued(ctx, make):
                               ([(0,)], [("completed" if allowed else "failed",)], [(bought.get(change, 0),)], source, who, [(of,)], True))
                     if change in ("source_disabled", "root_disabled", "merge", "transfer"):
                         ctx.witness(RUNTIME + "test_queued_child_keeps_original_owner_and_budget_without_an_active_account[%s]" % change, name)
+                again = o.until(lambda: o.rows("SELECT id,status FROM work_nodes WHERE goal=? AND status IN('completed','failed')",
+                                               "internal calculation: " + SECOND))
+                ctx.equal("a subtask that a handed-over subtask starts runs as well, for the same person and back to it", (again[0][1], o.rows(
+                    "SELECT principal,parent FROM work_nodes WHERE id=?", again[0][0]), o.rows(asked, again[0][0])),
+                          ("completed", [(children["transfer"][0], children["transfer"][1])], [(1,)]))
                 ctx.check("the one request was the subtask that may go on", "internal calculation: merge" in json.dumps(first["merge"]["messages"]))
                 ctx.equal("a subtask cannot write to the new holder of its asker's account, nor to the conversation it was asked in, nor take back"
                           " what was said there", (first["given away in a group", "told"], first["given away in the App", "told"],
