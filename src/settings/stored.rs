@@ -666,11 +666,7 @@ pub(crate) fn objection(spec: &Spec, next: &[Stored], changed: &Stored) -> Optio
         Err(error) => return Some(plain(crate::said(error.as_ref()))),
     };
     // These reasons are fixed sentences of the validation itself.
-    let valid = after
-        .main
-        .as_ref()
-        .map_or(Ok(()), |main| main.validate())
-        .and_then(|()| after.memory.validate());
+    let valid = after.main_valid().and_then(|()| after.memory.validate());
     if let Err(error) = valid {
         return Some(plain(error.to_string()));
     }
