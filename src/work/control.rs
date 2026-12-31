@@ -168,13 +168,6 @@ async fn pause(conn: &mut SqliteConnection, s: &Scope, id: Option<&str>) -> Resu
     let current = s.work.as_deref();
     let id = id.or(current).ok_or("no_active_work")?;
     tree::authorize(conn, s, id).await?;
-    if super::delegation::is_record(conn, id).await? {
-        return Err(super::delegation::Refused::new(
-            "pause_unavailable",
-            "编码 Agent 子任务不能暂停；用 cancel 取消，或用 release 交还会话",
-        )
-        .into());
-    }
     if current == Some(id) {
         return Ok(
             json!({"work_id":id,"proposal":"suspended","settlement":"after_original_batch"}),
@@ -190,6 +183,9 @@ async fn pause(conn: &mut SqliteConnection, s: &Scope, id: Option<&str>) -> Resu
         return Err("precondition_failed".into());
     }
     suspend(conn, id).await?;
+    if super::delegation::is_record(conn, id).await? {
+        return super::delegation::unchanged(conn, id, "suspended", Vec::new()).await;
+    }
     Ok(json!({"work_id":id,"status":"suspended"}))
 }
 struct Assignment<'a> {

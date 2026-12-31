@@ -166,6 +166,44 @@ def scenes(Bench, results, texts, armed):
             t.witness(f"wake_only[{state}-{query}-{where}]", woke, again, none)
         return scene
 
+    def amended(case):
+        """The task that was given the message, or its part of it, writes it into its own goal."""
+        def scene(t):
+            tag, where = "amended " + case, "group" if case == "group" else "private"
+            group = WHERE[where]
+            goals = {t.park(tag, "A", "timer", group)[0]: "论文重点检查统计设计"}
+            if case == "split":
+                goals[t.park(tag, "B", "timer", group)[0]] = "代码只读审查"
+            event = t.says(CALLS[where] + "，".join(goals.values()), group)
+            _, q = t.wire(tag, "the model is asked for the supplement")
+            ids = {f"to-{n}": work for n, work in enumerate(goals)}
+            reply(q, calls=[hands(id, work, event, goals[work] if case == "split" else None) for id, work in ids.items()])
+            _, q, said, rest = t.split(tag, set(ids), len(ids))
+            told, open_ = {}, []
+            for body, tq in rest:
+                mine, = [work for id, work in ids.items() if f"[Work input_id={said[id].get('input_id')} event_id={event} "
+                         "已归入当前任务]" in texts(body)] or [None]
+                told[mine] = mine is not None and goals[mine] in texts(body)
+                open_.append((mine, tq))
+            noted = t.equal(tag, "each task reads its own message, noted as now belonging to it", told, dict.fromkeys(goals, True))
+            for n, (work, tq) in enumerate(open_):
+                reply(tq, calls=[call(f"amend-{n}", "manage_task", {"action": "update", "event_id": event, "goal": goals[work]})])
+            changed = {}
+            for _ in open_:
+                body, tq = t.wire(tag, "the task is asked after its update")
+                got = results(body, {f"amend-{n}" for n in range(len(open_))})
+                changed.update((said.get("work_id", said.get("id")), said.get("ok", True)) for said in got.values())
+                reply(tq, "done")
+            for work in goals:
+                t.ends(tag, work)
+            reply(q, "好的")
+            words = goals if case == "split" else dict.fromkeys(goals, CALLS[where] + "，".join(goals.values()))
+            kept = t.equal(tag, "each task has its goal, and that one input",
+                           (changed, {work: t.goal(work) for work in goals}, {work: [m[1:] for m in t.mail(work)] for work in goals}),
+                           (dict.fromkeys(goals, True), goals, {work: [(words[work], event)] for work in goals}))
+            t.witness(f"update_after_handoff_keeps_existing_assignment[{case}]", noted, kept)
+        return scene
+
     def partial(query):
         def scene(t):
             tag = "part and wake " + query
@@ -402,7 +440,8 @@ def scenes(Bench, results, texts, armed):
     return [("handoff-whole", staged("hand-a", *direct)),
             ("handoff-read", staged("hand-b", *read, *wake)),
             ("handoff-parts", staged("hand-c", partial("neutral"), partial("current"), fragments("direct"), fragments("interjection"),
-                                     *(interjection(case, where) for case in ("aside", "explicit") for where in WHERE), reset)),
+                                     *(interjection(case, where) for case in ("aside", "explicit") for where in WHERE),
+                                     *map(amended, ("private", "group", "split")), reset)),
             ("handoff-refused", staged("hand-d", *(rejected(case) for case in (
                 "member", "member_wake", "private", "group", "fragment", "old", "finish", "cancel")),
                 *(woken(source, where) for source in ("timer", "assigned", "timer_fragment", "assigned_fragment") for where in WHERE))),

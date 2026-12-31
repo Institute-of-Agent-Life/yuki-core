@@ -2,6 +2,7 @@
 those of the upstream test it witnesses in test_subagent_lifecycle.py or test_work_settlement_writer.py; the case passes
 its Bench and helpers in."""
 
+import json
 import os
 import time
 
@@ -14,6 +15,12 @@ SETTLED = "tests/unit/test_work_settlement_writer.py::test_"
 
 def finish(id, result=None):
     return call(id, "manage_task", {"action": "finish", **({"result": result} if result else {})})
+
+
+def inbox(content):
+    """The private input a request's runtime context carries."""
+    state = json.loads(content.split("<runtime_context>")[1].split("</runtime_context>")[0])
+    return [item for part in state.get("materials", [state]) for item in part.get("private_inbox", [])]
 
 
 def scenes(Bench, results, texts, armed):
@@ -166,9 +173,19 @@ def scenes(Bench, results, texts, armed):
         body, q = t.wire("the parent is asked over the question it had not seen")
         kept = t.equal("the finish is withdrawn: the parent stays open with the question before it",
                        (t.status(t.P)[0], t.status(t.C)[0], "which artifact?" in texts(body)), ("active", "need_input", True))
+        sent = [item for message in body["messages"] if "<runtime_context>" in str(message.get("content"))
+                for item in inbox(message["content"])]
+        mail, = t.o.rows("SELECT id FROM work_mail WHERE work=? AND kind='question'", t.P)[0]
+        told = t.equal("the parent reads who asks what of whom, and that its worker waits for it",
+                       ([{k: item.get(k) for k in ("text", "message_id", "sender_work_id", "target_work_id")}
+                         for item in sent if item["kind"] == "question"],
+                        [{k: item.get(k) for k in ("child_id", "state", "text")} for item in sent if "state" in item]),
+                       ([{"text": "which artifact?", "message_id": str(mail), "sender_work_id": t.C, "target_work_id": t.P}],
+                        [{"child_id": t.C, "state": "waiting_user", "text": "which artifact?"}]))
         over(t, q)
         reply(nested, "晚到的回复")
         t.witness("child_question_keeps_its_remaining_calls_and_retires_parent_completion", ran, kept)
+        t.witness("worker_question_passes_actual_question_to_parent[Which source file should I use?]", ran, told, file=CHECKPOINT)
 
     def over(t, q):
         """The parent stops its worker and completes, so the next scene begins with nothing open."""

@@ -281,7 +281,8 @@ pub async fn admit_human(
     }
     let previous = format!("SELECT x.id,x.state,x.work_id,t.ready_after,{} AS crossed
       FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.original_actor=? AND t.conversation=? AND t.window=?
-        AND x.state IN ('pending','running') AND NOT x.cancelled ORDER BY t.rowid DESC LIMIT 1", quiet::CROSSED);
+        AND x.state IN ('pending','running') AND NOT x.cancelled
+        AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=x.work_id) ORDER BY t.rowid DESC LIMIT 1", quiet::CROSSED);
     let previous = sqlx::query(&previous)
         .bind(&actor)
         .bind(&entry)
