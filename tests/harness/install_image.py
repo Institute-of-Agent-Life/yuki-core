@@ -471,7 +471,8 @@ def start_script(ctx):
     ctx.equal("a Python deployment's data is refused before anything is called or written",
               (code, calls, python.files(), "has not been taken over" in errors),
               (1, ["yuki-core --data ROOT/app/data upgrade --deployment-root ROOT/app"],
-               {"data/yuki.db": b"an upstream database"}, True))
+               # The lock a Python Bot would need, which it makes itself when it starts.
+               {"data/yuki.db": b"an upstream database", "data/yuki.db.application.lock": b""}, True))
 
 
 def outside(ctx):
