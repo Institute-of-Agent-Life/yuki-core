@@ -474,6 +474,28 @@ def withdrawn(ctx, c):
                "草稿步骤" in out(own), row["common"], row["version"]],
               [True, True, True, False, False, True, 0, 1])
     erase(draft)
+    oldest = says("skill new 洗衣 要洗衣时\n先分类。")
+    says("skill edit 洗衣 1 衣服脏了时")
+    says("skill edit 洗衣 2\n先看标签。")
+    c.dream()
+    erase(oldest)
+    ctx.equal("skills: a version that kept neither part of a withdrawn one stays, and so does its line in the directory",
+              [c.texts("洗衣"), c.skill("洗衣")["version"], "- 洗衣「衣服脏了时」" in c.system("member")],
+              [[(1, None, None), (2, None, None), (3, "衣服脏了时", "先看标签。")], 3, True])
+    says("skill new 烘干 要烘干时\n第一版。")
+    c.yuki("owner", "批准", ["skill approve 烘干"])
+    asked, = c.yuki("owner", "删掉", ["skill delete 烘干"])
+    c.yuki("owner", "先不通用", ["skill approve 烘干 off"])
+    says("skill edit 烘干 1 要烘干时\n第二版。")
+    last = says("skill edit 烘干 2 要烘干时\n第三版。")
+    c.yuki("owner", "批准", ["skill approve 烘干"])
+    erase(last)
+    back = c.skill("烘干")
+    stale = c.typed("owner", "确认 " + asked["confirm"])
+    ctx.equal("skills: a delete shown before other changes stays refused when the version falls back to the one shown",
+              [back["version"], back["common"], "技能已变更，请重新查看和确认。" in stale, [r[0] for r in c.texts("烘干")]],
+              [1, 1, True, [1, 2, 3]])
+    c.yuki("owner", "不要了", ["skill retire 烘干"])
 
 
 def install(ctx, c, site):
@@ -523,19 +545,25 @@ def install(ctx, c, site):
     site.document = brief.replace("写每周总结时", "很" * 1025)
     shorter, = c.yuki("owner", "写短一点", ["skill install " + link + " 每周总结"])
     c.typed("owner", "确认 " + shorter["confirm"])
+    offered = site.document
     site.document = brief + "替换旧版。"
     twice, = c.yuki("owner", "再安装", ["skill install " + link])
     second = c.typed("owner", "确认 " + twice["confirm"])
     digest = c.o.rows("SELECT digest FROM media_versions WHERE id=?", shorter["action"]["send"]["file"]["artifact_id"])
-    ctx.equal("skills: the file to read before agreeing holds the purpose that will be stored",
-              ["用途为“每周总结”" in shorter["affects"], digest],
-              [True, [(hashlib.sha256(shorter["affects"].encode()).hexdigest(),)]])
+    ctx.equal("skills: the file to read before agreeing is the original one, and the last line with it holds the purpose that will be stored",
+              ["用途为“每周总结”" in shorter["affects"], digest,
+               "用途为“每周总结”" in shorter["action"]["send"]["text"].splitlines()[-1]],
+              [True, [(hashlib.sha256(offered.encode()).hexdigest(),)], True])
     ctx.equal("skills: a shorter purpose installs the file, and a second install replaces nothing",
               ["每周总结" in shorter["affects"], second.startswith("没有执行 skill install："), "已经有" in second,
                [(v, p, "替换旧版" in b) for v, p, b in c.texts("brief")]], [True, True, True, [(1, "每周总结", False)]])
     ctx.witness(NODE + "install_does_not_truncate_or_admit_a_secret_or_malformed_file",
                 "skills: a malformed file, a saved secret and an overlong purpose are not offered",
                 "skills: a shorter purpose installs the file, and a second install replaces nothing")
+    for request in (view["confirm"], shorter["confirm"]):
+        c.o.op("privacy", "erase", "skill-install-" + request, c.people["owner"], json.dumps([int(request)]))
+    ctx.equal("skills: withdrawing the request of an install takes a purpose of its own words, and no text that is the file's",
+              [c.skill("brief"), c.texts("weekly") == [(version, purpose, body)]], [None, True])
     # The model wrote the value itself; neither the skill store nor the receipt of its call keeps it.
     count = c.count()
     written, = c.yuki("owner", "记成技能", [f"skill new 上传 要上传文件时\n用 {CANARY} 登录。"])

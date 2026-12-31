@@ -99,13 +99,14 @@ fn shortened(value: &Value, most: usize) -> Value {
 
 /// What a result asks its reader to do, which a preview of its text cannot say: the file to send, the
 /// number to confirm. They move from `shown` into the cut result; hints give way first, then the middle of
-/// the text to send, whose last line says how to agree.
-fn carry(out: &mut Value, shown: &mut Value, limit: usize) {
+/// the text to send, whose last line says what they agree to and how. That line is never cut: the room it
+/// needs, returned here, may be more than the page.
+fn carry(out: &mut Value, shown: &mut Value, limit: usize) -> usize {
     if !shown["action"]["send"].is_object() && shown["status"] != "confirmation_required" {
-        return;
+        return limit;
     }
     let Some(fields) = shown.as_object_mut() else {
-        return;
+        return limit;
     };
     for name in ["action", "status", "confirm", "command", "undo", "next"] {
         if let Some(field) = fields.remove(name) {
@@ -127,6 +128,11 @@ fn carry(out: &mut Value, shown: &mut Value, limit: usize) {
         let most = head.chars().count().saturating_sub(over + 1);
         let short = format!("{}…\n{last}", head.chars().take(most).collect::<String>());
         out["result"]["action"]["send"]["text"] = json!(short);
+    }
+    if out["result"]["status"] == "confirmation_required" {
+        limit.max(size(out))
+    } else {
+        limit
     }
 }
 
@@ -179,7 +185,7 @@ pub async fn present(
     }
     let mut shown = original.get("result").unwrap_or(&original).clone();
     out["result"]["preview"] = json!("");
-    carry(&mut out, &mut shown, limit);
+    let limit = carry(&mut out, &mut shown, limit);
     let text = match most {
         Some(most) => shortened(&shown, most).to_string(),
         None => shown.to_string(),
@@ -395,6 +401,14 @@ mod tests {
             assert_eq!(kept.get("next").is_some(), limit == 2000);
             assert_eq!(shown, json!({"affects":whole["affects"]}));
         }
+        // What they agree to is the last line, whole on the smallest page as well.
+        let mut long = whole.clone();
+        let last = format!("purpose {} confirm 7", "p".repeat(1024));
+        long["action"]["send"]["text"] = json!(format!("{}\n{last}", "t".repeat(600)));
+        let mut out = json!({"id":"1","state":"applied","result":{"truncated":true,"preview":""}});
+        let room = carry(&mut out, &mut long, 512);
+        let text = out["result"]["action"]["send"]["text"].as_str().unwrap();
+        assert_eq!((text, room), (&*format!("…\n{last}"), size(&out)));
         let mut plain = json!({"status":"ok","next":"x"});
         let mut out = json!({"result":{}});
         carry(&mut out, &mut plain, 10);

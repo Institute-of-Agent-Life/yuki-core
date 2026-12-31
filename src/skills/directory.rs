@@ -50,9 +50,14 @@ async fn sections(conn: &mut SqliteConnection, entry: &str) -> Result<[String; 2
     .await?;
     let (mut common, mut taught) = (vec![], vec![]);
     for (everybody, entries) in rows {
-        let entries: Vec<(String, String)> = serde_json::from_str(&entries)?;
+        // The skill and its version are there for a withdrawal, which takes only the entries it touches.
+        let entries: Vec<(String, String, i64, i64)> = serde_json::from_str(&entries)?;
         let part = if everybody { &mut common } else { &mut taught };
-        part.extend(entries);
+        part.extend(
+            entries
+                .into_iter()
+                .map(|(name, purpose, ..)| (name, purpose)),
+        );
     }
     Ok([render(COMMON, common), render(TAUGHT, taught)])
 }
@@ -121,7 +126,10 @@ pub(crate) async fn publish(conn: &mut SqliteConnection, seats: usize) -> Result
         .await?;
     for (person, skills) in audiences {
         let (kept, left) = seated(skills, seats);
-        let mut entries: Vec<_> = kept.iter().map(|s| (&s.name, &s.purpose)).collect();
+        let mut entries: Vec<_> = kept
+            .iter()
+            .map(|s| (&s.name, &s.purpose, s.id, s.version))
+            .collect();
         entries.sort();
         sqlx::query("INSERT INTO skill_directories(person,entries,published) VALUES(?,?,?)")
             .bind(person)
@@ -157,6 +165,7 @@ mod tests {
             last_used,
             uses: 0,
             created,
+            changes: 0,
             purpose: "p".into(),
             body: "b".into(),
         }
