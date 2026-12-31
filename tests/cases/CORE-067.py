@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from tests.harness import group_names
 from tests.harness.compact import Owner, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -72,4 +73,5 @@ def run(ctx):
     ctx.write("projection-invalidation.json", {"erased": erased, "read_dependencies": deps})
     ctx.write("domain-source-review.json", {"commit": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
                                             "path": "src/yuki/services/processor.py", "method": "_current_reply"})
-    return {"events": events, "envelope_lengths": sizes}
+    names = group_names.notices(ctx)
+    return {"events": events, "envelope_lengths": sizes, "group_names": names}
