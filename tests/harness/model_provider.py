@@ -7,8 +7,11 @@ tests/integration/test_model_fallback_chain_e2e.py. Every model is a local vendo
 
 import json
 import os
+import socket
+import threading
 import time
 import uuid
+from contextlib import closing
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -81,7 +84,8 @@ class Live(Wire):
         lines = settings.read_text().splitlines()
         self.flat = [line for line in lines if line.startswith(("endpoint=", "model="))]
         settings.write_text("\n".join(
-            line.split("=")[0] + '=""' if line in self.flat else line for line in lines) + "\n")
+            line.split("=")[0] + '=""' if line in self.flat else line for line in lines).replace(
+                "root_slots=60\n", "root_slots=60\nallow_remote=true\n") + "\n")
 
     def environment(self):
         return {**os.environ, "FALLBACK_READER": OPERATOR, "PROFILE_HEALTH_TEST_KEY": ENVIRONMENT_KEY}
@@ -111,6 +115,23 @@ class Live(Wire):
                                 for name, (vendor, fields) in zip(names, profiles)}
         document["fallbacks"] = {"chat_agent": names[1:]} if names[1:] else {}
         self.ctx.equal("a scene's model file is saved over the Admin API", self.save(document), 200)
+
+    def point(self, url, **fields):
+        """One profile, wherever it is."""
+        document = self.admin()[1]["document"]
+        document["profiles"], document["fallbacks"] = {"head": spare(url, "head", **fields)}, {}
+        self.ctx.equal("a scene's model file is saved over the Admin API", self.save(document), 200)
+
+    def lasted(self, text="ping"):
+        """One turn that may take longer than others: its execution, how it ended and after how many seconds."""
+        began = time.monotonic()
+        event = self.o.human(text)
+        while time.monotonic() - began < 25:
+            found = self.o.rows("SELECT id,state FROM executions WHERE source=? AND state IN ('completed','held')", event)
+            if found:
+                return *found[0], time.monotonic() - began
+            time.sleep(0.02)
+        raise AssertionError("the turn did not end")
 
     def chain(self):
         """The fallbacks chat is loaded with."""
@@ -499,7 +520,7 @@ def accepted(live, vendor, *steps, protocol="chat_completions", added=False):
 def paid(ctx, live, seen):
     """T1970 to T1977: what a provider may have taken or was paid for is not bought again, not after a restart either;
     what it certainly refused waits out the outage."""
-    witnessed, left = [], []
+    witnessed, left, cut = [], [], []
     with Vendor(500) as vendor, Vendor(500) as other:
         with live.o.svc.running(environment=live.environment()):
             for case, step, fields, reason in (
@@ -512,6 +533,15 @@ def paid(ctx, live, seen):
                 ctx.equal(name, (status, why, vendor.requests, len(rows), rows[0][1]), ("failed", reason, 2, 1, 0))
                 left.append(execution)
                 witnessed.append((f"unknown_outcome_is_never_bought_again[{case}]", name))
+            for case, more, reason in (("plain", {}, "LLMUnavailableError"), ("native", {
+                    "capabilities": NATIVE, "search_mode": "native"}, "LLMNativeToolError")):
+                live.serve((vendor, {**spoken("responses"), "max_retries": 2, **more}))
+                execution, status, why, rows = accepted(live, vendor, CUT, DONE["responses"], protocol="responses")
+                name = f"a Work whose answer was cut ({case}) has failed, and nothing it named ran"
+                ctx.equal(name, (status, why, vendor.requests, [row[:2] for row in rows], len(live.receipts(execution))),
+                          ("failed", reason, 2, [("unknown", 0)], 1))
+                left.append(execution)
+                cut.append((case, name))
             for case, status_code, sends in (("http503", 503, 2), ("http429", 429, 1)):
                 live.serve((vendor, {"max_retries": 1}))
                 execution, status, _, rows = accepted(live, vendor, *[status_code] * sends, DONE["chat_completions"])
@@ -595,7 +625,112 @@ def paid(ctx, live, seen):
                               {live.work(execution)[0] for execution in left}), (0, 0, counted, {"failed"}))
     for node, name in witnessed:
         ctx.witness(PAID + node, name, still)
+    for case, name in cut:
+        ctx.witness("tests/integration/test_model_transport_failure_e2e.py::"
+                    f"test_work_cut_reply_follows_transport_unknown_receipts[{case}]", name, still)
     seen["paid"] = [node for node, _ in witnessed]
+
+
+class Silent:
+    """A place that takes every connection and then says nothing; as a proxy it opens each tunnel first."""
+
+    def __init__(self, proxy=False):
+        self.proxy, self.count, self.open = proxy, 0, []
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                peer, _ = self.listener.accept()
+            except OSError:
+                return
+            self.open.append(peer)
+            if self.proxy:
+                peer.settimeout(5)
+                try:
+                    head = b""
+                    while not head.endswith(b"\r\n\r\n"):
+                        head += peer.recv(1) or b"\r\n\r\n"
+                    if head.startswith(b"CONNECT model.test:443 "):
+                        peer.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        self.count += 1
+                except OSError:
+                    pass
+            else:
+                self.count += 1
+
+    def close(self):
+        self.listener.close()
+        for peer in self.open:
+            peer.close()
+
+
+def transport(ctx, live, seen):
+    """T1220 to T1223, T1225 and T1226: connecting has a time of its own, and what follows it has not."""
+    file = "tests/integration/test_model_transport_failure_e2e.py::test_"
+    with closing(Silent()) as silent, closing(Silent(proxy=True)) as proxy:
+        environment = {**live.environment(), "HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}", "NO_PROXY": "127.0.0.1"}
+        with live.o.svc.running(environment=environment):
+            def hung(place, url, sends, **fields):
+                live.point(url, timeout_seconds=fields.pop("timeout_seconds", 30.0), **fields)
+                before = place.count
+                execution, state, took = live.lasted()
+                rows = live.o.rows(
+                    "SELECT t.state,t.refusal,t.diagnostic FROM model_attempts t JOIN model_requests q ON q.id=t.logical "
+                    "JOIN activations a ON a.id=q.activation WHERE a.execution=?", execution)
+                return (state, place.count - before, rows), ("held", sends, [
+                    ("rejected", "connect_failed", "connect_timeout")] * sends), took
+
+            address = f"https://127.0.0.1:{silent.port}/v1"
+            for protocol in DONE:
+                got, expected, took = hung(silent, address, 3, max_retries=2, connect_timeout_seconds=0.2,
+                                           **spoken(protocol))
+                name = f"{protocol}: a connection that hangs ends at the connect timeout, and is tried again"
+                ctx.equal(name, (got, took < 10), (expected, True))
+                ctx.witness(f"{file}connect_hang_fails_within_connect_timeout_and_retries[{protocol}]", name)
+            got, expected, took = hung(proxy, "https://model.test/v1", 3, max_retries=2, connect_timeout_seconds=0.2,
+                                       **spoken("responses"))
+            name = "a TLS handshake that hangs in a proxy's tunnel ends at the connect timeout"
+            ctx.equal(name, (got, took < 10), (expected, True))
+            ctx.witness(file + "proxy_tunnel_tls_hang_is_a_connect_timeout", name)
+            got, expected, took = hung(silent, address, 1, max_retries=0, timeout_seconds=600.0, **spoken("responses"))
+            name = "without a connect timeout of its own a profile of 600 seconds connects within the 10 of the default"
+            ctx.equal(name, (got, 9.5 < took < 15), (expected, True))
+            ctx.witness(file + "unset_connect_timeout_uses_default_not_the_600_second_timeout", name)
+            for protocol in DONE:
+                def slow(path, body, answer=DONE[protocol]):
+                    time.sleep(1)
+                    return answer
+
+                with Vendor(reply=slow) as vendor:
+                    live.serve((vendor, {**spoken(protocol), "timeout_seconds": 30.0, "connect_timeout_seconds": 0.2}))
+                    _, state, took = live.lasted()
+                    name = f"{protocol}: an answer that takes longer than connecting may is waited for"
+                    ctx.equal(name, (state, vendor.requests, took >= 1), ("completed", 1, True))
+                    ctx.witness(f"{file}slow_read_is_not_cut_by_connect_timeout[{protocol}]", name)
+                with Vendor(CUT) as vendor:
+                    live.serve((vendor, {**spoken(protocol), "max_retries": 2}))
+                    execution, state = live.turn()
+                    name = f"{protocol}: an answer that is cut may have been taken, and is not asked for again"
+                    ctx.equal(name, (state, vendor.requests, [(row[2], bool(row[4])) for row in live.attempts(execution)]),
+                              ("held", 1, [("unknown", False)]))
+                    ctx.witness(f"{file}cut_reply_is_an_unknown_outcome_without_resend[{protocol}]", name)
+            live.point(refused_url())
+            first = live.admin()[1]["document"]
+            unset = "connect_timeout_seconds" in first["profiles"]["head"]
+            first["profiles"]["head"]["connect_timeout_seconds"] = 7.5
+            applied = (live.save(first), live.loaded().get("connect_timeout_seconds"))
+            shown = live.admin()[1]
+            again = (live.save(shown["document"]), live.loaded().get("connect_timeout_seconds"))
+            name = "a connect timeout saved over the Admin API is shown, and stays when what was read is saved back"
+            ctx.equal(name, (unset, applied, shown["document"]["profiles"]["head"].get("connect_timeout_seconds"),
+                             "connect_timeout_seconds" in shown["profile_schema"]["properties"], again,
+                             "connect_timeout_seconds = 7.5" in (live.studio.data / "model_profiles.toml").read_text()),
+                      (False, (200, 7.5), 7.5, True, (200, 7.5), True))
+            ctx.witness(file + "admin_snapshot_round_trips_connect_timeout", name)
+    seen["transport"] = {"tunnels": proxy.count, "connections": silent.count}
 
 
 def signed(name, arguments):
@@ -697,4 +832,5 @@ def run(ctx):
         renewed(ctx, live, seen)
         markup(ctx, live, seen)
     paid(ctx, live, seen)
+    transport(ctx, live, seen)
     ctx.write("model-provider.json", seen)

@@ -162,7 +162,7 @@ pub enum Action {
         attempt: String,
         #[arg(long, default_value = "connect_failed")]
         refusal: String,
-        /// The variable that holds no key.
+        /// The variable that holds no key, or that the time to connect was over.
         #[arg(long)]
         diagnostic: Option<String>,
     },

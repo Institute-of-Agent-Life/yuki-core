@@ -574,11 +574,15 @@ where
             return Ok(Walk::Interrupted);
         };
         let receipt = match exchange {
-            Exchange::NotSent(refusal, _) => {
+            Exchange::NotSent(refusal, error) => {
                 // The operator who inspects the request reads which variable is missing; no chat is told.
-                let diagnostic = (refusal == "credential_missing")
-                    .then(|| variable(&cfg))
-                    .flatten();
+                let diagnostic = match refusal {
+                    "credential_missing" => variable(&cfg),
+                    "connect_failed" if failure(&error) == "timeout" => {
+                        Some("connect_timeout".to_owned())
+                    }
+                    _ => None,
+                };
                 attempt::invoke(
                     store,
                     Action::NotSent {

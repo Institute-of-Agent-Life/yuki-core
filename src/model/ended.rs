@@ -53,6 +53,9 @@ fn named(
     response: Option<&str>,
 ) -> Option<&'static str> {
     Some(match (state, refusal) {
+        ("rejected", Some("connect_failed")) if diagnostic == Some("connect_timeout") => {
+            "LLMTimeoutError"
+        }
         ("rejected", Some("unavailable" | "gateway_timeout" | "connect_failed" | "not_sent")) => {
             UNAVAILABLE
         }
