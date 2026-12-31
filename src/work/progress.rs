@@ -24,9 +24,9 @@ pub(super) async fn read(
     let mut detail = tree::detail(db, scope, id).await?;
     detail["id"] = json!(id);
     if detail["goal"] == ""
-        && let Some(text) = super::unnamed::request(db, id).await?
+        && let Some(text) = super::unnamed::shown(db, exec, id).await?
     {
-        detail["request"] = json!(super::unnamed::excerpt(&text));
+        detail["request"] = json!(text);
     }
     let (limit, cursor) = match view {
         View::Overview => (1, None),

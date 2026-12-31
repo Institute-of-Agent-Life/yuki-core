@@ -361,11 +361,11 @@ pub async fn prepare(
             )?;
         }
         observed = super::observed::read(conn, exec, zone).await?;
-        for (_, line) in &observed {
-            p.user(&mut body, line)?;
-        }
-        if !fresh.is_empty() {
-            p.user(&mut body, &material.text)?;
+        for line in
+            super::observed::merged(conn, exec, &material.text, &fresh, &observed, zone, audio)
+                .await?
+        {
+            p.user(&mut body, &line)?;
         }
         shape = (hop, answering);
     } else {

@@ -6,6 +6,7 @@ use crate::{
     ingress::{addressed, admit},
 };
 use sqlx::SqliteConnection;
+use std::collections::BTreeSet;
 
 /// Take the waiting messages of the group into `exec`, if it is about to ask the model again after a batch of calls
 /// and has no Work. The turn keeps its own message, person and rights. A message said to the Bot, one this turn has
@@ -136,6 +137,70 @@ pub(super) async fn read(
     Ok(said)
 }
 
+/// The lines of the turn's next request in the order they were said: what it overheard and its own new messages, whose
+/// whole text is `text`. Where talk stands between them, each part of them is a message of its own.
+pub(super) async fn merged(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    text: &str,
+    fresh: &[i64],
+    said: &[(i64, String)],
+    zone: &str,
+    audio: Option<&BTreeSet<i64>>,
+) -> Result<Vec<String>> {
+    let parts = runs(fresh, said);
+    let whole = parts.iter().filter(|part| part.is_ok()).count() < 2;
+    if !whole && let (Some(first), Some(last)) = (fresh.first(), fresh.last()) {
+        // The turn keeps its messages as its request has them.
+        sqlx::query(
+            "DELETE FROM exec_public_tails WHERE execution=? AND first_event=? AND last_event=?",
+        )
+        .bind(exec)
+        .bind(first)
+        .bind(last)
+        .execute(&mut *conn)
+        .await?;
+    }
+    let mut lines = Vec::with_capacity(parts.len());
+    for part in parts {
+        lines.push(match part {
+            Err(line) => line.to_owned(),
+            Ok(_) if whole => text.to_owned(),
+            Ok(events) => {
+                let own = crate::context::event::trigger(conn, exec, events, zone, audio).await?;
+                sqlx::query("INSERT OR IGNORE INTO exec_public_tails(execution,first_event,last_event,message) VALUES(?,?,?,?)")
+                    .bind(exec)
+                    .bind(events[0])
+                    .bind(events[events.len() - 1])
+                    .bind(&own)
+                    .execute(&mut *conn)
+                    .await?;
+                own
+            }
+        });
+    }
+    Ok(lines)
+}
+/// The turn's messages, in runs no overheard line stands between, and those lines, by event.
+fn runs<'a>(
+    mut fresh: &'a [i64],
+    said: &'a [(i64, String)],
+) -> Vec<std::result::Result<&'a [i64], &'a str>> {
+    let mut parts = Vec::new();
+    for (event, line) in said {
+        let (before, after) = fresh.split_at(fresh.partition_point(|own| own < event));
+        if !before.is_empty() {
+            parts.push(Ok(before));
+        }
+        parts.push(Err(line.as_str()));
+        fresh = after;
+    }
+    if !fresh.is_empty() {
+        parts.push(Ok(fresh));
+    }
+    parts
+}
+
 /// A Work wakes in a group: what is said there after its first request is new to it. A worker reads no chat.
 pub(super) async fn woken(conn: &mut SqliteConnection, exec: &str) -> Result<()> {
     sqlx::query(
@@ -171,4 +236,20 @@ pub(super) async fn sent(
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runs;
+
+    #[test]
+    fn talk_and_the_turns_own_messages_stand_in_the_order_they_were_said() {
+        let said = [(12, "twelve".to_owned()), (15, "fifteen".to_owned())];
+        assert_eq!(
+            runs(&[11, 13, 14], &said),
+            [Ok(&[11][..]), Err("twelve"), Ok(&[13, 14]), Err("fifteen")]
+        );
+        assert_eq!(runs(&[16], &said[..1]), [Err("twelve"), Ok(&[16][..])]);
+        assert_eq!(runs(&[1, 2], &[]), [Ok(&[1, 2][..])]);
+    }
 }

@@ -350,8 +350,8 @@ pub(super) async fn scrub_participation_mentions(
 /// person forgotten, or an event its writer came to depend on after the read. Reads are recorded by fact and
 /// version (`memory_reads`), not by the events behind the fact when it was read. An execution started from a
 /// cleaned one is cleaned with it, and each stays recorded so a late reply to it is held.
-/// So is each execution whose history, whose summary of it, or whose talk read on the way showed an erased message
-/// it did not depend on.
+/// So is each execution whose history, whose summary of it, whose talk read on the way or whose look at a Work showed
+/// an erased message it did not depend on.
 pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()> {
     let shown: Vec<String> = sqlx::query_scalar(
         "WITH RECURSIVE gone(item,event) AS (
@@ -364,6 +364,7 @@ pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()>
            UNION SELECT j.execution,p.event FROM folded p JOIN compact_jobs j ON j.id=p.job
            UNION SELECT v.execution,p.event FROM folded p JOIN compact_views v ON v.checkpoint=p.job
            UNION SELECT t.execution,i.source FROM invalidated_sources i JOIN exec_public_tails t ON t.first_event=i.source AND t.last_event=i.source
+           UNION SELECT q.execution,i.source FROM invalidated_sources i JOIN quoted_requests q ON q.event=i.source
          ), shown(execution) AS (
            SELECT r.execution FROM memory_reads r JOIN memory_facts f ON f.id=r.fact WHERE f.status='erased'
            UNION

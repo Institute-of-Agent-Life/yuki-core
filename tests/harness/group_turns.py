@@ -402,6 +402,18 @@ def scenes(results, texts):
         g.ctx.witness(file + "later_arrival_is_not_added_to_selected_request_or_skipped_by_watermark[after_selection]",
                       kept, same)
 
+    def between_inputs(g):
+        """main_agent_turns.py:349-371: fragments keep the order of arrival when inputs and observations interleave."""
+        g.begin("overheard between two inputs")
+        a, _, q = g.opens()
+        said = [g.waits(g.says("顺序一")), g.says("顺序二", other=True, accept=False), g.waits(g.says("顺序三"))]
+        fourth, q = g.read(q)
+        g.equal("what was overheard between two messages of the turn stands between them in its request",
+                (lines(fourth, "顺序一", "顺序二", "顺序三"), [g.turn(event) == g.turn(a) for event in said]),
+                ([("user", "顺序一"), ("user", "顺序二"), ("user", "顺序三")], [True, False, True]))
+        reply(q, "NO_REPLY")
+        g.quiet("nothing more is answered")
+
     def addressed(g):
         """Upstream answers what is said to the Bot in a turn of its own: test_direct_stays_immediate, its first half."""
         g.begin("said to the Bot")
@@ -432,6 +444,6 @@ def scenes(results, texts):
 
     return [("group-joins", staged("group-a", joined("NO_REPLY", "NO_REPLY"), joined("普通 final", r"\u666e\u901a final"),
                                    answered_once, said_again, attachments, ended(False), ended(True))),
-            ("group-rights", staged("group-b", authority(False), authority(True), beside_task(False), beside_task(True), said_later,
-                                    addressed)),
+            ("group-rights", staged("group-b", authority(False), authority(True), beside_task(False), beside_task(True),
+                                    said_later, between_inputs, addressed)),
             ("group-overheard", staged("group-c", overheard, exposed, interrupted, between(False), between(True)))]
