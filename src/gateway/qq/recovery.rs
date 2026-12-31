@@ -247,6 +247,10 @@ async fn disable(inner: &Inner, s: Source) -> Result<&'static str> {
     if owner(inner, &s.group, &before) != Some(s.bot.as_str()) {
         return Ok("not_ingest");
     }
+    // Nothing is heard in a group that is off already.
+    if before.as_ref().is_some_and(|(_, _, enabled)| !enabled) {
+        return Ok("closed");
+    }
     let result = inner
         .store
         .write(Mutation::DisableGroup(Box::new(Disable {
@@ -257,6 +261,7 @@ async fn disable(inner: &Inner, s: Source) -> Result<&'static str> {
     Ok(match result.as_str() {
         Some("disabled") => "disabled",
         Some("denied") => "denied",
+        Some("used") => "used",
         _ => "conflict",
     })
 }
@@ -320,9 +325,11 @@ fn say(inner: &Inner, bot: &str, session: u64, group: i64, text: &str) {
     }
 }
 
-/// What the person who switched a group reads, in upstream's words where it has them.
-fn said(control: Control, result: &str) -> &'static str {
-    match (control, result) {
+/// What the person who switched a group reads, in upstream's words. Nothing, when another Bot answers for the
+/// group, and when a group that is not open here is switched by somebody who may not.
+fn said(control: Control, result: &str, group: &str) -> Option<String> {
+    let text = match (control, result) {
+        (_, "not_ingest" | "closed") => return None,
         (Control::Enable, "enabled") => "已启用当前群并恢复可用路由；会话和记忆保持不变。",
         (Control::Enable, "handled") => {
             "该启用请求已处理；如需再次恢复，请发送一条新的 /ai admin group current enable。"
@@ -333,19 +340,36 @@ fn said(control: Control, result: &str) -> &'static str {
         (Control::Enable, "conflict") => {
             "恢复未执行：路由或连接刚发生变化，请重新发送 /ai admin group current enable。"
         }
-        (Control::Enable, "denied") => "权限不足：恢复当前群仅限超级管理员。",
+        (Control::Enable, "denied") => "操作未完成：“group enable”只限超级管理员。",
         (Control::Enable, _) => "无法恢复：当前群未配置、账号不可用或群成员验证失败。",
-        (Control::Disable, "disabled") => "群已停用，之后不再回应。",
-        (Control::Disable, "conflict") => {
-            "停用未执行：路由刚发生变化，请重新发送 /ai admin group current disable。"
+        (Control::Disable, "disabled") => return Some(domain::switched(group, true, false)),
+        (Control::Disable, "used") => {
+            "操作未完成：idempotency_conflict。这次请求已经执行过另一个内容，没有再执行。"
         }
-        (Control::Disable, "denied") => "权限不足：停用当前群仅限超级管理员。",
-        (Control::Disable, _) => "无法停用：当前群未配置或账号不可用。",
-    }
+        (Control::Disable, "conflict") => {
+            "操作未完成：version_conflict。刚被别处改过，没有覆盖。先重新查看，再决定要不要改。"
+        }
+        (Control::Disable, "denied") => "操作未完成：“group disable”只限超级管理员。",
+        (Control::Disable, _) => "操作未完成：没有完成。",
+    };
+    Some(text.to_owned())
 }
 
-/// A command in a group whose route is paused did not run. Upstream says so to a superuser, with the command
-/// that opens the group, and to nobody else.
+/// Whether a group is open to this Bot, so that a command in it is answered at all.
+async fn open(inner: &Inner, s: &Source) -> Result<bool> {
+    let mut reader = inner.store.readers().acquire().await?;
+    let route = domain::route(&mut reader, &s.namespace, &s.group).await?;
+    let enabled = match &route {
+        Some((_, _, enabled)) => *enabled,
+        None => !matches!(inner.groups.get(&s.group), None | Some(GroupPolicy::Paused)),
+    };
+    Ok(enabled
+        && owner(inner, &s.group, &route) == Some(s.bot.as_str())
+        && domain::receives(&mut reader, &s.stage).await?)
+}
+
+/// A command in a group configured as paused did not run. Upstream says so to a superuser, with the command that
+/// opens the group, and to nobody else; a group switched off hears nothing.
 pub(super) async fn hint(inner: Arc<Inner>, bot: String, session: u64, packet: Value) {
     const PAUSED: &str = "当前群接入路由已暂停，命令未执行。请超级管理员在本群发送 /ai admin group current enable 恢复。";
     let Some(source) = source(&inner, &bot, session, &packet) else {
@@ -362,11 +386,8 @@ pub(super) async fn hint(inner: Arc<Inner>, bot: String, session: u64, packet: V
 async fn paused(inner: &Inner, s: &Source) -> Result<bool> {
     let mut reader = inner.store.readers().acquire().await?;
     let route = domain::route(&mut reader, &s.namespace, &s.group).await?;
-    let paused = match &route {
-        Some((_, _, enabled)) => !enabled,
-        None => matches!(inner.groups.get(&s.group), Some(GroupPolicy::Paused)),
-    };
-    Ok(paused
+    Ok(route.is_none()
+        && matches!(inner.groups.get(&s.group), Some(GroupPolicy::Paused))
         && owner(inner, &s.group, &route) == Some(s.bot.as_str())
         && domain::principal(&mut reader, s).await?.is_some())
 }
@@ -387,18 +408,22 @@ pub(super) async fn handle(
     let text = match allowed(&inner, &source, control).await {
         Ok(None) => {
             let result = match control {
-                Control::Enable => recover(&inner, source).await,
-                Control::Disable => disable(&inner, source).await,
+                Control::Enable => recover(&inner, source.clone()).await,
+                Control::Disable => disable(&inner, source.clone()).await,
             };
-            let result = result.unwrap_or("unavailable");
-            if result == "not_ingest" {
-                return;
+            let mut result = result.unwrap_or("unavailable");
+            if result == "denied" && !open(&inner, &source).await.unwrap_or(false) {
+                result = "closed";
             }
-            said(control, result)
+            let space = json!(["qq", source.namespace, source.group]).to_string();
+            let Some(text) = said(control, result, &space) else {
+                return;
+            };
+            text
         }
-        Ok(Some(refusal)) if !refusal.is_empty() => refusal,
+        Ok(Some(refusal)) if !refusal.is_empty() => refusal.to_owned(),
         // Refused and said so before, or not counted: nothing is switched.
         _ => return,
     };
-    say(&inner, &bot, session, group, text);
+    say(&inner, &bot, session, group, &text);
 }

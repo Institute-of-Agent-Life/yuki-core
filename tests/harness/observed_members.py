@@ -68,7 +68,7 @@ def run(ctx):
             # group is open; its sends then pause under it, and the Bot goes offline, before it reads.
             event=owner.human('Read the observed member directory',group=space)
             wire,q=owner.wire(model)
-            ctx.equal('the group closes while the turn waits',switch('/ai admin group current disable',13002),'群已停用，之后不再回应。')
+            ctx.equal('the group closes while the turn waits',switch('/ai admin group current disable',13002),f'已停用群 {space}：启用 → 停用，已立即生效。撤回：/ai admin group {space} enable')
             ctx.equal('normal Main declares get_members as contract 41 pins it',next(t['function'] for t in wire['tools'] if t['function']['name']=='get_members'),outcome.declaration('get_members'))
             snapshots=[]
             def invoke(args,accepted=True):
@@ -114,7 +114,7 @@ def run(ctx):
             _,q=owner.wire(model)
             # The fresh turn is admitted while the group is open; the ordinary member then reads with the group
             # closed and the Bot offline.
-            ctx.equal('the group closes again before the fresh read',switch('/ai admin group current disable',13004),'群已停用，之后不再回应。')
+            ctx.equal('the group closes again before the fresh read',switch('/ai admin group current disable',13004),f'已停用群 {space}：启用 → 停用，已立即生效。撤回：/ai admin group {space} enable')
             reply(q,calls=[call('after-erasure','get_members',{})])
             wire,q=owner.wire(model)
             result=outcome.receipt(json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')=='after-erasure')))

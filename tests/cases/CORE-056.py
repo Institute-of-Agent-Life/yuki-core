@@ -2,6 +2,7 @@
 
 import importlib.util
 import os
+import select
 import sqlite3
 import time
 from contextlib import ExitStack, closing
@@ -51,7 +52,6 @@ def run(ctx):
         "handled": "该启用请求已处理",
         "ambiguous": "有多个可用账号",
         "unavailable": "群成员验证失败",
-        "denied": "权限不足",
     }
 
     def event(bot, group, mid, text=cmd, private=False):
@@ -200,7 +200,12 @@ def run(ctx):
             }
         )
         probe(pb, b, 906, False)
-        expect(pa, "denied")
+        # Whoever may not switch a group that is not open here is told nothing, as upstream tells them nothing.
+        said_nothing = select.select([pa.socket, pb.socket], [], [], 0.5)[0]
+        ctx.equal(
+            "control response to originating native group", said_nothing, []
+        )
+        ctx.check("control outcome denied", not said_nothing)
         op("person", "set-admin", admin, "true")
         send(pa, event(a, 907, 9))
         old_probe = pa.receive()
