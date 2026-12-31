@@ -19,7 +19,14 @@ pub(crate) async fn fail(conn: &mut SqliteConnection, exec: &str, reason: &str) 
     .bind(&work)
     .fetch_all(&mut *conn)
     .await?;
-    let key = format!("failed:{exec}");
+    // A run an operator resumed may fail once more, which is another ending.
+    let asked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM model_requests r JOIN activations a ON a.id=r.activation WHERE a.execution=?",
+    )
+    .bind(exec)
+    .fetch_one(&mut *conn)
+    .await?;
+    let key = format!("failed:{exec}:{asked}");
     for node in &below {
         sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE id IN(SELECT execution FROM work_runs WHERE work=?) AND state IN('pending','running')")
             .bind(node)
@@ -39,6 +46,23 @@ pub(crate) async fn fail(conn: &mut SqliteConnection, exec: &str, reason: &str) 
         delegation::release_above(conn, &work).await?;
     }
     Ok(())
+}
+
+/// What an explicit resume of `work` says to it (oracle `continue_lost_response`): whose last request may have
+/// been taken, and never was asked again, goes on from what it has.
+pub(crate) async fn resumed(conn: &mut SqliteConnection, work: &str) -> Result<&'static str> {
+    let lost: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM work_admin_metadata WHERE work=? AND reason=?)",
+    )
+    .bind(work)
+    .bind(crate::model::ended::LOST)
+    .fetch_one(conn)
+    .await?;
+    Ok(if lost {
+        "收到明确的恢复要求。上一次模型请求中断，没有拿到回复，也没有重发。从已有材料接着完成原目标。"
+    } else {
+        "Resume the original Work"
+    })
 }
 
 /// Whether `work` is one of its own: a child would only meet the same refusal again.

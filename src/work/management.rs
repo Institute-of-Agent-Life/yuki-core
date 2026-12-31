@@ -302,6 +302,7 @@ pub(crate) async fn mutate(
                 return Err(reason.into());
             }
             let run = original_run(db, id).await?;
+            let said = super::failed::resumed(db, id).await?;
             sqlx::query("DELETE FROM work_suspensions WHERE work=?")
                 .bind(id)
                 .execute(&mut *db)
@@ -312,16 +313,7 @@ pub(crate) async fn mutate(
                 .await
                 .map_err(|_| "precondition_failed")?;
             sqlx::query("UPDATE work_waits SET state='cancelled' WHERE work=? AND state IN('proposed','armed')").bind(id).execute(&mut *db).await?;
-            super::mailbox::put(
-                db,
-                id,
-                &run,
-                key,
-                "operator_control",
-                "Resume the original Work",
-                None,
-            )
-            .await?;
+            super::mailbox::put(db, id, &run, key, "operator_control", said, None).await?;
             sqlx::query("UPDATE executions SET state='pending' WHERE id=? AND NOT cancelled")
                 .bind(&run)
                 .execute(&mut *db)

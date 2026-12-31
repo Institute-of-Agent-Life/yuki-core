@@ -278,7 +278,6 @@ pub async fn prepare(
                                 .is_none_or(|text| text.trim().is_empty())
                         })
                         && !crate::model::answered::searches(&raw).is_empty()
-                        && crate::work::bound(conn, exec).await?.is_some()
                     {
                         return fail(
                             conn,

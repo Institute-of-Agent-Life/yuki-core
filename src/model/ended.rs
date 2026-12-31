@@ -10,7 +10,7 @@ pub(crate) const NATIVE: &str = "LLMNativeToolError";
 pub(crate) const UNSUPPORTED: &str = "LLMUnsupportedFeatureError";
 const UNAVAILABLE: &str = "LLMUnavailableError";
 /// The process ended while its request was out.
-const LOST: &str = "work_response_not_persisted";
+pub(crate) const LOST: &str = "work_response_not_persisted";
 
 /// Why `logical` got no answer to go on from: that of the last attempt that sent something, if any did.
 /// Nothing when its provider answered in full, and what stopped it is the turn's own authority.

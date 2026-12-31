@@ -100,7 +100,7 @@ pub(crate) async fn renewal(conn: &mut SqliteConnection, logical: &str) -> Resul
          FROM model_attempts t JOIN model_requests r ON r.id=t.logical JOIN activations a ON a.id=r.activation
          JOIN executions x ON x.id=a.execution
          WHERE r.id=? AND r.ask_json IS NULL AND t.state='rejected' AND NOT t.ever_unknown
-          AND t.refusal NOT IN('gateway_timeout','not_sent','credential_missing')
+          AND t.not_accepted AND t.refusal NOT IN('not_sent','credential_missing')
           AND NOT(r.native_tools AND t.refusal IN('unavailable','connect_failed','rate_limited'))
          ORDER BY t.ordinal DESC LIMIT 1",
     )
