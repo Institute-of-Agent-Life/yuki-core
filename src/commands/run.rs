@@ -637,23 +637,22 @@ async fn platform(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
     let (first, after) = word(rest);
     let all = call.read("platform.list", json!({})).await?;
     if name == "list" {
-        let brief: Map<String, Value> = all["platforms"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(id, row)| {
-                (
-                    id.clone(),
-                    json!({"configured":row["configured"],"enabled":row["enabled"]}),
-                )
-            })
-            .collect();
-        return pretty(&Value::Object(brief));
+        let mut brief = Map::new();
+        for (id, platform) in crate::gateway::health::platforms(call.store).await? {
+            let mut row = platform.summary();
+            row["connected"] = json!(platform.connected);
+            brief.insert(id, row);
+        }
+        return pretty(&json!({"platforms":brief}));
     }
     let id = need(first, "平台")?;
     let before = all["platforms"].get(id).ok_or("not_found")?;
     if name == "show" {
-        return pretty(before);
+        let shown = ["enabled", "settings", "configured", "apply_mode"]
+            .into_iter()
+            .filter_map(|field| Some((field.to_owned(), before.get(field)?.clone())))
+            .collect();
+        return pretty(&Value::Object(shown));
     }
     let was = before["enabled"] == true;
     let mut settings = before["settings"].clone();

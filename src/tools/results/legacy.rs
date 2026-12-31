@@ -17,7 +17,7 @@ fn error(code: &str, detail: &str, metadata: Value) -> Value {
     merged(&metadata, json!({"error_code":code,"detail":detail}))
 }
 // Python's original ensure_ascii=False JSON uses a space after commas and colons.
-fn json_size(v: &Value) -> usize {
+pub(super) fn json_size(v: &Value) -> usize {
     match v {
         Value::Array(a) => {
             2 + a.iter().map(json_size).sum::<usize>() + a.len().saturating_sub(1) * 2
@@ -507,7 +507,9 @@ pub(super) fn page(raw: &str, args: &Value, budget: usize) -> Result<Value> {
         return Ok(text(raw, &args["handle"], offset, limit, query, budget));
     }
     let root: Node = serde_json::from_str(raw)?;
-    let (mut node, logical) = if root.get("data").is_some()
+    let (mut node, logical) = if args["_projected"] == true {
+        (&root, "$")
+    } else if root.get("data").is_some()
         && ["provider_id", "tool_name", "ok"]
             .iter()
             .any(|k| root.get(k).is_some())
@@ -544,10 +546,15 @@ pub(super) fn page(raw: &str, args: &Value, budget: usize) -> Result<Value> {
         traversed.push(part.clone());
     }
     let base = json!({"handle":args["handle"],"mode":"json","logical_root":logical,"provider_id":root.get("provider_id").map(Node::value).unwrap_or(json!("core")),"tool_name":root.get("tool_name").map(Node::value).unwrap_or_else(||args.get("_tool_name").cloned().unwrap_or(json!("")))});
+    // An item limit bounds a page's entries, never the characters of a text.
+    let items = crate::settings::get().tooling.items;
     let selection = Selection {
         path: &path,
         offset,
-        limit,
+        limit: match node {
+            Node::Scalar(_) => limit,
+            _ => items.map_or(limit, |most| limit.min(most)),
+        },
         base: &base,
         budget,
     };

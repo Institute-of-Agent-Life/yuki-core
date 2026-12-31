@@ -138,6 +138,10 @@ fn unset() -> Env {
         ("MEMORY_EMBEDDING_WORKER_INTERVAL_SECONDS", "0.3"),
         ("MEMORY_EMBEDDING_HTTP_CONCURRENCY", "1024"),
         ("ASR_TIMEOUT_SECONDS", "8"),
+        ("MAX_INPUT_CHARACTERS", "1000000"),
+        ("MAX_OUTPUT_CHARACTERS", "1000000"),
+        ("PLUGIN_SYSTEM_ENABLED", "true"),
+        ("CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED", "true"),
     ];
     Env::new(
         unpaced

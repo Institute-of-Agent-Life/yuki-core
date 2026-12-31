@@ -6044,6 +6044,7 @@
                     "confirmed",
                     "failed",
                     "unknown",
+                    "cancelled",
                     "erased"
                   ]
                 }
@@ -6182,6 +6183,7 @@
                     "confirmed",
                     "failed",
                     "unknown",
+                    "cancelled",
                     "erased"
                   ]
                 }

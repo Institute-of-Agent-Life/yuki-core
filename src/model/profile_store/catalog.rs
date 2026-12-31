@@ -43,6 +43,12 @@ pub(super) fn metadata() -> Result<Value> {
         serde_json::from_str(include_str!("../../../protocol/admin/model-metadata.json"))?;
     metadata["profile_schema"]["properties"]["connect_timeout_seconds"] = json!({"default":10.0,
         "exclusiveMinimum":0,"title":"Connect Timeout Seconds","type":"number"});
+    // The later form of the wire options has two hints on the pictures of tool results (upstream vendor_policy.py:29-30).
+    let hints = &mut metadata["profile_schema"]["$defs"]["ChatWireOptions"]["properties"];
+    hints["tool_image_detail"] = json!({"default":null,"title":"Tool Image Detail",
+        "anyOf":[{"enum":["low","high","auto","original"],"type":"string"},{"type":"null"}]});
+    hints["tool_image_media_resolution"] = json!({"default":null,"title":"Tool Image Media Resolution",
+        "anyOf":[{"enum":["low","medium","high","ultra_high"],"type":"string"},{"type":"null"}]});
     metadata["connection_schemas"]["asr"] = schema("ASRConnection").clone();
     Ok(metadata)
 }

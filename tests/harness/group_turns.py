@@ -1,7 +1,11 @@
 """CORE-064: what a group says while one of its turns runs. Each scene is that of the upstream test it witnesses in
 test_ordinary_input_handoff.py: A opens the turn, B and C are said while its first request is open."""
 
+import itertools
 import json
+import os
+import sys
+import time
 
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -9,6 +13,7 @@ from tests.peers.chat.recorder import Recorder
 NODE = "tests/unit/test_ordinary_input_handoff.py::test_"
 JOINS = NODE + "observed_ordinary_input_joins_original_activation_without_work"
 GROUP = json.dumps(["qq", "compact", "700"], separators=(",", ":"))
+WINDOW = "CONVERSATION_AUTONOMOUS_DEBOUNCE_SECONDS"
 A, B, C, ANSWER = "A：先看看大家说到哪了", "B：我补一句背景", "C：顺便把时间也写上", "都记下了"
 
 
@@ -117,8 +122,13 @@ def scenes(results, texts):
                 (lines(body, "旁边人的闲聊"), shown(body, quiet, "旁边人的闲聊"), g.turn(quiet), g.claimed(quiet),
                  g.o.rows("SELECT 1 FROM main_dependencies WHERE event=?", quiet)),
                 ([("user", "旁边人的闲聊")], True, None, 0, []))
+        typed = g.says("/ai help")
         body, q = g.read(q)
         g.equal("a later request of the turn does not show it again", lines(body, "旁边人的闲聊"), [("user", "旁边人的闲聊")])
+        # services/processor.py:789: a command is appended to the conversation before it runs, like any message.
+        g.equal("a command typed meanwhile is in the next request, as the history has it, and is no input of the turn",
+                (shown(body, typed, "/ai help"), g.turn(typed), g.o.rows(
+                    "SELECT visible FROM history_items WHERE source_event=?", typed)), (True, None, [(1,)]))
         reply(q, "NO_REPLY")
         g.quiet("nothing more is answered")
         g.equal("three requests answered the turn, without a task", (g.requests(a), g.works() - works), (3, 0))
@@ -224,6 +234,45 @@ def scenes(results, texts):
                            "WHERE o.target='send' AND o.state='confirmed' ORDER BY o.rowid DESC LIMIT 3", work)[::-1]
         once = g.equal("the task sent its two lines and the guest's turn the one between", senders, [(1,), (0,), (1,)])
         g.ctx.witness("tests/integration/test_work_interrupted_send_order_e2e.py::test_interrupted_send_order[wake]", view, order, once)
+
+    def yielded(g):
+        """The turn that began a task lets another member's request go first, and the task goes on after it."""
+        g.begin("a turn waits behind a task's own turn")
+        start, _, q = g.opens("Yuki，跟进 C")
+        reply(q, calls=[call("start-y", "manage_task", {"action": "start", "goal": "跟进 C"})])
+        _, q = g.wire("the task's own turn is asked again")
+        work, = g.o.rows("SELECT id FROM work_nodes WHERE owner_execution=?", g.turn(start))[0]
+        _, q = sends(g, q, "SEND_y0")
+        asked = g.waits(g.says("Yuki，有空吗", other=True))
+        reply(q, calls=[call("peek-y", "read_chat", {"limit": 1})])
+        guest, gq = g.wire("the model is asked for the guest's message")
+        held = g.equal("the guest's turn is asked before the task, which is queued", (
+            shown(guest, asked, "有空吗"), g.o.rows("SELECT status FROM work_nodes WHERE id=?", work)), (True, [("queued",)]))
+        reply(gq, calls=[call("greet-y", "send", {"text": "在的呢"})])
+        _, gq = g.wire("the model is asked after its answer")
+        g.equal("the guest's turn is asked to its end while the task waits", g.state(asked), [("running",)])
+        reply(gq, "NO_REPLY")
+        body, q = g.wire("the task is asked again")
+        g.equal("the task goes on with the result it had, in the same run", (
+            any(m.get("tool_call_id") == "peek-y" for m in body["messages"]), g.state(asked), g.o.rows(
+                "SELECT count(*) FROM work_runs WHERE work=?", work)), (True, [("completed",)], [(1,)]))
+        _, q = sends(g, q, "SEND_y1")
+        reply(q, calls=[call("finish-y", "manage_task", {"action": "finish", "result": "done"})])
+        g.until("the task is complete", lambda: g.o.rows("SELECT status FROM work_nodes WHERE id=?", work) == [("completed",)])
+        g.waits(g.says("Yuki，再看看记录"))
+        later, q = g.wire("the model is asked for a later message")
+        reply(q, "NO_REPLY")
+        marks = ("跟进 C", "SEND_y0", "有空吗", "在的呢", "SEND_y1")
+        view = g.equal("the guest's turn has the task's first line before the guest's message", lines(guest, *marks),
+                       [("user", "跟进 C"), ("assistant", "SEND_y0"), ("user", "有空吗")])
+        order = g.equal("a later turn has the guest between the task's two lines, each once", lines(later, *marks),
+                        [("user", "跟进 C"), ("assistant", "SEND_y0"), ("user", "有空吗"), ("assistant", "在的呢"),
+                         ("assistant", "SEND_y1")])
+        senders = g.o.rows("SELECT x.work_id IS ? FROM operations o JOIN executions x ON x.id=o.namespace "
+                           "WHERE o.target='send' AND o.state='confirmed' ORDER BY o.rowid DESC LIMIT 3", work)[::-1]
+        once = g.equal("the task sent its two lines and the guest's turn the one between", senders, [(1,), (0,), (1,)])
+        g.ctx.witness("tests/integration/test_work_interrupted_send_order_e2e.py::test_interrupted_send_order[start]",
+                      held, view, order, once)
 
     def joined(final, name):
         def scene(g):
@@ -397,6 +446,18 @@ def scenes(results, texts):
         g.ctx.witness(file + "later_arrival_is_not_added_to_selected_request_or_skipped_by_watermark[after_selection]",
                       kept, same)
 
+    def between_inputs(g):
+        """main_agent_turns.py:349-371: fragments keep the order of arrival when inputs and observations interleave."""
+        g.begin("overheard between two inputs")
+        a, _, q = g.opens()
+        said = [g.waits(g.says("顺序一")), g.says("顺序二", other=True, accept=False), g.waits(g.says("顺序三"))]
+        fourth, q = g.read(q)
+        g.equal("what was overheard between two messages of the turn stands between them in its request",
+                (lines(fourth, "顺序一", "顺序二", "顺序三"), [g.turn(event) == g.turn(a) for event in said]),
+                ([("user", "顺序一"), ("user", "顺序二"), ("user", "顺序三")], [True, False, True]))
+        reply(q, "NO_REPLY")
+        g.quiet("nothing more is answered")
+
     def addressed(g):
         """Upstream answers what is said to the Bot in a turn of its own: test_direct_stays_immediate, its first half."""
         g.begin("said to the Bot")
@@ -410,14 +471,166 @@ def scenes(results, texts):
         g.equal("it is answered in its own turn", shown(body, d, "明确的新请求"), True)
         reply(q, "NO_REPLY")
 
-    def staged(path, *parts):
+    def asked(g):
+        """How many requests the store has made for its turns."""
+        return g.o.rows("SELECT count(*) FROM model_requests")[0][0]
+
+    def crowded(g):
+        """Much is said by the way while a message waits for the turn before it."""
+        g.begin("a message waits behind much talk")
+        before = asked(g)
+        a, _, q = g.opens()
+        c = g.waits(g.says(C, other=True))
+        for n in range(257):
+            g.says(f"仅观察 {n}", accept=False)
+        g.equal("it waits, and nobody has asked the model for it", (g.state(c), g.requests(c)), ([("pending",)], 0))
+        reply(q, "NO_REPLY")
+        body, q = g.wire("the model is asked for the message")
+        kept = g.equal("257 lines nobody said to Yuki do not lose it: it is what its own turn is asked",
+                       (C in str(body["messages"][-1]["content"]), g.turn(c) == g.turn(a), g.requests(c)), (True, False, 1))
+        reply(q, "NO_REPLY")
+        g.quiet("nothing more is answered")
+        two = g.equal("two requests were made in all", asked(g) - before, 2)
+        g.ctx.witness(NODE + "pending_input_survives_envelope_eviction_and_context_observations", kept, two)
+
+    def invited(g):
+        """The participation plugin finds a message meant for Yuki while a turn runs that waits for more."""
+        g.begin("invited while a turn runs")
+        works, before = g.works(), asked(g)
+        a, first, q = g.opens()
+        c = g.waits(g.says(C, other=True))
+        d = g.says("D：明确的新请求", accept=False)
+        g.equal("nobody has taken it yet", g.turn(d), None)
+        g.invites(d)
+        g.waits(d)
+        g.equal("the open request goes on as it was", (g.turn(c) == g.turn(a), g.turn(d) == g.turn(a), asked(g) - before),
+                (False, False, 1))
+        body, q = g.read(q)
+        joined = g.equal("the running turn's next request has the invited message as its own",
+                         (shown(body, d, "D：明确的新请求"), g.turn(d) == g.turn(a), g.claimed(d),
+                          body["messages"][:len(first["messages"])] == first["messages"]), (True, True, 0, True))
+        reply(q, "NO_REPLY")
+        g.quiet("nothing more is answered")
+        two = g.equal("two requests were made, for no task", (asked(g) - before, g.works() - works), (2, 0))
+        g.ctx.witness(NODE + "direct_stays_immediate_and_invitation_joins_the_existing_worker[semantic_invitation]", joined, two)
+
+        g.begin("invited while a turn ends")
+        before = asked(g)
+        a, _, q = g.opens("Yuki，先看看这个")
+        c = g.says(C, other=True, accept=False)
+        g.equal("said by the way, it opens nothing", g.turn(c), None)
+        g.invites(c)
+        g.waits(c)
+        g.invites(c)
+        waits = g.equal("invited twice, it waits once behind the turn", (g.claimed(c), g.requests(c), g.turn(c) == g.turn(a)),
+                        (1, 0, False))
+        reply(q, "NO_REPLY")
+        body, q = g.wire("the model is asked for the invited message")
+        own = g.equal("it is asked in a turn of its own once the first is over", (
+            C in str(body["messages"][-1]["content"]), g.state(a), g.requests(c)), (True, [("completed",)], 1))
+        reply(q, "NO_REPLY")
+        g.quiet("nothing more is answered")
+        two = g.equal("two requests were made", asked(g) - before, 2)
+        g.ctx.witness(NODE + "background_invitation_waits_for_original_turn_without_losing_its_input", waits, own, two)
+
+    def calmed(g):
+        """The quiet window as it is unset, three seconds: talk said close together has one answer."""
+        g.begin("said before the first request, in a quiet window")
+        works = g.works()
+        g.waits(g.says("Yuki，前面的一轮", other=True))
+        _, hold = g.wire("the model is asked for what came before")
+        before, a = asked(g), g.waits(g.says(A))
+        g.until("the first message has had its quiet", lambda: g.o.rows(
+            "SELECT 1 FROM main_turns WHERE execution=? AND ready_after<?", g.turn(a), int(time.time() * 1000)))
+        b, c = (g.waits(g.says(text)) for text in (B, C))
+        reply(hold, "NO_REPLY")
+        body, q = g.wire("the model is asked for the first message")
+        shows = g.equal("its request shows what was said since, asks about its own message, and takes neither", (
+            lines(body, B, C), A in str(body["messages"][-1]["content"]), g.turn(b) == g.turn(a), g.turn(c) == g.turn(a)),
+                        ([("user", B), ("user", C)], True, False, False))
+        reply(q, "NO_REPLY")
+        body, q = g.wire("the model is asked for the talk since")
+        g.equal("both later messages are asked for together", (shown(body, c, C), g.turn(b) == g.turn(c)), (True, True))
+        reply(q, "NO_REPLY")
+        g.quiet("nothing more is answered")
+        two = g.equal("two requests answered the three messages, for no task", (asked(g) - before, g.works() - works), (2, 0))
+        g.ctx.witness(NODE + "initial_history_exposure_preserves_unaccepted_ordinary_opportunity", shows, two)
+
+        g.begin("said to the Bot behind talk that waits")
+        before = asked(g)
+        a, _, q = g.opens()
+        c = g.waits(g.says(C, other=True))
+        d = g.waits(g.says("Yuki，明确的新请求"))
+        g.equal("the running turn takes neither", (asked(g) - before, g.turn(d) == g.turn(a)), (1, False))
+        reply(q, "NO_REPLY")
+        body, q = g.wire("the model is asked for what was said to the Bot")
+        own = g.equal("it is asked next, in a turn of its own", ("明确的新请求" in str(body["messages"][-1]["content"]), g.requests(d)),
+                      (True, 1))
+        reply(q, "NO_REPLY")
+        g.quiet("nothing more is answered")
+        two = g.equal("the talk that waited has no request of its own", (asked(g) - before, g.requests(c)), (2, 0))
+        g.ctx.witness(NODE + "direct_stays_immediate_and_invitation_joins_the_existing_worker[direct]", own, two)
+
+        g.begin("invited after a later message")
+        works, before = g.works(), asked(g)
+        a, first, q = g.opens()
+        g.waits(g.says(B))
+        c = g.says(C, other=True, accept=False)
+        body, q = g.read(q)
+        seen = g.equal("what nobody has judged yet is in the next request as something said, not as its input",
+                       (shown(body, c, C), g.turn(c)), (True, None))
+        d = g.waits(g.says("D：后到的新请求"))
+        g.invites(c)
+        g.until("the invitation is settled", lambda: g.state(c))
+        late = g.equal("the late invitation takes nothing from the later message, which still waits", (
+            g.turn(c), g.state(c), g.state(d), g.turn(d) == g.turn(a)), (None, [("held",)], [("pending",)], False))
+        reply(q, "NO_REPLY")
+        body, q = g.wire("the model is asked for the later message")
+        own = g.equal("the later message is asked in a turn of its own",
+                      ("D：后到的新请求" in str(body["messages"][-1]["content"]), g.requests(d)), (True, 1))
+        reply(q, "NO_REPLY")
+        g.quiet("nothing more is answered")
+        three = g.equal("three requests were made, for no task", (asked(g) - before, g.turn(c), g.works() - works), (3, None, 0))
+        g.ctx.witness(NODE + "late_classification_does_not_claim_old_observation_or_replace_new_latest", seen, late, own, three)
+
+    def participant(o):
+        """The participation plugin of a group a Bot is in: its configuration, and how it invites Yuki to a message."""
+        folder = o.svc.data.parent / "group-participant"
+        folder.mkdir()
+        with o.svc.running():
+            entry = o.op("entry", "group", GROUP)["entry"]
+        args = [str(o.ctx.root / "tests/peers/terminal/consumer.py"), str(folder), str(o.ctx.root / "sdk/python")]
+        text = (f'\n[qq]\nnamespace="compact"\ndesignated_ingress="100"\n[qq.groups]\n"700"="open"\n[[qq.bots]]\nself_id="100"\n'
+                f'stage={json.dumps(o.bot["assignment"])}\ntoken_env="GROUP_TURNS_TOKEN"\n'
+                f'\n[[plugins]]\nid="participation"\nnamespace="participation"\nprogram={json.dumps(sys.executable)}\n'
+                f'args={json.dumps(args)}\ngrants=["participation.promote","forget.owner"]\n'
+                f'[plugins.participation]\nentries={json.dumps([entry])}\n')
+        made = itertools.count(101)
+
+        def invites(event):
+            o.until((folder / "ready.json").is_file)
+            n = next(made)
+            out = folder / f"cmd-{n}.json"
+            out.with_suffix(".tmp").write_text(json.dumps({"id": n, "method": "participation.promote", "params": {"event": event}}))
+            out.with_suffix(".tmp").replace(out)
+            answer = folder / f"out-{n}.json"
+            o.until(answer.is_file)
+            assert json.loads(answer.read_bytes())["result"]["accepted"] is True, answer.read_text()
+        return text, invites
+
+    def staged(path, *parts, quiet="0", plugin=False):
         def scenario(ctx, s):
             o = Owner(ctx, path, 63)
             s.watch(o)
+            text, invites = participant(o) if plugin else ("", None)
             with Recorder() as model:
-                o.config(model)
-                with o.svc.running():
+                o.config(model, text)
+                environment = {**os.environ, "GROUP_TURNS_TOKEN": "offline-group", WINDOW: quiet}
+                if quiet is None:
+                    del environment[WINDOW]
+                with o.svc.running(environment=environment):
                     g = Group(ctx, s, o, model)
+                    g.invites = invites
                     s.behaviour()
                     for part in parts:
                         part(g)
@@ -427,6 +640,8 @@ def scenes(results, texts):
 
     return [("group-joins", staged("group-a", joined("NO_REPLY", "NO_REPLY"), joined("普通 final", r"\u666e\u901a final"),
                                    answered_once, said_again, attachments, ended(False), ended(True))),
-            ("group-rights", staged("group-b", authority(False), authority(True), beside_task(False), beside_task(True), said_later,
-                                    addressed)),
-            ("group-overheard", staged("group-c", overheard, exposed, interrupted, between(False), between(True)))]
+            ("group-rights", staged("group-b", authority(False), authority(True), beside_task(False), beside_task(True),
+                                    said_later, between_inputs, addressed)),
+            ("group-overheard", staged("group-c", overheard, exposed, interrupted, yielded, between(False), between(True))),
+            ("group-invited", staged("group-d", crowded, invited, plugin=True)),
+            ("group-calm", staged("group-e", calmed, quiet=None, plugin=True))]
