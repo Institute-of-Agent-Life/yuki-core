@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const MAX_SET: usize = 10;
 const MAX_EXPLICIT: usize = 30;
@@ -2247,6 +2247,174 @@ async fn publish_rows(
     done["rejected"] = json!(rejected);
     done["conflicts"] = json!(conflicts);
     done["locked"] = json!(locked);
+    Ok(())
+}
+
+/// Where people have pinned or locked these facts: their own core sets, impressions and profiles.
+pub(super) async fn pins(conn: &mut SqliteConnection, facts: &[i64]) -> Result<BTreeSet<String>> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "WITH wanted(n) AS MATERIALIZED(SELECT value FROM json_each(?1))
+         SELECT 'set:'||s.owner_kind||':'||coalesce(s.owner_space,'')||':'||s.revision FROM memory_resident_sets s,json_each(s.fact_numbers) j
+          WHERE s.source='owner' AND j.value IN(SELECT n FROM wanted)
+         UNION SELECT 'index:'||i.owner_kind||':'||i.owner_id FROM memory_episode_indexes i,json_each(i.memorable) m
+          WHERE (i.locked OR json_extract(m.value,'$.source')='owner') AND json_extract(m.value,'$.fact_id') IN(SELECT n FROM wanted)
+         UNION SELECT 'profile:'||p.audience||':'||p.person FROM memory_profiles p JOIN memory_profile_versions v
+          ON v.person=p.person AND v.audience=p.audience AND v.version=p.version,json_each(json_array(json(v.entries),json(v.topics))) part,
+          json_each(part.value) e,json_each(e.value,'$.fact_ids') f WHERE p.locked AND f.value IN(SELECT n FROM wanted)",
+    )
+    .bind(serde_json::to_string(facts)?)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+/// What Dream has chosen of these facts now, by number, and how far it has looked, wherever they may be listed. An owner
+/// that keeps a list by hand is left out.
+pub(super) async fn choices(
+    conn: &mut SqliteConnection,
+    zone: &str,
+    facts: &[i64],
+) -> Result<Value> {
+    let found = load(conn, zone, Scope::Numbers(facts.to_vec())).await?;
+    let (mut sets, mut rows) = (vec![], vec![]);
+    let spaces: BTreeSet<&String> = found
+        .values()
+        .filter(|f| f.scope == "group")
+        .filter_map(|f| f.space.as_ref())
+        .collect();
+    for space in spaces {
+        let set = load_set(conn, &Some(space.clone())).await?;
+        if set["source"] == "owner" {
+            continue;
+        }
+        let listed: Vec<i64> = serde_json::from_value(set["fact_ids"].clone()).unwrap_or_default();
+        let listed: Vec<i64> = listed.into_iter().filter(|n| facts.contains(n)).collect();
+        let through = set["considered_through"].as_i64().unwrap_or(0);
+        sets.push(json!({"space":space,"listed":listed,"through":through}));
+    }
+    let owners: BTreeSet<Audience> = found
+        .values()
+        .filter(|f| f.listable)
+        .flat_map(Fact::owners)
+        .collect();
+    for aud in owners {
+        let row = load_row(conn, &aud).await?;
+        if row.as_ref().is_some_and(|r| r.locked) {
+            continue;
+        }
+        let through = match &row {
+            Some(row) => row.through,
+            None => watermark(conn).await?,
+        };
+        let memorable: Vec<&Memorable> = row
+            .iter()
+            .flat_map(|r| &r.memorable)
+            .filter(|m| facts.contains(&m.fact_id))
+            .collect();
+        let recent: Vec<&i64> = row
+            .iter()
+            .flat_map(|r| &r.recent)
+            .filter(|n| facts.contains(n))
+            .collect();
+        rows.push(json!({"kind":aud.kind(),"id":aud.id(),"memorable":memorable,"recent":recent,"through":through}));
+    }
+    Ok(json!({"sets":sets,"rows":rows}))
+}
+/// Undo the part an operation had in Dream's choices: `created` leaves every list, and each of `restored` has the place it
+/// had by `choices` again. One nobody had looked at then is looked at again. A list kept by hand is left alone. Like
+/// every edit between two publications, prompts show it from the next one on.
+pub(super) async fn put_back(
+    conn: &mut SqliteConnection,
+    zone: &str,
+    choices: &Value,
+    restored: &[i64],
+    created: &[i64],
+) -> Result<()> {
+    let missed = |then: &Value, now: i64| -> Vec<i64> {
+        let then = then.as_i64().unwrap_or(0);
+        restored
+            .iter()
+            .copied()
+            .filter(|n| *n > then && *n <= now)
+            .collect()
+    };
+    let groups = candidates(conn).await?;
+    for old in choices["sets"].as_array().into_iter().flatten() {
+        let space = old["space"].as_str().ok_or("space required")?.to_owned();
+        let set = load_set(conn, &Some(space.clone())).await?;
+        if set["source"] != "dream" {
+            continue;
+        }
+        let mut list: Vec<i64> = serde_json::from_value(set["fact_ids"].clone())?;
+        let through = set["considered_through"].as_i64().unwrap_or(0);
+        let found = list.clone();
+        let mut at = list.iter().position(|n| created.contains(n));
+        list.retain(|n| !created.contains(n));
+        let able = groups.get(&space).map_or(&[][..], |l| l);
+        list.retain(|n| able.contains(n));
+        for n in serde_json::from_value::<Vec<i64>>(old["listed"].clone())? {
+            if list.len() < MAX_SET && able.contains(&n) && !list.contains(&n) {
+                let place = at.unwrap_or(list.len()).min(list.len());
+                list.insert(place, n);
+                at = at.map(|_| place + 1);
+            }
+        }
+        let again = missed(&old["through"], through)
+            .iter()
+            .any(|n| able.contains(n) && !list.contains(n));
+        let back = if again {
+            old["through"].as_i64().unwrap_or(0)
+        } else {
+            through
+        };
+        if list != found || back != through {
+            write_set(conn, &Some(space), &list, "dream", Some(back)).await?;
+        }
+    }
+    let rows = choices["rows"].as_array().cloned().unwrap_or_default();
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let vis = visible(conn, zone).await?;
+    for old in rows {
+        let aud = Audience::parse(
+            old["kind"].as_str().unwrap_or_default(),
+            old["id"].as_str().unwrap_or_default(),
+        )?;
+        let Some(row) = load_row(conn, &aud).await?.filter(|r| !r.locked) else {
+            continue;
+        };
+        let able = vis.kept.get(&aud).map_or(&[][..], |l| l);
+        let (mut memorable, mut recent) = (row.memorable.clone(), row.recent.clone());
+        memorable.retain(|m| !created.contains(&m.fact_id));
+        recent.retain(|n| !created.contains(n));
+        let mut waiting: Vec<i64> = serde_json::from_value(old["recent"].clone())?;
+        for m in serde_json::from_value::<Vec<Memorable>>(old["memorable"].clone())? {
+            if memorable.iter().any(|x| x.fact_id == m.fact_id) || !able.contains(&m.fact_id) {
+                continue;
+            }
+            if memorable.len() < MEMORABLE {
+                recent.retain(|n| *n != m.fact_id);
+                memorable.push(m);
+            } else {
+                waiting.push(m.fact_id);
+            }
+        }
+        waiting.extend(missed(&old["through"], row.through));
+        for n in waiting {
+            if able.contains(&n)
+                && !recent.contains(&n)
+                && !memorable.iter().any(|m| m.fact_id == n)
+            {
+                recent.push(n);
+            }
+        }
+        vis.sort(&mut recent);
+        memorable.sort_by_key(|m| vis.facts.get(&m.fact_id).map(Fact::key));
+        if memorable != row.memorable || recent != row.recent {
+            let c = content(&vis, &aud, memorable, recent, row.through, false);
+            write_row(conn, &aud, &c).await?;
+        }
+    }
     Ok(())
 }
 

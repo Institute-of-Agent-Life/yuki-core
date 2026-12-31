@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Result,
     identity::new_id,
-    memory::{evidence, metadata::normalize, scope},
+    memory::{evidence, layers, metadata::normalize, scope},
     refused,
 };
 use serde_json::{Value, json};
@@ -68,6 +68,8 @@ struct Journal {
     key: String,
     ordinal: i64,
     before: Value,
+    /// What a Dream had chosen of these facts, and how far it had looked.
+    choices: Value,
     /// The highest evidence row before the operation.
     mark: i64,
     facts: BTreeSet<i64>,
@@ -86,6 +88,7 @@ impl Journal {
             key: format!("{}:{ordinal}", item.id),
             ordinal: i64::try_from(ordinal)?,
             before: snapshot(db, &facts).await?,
+            choices: layers::choices(db, &item.zone, &numbers(&facts)).await?,
             mark: sqlx::query_scalar("SELECT coalesce(max(id),0) FROM memory_evidence")
                 .fetch_one(&mut *db)
                 .await?,
@@ -101,14 +104,18 @@ impl Journal {
         }
         let added: Vec<i64> = sqlx::query_scalar("SELECT e.id FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact WHERE e.id>? AND f.number IN(SELECT value FROM json_each(?))")
             .bind(self.mark).bind(serde_json::to_string(&facts)?).fetch_all(&mut *db).await?;
-        sqlx::query("INSERT INTO memory_upkeep_operations(item,ordinal,kind,before,after,evidence) VALUES(?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO memory_upkeep_operations(item,ordinal,kind,before,after,evidence,choices,pins) VALUES(?,?,?,?,?,?,?,?)")
             .bind(&item.id).bind(self.ordinal).bind(self.kind).bind(self.before.to_string()).bind(after.to_string())
-            .bind(serde_json::to_string(&added)?).execute(&mut *db).await?;
+            .bind(serde_json::to_string(&added)?).bind(self.choices.to_string())
+            .bind(serde_json::to_string(&layers::pins(db, &numbers(&facts)).await?)?).execute(&mut *db).await?;
         for number in facts {
             receipt(db, &item.execution, &self.key, number, self.kind).await?;
         }
         Ok(true)
     }
+}
+fn numbers(facts: &BTreeSet<i64>) -> Vec<i64> {
+    facts.iter().copied().collect()
 }
 async fn receipt(
     db: &mut SqliteConnection,
@@ -831,8 +838,9 @@ async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result
 
 // ------------------------------------------------------------------ rollback
 
-/// Undo one applied operation, unless a fact it touched has changed since. The facts it created are retracted, the ones
-/// it replaced come back with the text and the sources they had. An episode that was read stays read. `moved` holds, for
+/// Undo one applied operation, unless a fact it touched has changed since or somebody has pinned one since. The facts it
+/// created are retracted; the ones it replaced come back with the text and the sources they had, and to the place a Dream
+/// had given them. An episode that was read stays read. `moved` holds, for
 /// each fact this rollback itself has put back, the revision it had then and the one it has now.
 pub(super) async fn rollback(
     db: &mut SqliteConnection,
@@ -840,8 +848,8 @@ pub(super) async fn rollback(
     moved: &mut BTreeMap<i64, (i64, i64)>,
 ) -> Result<Value> {
     let row = sqlx::query(
-        "SELECT o.item,o.ordinal,o.kind,o.before,o.after,o.evidence,o.rolled_back_at,i.execution FROM memory_upkeep_operations o
-         JOIN memory_upkeep_items i ON i.id=o.item WHERE o.id=?",
+        "SELECT o.item,o.ordinal,o.kind,o.before,o.after,o.evidence,o.choices,o.pins,o.rolled_back_at,i.execution,r.zone FROM memory_upkeep_operations o
+         JOIN memory_upkeep_items i ON i.id=o.item JOIN memory_upkeep_runs r ON r.id=i.run WHERE o.id=?",
     )
     .bind(operation)
     .fetch_one(&mut *db)
@@ -870,6 +878,13 @@ pub(super) async fn rollback(
         }
     }
     if standing != json!(after) {
+        return Ok(answer(false, Some("changed_since")));
+    }
+    let pinned: BTreeSet<String> = serde_json::from_str(row.try_get("pins")?)?;
+    if !layers::pins(db, &numbers(&touched))
+        .await?
+        .is_subset(&pinned)
+    {
         return Ok(answer(false, Some("changed_since")));
     }
     for old in &before {
@@ -921,11 +936,10 @@ pub(super) async fn rollback(
             .await?;
             let body = body.ok_or_else(|| refused("earlier_text_unavailable"))?;
             let rests = basis(db, &item, &[], &[]).await?;
-            if rewrote {
-                // The text taken back goes with the messages it was made from, so that it rests on nothing here.
-                sqlx::query("UPDATE memory_versions SET body=NULL,execution=? WHERE fact=? AND revision IN(?,?)")
-                    .bind(&rests).bind(&id).bind(now["revision"].as_i64()).bind(revision).execute(&mut *db).await?;
-            }
+            // Every version since rests on the undo alone: a message only what is taken back was made of takes nothing of
+            // the fact with it any more. The text of a correction goes with those messages.
+            sqlx::query("UPDATE memory_versions SET body=CASE WHEN ?1 THEN NULL ELSE body END,execution=?2 WHERE fact=?3 AND revision>?4 AND revision<=?5")
+                .bind(rewrote).bind(&rests).bind(&id).bind(then).bind(revision).execute(&mut *db).await?;
             depend(db, &rests, &id).await?;
             revise(db, &rests, &id, revision, Some(&body), confidence).await?;
             moved.insert(number, (then, revision + 1));
@@ -943,6 +957,17 @@ pub(super) async fn rollback(
         }
         receipt(db, &execution, &format!("{key}:undo"), number, "rollback").await?;
     }
+    let restored: BTreeSet<i64> = before.iter().filter_map(|s| s["fact"].as_i64()).collect();
+    let created: Vec<i64> = touched.difference(&restored).copied().collect();
+    let choices: Value = serde_json::from_str(row.try_get("choices")?)?;
+    layers::put_back(
+        db,
+        row.try_get("zone")?,
+        &choices,
+        &numbers(&restored),
+        &created,
+    )
+    .await?;
     sqlx::query("UPDATE memory_upkeep_operations SET rolled_back_at=CURRENT_TIMESTAMP WHERE id=?")
         .bind(operation)
         .execute(&mut *db)

@@ -54,12 +54,14 @@ CREATE TABLE memory_upkeep_sent(item TEXT NOT NULL REFERENCES memory_upkeep_item
 CREATE INDEX memory_upkeep_unsettled ON memory_upkeep_sent(purpose) WHERE state IN('out','unknown');
 -- Whether the walk along a call's models is over. One whose Host stopped never says so; its generation does.
 ALTER TABLE host_aux_requests ADD COLUMN ended INTEGER NOT NULL DEFAULT 0 CHECK(ended IN(0,1));
--- before/after: each touched fact's number, status, revision and signature. No text.
+-- before/after: each touched fact's number, status, revision and signature. choices: where a Dream had listed them before,
+-- and how far it had looked. pins: what people had pinned or locked them in by then. No text.
 CREATE TABLE memory_upkeep_operations(
  id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL REFERENCES memory_upkeep_items(id), ordinal INTEGER NOT NULL,
  kind TEXT NOT NULL CHECK(kind IN('merge','synthesize','recompose','contest','resolve','create','correct')),
  before TEXT NOT NULL CHECK(json_valid(before)), after TEXT NOT NULL CHECK(json_valid(after)),
- evidence TEXT NOT NULL CHECK(json_valid(evidence)), rolled_back_at TEXT, UNIQUE(item,ordinal));
+ evidence TEXT NOT NULL CHECK(json_valid(evidence)), choices TEXT NOT NULL CHECK(json_valid(choices)),
+ pins TEXT NOT NULL CHECK(json_valid(pins)), rolled_back_at TEXT, UNIQUE(item,ordinal));
 -- The signature a fact had when a Dream last looked at it, and when its group was last asked about.
 CREATE TABLE memory_upkeep_checkpoints(fact TEXT PRIMARY KEY NOT NULL REFERENCES memory_facts(id), signature TEXT NOT NULL,
  tried_at TEXT);
