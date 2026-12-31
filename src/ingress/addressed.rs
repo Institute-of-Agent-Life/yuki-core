@@ -1,5 +1,5 @@
-//! Whether a group message was said to the Bot: a mention, a command, AI_PREFIX, or a reply to
-//! something the Bot sent.
+//! Whether a group message was said to the Bot: a mention, a command, AI_PREFIX, a reply to something
+//! the Bot said, or a call by its name.
 use super::admit::Segment;
 use crate::Result;
 use sqlx::SqliteConnection;
@@ -31,8 +31,12 @@ pub(crate) async fn is(
                 .await?
             }
             Segment::Reply { native_id, .. } => {
+                // What the Bot sent through this Host, or its account said elsewhere.
                 sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM social_outbound WHERE stage=? AND locator=?)",
+                    "SELECT EXISTS(SELECT 1 FROM social_outbound WHERE stage=?1 AND locator=?2)
+                     OR EXISTS(SELECT 1 FROM event_locators l JOIN events e ON e.id=l.event_id
+                      JOIN assignments s ON s.id=e.actor_stage AND s.kind='self'
+                      WHERE l.receiver=?1 AND l.native_id=?2)",
                 )
                 .bind(stage)
                 .bind(native_id)
@@ -45,5 +49,70 @@ pub(crate) async fn is(
             return Ok(true);
         }
     }
-    Ok(false)
+    let spans = segments.iter().filter_map(|segment| match segment {
+        Segment::Mention {
+            span: Some(span), ..
+        } => Some((span.start, span.end)),
+        _ => None,
+    });
+    Ok(calls(
+        text,
+        spans,
+        &crate::operator::domain::names(conn).await?,
+    ))
+}
+
+/// Whether the text calls one of the names. A Latin edge of a name may not touch another ASCII
+/// letter or digit. What a mention shows is the name of its target, and calls nobody.
+fn calls(text: &str, mentions: impl Iterator<Item = (usize, usize)>, names: &[String]) -> bool {
+    let mut shown: Vec<char> = text.chars().collect();
+    for (start, end) in mentions {
+        let end = end.min(shown.len());
+        if start < end {
+            shown[start..end].fill(' ');
+        }
+    }
+    let text = shown.iter().collect::<String>().to_lowercase();
+    let latin = |edge: Option<char>| edge.is_some_and(|c| c.is_ascii_alphanumeric());
+    names.iter().any(|name| {
+        let name = name.trim().to_lowercase();
+        !name.is_empty()
+            && text.char_indices().any(|(at, _)| {
+                text[at..].strip_prefix(name.as_str()).is_some_and(|rest| {
+                    !(latin(name.chars().next()) && latin(text[..at].chars().next_back())
+                        || latin(name.chars().next_back()) && latin(rest.chars().next()))
+                })
+            })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::calls;
+
+    /// Upstream's cases N1 to N4, N8 and N9 of test_name_call_e2e.py.
+    #[test]
+    fn a_name_calls_the_bot_only_as_a_word_of_its_own() {
+        let called = |text: &str, names: &[&str]| {
+            let names: Vec<_> = names.iter().map(|name| name.to_string()).collect();
+            calls(text, std::iter::empty(), &names)
+        };
+        for text in [
+            "Yuki 今天在吗",
+            "问问yuki吧",
+            "YUKI，看这个",
+            "Yukiko 和 Yuki",
+        ] {
+            assert!(called(text, &["Yuki"]), "{text}");
+        }
+        for text in ["Yukiko 你好", "ayuki 和 yukihira", "Yuki2 在吗", "同意"] {
+            assert!(!called(text, &["Yuki"]), "{text}");
+        }
+        assert!(called("Aria 在吗", &["Aria"]) && !called("Yuki 在吗", &["Aria"]));
+        assert!(called("小雪在吗", &["Yuki", "小雪"]));
+        assert!(!called("在吗", &["", " "]));
+        assert!(!calls("@Yuki 在吗", [(0, 5)].into_iter(), &["Yuki".into()]));
+        assert!(calls("@Yuki Yuki", [(0, 5)].into_iter(), &["Yuki".into()]));
+        assert!(calls("Yuki", [(9, 12)].into_iter(), &["Yuki".into()]));
+    }
 }

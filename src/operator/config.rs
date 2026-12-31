@@ -110,6 +110,11 @@ fn declarations(path: Option<&Path>) -> Result<Vec<Declaration>> {
     Ok(registry.operators)
 }
 
+/// Whether a start could read this operator file.
+pub(crate) fn check(path: &Path) -> Result<()> {
+    declarations(Some(path)).map(drop)
+}
+
 fn matches(hash: &str, secret: &str) -> bool {
     if !secret.is_ascii() || !(32..=4096).contains(&secret.len()) {
         return false;

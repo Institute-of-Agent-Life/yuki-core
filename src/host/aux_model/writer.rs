@@ -59,7 +59,14 @@ async fn chat_body(
     for content in params["context"].as_array().into_iter().flatten() {
         messages.push(json!({"role":"system","content":content}));
     }
-    messages.push(json!({"role":"user","content":text(params, "text")?}));
+    let mut words = text(params, "text")?.to_owned();
+    if let Some(root) = params["origin"]["maintenance"].as_str()
+        && let Some(input) = crate::memory::upkeep::input(db, root).await?
+    {
+        // An upkeep item's material goes to the model from here: the plugin only names the item.
+        words = [input, words].join("\n\n").trim_end().to_owned();
+    }
+    messages.push(json!({"role":"user","content":words}));
     if let Some(turn) = params["origin"]["session"].as_str() {
         messages = super::super::plugin_sessions::model_input(db, plugin, generation, turn, params)
             .await?;
@@ -112,6 +119,15 @@ async fn request(
     if let Some(task) = route.profile.profile_task.clone() {
         route.profile =
             crate::model::profile_store::runtime::select(db, &route.profile, &task).await?;
+        route.validate()?;
+    }
+    let upkeep = match params["origin"]["maintenance"].as_str() {
+        Some(root) => crate::memory::upkeep::input(db, root).await?.is_some(),
+        None => false,
+    };
+    if upkeep && !reflection {
+        let most = crate::settings::get().dream.output;
+        route.profile.max_output = route.profile.max_output.min(most);
         route.validate()?;
     }
     if reflection && let Some(tokens) = settings.max_output {
@@ -300,7 +316,9 @@ async fn request(
     .fetch_all(&mut *db)
     .await?;
     for (event, self_delivery) in sources {
-        if self_delivery && retained_review_reply(db, plugin, origin.event, event).await? {
+        if upkeep {
+            source::notify(db, plugin, &id, event).await?;
+        } else if self_delivery && retained_review_reply(db, plugin, origin.event, event).await? {
             source::retain_self_delivery(db, plugin, &id, event).await?;
         } else {
             source::acquire(db, plugin, &id, event).await?;
@@ -662,6 +680,10 @@ async fn dispatch(
         .await?;
     permit["route"] = serde_json::to_value(&route)?;
     permit["reflection"] = json!(reflection);
+    permit["upkeep"] = json!(match origin["maintenance"].as_str() {
+        Some(root) => crate::memory::upkeep::input(db, root).await?.is_some(),
+        None => false,
+    });
     permit["transcript"] = json!(row.get::<&str, _>("purpose") == "transcript");
     if let Some(generation) = foreground_generation {
         permit["foreground_generation"] = json!(generation);

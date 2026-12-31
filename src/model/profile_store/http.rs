@@ -57,6 +57,17 @@ async fn read(State(store): State<Store>, headers: HeaderMap) -> Response {
     reply(async { invoke(&store, Request::Read(authority(&headers)?)).await }.await)
 }
 
+/// The fallback chains, which the management document leaves out, for whoever may read that document.
+async fn fallbacks(State(store): State<Store>, headers: HeaderMap) -> Response {
+    reply(
+        async {
+            invoke(&store, Request::Read(authority(&headers)?)).await?;
+            super::fallbacks(&store).await
+        }
+        .await,
+    )
+}
+
 async fn apply(
     State(store): State<Store>,
     headers: HeaderMap,
@@ -93,6 +104,7 @@ async fn discover(
 pub(crate) fn router(store: Store) -> Router {
     Router::new()
         .route("/admin/v1/models", get(read))
+        .route("/admin/v1/models/fallbacks", get(fallbacks))
         .route("/admin/v1/models/apply", post(apply))
         .route("/admin/v1/models/secrets", post(secret))
         .route("/admin/v1/models/test", post(test))

@@ -311,6 +311,8 @@ pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> 
         usize::from(Sha256::digest(json!([&namespace, &q, actor]).to_string().as_bytes())[0])
             % eng.locks.len();
     let _lock = eng.locks[stripe].lock().await;
+    // Preparing records the attempt in the same transaction.
+    let place = chain::place().await;
     let prepared = store
         .write(Mutation::Search(Box::new(Change::Prepare {
             cfg: cfg.clone(),
@@ -327,7 +329,8 @@ pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> 
     let id = prepared["logical"]
         .as_str()
         .ok_or("missing original logical request")?;
-    let outcome = match chain::send(
+    let outcome = match chain::send_in(
+        &place,
         &eng.client,
         profile,
         prepared["wire"].as_str().ok_or("missing wire")?,

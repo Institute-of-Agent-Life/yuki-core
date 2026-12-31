@@ -48,6 +48,19 @@ pub(crate) fn outbound(raw: &str) -> Result<String> {
                     text.push_str(target);
                 }
             }
+            Some("image") if seg["data"]["sub_type"] == 1 => {
+                let tags: Vec<&str> = seg["data"]["tags"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                if tags.is_empty() {
+                    text.push_str("[表情]");
+                } else {
+                    text.push_str(&format!("[表情: {}]", tags.join("、")));
+                }
+            }
             // A private file is a file segment; an upload names its file in the body.
             Some("file") => name = name.or(seg["data"]["name"].as_str()),
             _ => {}

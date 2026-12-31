@@ -2,7 +2,42 @@
 import json
 import os
 import uuid
+import fcntl
+import subprocess
+import threading
+import time
 from tests.harness.compact import Owner
+
+
+def store_through_the_host(ctx, owner, secrets):
+    """The Host looks the person up and writes under the lock a forget clears the file with."""
+    def store(person, name='KEY', value='synthetic-command-value'):
+        argv=[*owner.svc.checked_argv(),'--arguments-stdin']
+        done=subprocess.run(argv,input=json.dumps(['operator','privacy','store-secret','--',person,name,value]),
+                            capture_output=True,text=True,timeout=20)
+        return done.returncode==0 or json.loads(done.stderr)['error']
+    def person(name): return owner.op('person','create','secret-'+name)['root']
+    first,second=person('first'),person('second')
+    ctx.equal('a current person stores a command secret',store(first),True)
+    ctx.equal('it is in the one file under that person',json.loads(secrets.read_text()),{first:{'KEY':{'value':'synthetic-command-value'}}})
+    ctx.equal('the file is private',secrets.stat().st_mode & 0o777,0o600)
+    for label,given,code in (('an unknown person',('nobody',),'secret_owner_required'),('a bad name',(first,'key'),'invalid_name'),
+                             ('a short value',(first,'KEY','abc'),'short_secret'),('two lines',(first,'KEY','abcd\nefgh'),'invalid_value')):
+        ctx.equal(label+' is refused by a fixed code',store(*given),'operator: '+json.dumps(code))
+    # Whichever comes first, nothing of a forgotten person stays: here the store waits for the lock and the forget commits.
+    outcome=[]
+    with secrets.with_name('.command.secrets.lock').open('rb+') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        waiting=threading.Thread(target=lambda: outcome.append(store(second)))
+        waiting.start()
+        time.sleep(.5)
+        forgetting=threading.Thread(target=lambda: outcome.append(owner.op('privacy','forget','secret-race',second)))
+        forgetting.start()
+        owner.until(lambda: owner.rows('SELECT 1 FROM forgotten_people WHERE person=?',second))
+    waiting.join(); forgetting.join()
+    ctx.check('a person forgotten while a store waited is refused','operator: "secret_owner_required"' in outcome)
+    owner.until(lambda: owner.rows('SELECT count(*) FROM pending_secret_erasures')==[(0,)])
+    ctx.equal('and has no entry',list(json.loads(secrets.read_text())),[first])
 
 
 def run(ctx, wire):
@@ -131,4 +166,29 @@ def run(ctx, wire):
     with owner.svc.running(environment=env):
         ctx.equal('cold restart preserves exact create receipt metadata',api('operations/'+create['request_id'])['result_resource_id'],person)
         ctx.equal('cold restart preserves ended stage',api('bindings/'+current)['status'],'ended')
+        secrets.unlink()
+        store_through_the_host(ctx,owner,secrets)
+    # The file a deployment used before an upgrade gave the Host its own model file.
+    earlier=owner.svc.data.parent/'webui-config'/'command.secrets.json'
+    earlier.parent.mkdir(exist_ok=True)
+    earlier.write_text(json.dumps({target:{'KEY':{'value':'left behind'}},'other':kept})); earlier.chmod(0o600)
+    with owner.svc.running(environment=env):
+        owner.until(lambda: owner.rows('SELECT count(*) FROM pending_secret_erasures')==[(0,)])
+        ctx.equal('a start clears the file an earlier model file had beside it',json.loads(earlier.read_text()),{'other':kept})
+        leaving=api('persons',request(expected_revision=0,display_name='leaving'))['resource_id']
+        earlier.write_text('{"'+leaving+'":')
+        forget=request()
+        api('persons/'+leaving+'/forget',forget,503)
+        report=owner.op('privacy','command-secrets')
+        ctx.equal('one earlier file that cannot be cleared keeps the forget open, and is named',
+                  [report['cleared'],report['pending'],report['not_cleared']],[False,1,[str(earlier.absolute())]])
+        ctx.equal('its operation is still pending',api('operations/'+forget['request_id'])['status'],'pending')
+        owner.svc.command('operator','privacy','secret-place-gone',str(earlier.absolute()),accepted=False,name='a file that is there is not given up')
+        earlier.parent.rename(earlier.parent.with_name('webui-config-away'))
+        ctx.equal('nor does a folder that went away close it',owner.op('privacy','command-secrets')['cleared'],False)
+        earlier.parent.with_name('webui-config-away').rename(earlier.parent)
+        earlier.write_text(json.dumps({leaving:{'KEY':{'value':'late'}},'other':kept}))
+        owner.until(lambda: owner.rows('SELECT count(*) FROM pending_secret_erasures')==[(0,)])
+        ctx.equal('the forget is complete once every file is clear',
+                  [api('operations/'+forget['request_id'])['status'],json.loads(earlier.read_text())],['succeeded',{'other':kept}])
     return {'person':person,'transferred_stage':current,'original_receipt':receipts[0], 'surface':'actual Admin HTTP and shared local operator', 'private_device_token_saved':False}

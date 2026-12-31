@@ -143,6 +143,30 @@ pub async fn acquire(
     read(conn, owner, item, source).await
 }
 
+/// Tell an owner when this source is forgotten, whoever wrote it. The owner is not given its text.
+pub(crate) async fn notify(
+    conn: &mut SqliteConnection,
+    owner: &str,
+    item: &str,
+    event: i64,
+) -> Result<()> {
+    let held = sqlx::query(
+        "INSERT INTO source_holds(owner,item,source) SELECT o.id,?2,?3 FROM source_owners o WHERE o.id=?1 AND o.enabled
+          AND NOT EXISTS(SELECT 1 FROM owner_erasures WHERE owner=o.id AND proof IS NULL)
+          AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=?3)
+         ON CONFLICT(owner,item,source) DO UPDATE SET source=excluded.source",
+    )
+    .bind(owner)
+    .bind(item)
+    .bind(event)
+    .execute(conn)
+    .await?;
+    if held.rows_affected() == 0 {
+        return Err("owner, source or erasure watermark prevents publication".into());
+    }
+    Ok(())
+}
+
 pub(crate) async fn retain_self_delivery(
     conn: &mut SqliteConnection,
     owner: &str,

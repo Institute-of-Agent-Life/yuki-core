@@ -14,7 +14,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends g++ && rm -rf /
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml build.rs ./
 COPY sdk/rust/ sdk/rust/
-COPY protocol/plugin/gateway/ protocol/plugin/gateway/
+COPY protocol/plugin/ protocol/plugin/
+COPY protocol/admin/ protocol/admin/
+COPY protocol/baseline-v4/ protocol/baseline-v4/
 COPY src/ src/
 COPY build/ build/
 COPY native/opencc/ native/opencc/
@@ -55,6 +57,9 @@ COPY --from=extensions plugins/client/python/yuki/ /usr/local/lib/python3.12/sit
 COPY sdk/python/yuki_plugin_sdk/ /usr/local/lib/python3.12/site-packages/yuki_plugin_sdk/
 COPY --from=extensions plugins/env/python/deploy/yuki-plugins.toml /usr/local/share/yuki/plugins.toml
 ENV YUKI_BUNDLED_PLUGINS=/usr/local/share/yuki/plugins.toml
+# The memory's own upkeep, the second plugin of that file. start.sh makes its private directory.
+COPY --from=extensions plugins/memory-maintenance/python/ /usr/local/share/yuki/memory-maintenance/
+ENV YUKI_MEMORY_WORKFLOW_JOBS=/app/data/memory-upkeep
 # Files the Manager mounts into the environment, at their repository paths
 # (yuki.sandbox.persistent.ENVIRONMENT_FILES).
 ENV YUKI_ENVIRONMENT_SOURCE=/app/environment-source
@@ -76,9 +81,12 @@ RUN python -P -c 'from yuki.config import Settings; from yuki.services.client_li
 import yuki.http_environment, yuki.sandbox.manager, yuki.sandbox.persistent; \
 import yuki.plugin_host.loader, yuki_plugin_sdk.testing.contract; \
 assert Settings().client_public_url == ""; pairing_link("https://yuki.example", "code")' \
-    && python -P -c 'import os, tomllib, yuki.sandbox.host_bridge, yuki_plugin_sdk.connection, yuki_plugin_sdk.host; \
-env, = tomllib.load(open(os.environ["YUKI_BUNDLED_PLUGINS"], "rb"))["plugins"]; \
-assert os.access(env["program"], os.X_OK) and env["args"][-1] == "yuki.sandbox.host_bridge"' \
+    && python -P -c 'import importlib.util, os, tomllib, yuki.sandbox.host_bridge, yuki.emoji.host_bridge, yuki_plugin_sdk.connection, yuki_plugin_sdk.host; \
+bundled = {p["id"]: p for p in tomllib.load(open(os.environ["YUKI_BUNDLED_PLUGINS"], "rb"))["plugins"]}; \
+assert set(bundled) == {"env", "memory-upkeep", "stickers"}; \
+assert all(os.access(p["program"], os.X_OK) for p in bundled.values()); \
+assert all(importlib.util.find_spec(bundled[name]["args"][-1]) for name in ("env", "stickers")); \
+assert os.access(bundled["memory-upkeep"]["args"][-1], os.R_OK)' \
     && yuki --help > /dev/null && yuki setup provider-presets > /dev/null && yuki-core --version
 ARG YUKI_VERSION=dev
 ARG VCS_REF=unknown

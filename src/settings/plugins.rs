@@ -40,10 +40,37 @@ fn bundle(text: &str, plugins: &mut Vec<Install>) -> Result<()> {
                     .any(|tool| install.tools.iter().any(|other| other.name == tool.name))
         });
         if !replaced {
-            plugins.push(install);
+            plugins.push(Install {
+                bundled: true,
+                ..install
+            });
         }
     }
     Ok(())
+}
+
+/// Give an installation that keeps the memory by itself the main model's routes, and reflection's daily limit and its
+/// wait for people. Without a main model there is no route, and the plugin waits for one.
+pub(super) fn upkeep(config: &mut Config) {
+    let files = config.model_profiles_file.is_some();
+    let mut found = false;
+    for install in &mut config.plugins {
+        if !install.maintenance.as_ref().is_some_and(|p| p.automatic) {
+            continue;
+        }
+        found = true;
+        if let Some(main) = &config.main {
+            for (name, route) in crate::host::maintenance::upkeep_routes(main, files) {
+                install.aux_routes.entry(name).or_insert(route);
+            }
+        }
+    }
+    if found {
+        config
+            .reflection_budget
+            .get_or_insert_default()
+            .yield_to_people();
+    }
 }
 
 impl Family for Settings {

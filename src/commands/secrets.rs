@@ -52,7 +52,7 @@ fn input(text: &str) -> Option<&str> {
     let (action, name) = word(given);
     let harmless = match action.to_ascii_lowercase().as_str() {
         "" | "list" | "cancel" => name.is_empty(),
-        "delete" => name.is_empty() || secrets::nameable(name),
+        "delete" => name.is_empty() || secrets::valid_name(name),
         _ => false,
     };
     // The administrator's family has no way to save one, so what was typed there is hidden and dropped.
@@ -183,11 +183,25 @@ async fn save(store: &Store, who: &Caller, given: &str) -> Result<String> {
             if value.is_empty() {
                 return Ok("用法：/ai secret set 名称 值。".into());
             }
-            let owners = owners(store, who).await?;
-            secrets::put(store, &owners, name, Some(value)).await?;
+            // The one write of the command credentials, under the writers' lock (src/privacy/secrets.rs).
+            secrets::save(store, &who.actor, name, value)
+                .await
+                .map_err(|error| said(refused(&error.to_string())))?;
             Ok("密钥已保存。".into())
         }
         _ => Ok("用法：/ai secret set 名称 值。".into()),
+    }
+}
+
+/// Upstream's words for the codes a refused save has.
+fn refused(code: &str) -> &'static str {
+    match code {
+        "invalid_name" => "名称用大写英文字母开头，后接大写字母、数字或下划线。",
+        "short_secret" => "密钥太短，遮盖时会误删正常输出，至少需要四个字符。",
+        "invalid_value" => "密钥必须是单行文本。",
+        "secret_file_full" => "密钥文件容量不足。",
+        "secret_owner_required" => "需要当前可用的本人身份。",
+        _ => "无法访问私有密钥文件。",
     }
 }
 
@@ -231,7 +245,12 @@ pub(super) async fn manage(
                 .join("\n"))
         }
         ("delete", name) if !name.is_empty() => {
-            Ok(if secrets::put(store, owners, name, None).await? {
+            let path = store.command_secrets.clone().ok_or_else(unavailable)?;
+            let (owners, name) = (owners.to_vec(), name.to_owned());
+            let removed =
+                tokio::task::spawn_blocking(move || secrets::remove(&path, &owners, &name))
+                    .await??;
+            Ok(if removed {
                 "密钥已删除，后续命令不能再用。需要时请重新设置。"
             } else {
                 "没有这个名称的密钥。"

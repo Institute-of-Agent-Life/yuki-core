@@ -1,4 +1,7 @@
-use super::{Inner, frame::id};
+use super::{
+    Inner,
+    frame::{id, user},
+};
 use crate::{
     Result,
     ingress::group_recovery::{self as domain, Disable, Recovery, Source},
@@ -34,7 +37,7 @@ pub(super) fn command(packet: &Value, bot: &str) -> Option<Control> {
                     Some("at")
                         if !addressed
                             && text.trim().is_empty()
-                            && id(&part["data"]["qq"]).as_deref() == Some(bot) =>
+                            && user(&part["data"]["qq"]).as_deref() == Some(bot) =>
                     {
                         addressed = true
                     }
@@ -122,7 +125,7 @@ async fn members(inner: &Inner, peers: &Topology, group: &str) -> Result<Vec<Str
             if member.is_empty() {
                 continue;
             }
-            if id(&v["data"]["user_id"]).as_ref() != Some(bot)
+            if user(&v["data"]["user_id"]).as_ref() != Some(bot)
                 || (member.contains_key("group_id")
                     && domain::number(&v["data"]["group_id"]).as_deref() != Some(group))
             {
@@ -267,7 +270,7 @@ pub(super) async fn handle(
     }
     let (Some(group), Some(sender), Some(message), Some(occurred)) = (
         domain::number(&packet["group_id"]),
-        id(&packet["user_id"]),
+        user(&packet["user_id"]),
         id(&packet["message_id"]),
         packet["time"].as_i64().and_then(|n| n.checked_mul(1000)),
     ) else {

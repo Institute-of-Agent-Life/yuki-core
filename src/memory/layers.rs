@@ -726,7 +726,7 @@ pub(super) struct Origin {
     /// moved by a merge (the author is absent only for a tool receipt).
     pub(super) person: Option<String>,
     pub(super) author: Option<String>,
-    space: Option<String>,
+    pub(super) space: Option<String>,
 }
 pub(super) async fn origins(
     conn: &mut SqliteConnection,

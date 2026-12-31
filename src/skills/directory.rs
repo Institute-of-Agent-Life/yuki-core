@@ -55,7 +55,7 @@ async fn sections(conn: &mut SqliteConnection, entry: &str) -> Result<[String; 2
 /// cannot be read costs this turn the directory, never the turn.
 pub(crate) async fn lead(conn: &mut SqliteConnection, entry: &str, layers: String) -> String {
     let sections = sections(conn, entry).await.unwrap_or_else(|error| {
-        eprintln!("skill_directory_render_failed: {error}");
+        eprintln!("skill_directory_render_failed: {}", crate::said(&*error));
         Default::default()
     });
     sections

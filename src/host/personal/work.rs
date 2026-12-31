@@ -286,6 +286,7 @@ pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value)
             kind: part.kind.clone(),
             reference: part.id.clone(),
             onebot: None,
+            sticker: None,
         });
         rendered.push_str(&format!(" [{}附件{}：{}]", part.kind, i, part.name));
     }

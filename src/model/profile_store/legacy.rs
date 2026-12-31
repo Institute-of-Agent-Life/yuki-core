@@ -2,7 +2,10 @@
 //! rows can be retired after the destination bundle is read back by its digest.
 mod transform;
 use super::{catalog::Catalog, files};
-use crate::{Result, media::blob::Root};
+use crate::{
+    Result,
+    media::blob::{Root, Snapshot},
+};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -68,6 +71,9 @@ struct Journal {
     consumed: Vec<String>,
     migrated: Vec<String>,
     comparison: Value,
+    /// Settings of a newer source that this Host does not have.
+    #[serde(default)]
+    left_out: Vec<String>,
 }
 fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
@@ -114,13 +120,19 @@ fn database_snapshot(path: &Path) -> Result<Value> {
             json!({"path":source,"bytes":before.len(),"sha256":format!("{:x}",hash.finalize())}),
         );
     }
-    Ok(json!({"schema":"0156","files":members,"state":"stopped-copy-before-import"}))
+    Ok(json!({"schema":null,"files":members,"state":"stopped-copy-before-import"}))
 }
-async fn facts(db: &mut SqliteConnection) -> Result<Vec<RowValue>> {
+/// The schema 4.2.0 imported from. Its model file already has every route this Host reads.
+const BASELINE: &str = "0156";
+/// The schema revision, and the rows this import may use.
+async fn facts(db: &mut SqliteConnection) -> Result<(String, Vec<RowValue>)> {
     let versions: Vec<String> = sqlx::query_scalar("SELECT version_num FROM alembic_version")
         .fetch_all(&mut *db)
         .await?;
-    if versions != ["0156"] {
+    let [version] = &versions[..] else {
+        return Err("unsupported_legacy_schema".into());
+    };
+    if version != BASELINE && !crate::handoff::supported(version) {
         return Err("unsupported_legacy_schema".into());
     }
     let rows=sqlx::query("SELECT id,version,config_key,scope_type,value_json,apply_mode,canonical_person_id,canonical_space_id FROM runtime_config_overrides ORDER BY id").fetch_all(db).await?;
@@ -145,17 +157,49 @@ async fn facts(db: &mut SqliteConnection) -> Result<Vec<RowValue>> {
             value: serde_json::from_str(&raw).map_err(|_| "invalid_legacy_override")?,
         });
     }
-    Ok(result)
+    Ok((version.clone(), result))
+}
+/// The source as this Host reads it. A newer one goes through the conversion an upgrade makes; its own
+/// files stay as they are, and its revision still names them.
+fn readable(version: &str, bundle: &files::Bundle) -> Result<(files::Bundle, Vec<String>)> {
+    let copy = |data: &[u8]| Snapshot::new(data.to_vec());
+    let raw = bundle
+        .configuration
+        .as_ref()
+        .ok_or("source_profile_missing")?;
+    let (configuration, left_out) = if version == BASELINE {
+        (copy(&raw.data)?, Vec::new())
+    } else {
+        let text = std::str::from_utf8(&raw.data).map_err(|_| "invalid_profile")?;
+        let (text, left_out) =
+            super::deployment::rewrite(text).map_err(|_| "unsupported_profile_feature")?;
+        (copy(text.as_bytes())?, left_out)
+    };
+    let readable = files::Bundle {
+        configuration: Some(configuration),
+        secrets: bundle
+            .secrets
+            .as_ref()
+            .map(|secrets| copy(&secrets.data))
+            .transpose()?,
+        keys: bundle.keys.clone(),
+        revision: bundle.revision,
+    };
+    Ok((readable, left_out))
 }
 fn public(plan: &Journal, status: &str, error: Option<&str>, out: &Path) -> Value {
-    json!({"ok":status=="reconciled","partial":status!="reconciled","status":status,"error_category":error,
+    let mut report = json!({"ok":status=="reconciled","partial":status!="reconciled","status":status,"error_category":error,
       "source_revision":plan.source_revision,"revision":plan.revision,"apply_mode":"restart",
       "source_profile":plan.profile,"source_database":plan.database,"output":out,
       "source_files":plan.source_files,"files":plan.files,"original_rows":plan.rows,
       "database_snapshot":plan.database_snapshot,"sqlite_build":plan.sqlite_build,
       "input_rows":plan.inputs,"environment_sources":plan.environment_sources,
       "consumed_env_fields":plan.consumed,"migrated":plan.migrated,"effective_parameters":plan.comparison,
-      "paid_requests":0,"gateway_started":false,"plugins_started":false,"dotenv_modified":false})
+      "paid_requests":0,"gateway_started":false,"plugins_started":false,"dotenv_modified":false});
+    if !plan.left_out.is_empty() {
+        report["left_out"] = json!(plan.left_out);
+    }
+    report
 }
 fn ensure_file(root: &Root, name: &str, expected: &str, data: &[u8]) -> Result<()> {
     if digest(data) != expected {
@@ -232,7 +276,7 @@ pub(crate) async fn run(out: &Path, options: Options) -> Result<Value> {
     if let Some(ref v) = dotenv_bytes {
         source_files.insert("dotenv".into(), digest(v));
     }
-    let database_snapshot = database_snapshot(&database)?;
+    let mut database_snapshot = database_snapshot(&database)?;
     let mut db = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(&database)
@@ -241,14 +285,15 @@ pub(crate) async fn run(out: &Path, options: Options) -> Result<Value> {
     )
     .await?;
     // Never bootstrap or migrate the legacy database, and never start an owner runtime.
-    let captured = facts(&mut db).await?;
+    let (version, captured) = facts(&mut db).await?;
+    database_snapshot["schema"] = json!(version);
     let sqlite_version: String = sqlx::query_scalar("SELECT sqlite_version()")
         .fetch_one(&mut db)
         .await?;
     let compile_options: Vec<String> = sqlx::query_scalar("PRAGMA compile_options")
         .fetch_all(&mut db)
         .await?;
-    let sqlite_build = json!({"sqlite_version":sqlite_version,"compile_options":compile_options,"schema_version":null,"legacy_schema_version":"0156","schema_kind":"legacy-copy"});
+    let sqlite_build = json!({"sqlite_version":sqlite_version,"compile_options":compile_options,"schema_version":null,"legacy_schema_version":version,"schema_kind":"legacy-copy"});
     if options.inspect {
         return Ok(
             json!({"ok":true,"status":"inspected","revision":bundle.revision,"source_profile":profile,"source_database":database,"source_files":source_files,"database_snapshot":database_snapshot,"sqlite_build":sqlite_build,"input_rows":captured.iter().map(|r|&r.fact).collect::<Vec<_>>(),"destination_written":false,"sql_retired":false}),
@@ -274,8 +319,13 @@ pub(crate) async fn run(out: &Path, options: Options) -> Result<Value> {
         if out.exists() {
             return Err("destination_exists_use_original_resume".into());
         }
+        let (bundle, left_out) = readable(&version, &bundle)?;
+        let readable = bundle
+            .configuration
+            .as_ref()
+            .ok_or("source_profile_missing")?;
         let original =
-            Catalog::parse(std::str::from_utf8(&raw.data).map_err(|_| "invalid_profile")?)?;
+            Catalog::parse(std::str::from_utf8(&readable.data).map_err(|_| "invalid_profile")?)?;
         let mut changed = transform::convert(
             &original,
             &bundle.keys,
@@ -338,6 +388,7 @@ pub(crate) async fn run(out: &Path, options: Options) -> Result<Value> {
             consumed: changed.consumed,
             migrated: changed.migrated,
             comparison: changed.comparison,
+            left_out,
         };
         // Validation and all source comparisons precede any destination write.
         fs::create_dir(out)?;
@@ -404,7 +455,7 @@ pub(crate) async fn run(out: &Path, options: Options) -> Result<Value> {
 
 async fn retire(db: &mut SqliteConnection, plan: &Journal) -> Result<()> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-    let fresh = facts(&mut tx).await?;
+    let (_, fresh) = facts(&mut tx).await?;
     if fresh.iter().any(|r| !plan.inputs.contains(&r.fact))
         || plan
             .inputs
@@ -445,7 +496,6 @@ async fn retire(db: &mut SqliteConnection, plan: &Journal) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::blob::Snapshot;
     use crate::model::profile_store::{catalog, runtime};
 
     #[test]
