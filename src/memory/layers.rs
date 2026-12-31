@@ -203,10 +203,14 @@ pub struct Picked {
 pub struct Planned {
     owner: String,
     base_revision: i64,
-    base_locked: bool,
+    /// Upstream's plan file has neither the lock state nor the pool: such a plan carries a model's own
+    /// choice, so it is held to its revision and to what its audience sees now, not to the core's own plan.
+    #[serde(default)]
+    base_locked: Option<bool>,
     through: i64,
     recent: Vec<i64>,
-    pool: Vec<i64>,
+    #[serde(default)]
+    pool: Option<Vec<i64>>,
     generated: Vec<i64>,
     memorable: Vec<i64>,
 }
@@ -2325,29 +2329,40 @@ async fn apply_plans(conn: &mut SqliteConnection, plans: &[Planned], zone: &str)
             }
         };
         let row = load_row(conn, &aud).await?;
+        let locked = row.as_ref().is_some_and(|r| r.locked);
+        let own = plan.base_locked.zip(plan.pool.as_ref());
         // A plan holds for the snapshot it was generated at, which is the one the core generates now: a plan
         // moved to an older one could rewrite a row at a newer watermark with what that snapshot showed.
         let code = if plan.through > top {
             Some(("through_ahead", vec![]))
-        } else if plan.through < top {
+        } else if own.is_some() && plan.through < top {
             Some(("snapshot_moved", vec![]))
-        } else if row.as_ref().is_some_and(|r| r.locked) != plan.base_locked {
+        } else if own.is_some_and(|(base, _)| base != locked) {
             Some(("lock_changed", vec![]))
         } else if row.as_ref().map_or(0, |r| r.revision) != plan.base_revision {
             Some(("revision_changed", vec![]))
-        } else if plan.base_locked {
+        } else if locked {
             // A locked row takes only the owner's own `set`, never a generated plan.
             Some(("locked", vec![]))
-        } else if plan_for(&vis, row.as_ref(), &current, &aud, plan.through)
-            != (
-                plan.recent.clone(),
-                plan.pool.clone(),
-                plan.generated.clone(),
-            )
-        {
-            Some(("plan_changed", vec![]))
+        } else if let Some((_, pool)) = own {
+            let (recent, offered, generated) =
+                plan_for(&vis, row.as_ref(), &current, &aud, plan.through);
+            if (&recent, &offered, &generated) == (&plan.recent, pool, &plan.generated) {
+                check_memorable(&vis, &aud, &plan.memorable)
+            } else {
+                Some(("plan_changed", vec![]))
+            }
         } else {
-            check_memorable(&vis, &aud, &plan.memorable)
+            check_memorable(&vis, &aud, &plan.memorable).or_else(|| {
+                let shown = vis.by.get(&aud).cloned().unwrap_or_default();
+                let missing: Vec<i64> = plan
+                    .recent
+                    .iter()
+                    .copied()
+                    .filter(|n| !shown.contains(n))
+                    .collect();
+                (!missing.is_empty()).then_some(("unavailable_fact", missing))
+            })
         };
         if let Some((code, ids)) = code {
             rejected.push(reject(code, ids));
@@ -2366,7 +2381,12 @@ async fn apply_plans(conn: &mut SqliteConnection, plans: &[Planned], zone: &str)
                         || Memorable {
                             fact_id: *n,
                             since: at.clone(),
-                            source: "owner".into(),
+                            source: if plan.generated.contains(n) {
+                                "dream"
+                            } else {
+                                "owner"
+                            }
+                            .into(),
                         },
                         |m| Memorable {
                             fact_id: *n,
@@ -2385,7 +2405,14 @@ async fn apply_plans(conn: &mut SqliteConnection, plans: &[Planned], zone: &str)
         let revision = write_row(
             conn,
             &aud,
-            &content(&vis, &aud, memorable, recent, plan.through, edited),
+            &content(
+                &vis,
+                &aud,
+                memorable,
+                recent,
+                plan.through.max(row.as_ref().map_or(0, |r| r.through)),
+                edited,
+            ),
         )
         .await?;
         applied

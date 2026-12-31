@@ -87,7 +87,8 @@ MACHINE = {
                  " lock and revision equal the plan's,"
                  " the row is unlocked and the core's own fields equal what it generates at that snapshot; only the"
                  " selection is the owner's; a kept impression keeps its source and since; an edited plan locks the"
-                 " row; revision+1",
+                 " row; revision+1. An outside plan, naming neither base lock nor pool, is held to the revision, the"
+                 " unlocked row and the facts visible now",
         "dream_begin": "one running run with the fact snapshot; registers every audience with a row and every"
                        " audience with a new episode, shown or hidden only reversibly, found from the read"
                        " watermark; records each one's revision, lock, the watermark its reads use and a digest of"
@@ -809,6 +810,34 @@ def locked_plans(ctx, s, states):
                for m in s.mem("episodes", "show", "--entry", s.private_entry)["memorable"]}, kept)
     ctx.equal("an applied plan cannot apply twice",
               [r["code"] for r in s.mem("episodes", "apply", json.dumps(plan))["rejected"]], ["revision_changed"])
+    # Upstream's plan file: a model's own choice, with neither the base lock nor the pool.
+    core = s.mem("episodes", "generate", "--entry", s.private_entry)["plans"][0]
+    both = core["generated"]
+    row = s.row("private", s.alice)
+
+    def outside(**fields):
+        p = {k: core[k] for k in ("owner", "base_revision", "through", "recent")}
+        done = s.mem("episodes", "apply", json.dumps({"plans": [{**p, "generated": both, "memorable": both, **fields}]}))
+        return done["applied"] or [r["code"] for r in done["rejected"]]
+    ctx.equal("an outside plan of another revision, or listing a fact this chat does not see, is refused",
+              [outside(base_revision=core["base_revision"] - 1), outside(memorable=[10 ** 9]),
+               outside(recent=[10 ** 9]), s.row("private", s.alice)],
+              [["revision_changed"], ["unavailable_fact"], ["unavailable_fact"], row])
+    chosen = outside(through=core["through"] - 1, generated=both[1:], memorable=both[1:])
+    after = s.row("private", s.alice)
+    ctx.equal("a model's own choice applies to the unlocked row it was made for and takes no lock",
+              [[a["edited"], a["locked"], a["revision"]] for a in chosen] + [after["locked"]],
+              [[False, False, core["base_revision"] + 1], False])
+    ctx.equal("an outside plan never moves the watermark back",
+              s.mem("episodes", "show", "--entry", s.private_entry)["through"], core["through"])
+    outside(base_revision=core["base_revision"] + 1)
+    shown = s.mem("episodes", "show", "--entry", s.private_entry)["memorable"]
+    ctx.equal("an impression the model added is marked as Dream's", [[m["fact_id"] for m in shown],
+                                                                 [m["source"] for m in shown if m["fact_id"] == both[0]]],
+              [both, ["dream"]])
+    s.mem("episodes", "lock", "--entry", s.private_entry)
+    ctx.equal("a locked row takes no outside plan either", outside(base_revision=core["base_revision"] + 3), ["locked"])
+    s.mem("episodes", "unlock", "--entry", s.private_entry)
     s.eighteenth = eighteenth
 
 
