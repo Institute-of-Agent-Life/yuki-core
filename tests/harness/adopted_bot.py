@@ -1,0 +1,197 @@
+"""A deployment that never named its QQ Bot: the first SnowLuma connection that holds the token and proves its
+number is adopted, and nothing else is. Upstream's group variables and reply split apply to that Bot."""
+import http.client
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing
+
+from tests.harness.compact import call, reply
+from tests.harness.service import Service
+from tests.peers.chat.recorder import Recorder
+from tests.peers.onebot.peer import Peer
+
+KEY = "adopted-bot-synthetic-key"
+PATH = "/onebot/v11/snowluma/ws"
+MAIN = """
+[main]
+endpoint=%s
+model="fixture"
+name="Yuki"
+max_output=128
+root_slots=8
+max_input_units=4000000
+merge_ms=2
+"""
+
+
+class Deployment:
+    def __init__(self, ctx, name, **settings):
+        self.ctx, self.svc = ctx, Service(ctx, ctx.working / name)
+        self.svc.command("init", "--memory-mode", "lexical-only")
+        self.mid = 50000
+        self.environment = {**os.environ, "ONEBOT_ACCESS_TOKEN": KEY,
+                            "ONEBOT_RECONNECT_CATCHUP_MAX_AGE_SECONDS": "0", **settings}
+
+    def running(self, **changes):
+        return self.svc.running(environment={**self.environment, **changes})
+
+    def rows(self, sql, *args):
+        with closing(sqlite3.connect((self.svc.data / "core.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+            return db.execute(sql, args).fetchall()
+
+    def bots(self):
+        return self.rows("SELECT a.platform,a.namespace,a.native,s.status FROM assignments s "
+                         "JOIN accounts a ON a.id=s.account_id WHERE s.kind='self' ORDER BY a.native")
+
+    def until(self, check):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            found = self.ctx.poll(check)
+            if found:
+                return found
+            time.sleep(0.02)
+        raise AssertionError("the deployment did not get there in time")
+
+    def state(self, key=KEY):
+        with closing(http.client.HTTPConnection(self.svc.address, timeout=5)) as client:
+            client.request("GET", "/onebot/v11/snowluma/lifecycle-state", headers={"Authorization": "Bearer " + key})
+            response = client.getresponse()
+            return response.status, json.loads(response.read())
+
+    def connect(self, bot="100", key=KEY):
+        return Peer(self.svc.address, bot, key, path=PATH)
+
+    def refused(self, name, reason, *, bot="100", key=KEY, signed_in=None):
+        """A connection that is closed for this reason, after it says which account it is signed in to."""
+        with closing(self.connect(bot, key)) as peer:
+            if signed_in is not None:
+                prove(peer, signed_in)
+            frame = peer.receive()
+            while frame is not None:
+                frame = peer.receive()
+            self.ctx.equal(name, peer.closure, (1008, reason))
+
+    def packet(self, text, group=None, at=None):
+        self.mid += 1
+        message = [{"type": "text", "data": {"text": text}}]
+        if at:
+            message.insert(0, {"type": "at", "data": {"qq": at}})
+        frame = {"post_type": "message", "self_id": 100, "message_type": "group" if group else "private",
+                 "user_id": 200, "message_id": self.mid, "time": int(time.time()),
+                 "sender": {"nickname": "Alice"}, "message": message}
+        if group:
+            frame["group_id"] = group
+        return frame
+
+    def event(self, packet):
+        """Whether a sent message is stored, and whether it was accepted for an answer."""
+        return self.rows("SELECT e.id,EXISTS(SELECT 1 FROM accepted_sources WHERE event_id=e.id) FROM events e "
+                         "WHERE e.source_key=?", str(packet["message_id"]))
+
+
+def ack(peer, frame, data):
+    peer.send({"echo": frame.get("echo"), "status": "ok", "retcode": 0, "data": data})
+
+
+def plain_text(message):
+    if isinstance(message, str):
+        return message
+    return "".join(part["data"].get("text", "") for part in message if part["type"] == "text")
+
+
+def expect(peer, action):
+    while True:
+        frame = peer.receive()
+        if frame is None:
+            raise AssertionError("connection closed before " + action)
+        if frame.get("action") == action:
+            return frame
+        ack(peer, frame, {})
+
+
+def prove(peer, native):
+    ack(peer, expect(peer, "get_login_info"), {"user_id": int(native), "nickname": "Bot"})
+
+
+def scenes(ctx):
+    soul = ctx.working / "adopted-character" / "SOUL.md"
+    soul.parent.mkdir()
+    soul.write_text("The persona SOUL_FILE names.", encoding="utf-8")
+    d = Deployment(ctx, "adopted-bot", ENABLED_GROUPS="700", MAX_QQ_MESSAGE_CHARS="5", SOUL_FILE=str(soul))
+    with Recorder() as model:
+        with (d.svc.data / "yuki.toml").open("a", encoding="utf-8") as config:
+            config.write(MAIN % json.dumps(model.url))
+        with d.running():
+            code, state = d.state()
+            ctx.equal("a deployment waiting for its Bot reports the gateway offline",
+                      (code, state["connected"], state["online"]), (200, False, False))
+            ctx.equal("a wrong token learns nothing of the waiting deployment", d.state("wrong")[0], 401)
+            d.refused("no token adopts no Bot", "Missing Authorization Header", key=None)
+            d.refused("a wrong token adopts no Bot", "Authorization Header is invalid", key="wrong")
+            d.refused("a Bot's number must be a number", "invalid self id", bot="0100")
+            d.refused("a connection signed in to another account is not adopted", "identity_mismatch", signed_in="101")
+            d.refused("a connection that does not say who it is is not adopted", "identity_unverified")
+            ctx.equal("no refused connection leaves a Bot or an account", (d.bots(), d.rows("SELECT * FROM accounts")),
+                      ([], []))
+            with closing(d.connect()) as peer:
+                prove(peer, "100")
+                d.until(lambda: d.state()[1]["online"])
+                ctx.equal("the first proven connection is the deployment's Bot", d.bots(), [("qq", "qq", "100", "active")])
+                d.refused("a second Bot with the token is not adopted", "unavailable", bot="101")
+                ctx.equal("the deployment still has its one Bot", [row[2] for row in d.bots()], ["100"])
+
+                hello = d.packet("a first private message")
+                peer.send(hello)
+                raw, answer = model.receive(timeout=12)
+                wire = json.dumps(json.loads(raw)["messages"], ensure_ascii=False)
+                ctx.check("a stranger's first private message reaches the model with the named persona",
+                          "a first private message" in wire and "The persona SOUL_FILE names." in wire)
+                ctx.equal("the stranger became a person under the name they use",
+                          d.rows("SELECT p.name,p.admin FROM persons p JOIN assignments s ON s.original_person=p.id "
+                                 "JOIN accounts a ON a.id=s.account_id WHERE a.native='200'"), [("Alice", 0)])
+                text = "一二三四五六七八九十"
+                reply(answer, calls=[call("out", "send", {"text": text})])
+                parts = []
+                while len("".join(parts)) < len(text):
+                    frame = expect(peer, "send_private_msg")
+                    ack(peer, frame, {"message_id": 91000 + len(parts)})
+                    parts.append(plain_text(frame["params"]["message"]))
+                ctx.equal("MAX_QQ_MESSAGE_CHARS splits the reply", ("".join(parts), max(map(len, parts))), (text, 5))
+                reply(model.receive(timeout=12)[1])
+
+                elsewhere, plain = d.packet("not enabled", 701, at="100"), d.packet("nobody was asked", 700)
+                peer.send(elsewhere)
+                peer.send(plain)
+                stored = d.until(lambda: d.event(plain))
+                ctx.equal("a group ENABLED_GROUPS does not name is not stored", d.event(elsewhere), [])
+                ctx.equal("a message that asks nobody is observed and not answered", stored[0][1], 0)
+                asked = d.packet("the Bot was asked", 700, at="100")
+                peer.send(asked)
+                raw, answer = model.receive(timeout=12)
+                ctx.check("an enabled group answers when the Bot is mentioned", "the Bot was asked" in raw)
+                reply(answer)
+                ctx.equal("the answered message is accepted", d.event(asked)[0][1], 1)
+        with d.running(OBSERVE_ENABLED_GROUPS="false"), closing(d.connect()) as peer:
+            d.until(lambda: d.state()[1]["online"])
+            ctx.equal("a restart uses the adopted Bot", d.bots(), [("qq", "qq", "100", "active")])
+            plain, asked = d.packet("not kept", 700), d.packet("asked again", 700, at="100")
+            peer.send(plain)
+            peer.send(asked)
+            reply(model.receive(timeout=12)[1])
+            ctx.equal("without observation only what asks the Bot is stored", (d.event(plain), d.event(asked)[0][1]),
+                      ([], 1))
+
+    pair = Deployment(ctx, "two-unnamed-bots")
+    with pair.running(ONEBOT_ACCESS_TOKEN=""):
+        for native in ("100", "101"):
+            pair.svc.command("operator", "account", "open", "qq", "qq", native, "1", "--start", "1")
+    with pair.running():
+        ctx.equal("two Bots without a designated ingress start no gateway", pair.state()[0], 503)
+        ctx.rejects("neither of two Bots is chosen by who connects first", ValueError, pair.connect)
+    example = Deployment(ctx, "example-token", ONEBOT_ACCESS_TOKEN="replace-with-a-long-random-token")
+    with example.running():
+        ctx.rejects("the token of the example file adopts no Bot", ValueError,
+                    lambda: example.connect(key="replace-with-a-long-random-token"))
+    return {"bot": d.bots(), "refused": ["wrong token", "mismatch", "unverified", "second Bot", "two Bots", "example"]}

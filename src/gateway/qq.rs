@@ -1,6 +1,7 @@
 mod actions;
 pub use actions::NotEnqueued;
 mod activity;
+mod adopt;
 mod credentials;
 mod frame;
 pub(crate) fn native_id(v: &serde_json::Value) -> Option<String> {
@@ -30,7 +31,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -153,7 +154,12 @@ pub enum Action {
 }
 
 #[derive(Clone)]
-pub struct Hub(Option<Arc<Inner>>);
+pub struct Hub(Arc<Gateway>);
+/// The QQ gateway, set at the start, or later when a deployment without `[qq]` adopts its Bot.
+struct Gateway {
+    inner: OnceLock<Arc<Inner>>,
+    adoption: Option<adopt::Adoption>,
+}
 struct Inner {
     monitor: snowluma::Monitor,
     reply: crate::social::split::Limits,
@@ -164,6 +170,8 @@ struct Inner {
     bots: HashMap<String, Bot>,
     credentials: Credentials,
     shared: Option<Shared>,
+    /// The Bot came from the database, not from `[qq]`.
+    adopted: bool,
     topology: tokio::sync::RwLock<()>,
     active: Mutex<HashMap<String, Peer>>,
     /// Connections a verified key switch replaced, by session: each settles only its own
@@ -194,8 +202,11 @@ struct Peer {
 }
 
 impl Hub {
+    fn inner(&self) -> Option<&Arc<Inner>> {
+        self.0.inner.get()
+    }
     pub(crate) fn connected(&self) -> bool {
-        self.0.as_ref().is_some_and(|inner| {
+        self.inner().is_some_and(|inner| {
             inner
                 .active
                 .lock()
@@ -205,12 +216,100 @@ impl Hub {
         })
     }
     pub async fn new(store: Store, config: Option<Config>, data: &Path) -> Result<Self> {
-        let Some(config) = config else {
+        let mut adoption = None;
+        let (config, adopted) = match config {
+            Some(config) => (Some(config), false),
+            None if crate::settings::get().qq.adopts() => match adopt::known(&store).await? {
+                adopt::Known::One(config) => (Some(*config), true),
+                adopt::Known::Nobody => {
+                    adoption = Some(adopt::Adoption::new(store.clone(), data.to_owned()));
+                    (None, true)
+                }
+                adopt::Known::Unclear(reason) => {
+                    eprintln!(
+                        "{}",
+                        json!({"notice":format!("QQ is not started: {reason}")})
+                    );
+                    (None, false)
+                }
+            },
+            None => (None, false),
+        };
+        let inner = OnceLock::new();
+        if let Some(config) = config {
+            let _ = inner.set(Arc::new(Inner::build(store, config, data, adopted).await?));
+        } else {
             store
                 .write(crate::store::Mutation::ParticipationQq(vec![], vec![]))
                 .await?;
-            return Ok(Self(None));
-        };
+        }
+        Ok(Self(Arc::new(Gateway { inner, adoption })))
+    }
+    pub fn shutdown(&self) {
+        if let Some(inner) = self.inner() {
+            let active = inner.active.lock().unwrap();
+            let retired = inner.retired.lock().unwrap();
+            for peer in active.values().chain(retired.values()) {
+                let _ = peer.cancel.send(Phase::Closed);
+            }
+        }
+    }
+
+    pub fn router(&self) -> Router {
+        let router = snowluma::routes(self.clone());
+        if self.inner().is_none() {
+            return router;
+        }
+        router.merge(
+            Router::new()
+                .route("/onebot/{bot}", get(upgrade))
+                .with_state(self.clone()),
+        )
+    }
+    pub async fn operator(&self, action: Action) -> Result<Value> {
+        let inner = self.inner().ok_or("QQ not configured")?;
+        match action {
+            Action::Status { bot } => {
+                let mut status = {
+                    let active = inner.active.lock().unwrap();
+                    let peer = active.get(&bot);
+                    json!({"online":peer.is_some(),"matched_echoes":peer.map(|p|p.matched).unwrap_or(0)})
+                };
+                if let (Some(fields), Some(keys)) = (
+                    status.as_object_mut(),
+                    inner
+                        .credentials
+                        .status(&bot)
+                        .and_then(|v| v.as_object().cloned()),
+                ) {
+                    fields.extend(keys);
+                }
+                Ok(status)
+            }
+            Action::Route { event } => {
+                let target: Option<String> = sqlx::query_scalar(
+                    "SELECT json_extract(envelope,'$.reply_bot') FROM events WHERE id=?",
+                )
+                .bind(event)
+                .fetch_one(inner.store.readers())
+                .await?;
+                let active = inner.active.lock().unwrap();
+                Ok(
+                    json!({"bot":target,"online":target.as_ref().is_some_and(|id|active.contains_key(id))}),
+                )
+            }
+            Action::Typing {
+                event,
+                lease,
+                begin,
+            } => activity::change(inner, event, lease, begin).await,
+            Action::Rotate { bot, file } => inner.credentials.stage(&bot, &file),
+        }
+    }
+}
+
+impl Inner {
+    async fn build(store: Store, config: Config, data: &Path, adopted: bool) -> Result<Self> {
         if config.reply.max_qq_message_chars == 0 || config.reply.hard_max_messages == 0 {
             return Err("QQ split limits must be positive".into());
         }
@@ -276,7 +375,7 @@ impl Hub {
         let first: i64 = sqlx::query_scalar("SELECT abs(random() % 4611686018427387904)+1")
             .fetch_one(store.readers())
             .await?;
-        Ok(Self(Some(Arc::new(Inner {
+        Ok(Self {
             monitor: snowluma::Monitor::new(),
             reply: config.reply,
             store,
@@ -286,72 +385,12 @@ impl Hub {
             bots,
             credentials,
             shared,
+            adopted,
             topology: tokio::sync::RwLock::new(()),
             active: Mutex::new(HashMap::new()),
             retired: Mutex::new(HashMap::new()),
             next: AtomicU64::new(first as u64),
-        }))))
-    }
-    pub fn shutdown(&self) {
-        if let Some(inner) = &self.0 {
-            let active = inner.active.lock().unwrap();
-            let retired = inner.retired.lock().unwrap();
-            for peer in active.values().chain(retired.values()) {
-                let _ = peer.cancel.send(Phase::Closed);
-            }
-        }
-    }
-
-    pub fn router(&self) -> Router {
-        let router = snowluma::routes(self.clone());
-        if self.0.is_none() {
-            return router;
-        }
-        router.merge(
-            Router::new()
-                .route("/onebot/{bot}", get(upgrade))
-                .with_state(self.clone()),
-        )
-    }
-    pub async fn operator(&self, action: Action) -> Result<Value> {
-        let inner = self.0.as_ref().ok_or("QQ not configured")?;
-        match action {
-            Action::Status { bot } => {
-                let mut status = {
-                    let active = inner.active.lock().unwrap();
-                    let peer = active.get(&bot);
-                    json!({"online":peer.is_some(),"matched_echoes":peer.map(|p|p.matched).unwrap_or(0)})
-                };
-                if let (Some(fields), Some(keys)) = (
-                    status.as_object_mut(),
-                    inner
-                        .credentials
-                        .status(&bot)
-                        .and_then(|v| v.as_object().cloned()),
-                ) {
-                    fields.extend(keys);
-                }
-                Ok(status)
-            }
-            Action::Route { event } => {
-                let target: Option<String> = sqlx::query_scalar(
-                    "SELECT json_extract(envelope,'$.reply_bot') FROM events WHERE id=?",
-                )
-                .bind(event)
-                .fetch_one(inner.store.readers())
-                .await?;
-                let active = inner.active.lock().unwrap();
-                Ok(
-                    json!({"bot":target,"online":target.as_ref().is_some_and(|id|active.contains_key(id))}),
-                )
-            }
-            Action::Typing {
-                event,
-                lease,
-                begin,
-            } => activity::change(inner, event, lease, begin).await,
-            Action::Rotate { bot, file } => inner.credentials.stage(&bot, &file),
-        }
+        })
     }
 }
 
@@ -361,7 +400,7 @@ async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let Some(inner) = hub.0 else {
+    let Some(inner) = hub.inner().cloned() else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if !inner.bots.contains_key(&bot) {
@@ -744,7 +783,7 @@ mod switch_tests {
         let address = listener.local_addr().unwrap();
         let router = hub.router();
         tokio::spawn(async move { axum::serve(listener, router).await });
-        let inner = hub.0.clone().unwrap();
+        let inner = hub.inner().cloned().unwrap();
         Fixture {
             hub,
             inner,

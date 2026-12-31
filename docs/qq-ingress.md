@@ -18,6 +18,15 @@ token_env = "YUKI_QQ_BOT_10001_KEY"
 typing_private = true
 ```
 
+設定檔沒有 `[qq]`、環境變數 `ONEBOT_ACCESS_TOKEN` 有值時，不必填號碼。
+第一個經 `/onebot/v11/snowluma/ws` 連入、憑據正確，並以 `get_login_info`
+證實號碼的 Bot 會成為這個部署的 Bot，之後重啟沿用。缺少憑據、憑據錯誤或
+號碼不符的連線不會留下任何資料；第二個 Bot 會被拒絕。資料庫已有兩個 Bot，
+或唯一的 Bot 已停用或結束時，核心不作選擇，須以 `[qq]` 寫明每個 Bot 及
+`designated_ingress`。這樣接入的 Bot 首次收到某人的訊息時會為其建立人物。
+`ENABLED_GROUPS` 列出的群以 mention 啟用，設定檔已有政策的群不變；
+`OBSERVE_ENABLED_GROUPS=false` 時，群內未提及 Bot 的訊息不保存。
+
 反向 Universal peer 連 `/onebot/<self_id>`。URL、X-Self-ID、每 Bot 的
 Bearer 憑據及後續封包的 self_id 必須相符。請使用隔離本機或受保護的
 TLS 通道。每個 Bot 的新連線取代自己的舊連線。群政策有 open、mention

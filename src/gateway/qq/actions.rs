@@ -16,10 +16,10 @@ impl std::error::Error for NotEnqueued {}
 
 impl Hub {
     pub fn reply_limits(&self) -> crate::social::split::Limits {
-        self.0.as_ref().map(|inner| inner.reply).unwrap_or_default()
+        self.inner().map(|inner| inner.reply).unwrap_or_default()
     }
     pub fn session(&self, stage: &str) -> Option<u64> {
-        let inner = self.0.as_ref()?;
+        let inner = self.inner()?;
         inner
             .active
             .lock()
@@ -41,7 +41,7 @@ impl Hub {
         params: Value,
         binding: Option<(u64, &str)>,
     ) -> Result<Value> {
-        let inner = self.0.as_ref().ok_or(NotEnqueued("QQ not configured"))?;
+        let inner = self.inner().ok_or(NotEnqueued("QQ not configured"))?;
         let (bot, _) = inner
             .bots
             .iter()

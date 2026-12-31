@@ -93,7 +93,7 @@ pub async fn resolve(
     )
 }
 
-async fn insert(
+pub(super) async fn insert(
     conn: &mut SqliteConnection,
     account: &str,
     person: &Option<String>,
