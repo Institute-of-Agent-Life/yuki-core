@@ -130,9 +130,19 @@ def search(ctx, w, execution, env):
             seen = w.searches(model, w.say("me", "妳喜歡什麼", accept=True), calls)
             ctx.equal("Yuki's own memory is found with and without naming it",
                       [[row["fact_id"] for row in seen[key]["memories"]] for key in ("mine", "any")], [[own], [own]])
+            o.op("memory", "resident", "set", "--self", "--facts", str(own))
+            night = o.op("memory", "dream", "begin")["run"]
+            o.op("memory", "dream", "finish", night, json.dumps({"status": "completed"}))
+            event = w.say("me", "妳有什麼原則", accept=True)
+            shown, q = o.wire(model)
+            reply(q, "")
+            o.finished(event)
         with o.svc.running(environment={**env, "SELF_MEMORY_ENABLED": "false"}):
             event = w.say("me", "妳喜歡什麼呢", accept=True)
-            _, q = o.wire(model)
+            hidden, q = o.wire(model)
+            principle = "我喜歡丁香（fact:%d）" % own
+            ctx.equal("Yuki's principles are in the prompt while Yuki's own memory is on, and gone while it is off",
+                      [principle in json.dumps(sent["messages"], ensure_ascii=False) for sent in (shown, hidden)], [True, False])
             reply(q, calls=[*(call(key, "search_memory", args) for key, args in calls.items()),
                             call("read", "search_memory", {"fact_id": own}),
                             call("save", "save_memory", {"content": "我喜歡戊", "target": {"self": True}})])
