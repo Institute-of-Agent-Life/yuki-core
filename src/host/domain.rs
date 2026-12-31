@@ -16,6 +16,16 @@ pub(super) async fn granted(
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM host_installations i WHERE plugin=?1 AND generation=?2 AND online AND enabled AND EXISTS(SELECT 1 FROM json_each(i.grants) WHERE value=?3) AND (?3='forget.owner' OR (NOT EXISTS(SELECT 1 FROM host_cleanup_generations c WHERE c.plugin=i.plugin AND c.generation=i.generation) AND NOT EXISTS(SELECT 1 FROM owner_erasures e WHERE e.owner=i.plugin AND e.proof IS NULL))))").bind(id).bind(generation).bind(grant).fetch_one(conn).await?)
 }
 
+/// Whether the plugin still owes the forgetting of something, which is all it may do until then.
+pub(super) async fn owes(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM owner_erasures WHERE owner=? AND proof IS NULL)",
+    )
+    .bind(id)
+    .fetch_one(conn)
+    .await?)
+}
+
 pub async fn active(
     conn: &mut SqliteConnection,
     id: &str,
@@ -372,6 +382,12 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         }
         Change::FetchDispatch(gate, plugin, generation) => {
             gate.check(conn, plugin, generation).await?;
+            // From here the gateway may hold the picture, so it is told when the message is forgotten.
+            if granted(conn, plugin, generation, "forget.owner").await? {
+                let source = gate.source();
+                let item = format!("gateway-media:{source}");
+                crate::privacy::source::notify(conn, plugin, &item, source).await?;
+            }
             Ok(Value::Null)
         }
         Change::Configure(installs, off) => {
@@ -385,12 +401,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             if crate::memory::scope::hash(&install) != *declaration {
                 return Err("plugin installation changed".into());
             }
-            let pending: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM owner_erasures WHERE owner=? AND proof IS NULL)",
-            )
-            .bind(id)
-            .fetch_one(&mut *conn)
-            .await?;
+            let pending = owes(conn, id).await?;
             if pending != *cleanup {
                 return Err("plugin launch mode disagrees with erasure watermark".into());
             }

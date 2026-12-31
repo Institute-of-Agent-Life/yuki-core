@@ -96,7 +96,7 @@ pub(crate) struct Gate {
     generation: String,
     descriptor: Value,
 }
-/// The gateway that received the original is not connected now. Nothing was asked of it.
+/// The gateway that received the original is not connected now, or is busy with a forgetting. Nothing was asked of it.
 #[derive(Debug)]
 pub(crate) struct Away;
 impl std::fmt::Display for Away {
@@ -122,6 +122,9 @@ async fn descriptor(db: &mut SqliteConnection, proof: &Value) -> Result<(String,
     };
     let plugin: String = r.get("plugin");
     let generation: String = r.get("generation");
+    if super::domain::owes(db, &plugin).await? {
+        return Err(Away.into());
+    }
     super::domain::active(db, &plugin, &generation, "gateway.media").await?;
     super::domain::active(db, &plugin, &generation, "gateway.inbound").await?;
     let value = json!({"namespace":r.get::<String,_>("namespace"),"platform":r.get::<String,_>("platform"),"bot_stage":r.get::<String,_>("stage"),"media_identity":serde_json::from_str::<Identity>(r.get("identity"))?,"source_event":source,"attachment_index":proof["slot"],"segment_index":proof["segment"],"kind":proof["kind"],"reference":proof["origin"],"locator":serde_json::from_str::<Value>(r.get("locator"))?});
@@ -185,6 +188,12 @@ impl Gate {
             return Err("original gateway media scope changed".into());
         }
         Ok(())
+    }
+    /// The message the picture came in.
+    pub(super) fn source(&self) -> i64 {
+        self.descriptor["source_event"]
+            .as_i64()
+            .unwrap_or(self.event)
     }
     pub(crate) async fn recheck(&self, db: &mut SqliteConnection) -> Result<()> {
         self.check(db, &self.plugin, &self.generation).await
