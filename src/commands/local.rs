@@ -1,5 +1,5 @@
 //! Commands whose whole effect is in this store, run in the transaction that stores their reply.
-use super::{Caller, Found, catalog::word, others, said, unavailable};
+use super::{Caller, Found, catalog::word, changes, others, said, settings, unavailable};
 use crate::{
     Result,
     host::personal::{chat, credentials},
@@ -13,7 +13,7 @@ const PAGE: i64 = 20;
 pub(super) fn holds(found: &Found) -> bool {
     match found.family.name.as_str() {
         "automation" | "share" | "computer" | "device" | "route" | "agent" | "delegation"
-        | "trace" | "changes" => true,
+        | "trace" | "changes" | "config" => true,
         "update" => !found.command.name.is_empty(),
         "memory" => crate::memory::commands::MORE.contains(&found.command.name.as_str()),
         _ => false,
@@ -61,13 +61,120 @@ pub(super) async fn apply(
     conn: &mut SqliteConnection,
     who: &Caller,
     found: &Found,
+    prefix: &'static str,
 ) -> Result<String> {
+    if found.family.name == "undo" {
+        if let Some(text) = changes::done(conn, who).await? {
+            return Ok(text);
+        }
+        let reverse = changes::reverse(conn, who, word(&found.rest).0).await?;
+        let found = super::reversal(&reverse.line, who, prefix)?;
+        return Box::pin(apply(conn, who, &found, prefix)).await;
+    }
+    if found.family.name == "config" {
+        return settings::run(conn, who, prefix, &found.command.name, &found.rest).await;
+    }
+    let before = state(conn, who, found).await?;
+    let text = perform(conn, who, found).await?;
+    if found.command.changes {
+        note(conn, who, found, before, &text).await?;
+    }
+    Ok(text)
+}
+
+/// What a command is about to change, read as `undo` compares it.
+async fn state(conn: &mut SqliteConnection, who: &Caller, found: &Found) -> Result<Value> {
+    let (first, second) = word(&found.rest);
+    Ok(match found.title().as_str() {
+        "route set" => {
+            let request = who.request();
+            chat::run(conn, &sender(who, &request), "route show", word(second).0).await?
+        }
+        title if title.starts_with("automation ") => {
+            let status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM schedules WHERE id=?")
+                    .bind(first.trim_start_matches('#').parse::<i64>().unwrap_or(0))
+                    .fetch_optional(conn)
+                    .await?;
+            json!(status)
+        }
+        // A grant already ended, or one that already stands, is not changed again.
+        "share grant" | "share revoke" => {
+            json!(standing(conn, "agent_shares").await?)
+        }
+        "computer grant" | "computer revoke" => {
+            json!(standing(conn, "personal_computer_grants").await?)
+        }
+        _ => Value::Null,
+    })
+}
+
+async fn standing(conn: &mut SqliteConnection, table: &str) -> Result<i64> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM {table} WHERE revoked IS NULL"
+    ))
+    .fetch_one(conn)
+    .await?)
+}
+
+async fn note(
+    conn: &mut SqliteConnection,
+    who: &Caller,
+    found: &Found,
+    before: Value,
+    text: &str,
+) -> Result<()> {
+    let (first, second) = word(&found.rest);
+    let title = found.title();
+    let after = state(conn, who, found).await?;
+    let answer: Value = serde_json::from_str(text).unwrap_or_default();
+    let ran = title == "automation run" && text.starts_with("任务已进入");
+    if before == after && !before.is_null() && !ran {
+        return Ok(());
+    }
+    let (target, before, after) = match title.as_str() {
+        "route set" => {
+            let person = word(second).0;
+            let person: String =
+                sqlx::query_scalar("SELECT coalesce(current_root,id) FROM persons WHERE id=?")
+                    .bind(if person.is_empty() {
+                        who.root.as_str()
+                    } else {
+                        person
+                    })
+                    .fetch_one(&mut *conn)
+                    .await?;
+            (person, before, after)
+        }
+        "share grant" | "computer grant" => {
+            let id = answer["id"].as_str().or(answer["grant_id"].as_str());
+            let id = id.ok_or("state_mismatch")?.to_owned();
+            (id, json!("未授权"), json!("已授权"))
+        }
+        "share revoke" | "computer revoke" => (first.to_owned(), json!("已授权"), json!("已收回")),
+        title if title.starts_with("automation ") => {
+            (first.trim_start_matches('#').to_owned(), before, after)
+        }
+        _ => (first.to_owned(), Value::Null, json!("已执行")),
+    };
+    let made = changes::Record {
+        command: &title,
+        target: &target,
+        before,
+        after,
+        detail: json!({}),
+    };
+    changes::record(conn, who, &made).await?;
+    Ok(())
+}
+
+async fn perform(conn: &mut SqliteConnection, who: &Caller, found: &Found) -> Result<String> {
     let (name, rest) = (found.command.name.as_str(), found.rest.as_str());
     match found.family.name.as_str() {
         "automation" => automation(conn, who, name, rest).await,
         "delegation" => delegations(conn, who, name, rest).await,
         "trace" => trace(conn, who, name, rest).await,
-        "changes" => changes(conn, who, rest).await,
+        "changes" => changes::list(conn, who, rest).await,
         "memory" => {
             let value = crate::memory::commands::more(
                 conn,
@@ -324,38 +431,6 @@ async fn trace(
         lines.push(format!("{}. {action} {target} · {state}", n + 1));
     }
     Ok(lines.join("\n"))
-}
-
-/// The sender's own management receipts, newest first. Their results are read by `operation show`.
-async fn changes(conn: &mut SqliteConnection, who: &Caller, rest: &str) -> Result<String> {
-    let (first, after) = word(rest);
-    let (family, page) = if first.is_empty() || first.parse::<i64>().is_ok() {
-        ("", first)
-    } else {
-        (first, after)
-    };
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT json_extract(m.value,'$.request_id'),json_extract(m.value,'$.method'),
-          json_extract(m.value,'$.status'),json_extract(m.value,'$.created_at')
-         FROM core_meta m JOIN persons p ON 'person:'||p.id=json_extract(m.value,'$.principal')
-         WHERE m.key LIKE 'control-receipt:%' AND coalesce(p.current_root,p.id)=?1
-          AND (?2='' OR json_extract(m.value,'$.method') LIKE ?2||'.%')
-         ORDER BY 4 DESC,1 LIMIT ?3 OFFSET ?4",
-    )
-    .bind(&who.root)
-    .bind(family)
-    .bind(PAGE)
-    .bind(offset(page)?)
-    .fetch_all(conn)
-    .await?;
-    if rows.is_empty() {
-        return Ok("没有改动记录。".into());
-    }
-    Ok(rows
-        .into_iter()
-        .map(|(id, method, status, at)| format!("{id} · {method} · {status} · {at}"))
-        .collect::<Vec<_>>()
-        .join("\n"))
 }
 
 pub(super) async fn own(

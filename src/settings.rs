@@ -6,6 +6,8 @@
 //! upstream's and not case-sensitive. A value that is out of bounds refuses the start and is
 //! never repeated: an error or a notice names the variable only.
 //!
+//! A value an administrator stored in chat stands in for the variable; `stored` has those rules.
+//!
 //! Each file below owns one family: its struct, its bounds, what it changes in the
 //! configuration, and `WITHOUT_EFFECT`, upstream's variables of that family which change
 //! nothing here yet. To make one work, take it off that list and read it in the same file.
@@ -25,6 +27,7 @@ pub(crate) mod plugins;
 pub(crate) mod qq;
 pub(crate) mod reflection;
 pub(crate) mod retrieval;
+pub(crate) mod stored;
 pub(crate) mod tooling;
 pub(crate) mod vision;
 pub(crate) mod web;
@@ -32,10 +35,7 @@ pub(crate) mod work;
 
 use crate::{Result, config::Config};
 use env::Env;
-use std::{
-    path::Path,
-    sync::{LazyLock, OnceLock},
-};
+use std::{path::Path, sync::LazyLock};
 
 /// An upstream variable that changes nothing here, and the values a deployment may give it
 /// without expecting a change: upstream's default, and what upstream's Compose file sets.
@@ -112,22 +112,19 @@ families!(
     work,
 );
 
-static CURRENT: OnceLock<Settings> = OnceLock::new();
 static UNSET: LazyLock<Settings> =
     LazyLock::new(|| Settings::read(&Env::default()).expect("no variable is set"));
 
 /// Read the process environment. Only the first call does; later ones see the same settings.
 pub(crate) fn load() -> Result<&'static Settings> {
-    if CURRENT.get().is_none() {
-        let settings = Settings::read(&Env::from_process())?;
-        let _ = CURRENT.set(settings);
-    }
+    stored::load(Env::from_process)?;
     Ok(get())
 }
 
-/// The settings this process started with, or none at all in a command that does not load them.
+/// The settings that apply to the turn this is asked in, or to the whole deployment outside one.
+/// None at all are set in a command that does not load them.
 pub(crate) fn get() -> &'static Settings {
-    CURRENT.get().unwrap_or_else(|| LazyLock::force(&UNSET))
+    stored::current().unwrap_or_else(|| LazyLock::force(&UNSET))
 }
 
 /// Settings as a deployment with exactly these variables reads them.

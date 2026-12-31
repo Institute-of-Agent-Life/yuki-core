@@ -428,7 +428,6 @@ pub fn start(
         data,
         active: HashMap::new(),
         tasks: tokio::task::JoinSet::new(),
-        watchdog_interval: crate::settings::get().work.watchdog_interval,
         schedules_last: None,
         watchdog_last: None,
         wake_last: None,
@@ -451,7 +450,6 @@ struct Runner {
     data: PathBuf,
     active: HashMap<String, Job>,
     tasks: tokio::task::JoinSet<String>,
-    watchdog_interval: Duration,
     schedules_last: Option<std::time::Instant>,
     watchdog_last: Option<std::time::Instant>,
     /// The last slot of her own wake this process saw.
@@ -545,10 +543,11 @@ impl Runner {
             .await?
             .ok_or("Main not configured")?;
         let timestamp = now()?;
-        if !self.watchdog_interval.is_zero()
+        let watch = crate::settings::get().work.watchdog_interval;
+        if !watch.is_zero()
             && self
                 .watchdog_last
-                .is_none_or(|last| last.elapsed() >= self.watchdog_interval)
+                .is_none_or(|last| last.elapsed() >= watch)
         {
             self.watchdog_last = Some(std::time::Instant::now());
             // Scheduling a report never changes the Work or blocks normal admission.
@@ -660,7 +659,11 @@ impl Runner {
             let id = exec.clone();
             let foreground = row.try_get::<bool, _>("foreground")?;
             let hub = self.hub.clone();
-            let task = self.tasks.spawn(async move {
+            let scope = {
+                let mut reader = store.readers().acquire().await?;
+                crate::settings::stored::scope(&mut reader, &id).await?
+            };
+            let turn = async move {
                 let _live = store.active_turns.enter(&id, foreground);
                 if let Err(error) =
                     transport::run(&store, &cfg, &client, &data, &id, rx, &hub).await
@@ -675,7 +678,10 @@ impl Runner {
                     let _ = write(&store, &cfg, Change::Hold(id.clone(), reason.into())).await;
                 }
                 id
-            });
+            };
+            let task = self
+                .tasks
+                .spawn(crate::settings::stored::within(scope, turn));
             self.active.insert(
                 exec,
                 Job {

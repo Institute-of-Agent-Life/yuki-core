@@ -22,7 +22,10 @@ where
                 first.get_or_insert(err);
             }
         }
-        tasks.spawn(run(item.clone()));
+        tasks.spawn(crate::settings::stored::within(
+            crate::settings::stored::here(),
+            run(item.clone()),
+        ));
     }
     while let Some(done) = tasks.join_next().await {
         if let Err(err) = done? {

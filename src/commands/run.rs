@@ -169,6 +169,29 @@ pub(super) async fn impact(store: &Store, who: &Caller, found: &Found) -> Result
     })
 }
 
+/// Whether what a change left is still so. It is asked in the words of the domain the change was in.
+pub(super) async fn unchanged(
+    store: &Store,
+    who: &Caller,
+    reverse: &super::changes::Reverse,
+) -> Result<()> {
+    let Some((method, args, still)) = &reverse.still else {
+        return Ok(());
+    };
+    let call = Call {
+        store,
+        who,
+        prefix: super::ADMIN,
+    };
+    let now = call.read(method, args.clone()).await?;
+    if still.iter().any(|(field, value)| now[*field] != *value) {
+        return Err(said(
+            "操作未完成：version_conflict。归属或状态已变化，没有覆盖。",
+        ));
+    }
+    Ok(())
+}
+
 async fn person_name(call: &Call<'_>, id: &str) -> Result<String> {
     let person = call.read("person.get", json!({"id":id})).await?;
     Ok(person["display_name"]
@@ -363,7 +386,7 @@ async fn binding(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
         let (platform, after) = word(after);
         let (account, label) = word(after);
         let before = call.read("person.get", json!({"id":person})).await?;
-        let result = call
+        let mut result = call
             .write(
                 "binding.attach",
                 json!({"id":person,"expected_revision":before["revision"],"platform":need(platform,"平台")?,
@@ -373,6 +396,9 @@ async fn binding(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
         let undo = result["resource_id"].as_str().map_or(String::new(), |id| {
             call.undo(format!("binding unbind {id}"))
         });
+        // Only a new binding advanced its owner's revision.
+        let after = call.read("person.get", json!({"id":person})).await?;
+        result["new"] = json!(after["revision"].as_i64() > before["revision"].as_i64());
         return done(
             Changed {
                 what: format!("{platform} 账号 {account}"),
@@ -974,7 +1000,8 @@ async fn memory(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
         }
         _ => return Err(unavailable()),
     };
-    let result = call.write(method, body).await?;
+    let mut result = call.write(method, body).await?;
+    result["was_locked"] = before["locked"].clone();
     done(
         Changed {
             what: format!("{audience} 画像"),

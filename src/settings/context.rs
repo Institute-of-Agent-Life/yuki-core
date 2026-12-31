@@ -5,11 +5,11 @@ use crate::{Result, config::Config};
 use std::path::Path;
 
 pub(crate) struct Settings {
-    compact_trigger: Option<u64>,
+    pub(crate) compact_trigger: Option<u64>,
     timezone: Option<String>,
-    result_page: Option<usize>,
-    frames: Option<usize>,
-    search_results: Option<usize>,
+    pub(crate) result_page: Option<usize>,
+    pub(crate) frames: Option<usize>,
+    pub(crate) search_results: Option<usize>,
 }
 
 /// An IANA zone's name.

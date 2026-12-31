@@ -1,0 +1,35 @@
+-- Settings an administrator stored in chat. The value is written as its environment variable would be.
+CREATE TABLE config_overrides(
+ key TEXT NOT NULL,
+ scope TEXT NOT NULL CHECK(scope IN('global','group','user')),
+ -- The group's space or the person; empty for everybody.
+ scope_id TEXT NOT NULL DEFAULT '',
+ value TEXT NOT NULL,
+ version INTEGER NOT NULL CHECK(version>0),
+ PRIMARY KEY(key,scope,scope_id),
+ CHECK((scope='global')=(scope_id=''))
+);
+-- What a management command changed, in one numbering: `changes` lists it, `config history` its settings, and
+-- `undo` and `config rollback` go back over it. Content is never kept here, only what it takes to go back.
+CREATE TABLE chat_changes(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ -- The message that asked, with the tool call when Yuki ran it for them. One request changes once.
+ source TEXT NOT NULL UNIQUE,
+ actor TEXT NOT NULL REFERENCES persons(id),
+ command TEXT NOT NULL,
+ target TEXT NOT NULL,
+ before TEXT NOT NULL CHECK(json_valid(before)),
+ after TEXT NOT NULL CHECK(json_valid(after)),
+ detail TEXT NOT NULL CHECK(json_valid(detail)),
+ at INTEGER NOT NULL
+);
+CREATE INDEX chat_changes_by_target ON chat_changes(target,id);
+CREATE INDEX chat_changes_by_actor ON chat_changes(actor,id);
+CREATE TRIGGER erase_chat_changes AFTER INSERT ON forgotten_people BEGIN
+ UPDATE chat_commands SET line=NULL WHERE event IN(SELECT id FROM events WHERE raw_actor=NEW.person);
+ DELETE FROM config_overrides WHERE scope='user' AND scope_id=NEW.person;
+ DELETE FROM chat_changes WHERE actor=NEW.person OR target=NEW.person OR json_extract(detail,'$.scope_id')=NEW.person;
+END;
+-- An irreversible command Yuki was asked for in an ordinary message. The message is no command, so its line is
+-- kept here until its sender confirms it.
+ALTER TABLE chat_commands ADD COLUMN line TEXT;

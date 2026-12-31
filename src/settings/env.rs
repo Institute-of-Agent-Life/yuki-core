@@ -1,11 +1,20 @@
 //! One reading of the environment, and upstream's rules for turning its text into values.
 use crate::Result;
-use std::{collections::BTreeMap, ffi::OsString, ops::RangeInclusive};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
+    ops::RangeInclusive,
+    sync::Mutex,
+};
 
 /// Values by upper-case name. A name spelled in upper case wins over its other spellings.
 /// `None` is a value that is not text.
 #[derive(Default)]
-pub(super) struct Env(BTreeMap<String, Option<String>>);
+pub(super) struct Env {
+    values: BTreeMap<String, Option<String>>,
+    /// Every name a family has read, set or not.
+    read: Mutex<BTreeSet<String>>,
+}
 
 impl Env {
     pub(super) fn from_process() -> Self {
@@ -20,10 +29,29 @@ impl Env {
                 values.insert(upper, value.into_string().ok());
             }
         }
-        Self(values)
+        Self {
+            values,
+            ..Self::default()
+        }
+    }
+    /// The same variables with these laid over them.
+    pub(super) fn with<'a>(&self, over: impl Iterator<Item = (&'a str, &'a str)>) -> Self {
+        let mut values = self.values.clone();
+        for (name, value) in over {
+            values.insert(name.into(), Some(value.into()));
+        }
+        Self {
+            values,
+            ..Self::default()
+        }
+    }
+    /// Whether some family has read this name. One that is only compared with a default is not.
+    pub(super) fn reads(&self, name: &str) -> bool {
+        self.read.lock().unwrap().contains(name)
     }
     fn value(&self, name: &str) -> Result<Option<&str>> {
-        match self.0.get(name) {
+        self.read.lock().unwrap().insert(name.into());
+        match self.values.get(name) {
             None => Ok(None),
             Some(Some(value)) => Ok(Some(value.trim())),
             Some(None) => Err(format!("{name} must be text").into()),
@@ -91,7 +119,7 @@ impl Env {
     }
     /// Whether a variable is set to something other than these values.
     pub(super) fn differs(&self, name: &str, known: &[&str]) -> bool {
-        let Some(value) = self.0.get(name) else {
+        let Some(value) = self.values.get(name) else {
             return false;
         };
         let Some(value) = value.as_deref().map(str::trim) else {

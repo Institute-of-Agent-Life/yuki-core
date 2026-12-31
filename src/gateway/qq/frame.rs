@@ -276,7 +276,10 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         })
         .collect();
     // Ambiguous multi-target input has no implicit send route.
-    let chat = &crate::settings::get().conversation;
+    let own = group_id
+        .as_ref()
+        .map(|id| json!(["qq", inner.namespace, id]).to_string());
+    let chat = &crate::settings::stored::of_group(own.as_deref()).conversation;
     let called = !targets.is_empty() || (group && chat.calls(&text));
     let accept = match group_id.as_ref().and_then(|id| inner.groups.get(id)) {
         None if group => called,

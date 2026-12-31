@@ -429,7 +429,12 @@ struct Signals {
 
 enum Command {
     Inspect(oneshot::Sender<Result<Value>>),
-    Write(Mutation, oneshot::Sender<Result<Value>>),
+    /// With the turn it is written for, whose settings the writer then reads.
+    Write(
+        Mutation,
+        crate::settings::stored::Scope,
+        oneshot::Sender<Result<Value>>,
+    ),
     Shutdown(oneshot::Sender<Result<()>>),
 }
 
@@ -523,7 +528,7 @@ impl Store {
                         shutdown = Some(reply);
                         break;
                     }
-                    Command::Write(action, reply) => {
+                    Command::Write(action, scope, reply) => {
                         if reply.is_closed() {
                             continue;
                         }
@@ -535,7 +540,9 @@ impl Store {
                         let mut committing = false;
                         let mut result: Result<Value> = async {
                             driver.begin().await?;
-                            let value = driver.apply(&action).await?;
+                            let value =
+                                crate::settings::stored::within(scope, driver.apply(&action))
+                                    .await?;
                             if reply.is_closed() {
                                 return Err("caller canceled before commit".into());
                             }
@@ -605,7 +612,11 @@ impl Store {
         }
         let (reply, result) = oneshot::channel();
         self.commands
-            .send(Command::Write(action, reply))
+            .send(Command::Write(
+                action,
+                crate::settings::stored::here(),
+                reply,
+            ))
             .await
             .map_err(|_| "writer stopped")?;
         result.await.map_err(|_| "writer stopped before response")?
