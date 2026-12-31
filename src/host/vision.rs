@@ -219,7 +219,7 @@ where
         request: raw,
         output,
     };
-    let client = reqwest::Client::builder()
+    let client = crate::https::client()?
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(chain::CONNECT_TIMEOUT)

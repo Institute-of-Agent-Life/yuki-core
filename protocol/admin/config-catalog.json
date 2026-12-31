@@ -916,7 +916,7 @@
    "conversation_semantic_participation_enabled"
   ],
   "category": "conversation",
-  "default": "true"
+  "default": "false"
  },
  {
   "key": "conversation.autonomous_debounce_seconds",
@@ -990,7 +990,7 @@
    "plugin_system_enabled"
   ],
   "category": "plugins",
-  "default": "true"
+  "default": "false"
  },
  {
   "key": "plugins.directory",
@@ -2275,7 +2275,7 @@
    "memory_embedding_worker_claim_limit"
   ],
   "category": "memory",
-  "default": "20"
+  "default": "100"
  },
  {
   "key": "memory.embedding_retry_initial_seconds",

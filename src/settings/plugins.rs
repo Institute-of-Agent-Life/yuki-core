@@ -9,6 +9,7 @@ const OFFICIAL: &str = "official.";
 const BUNDLED: &str = "YUKI_BUNDLED_PLUGINS";
 
 pub(crate) struct Settings {
+    /// Off where nobody says, as upstream's is; a Host that ran plugins before goes on (`stored::kept`).
     enabled: Option<bool>,
     bundled: Option<PathBuf>,
 }
@@ -76,6 +77,13 @@ pub(super) fn upkeep(config: &mut Config) {
     }
 }
 
+impl Settings {
+    /// Whether the plugins a person added run.
+    pub(crate) fn on(&self) -> bool {
+        self.enabled == Some(true)
+    }
+}
+
 impl Family for Settings {
     const WITHOUT_EFFECT: &'static [Unsupported] = &[
         Unsupported("PLUGIN_DIRECTORY", &["plugins"]),
@@ -98,7 +106,7 @@ impl Family for Settings {
     /// Upstream's switch governs the plugins a person adds. What upstream has built in and this
     /// Host runs as an official plugin, the environment tools among them, is not one of those.
     fn apply(&self, config: &mut Config, _data: &Path) -> Result<()> {
-        if self.enabled == Some(false) {
+        if !self.on() {
             let (kept, off): (Vec<_>, Vec<_>) = std::mem::take(&mut config.plugins)
                 .into_iter()
                 .partition(|install| install.namespace.starts_with(OFFICIAL));
@@ -117,7 +125,13 @@ impl Family for Settings {
         config
             .plugins_off
             .iter()
-            .map(|install| format!("PLUGIN_SYSTEM_ENABLED turns plugin {} off", install.id))
+            .map(|install| match self.enabled {
+                Some(_) => format!("PLUGIN_SYSTEM_ENABLED turns plugin {} off", install.id),
+                None => format!(
+                    "PLUGIN_SYSTEM_ENABLED is not set, so plugin {} is off",
+                    install.id
+                ),
+            })
             .collect()
     }
 }

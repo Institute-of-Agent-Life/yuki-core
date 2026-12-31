@@ -39,7 +39,9 @@ def exercise(ctx):
             commands(reach)
             threads(reach)
             once(reach)
+            quoted(reach)
             forgotten(reach)
+            underway(reach)
             turn_material.exercise(reach)
     return {"sent": reach.sent}
 
@@ -379,3 +381,77 @@ def forgotten(reach):
     ctx.equal("in the group, whose window upstream starts anew, only read_chat still finds her answer",
               (answer in [event for event, _, _ in shown], [row["content"] for row in page["events"] if row["event_id"] == answer]),
               (False, ["群里答一句"]))
+
+
+def quoted(reach):
+    """Somebody answers a message of hers that no platform echoed: its number names it all the same."""
+    ctx, o = reach.ctx, reach.o
+    _, (account,) = reach.person("71030")
+    asked = reach.hears(account, "说点什么", "--accept")
+    _, q = o.wire(reach.model)
+    (said,), q = reach.send(q, "这是我说的")
+    reach.end(q, asked)
+    number, = o.rows("SELECT s.locator FROM social_outbound s JOIN personal_deliveries d ON d.outbound=s.id WHERE d.event=?", said)[0]
+    answer = reach.hears(account, "", "--accept", segments=[{"type": "reply", "native_id": number}, {"type": "text", "text": "真的吗"}])
+    wire, q = o.wire(reach.model)
+    shown = next(m["content"] for m in reversed(wire["messages"]) if isinstance(m.get("content"), str) and "真的吗" in m["content"])
+    ctx.equal("a reply to a message of hers names it and brings its words, though no platform echoed it",
+              ("#%d|回复:#%d" % (answer, said) in shown, "这是我说的" in shown, "账本外" in shown), (True, True, False))
+    reach.end(q, answer)
+
+
+def underway(reach):
+    """Somebody is forgotten while two messages are on their way (upstream `social/confirmed_content.py`): the one they
+    asked for leaves no words, the one that only read them is kept. What is kept says neither who they were, wherever
+    their ID stands (`people_repository.py:758-800`), nor a number they held when it was written."""
+    ctx, o, marker = reach.ctx, reach.o, "[已删除用户]"
+    sen, (his, lent) = reach.person("71020", "71023")
+    nao, (nao_account,) = reach.person("71021")
+    mei, (mei_account,) = reach.person("71024")
+    _, (asker,) = reach.person("71022")
+    private = reach.entry(reach.hears(his, "只在私聊里说过话"))
+    for account in (nao_account, mei_account):
+        reach.hears(account, "以前说过一句")
+
+    def text(event):
+        frame = json.loads(o.rows("SELECT envelope FROM events WHERE id=?", event)[0][0])
+        return "".join(part["text"] for part in frame["segments"])
+
+    typed = "%s 有 71020 和 71023，不是 710201、x71020" % sen
+    before = reach.hears(asker, typed)
+    o.seq += 1
+    o.op("account", "transfer", lent["assignment"], 100 * o.seq, 100 * o.seq, "--person", nao)
+    after = reach.hears(asker, typed)
+    plain = reach.hears(asker, "一共 71020 元")
+
+    def way(account, target, words, reads=None):
+        """A turn whose message QQ has been asked to send and has not answered."""
+        event = reach.hears(account, "帮我说一声", "--accept")
+        _, q = o.wire(reach.model)
+        if reads:
+            reply(q, calls=[call("way-read-%d" % event, "read_chat", {"target": {"conversation_id": reads}})])
+            wire, q = o.wire(reach.model)
+            ctx.check("the turn read what the person had said", "只在私聊里说过话" in json.dumps(wire, ensure_ascii=False))
+        reply(q, calls=[call("way-%d" % event, "send", {"text": words, "target": {"person_id": target}})])
+        return event, reach.qq.receive()
+
+    his_turn, first = way(his, mei, "他托我说的话")
+    asked, second = way(asker, nao, "%s（71020）说好，71023 与 710201 不变" % sen, private)
+    o.op("privacy", "forget", "reach-underway", sen)
+    for number, packet in ((9701, first), (9702, second)):
+        reach.qq.send({"status": "ok", "retcode": 0, "data": {"message_id": number}, "echo": packet["echo"]})
+    sent = "SELECT json_extract(s.body,'$.message[0].data.text') FROM social_outbound s WHERE s.locator=?"
+    ctx.equal("a message on its way when somebody is forgotten is kept without them, and one they had asked for is not",
+              [o.until(lambda: o.rows(sent, locator)) for locator in ("9701", "9702")],
+              [[(None,)], [("%s（%s）说好，71023 与 710201 不变" % (marker, marker),)]])
+    ctx.equal("both turns end there, and the message they had asked for is nowhere",
+              (o.until(lambda: o.rows("SELECT state FROM executions WHERE source IN(?,?) AND state='held'", his_turn, asked)[1:]),
+               o.rows("SELECT count(*) FROM social_parts WHERE instr(params,'他托我说的话')")), ([("held",)], [(0,)]))
+    ctx.equal("a person's ID typed in a message goes with the numbers they held when it was sent, and no other number",
+              [text(event) for event in (before, after, plain)],
+              ["%s 有 %s 和 %s，不是 710201、x71020" % (marker, marker, marker),
+               "%s 有 %s 和 71023，不是 710201、x71020" % (marker, marker), "一共 71020 元"])
+    event, wire, q = (lambda e: (e, *o.wire(reach.model)))(reach.hears(nao_account, "收到", "--accept"))
+    ctx.equal("whom it went to reads it in their next turn", [row[2:] for row in reach.history(wire) if row[0] == "assistant"],
+              [("|转达:#%d" % asked, "%s（%s）说好，71023 与 710201 不变" % (marker, marker))])
+    reach.end(q, event)

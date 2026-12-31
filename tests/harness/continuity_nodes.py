@@ -325,27 +325,58 @@ def reminded(ctx, r):
     ctx.witness(FILE + "test_automation_sees_previous_private_execution_and_user_message_queues", sees, waits)
 
 
+def trace(r, execution):
+    """What an operator who may read content sees of a turn."""
+    return r.d.svc.command("operator", "control", "read", "trace.read", json.dumps(
+        {"kind": "turn", "identity": execution, "content": True}))["items"]
+
+
 def bound(ctx, r):
-    said = r.command("/ai link")
+    """The answer holds a live code until the gateway has it, and nothing holds it after that."""
+    kept = ("SELECT payload||coalesce(result,'') FROM operations UNION ALL SELECT params FROM social_parts "
+            "UNION ALL SELECT args||coalesce(result,'') FROM host_calls")
+    before, first = len(r.sent), r.d.rows("SELECT coalesce(max(event),0) FROM memory_command_events")[0][0]
+    asked = r.d.packet("/ai link")
+    with r.lock:  # The gateway has the message, and its answer is held back.
+        r.peer.send(asked)
+        r.d.until(lambda: len(r.sent) > before)
+        turn, = r.d.rows("SELECT execution FROM memory_command_events WHERE event>? AND reply_state IS NULL", first)[0]
+        under_way = str(trace(r, turn))
+    said = r.sent[before][1]
     code = re.fullmatch(r"绑定码：([\w-]{16,})（10 分钟内有效，使用一次后失效）。", said)
     ctx.check("/ai link gives its sender a code", code)
     r.d.until(lambda: r.d.rows("SELECT 1 FROM social_outbound WHERE body LIKE '%绑定码：%'"))
     readable = r.d.rows("SELECT body FROM social_outbound UNION ALL SELECT envelope FROM events")
+    r.d.until(lambda: r.d.rows("SELECT 1 FROM memory_command_events WHERE execution=? AND reply_state='confirmed'",
+                               turn))
+    ctx.check("once it is sent, the code is in nothing that is kept of the send",
+              not any(code[1] in str(text) for text, in r.d.rows(kept)))
+    ctx.check("a trace never shows the code, neither while the send is under way nor after it",
+              all("绑定码：[内容已隐藏]" in text and code[1] not in text for text in (under_way, str(trace(r, turn)))))
     told = r.turn("刚才的绑定码是什么", script(("read_chat", {"query": "绑定码"}, "find-code"), "NO_REPLY"))
     ctx.check("the code is in no message that is kept, and Main cannot read it",
               not any(code[1] in str(text) for text, in readable) and code[1] not in str([f["body"] for f in told]))
 
 
 def hinted(ctx, r):
-    """A final text reaches nobody, and the request says so before it says what was asked. Upstream's
-    test_private_reply_hint_keeps_internal_text_private also reads its `turn_end` trace, which this trace lacks."""
-    before, said, told = known(r), len(r.sent), []
-    for final in ("仅供内部使用的结果", "NO_REPLY", ""):
+    """A final text reaches nobody, and the request says so before it says what was asked. The trace of the turn tells
+    whether there was one, and not what it said."""
+    before, said, told, ends = known(r), len(r.sent), [], {}
+    cases = {"internal": "仅供内部使用的结果", "no_reply": "NO_REPLY", "empty": ""}
+    for case, final in cases.items():
         body = r.turn("在吗？", script(final))[0]["body"]
         hint, text = facts(body)["reply_hint"], "\n".join(str(m["content"]) for m in body["messages"])
         told.append(all(word in hint for word in ("send", "最终正文", "text")) and text.index(hint) < text.rindex("在吗？"))
-    ctx.equal("a private request is told before the message that its final text reaches nobody, and none is sent",
-              (told, r.sent[said:], new_works(r, before)), ([True] * 3, [], []))
+        turn, = r.d.rows("SELECT x.id FROM executions x JOIN events e ON e.id=x.source WHERE e.source_key=?", r.said)[0]
+        end, = [item["payload"] for item in trace(r, turn) if item["kind"] == "turn_end"]
+        ends[case] = end["data"]["result"], bool(final) and final in json.dumps(end, ensure_ascii=False)
+    private = "a private request is told before the message that its final text reaches nobody, and none is sent"
+    ctx.equal(private, (told, r.sent[said:], new_works(r, before)), ([True] * 3, [], []))
+    for case, found in ends.items():
+        ended = f"the end of a turn is traced once with its counts, never with its final text: {case}"
+        ctx.equal(ended, found, ({"tool_calls_used": 0, "model_requests": 1, "messages_sent": 0,
+                                  "has_final_text": case == "internal"}, False))
+        ctx.witness(FILE + f"test_private_reply_hint_keeps_internal_text_private[{case}]", private, ended)
 
 
 def scenes(ctx):

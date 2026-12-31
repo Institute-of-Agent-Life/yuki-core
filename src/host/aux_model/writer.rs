@@ -125,6 +125,11 @@ async fn request(
         route.profile =
             crate::model::profile_store::runtime::select(db, &route.profile, &task).await?;
         route.validate()?;
+        if params.get("task").is_some()
+            && !crate::model::profile_store::runtime::answers(&route.profile, &task)
+        {
+            return Err("model_profile_capability_unavailable".into());
+        }
     }
     let upkeep = match params["origin"]["maintenance"].as_str() {
         Some(root) => crate::memory::upkeep::input(db, root).await?.is_some(),

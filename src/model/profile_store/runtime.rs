@@ -103,7 +103,8 @@ pub(super) fn options(profile: &Value) -> Result<Value> {
     let mut options = json!({"reasoning":"effort","token_field":"max_tokens",
         "send_temperature":false,"send_tool_choice":true,"replay_reasoning":true,
         "reasoning_split":false,"send_reasoning_effort":false,"native_web_search":false,
-        "thinking_budget_tokens":4096,"include_reasoning":null,"reasoning_format":null});
+        "thinking_budget_tokens":4096,"include_reasoning":null,"reasoning_format":null,
+        "tool_image_detail":null,"tool_image_media_resolution":null});
     match vendor.as_str() {
         "openai" | "azure_openai" => {
             options["token_field"] = json!("max_completion_tokens");
@@ -319,11 +320,7 @@ fn fits(task: &str, head: &Config, fallback: &Config) -> Result<()> {
         .as_str()
         .unwrap_or("function_tool")
         .to_owned();
-    let needed = match mode.as_str() {
-        "function_tool" => Some("tools"),
-        "json_schema" => Some("structured_output"),
-        _ => None,
-    };
+    let needed = super::catalog::needed(&profile(head)?);
     let offered = profile(fallback)?["capabilities"].clone();
     if needed.is_some_and(|needed| {
         !offered
@@ -553,6 +550,15 @@ pub(crate) async fn select(
     project(baseline, selected)
 }
 
+/// A memory task is not asked of a profile that cannot give its structured answer: an older model file may
+/// still route it there.
+pub(crate) fn answers(cfg: &Config, task: &str) -> bool {
+    !super::catalog::MEMORY.contains(&task)
+        || cfg.profile_binding.as_ref().is_none_or(|binding| {
+            super::catalog::needed(&binding.profile).is_none_or(|needed| binding.declares(needed))
+        })
+}
+
 pub(crate) fn project(baseline: &Config, selected: &Config) -> Result<Config> {
     let mut cfg = baseline.clone();
     cfg.protocol = selected.protocol;
@@ -685,10 +691,12 @@ pub(crate) async fn search(
             .ok_or("search_profile_unavailable")?;
         // What can search is told by vendor and protocol, not by what the profile declares
         // (oracle vendor_policy.supports_native_search).
-        if matches!(
-            selected.protocol,
-            Protocol::Chat | Protocol::DeepseekResponses | Protocol::DeepseekResponsesLegacy
-        ) {
+        let searches = match selected.protocol {
+            Protocol::Chat => binding.profile["wire_options"]["native_web_search"] == true,
+            Protocol::DeepseekResponses | Protocol::DeepseekResponsesLegacy => false,
+            _ => true,
+        };
+        if !searches {
             return Err("search_profile_capability_unavailable".into());
         }
         // The oracle does not cut what a search may write down to the limit: it makes no such search

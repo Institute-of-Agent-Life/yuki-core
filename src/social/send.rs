@@ -584,7 +584,16 @@ pub async fn settle(
     let child: String = row.try_get("child")?;
     let stage: String = row.try_get("stage")?;
     let entry: String = row.try_get("entry")?;
-    let erased = crate::privacy::source::product_erased(conn, exec, row.try_get("source")?).await?;
+    let gone = crate::privacy::source::product_erased(conn, exec, row.try_get("source")?).await?;
+    let kept = gone && sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM kept_in_flight k JOIN social_parts p USING(namespace,child)
+              WHERE k.namespace=? AND k.child=? AND p.params!='{}')",
+    )
+    .bind(exec)
+    .bind(&child)
+    .fetch_one(&mut *conn)
+    .await?;
+    let erased = gone && !kept;
     let echoes:Vec<i64>=sqlx::query_scalar("SELECT e.id FROM event_locators l JOIN events e ON e.id=l.event_id
       WHERE l.receiver=? AND l.native_id=? AND e.entry_id=? AND json_extract(e.envelope,'$.kind')='echo' ORDER BY e.id LIMIT 2")
       .bind(&stage).bind(&locator).bind(&entry).fetch_all(&mut *conn).await?;
@@ -608,6 +617,13 @@ pub async fn settle(
         sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,echo_event,observed_at,file_id) VALUES(?,?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),?)")
             .bind(&stage).bind(&entry).bind(&locator).bind(exec).bind(&child).bind(row.try_get::<String,_>("actor")?)
             .bind(body).bind(echo).bind(file_id).execute(&mut *conn).await?;
+        if kept {
+            sqlx::query("INSERT INTO kept_after_forget(outbound) SELECT id FROM social_outbound WHERE namespace=? AND child=?")
+                .bind(exec)
+                .bind(&child)
+                .execute(&mut *conn)
+                .await?;
+        }
     }
     if erased && let Some(echo) = echo {
         sqlx::query("UPDATE events SET envelope='{}',mentions='[]' WHERE id=?")
@@ -652,6 +668,53 @@ pub async fn recover(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
+/// Notes which messages on their way a forget leaves, before it erases anything (upstream `content_sources_retained`): the
+/// turn's own message, whoever it acts for, its conversation, the recipient and the message answered all have to remain.
+/// `events` are the messages the forget erases.
+pub(crate) async fn keep_in_flight(
+    conn: &mut SqliteConnection,
+    family: &str,
+    events: &str,
+) -> Result<()> {
+    let parts = sqlx::query(
+        "WITH family(id) AS (SELECT value FROM json_each(?1)), gone(id) AS (SELECT value FROM json_each(?2)),
+          theirs(id) AS (SELECT d.id FROM entries d JOIN assignments a ON a.id=d.actor_stage
+           WHERE d.scope='private' AND a.original_person IN(SELECT id FROM family))
+         SELECT part.namespace,part.child,x.source,
+          NOT (p.entry IN(SELECT id FROM theirs) OR p.actor IN(SELECT id FROM family)
+           OR coalesce(x.original_actor,'') IN(SELECT id FROM family) OR coalesce(x.source,0) IN(SELECT id FROM gone)
+           OR coalesce(json_extract(part.params,'$.answers'),0) IN(SELECT id FROM gone)
+           OR EXISTS(SELECT 1 FROM main_turns t WHERE t.execution=x.id AND t.conversation IN(SELECT id FROM theirs))
+           OR EXISTS(SELECT 1 FROM json_each(part.params,'$.message') m JOIN event_locators l
+             ON l.receiver=p.stage AND l.native_id=CAST(json_extract(m.value,'$.data.id') AS TEXT)
+             WHERE json_extract(m.value,'$.type')='reply' AND l.event_id IN(SELECT id FROM gone))) AS retained
+         FROM social_parts part JOIN social_plans p USING(namespace,operation_id) JOIN executions x ON x.id=p.namespace
+         WHERE part.state IN('dispatched','unknown') AND part.params!='{}'",
+    )
+    .bind(family)
+    .bind(events)
+    .fetch_all(&mut *conn)
+    .await?;
+    for part in parts {
+        let exec: &str = part.try_get("namespace")?;
+        let statement = if !part.try_get::<bool, _>("retained")? {
+            "DELETE FROM kept_in_flight WHERE namespace=? AND child=?"
+        } else if crate::privacy::source::product_erased(conn, exec, part.try_get("source")?)
+            .await?
+        {
+            continue;
+        } else {
+            "INSERT OR IGNORE INTO kept_in_flight(namespace,child) VALUES(?,?)"
+        };
+        sqlx::query(statement)
+            .bind(exec)
+            .bind(part.try_get::<&str, _>("child")?)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Take away what was sent because of this message, with the message itself when Yuki said it. When a person is
 /// forgotten (`family`), what she said in a conversation that is not theirs is hers and stays: upstream deletes only
 /// `_privacy_owned_events`, and clears the cause and the reply of the rest.
@@ -678,10 +741,15 @@ pub async fn erase(conn: &mut SqliteConnection, event: i64, family: Option<&str>
                 .bind(&exec)
                 .execute(&mut *conn)
                 .await?;
+            sqlx::query("DELETE FROM kept_in_flight WHERE namespace=?")
+                .bind(&exec)
+                .execute(&mut *conn)
+                .await?;
         }
         for statement in [
             "UPDATE social_parts SET params='{}' WHERE namespace=?1 AND child NOT IN(
-              SELECT o.child FROM kept_after_forget k JOIN social_outbound o ON o.id=k.outbound WHERE o.namespace=?1)",
+              SELECT o.child FROM kept_after_forget k JOIN social_outbound o ON o.id=k.outbound WHERE o.namespace=?1
+              UNION SELECT child FROM kept_in_flight WHERE namespace=?1)",
             "UPDATE events SET envelope='{}',mentions='[]' WHERE id IN(SELECT echo_event FROM social_outbound
               WHERE namespace=?1 AND id NOT IN(SELECT outbound FROM kept_after_forget))",
             "UPDATE social_outbound SET body='{}' WHERE namespace=?1 AND id NOT IN(SELECT outbound FROM kept_after_forget)",

@@ -1,5 +1,5 @@
 //! How often people may ask, how long a message may be, how many model calls run at once.
-//! Unset, the length of a message is not limited, and the rest is as upstream has it.
+//! Unset, each is as upstream has it.
 use super::{Env, Family};
 use crate::Result;
 
@@ -32,11 +32,13 @@ impl Family for Settings {
             input_characters: env
                 .integer("MAX_INPUT_CHARACTERS", 1..=i64::MAX)?
                 .map(usize::try_from)
-                .transpose()?,
+                .transpose()?
+                .or(Some(4000)),
             output_characters: env
                 .integer("MAX_OUTPUT_CHARACTERS", 1..=i64::MAX)?
                 .map(usize::try_from)
-                .transpose()?,
+                .transpose()?
+                .or(Some(12_000)),
         })
     }
 }

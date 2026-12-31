@@ -86,6 +86,7 @@ temp = runtime / "tmp"
 temp.mkdir()
 env = dict(
     os.environ,
+    PLUGIN_SYSTEM_ENABLED="true",
     YUKI_MEDIA_PYTHON=str(runtime / "Scripts/python.exe"),
     YUKI_MEDIA_FFMPEG=str(ff),
     YUKI_MEDIA_TEMP=str(temp),

@@ -111,7 +111,7 @@ pub async fn start(
         ))))
         .await?;
     let Some(cfg) = cfg else { return Ok(None) };
-    let client = reqwest::Client::builder()
+    let client = crate::https::client()?
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(chain::CONNECT_TIMEOUT)
         .timeout(std::time::Duration::from_secs(45))

@@ -472,6 +472,13 @@ pub(super) fn redact_json(value: &mut Value, names: &Names) {
 /// Whether this OneBot message mentions one of the names, or is `known` to by its event; if so, they are out of
 /// its segments. The address it was sent to is not part of the message.
 pub(super) fn redact_sent(body: &mut Value, names: &BTreeSet<String>, known: bool) -> bool {
+    if !body["message"].is_array() {
+        // An uploaded file is one message of its own, and its name is all it says.
+        if known && let Some(Value::String(name)) = body.get_mut("name") {
+            *name = clean(name, names);
+        }
+        return known;
+    }
     let Some(parts) = body["message"].as_array_mut() else {
         return false;
     };
