@@ -69,8 +69,8 @@ class World:
     def id(self, label):
         return self.people[label][0]
 
-    def say(self, label, text, space=None, accept=False):
-        """A message from this person; only an accepted one starts a turn."""
+    def say(self, label, text, space=None, accept=False, group_name=None):
+        """A message from this person, with the group name its platform sent; only an accepted one starts a turn."""
         o = self.o
         o.seq += 1
         frame = {"source": "recall-%d" % o.seq, "account": self.people[label][1], "bot_stage": o.bot["assignment"],
@@ -78,6 +78,8 @@ class World:
                  "segments": [{"type": "text", "text": text}]}
         if space:
             frame["space"] = space
+        if group_name is not None:
+            frame["group_name"] = group_name
         return o.op("ingress", "record", json.dumps(frame, ensure_ascii=False), *(["--accept"] if accept else []))["event"]
 
     def claim(self, label):

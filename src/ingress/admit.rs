@@ -1,7 +1,7 @@
 use crate::{
     Result,
     identity::{assignment, entry, new_id},
-    ingress::group_recovery,
+    ingress::{group_recovery, space_name},
     store::{Mutation, Store},
 };
 use clap::Subcommand;
@@ -117,6 +117,10 @@ pub struct Frame {
     pub answer_work_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// The group's display name as the platform sent it. Admission moves it to the group's directory
+    /// row, so no stored envelope carries it and a renamed group's redelivery is still the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_name: Option<String>,
 }
 
 /// The wire snapshot is display-only. It cannot mint media handles or account identifiers.
@@ -302,12 +306,13 @@ pub(crate) async fn from_gateway(
     frame: Frame,
     accept: bool,
 ) -> Result<(Value, bool)> {
-    let frame = canonical(conn, frame).await?;
+    let (frame, group_name) = canonical(conn, frame).await?;
     let prepared = facts(conn, &frame).await?;
     apply(
         conn,
         &Admission {
             frame,
+            group_name,
             accept,
             prepared,
             shared_image: None,
@@ -325,15 +330,16 @@ pub(crate) async fn record_scoped(
     accept: bool,
     shared_image: Option<String>,
 ) -> Result<Value> {
-    let (frame, prepared) = {
+    let (frame, group_name, prepared) = {
         let mut conn = store.readers().acquire().await?;
-        let frame = canonical(&mut conn, frame).await?;
+        let (frame, group_name) = canonical(&mut conn, frame).await?;
         let prepared = facts(&mut conn, &frame).await?;
-        (frame, prepared)
+        (frame, group_name, prepared)
     };
     store
         .write(Mutation::Ingress(Box::new(Admission {
             frame,
+            group_name,
             accept,
             prepared,
             shared_image,
@@ -361,6 +367,7 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
 
 pub struct Admission {
     frame: Frame,
+    group_name: Option<String>,
     accept: bool,
     prepared: Facts,
     shared_image: Option<String>,
@@ -423,10 +430,15 @@ async fn entry_for(
     .await?)
 }
 
-/// The frame's group in the one spelling admission stores and keys it by.
-async fn canonical(conn: &mut SqliteConnection, mut frame: Frame) -> Result<Frame> {
+/// The frame with its group in the one spelling admission stores and keys it by, and apart from it
+/// the group name it carried.
+async fn canonical(
+    conn: &mut SqliteConnection,
+    mut frame: Frame,
+) -> Result<(Frame, Option<String>)> {
     frame.space = group_recovery::canonical(conn, frame.space.as_deref(), &frame.bot_stage).await?;
-    Ok(frame)
+    let group_name = frame.group_name.take();
+    Ok((frame, group_name))
 }
 
 async fn stored(
@@ -541,6 +553,9 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
             .bind(&scope).bind(&f.source).bind(&entry).bind(&f.account).bind(&facts.actor).bind(&facts.stage)
             .bind(&f.bot_stage).bind(f.occurred).bind(f.observed).bind(envelope)
             .bind(facts.mentions.to_string()).fetch_one(&mut *conn).await?;
+        if let (Some(entry), Some(name)) = (&entry, &request.group_name) {
+            space_name::observe(conn, entry, name).await?;
+        }
         (id, entry.is_some(), true)
     };
     let f = redelivered.as_ref().unwrap_or(f);

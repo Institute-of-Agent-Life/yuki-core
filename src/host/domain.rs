@@ -283,6 +283,7 @@ async fn inbound(
         answer_work_id: None,
         reply_bot: None,
         text: None,
+        group_name: None,
     };
     let (result, created) = crate::ingress::group_recovery::admit_native(
         conn,

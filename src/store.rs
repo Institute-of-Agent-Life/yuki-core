@@ -98,6 +98,7 @@ pub enum Mutation {
     Model(Box<crate::model::attempt::Action>),
     Effect(crate::runtime::effects::Action),
     ObserveQqAccount(String, String),
+    RenameGroup(crate::ingress::group_recovery::Group, String),
     Ingress(Box<crate::ingress::admit::Admission>),
     Claim(i64),
     Entry(crate::identity::entry::Action),
@@ -280,6 +281,10 @@ impl Driver for SqliteDriver {
                 return crate::ingress::admit::apply(self.connection(), request)
                     .await
                     .map(|(receipt, _)| receipt);
+            }
+            Mutation::RenameGroup(group, name) => {
+                crate::ingress::space_name::rename(self.connection(), group, name).await?;
+                return Ok(Value::Null);
             }
             Mutation::Claim(event) => {
                 return crate::ingress::admit::claim(self.connection(), *event).await;

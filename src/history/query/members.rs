@@ -106,7 +106,7 @@ pub(crate) async fn read(
     let selected = if let Some(id) = &q.target_id {
         id.clone()
     } else if let Some(name) = q.display_name.as_ref().filter(|v| !v.is_empty()) {
-        let ids:Vec<String>=sqlx::query_scalar("SELECT DISTINCT s.id FROM contact_spaces s JOIN entries d ON (d.space=s.space_key OR lower(d.space)=s.id) WHERE d.id IN(SELECT value FROM json_each(?1)) AND coalesce((SELECT json_extract(e.envelope,'$.group_name') FROM events e WHERE e.entry_id=d.id AND json_extract(e.envelope,'$.group_name') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) ORDER BY e.id DESC LIMIT 1),'')=?2 ORDER BY s.id")
+        let ids:Vec<String>=sqlx::query_scalar("SELECT DISTINCT s.id FROM contact_spaces s JOIN entries d ON (d.space=s.space_key OR lower(d.space)=s.id) WHERE d.id IN(SELECT value FROM json_each(?1)) AND s.name=?2 ORDER BY s.id")
             .bind(&entries).bind(name).fetch_all(&mut *db).await?;
         if ids.len() != 1 {
             return Err(if ids.is_empty() {

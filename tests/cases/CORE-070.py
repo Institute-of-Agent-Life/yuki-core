@@ -143,7 +143,8 @@ def semantic(ctx):
                 w.person("A" + key, "阿岚")
                 w.person("B" + key, NAME)
                 scenes[key] = group(800 + n)
-                named = [w.say(who + key, "群里随便聊聊", scenes[key]) for who in "BA"]
+                for who in "BA":
+                    w.say(who + key, "群里随便聊聊", scenes[key], group_name=GROUP_NAME if key == "S8" else None)
             source = w.claim("me")
             # Vec1: `near` shares a group with `reader`, `far` with nobody.
             for label in ("reader", "near", "far", "own", "eight", "nobody", "dated"):
@@ -157,7 +158,6 @@ def semantic(ctx):
         w.hybrid(peer, 4)
         with o.svc.running():
             profile = o.op("memory", "vector-status")["profile"]
-        w.write(*[("UPDATE events SET envelope=json_set(envelope,'$.group_name','咖啡同好群') WHERE id=?", (e,)) for e in named])
         ids = {}
         for key, (_, rows) in RANKING.items():
             owners = {"A": {"person": w.id("A" + key)}, "B": {"person": w.id("B" + key)},
@@ -365,8 +365,9 @@ def lexical(ctx):
             events = {"group": w.say("me", "早上好", home), "private": w.say("me", "私聊"),
                       "away": w.say("other", "别的群", away), "other_private": w.say("other", "另一个私聊")}
             w.say("other", "早上好", home)
-            renamed = [w.say("fan", "数学", mathclub) for _ in range(2)]
-            namesake = w.say("twin", "数学", elsewhere)
+            for name in (OLD_GROUP_NAME, GROUP_NAME):
+                w.say("fan", "数学", mathclub, group_name=name)
+            w.say("twin", "数学", elsewhere, group_name=GROUP_NAME)
             source = w.claim("me")
             for label in ("fan", "dated", "student", *("asks%d" % i for i in range(len(TAILS)))):
                 execution[label] = w.claim(label)
@@ -397,9 +398,7 @@ def lexical(ctx):
                                ("end", "2026-09-09T16:00:00Z"), ("unknown", None))},
             **{who + str(i): {**both, "person": w.id(who + str(i)), "body": "武夷山" if tail == NAME else tail, "key": key}
                for i, tail in enumerate(TAILS) for who, key in (("asks", "travel"), ("same", "another"))}})
-        w.write(("INSERT INTO person_names VALUES(?,?)", (w.id("asks%d" % TAILS.index(NAME)), NAME)),
-                *[("UPDATE events SET envelope=json_set(envelope,'$.group_name',?) WHERE id=?", (name, event))
-                  for name, event in ((OLD_GROUP_NAME, renamed[0]), (GROUP_NAME, renamed[1]), (GROUP_NAME, namesake))])
+        w.write(("INSERT INTO person_names VALUES(?,?)", (w.id("asks%d" % TAILS.index(NAME)), NAME)))
         with o.svc.running():
             retrieval(ctx, w, model, facts, execution, home)
             long_queries(ctx, w, model, facts, execution)

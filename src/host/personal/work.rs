@@ -304,6 +304,7 @@ pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value)
         reply_bot: None,
         answer_work_id: None,
         text: (!parts.is_empty()).then_some(rendered),
+        group_name: None,
     };
     let (admitted, _) = admit::from_gateway(conn, frame, true).await?;
     let event = admitted["event"].as_i64().ok_or("message_unavailable")?;
