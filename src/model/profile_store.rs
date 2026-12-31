@@ -9,6 +9,7 @@ pub(crate) mod probe;
 mod recovery;
 pub(crate) mod runtime;
 pub(crate) mod wire;
+pub(crate) use wire::tool_image;
 
 use crate::{
     Result,

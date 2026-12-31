@@ -23,6 +23,11 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
     // So is what bounds a profile's connect phase alone.
     api["components"]["schemas"]["ModelProfileDocument"]["properties"]["connect_timeout_seconds"] =
         json!({"title":"Connect Timeout Seconds","type":"number"});
+    // And at what resolution a tool's picture is read (oracle llm/vendor_policy.py ChatWireOptions).
+    api["components"]["schemas"]["ChatWireOptions"]["properties"]
+        .as_object_mut()
+        .expect("fixed v4 Admin schema")
+        .extend(tool_image_options());
     // Keep the v4 fixture intact. Yuki 704dd0b domain/audio.py defines the
     // persisted ASR protocol names independently of chat and runtime support.
     let fields = &mut api["components"]["schemas"]["ASRConnection"]["properties"];
@@ -38,11 +43,35 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
     api
 });
 
+fn tool_image_options() -> Map<String, Value> {
+    let one_of = |title: &str, choices: &[&str]| json!({"anyOf":[{"type":"string","enum":choices},{"type":"null"}],"default":null,"title":title});
+    [
+        (
+            "tool_image_detail",
+            one_of("Tool Image Detail", &["low", "high", "auto", "original"]),
+        ),
+        (
+            "tool_image_media_resolution",
+            one_of(
+                "Tool Image Media Resolution",
+                &["low", "medium", "high", "ultra_high"],
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, schema)| (name.to_owned(), schema))
+    .collect()
+}
+
 pub(super) fn metadata() -> Result<Value> {
     let mut metadata: Value =
         serde_json::from_str(include_str!("../../../protocol/admin/model-metadata.json"))?;
     metadata["profile_schema"]["properties"]["connect_timeout_seconds"] = json!({"default":10.0,
         "exclusiveMinimum":0,"title":"Connect Timeout Seconds","type":"number"});
+    metadata["profile_schema"]["$defs"]["ChatWireOptions"]["properties"]
+        .as_object_mut()
+        .ok_or("invalid model metadata")?
+        .extend(tool_image_options());
     metadata["connection_schemas"]["asr"] = schema("ASRConnection").clone();
     Ok(metadata)
 }

@@ -103,11 +103,14 @@ pub(super) fn options(profile: &Value) -> Result<Value> {
     let mut options = json!({"reasoning":"effort","token_field":"max_tokens",
         "send_temperature":false,"send_tool_choice":true,"replay_reasoning":true,
         "reasoning_split":false,"send_reasoning_effort":false,"native_web_search":false,
-        "thinking_budget_tokens":4096,"include_reasoning":null,"reasoning_format":null});
+        "thinking_budget_tokens":4096,"include_reasoning":null,"reasoning_format":null,
+        "tool_image_detail":null,"tool_image_media_resolution":null});
     match vendor.as_str() {
         "openai" | "azure_openai" => {
             options["token_field"] = json!("max_completion_tokens");
             options["replay_reasoning"] = json!(false);
+            // The model sees the picture a tool made as it is, never as the server scales it.
+            options["tool_image_detail"] = json!("original");
         }
         "deepseek" => {
             options["reasoning"] = json!("thinking");
@@ -171,13 +174,18 @@ pub(super) fn validate_profiles(catalog: &Catalog) -> Result<()> {
         if let Some(options) = profile["wire_options"].as_object() {
             let (allowed, modes): (&[&str], &[&str]) =
                 match profile["protocol"].as_str().unwrap_or("chat_completions") {
-                    "responses" => return Err("validation_error".into()),
+                    "responses" => (&["tool_image_detail"], &[]),
                     "anthropic_messages" => (
                         &["reasoning", "thinking_budget_tokens"],
                         &["effort", "budget"],
                     ),
                     "gemini" => (
-                        &["reasoning", "thinking_budget_tokens", "send_temperature"],
+                        &[
+                            "reasoning",
+                            "thinking_budget_tokens",
+                            "send_temperature",
+                            "tool_image_media_resolution",
+                        ],
                         &["gemini", "budget"],
                     ),
                     _ => (

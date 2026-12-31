@@ -76,6 +76,33 @@ pub(crate) fn configure(cfg: &Config, body: &mut Value) -> Result<()> {
     Ok(())
 }
 
+/// Tells the provider of a picture a tool made (a screenshot, say) at what resolution it is read, where the profile or
+/// its vendor's defaults say so. Pictures people sent carry no such hint, and Messages has none.
+pub(crate) fn tool_image(cfg: &Config, image: &mut Value) {
+    let hint = |name: &str| {
+        cfg.profile_binding
+            .as_ref()?
+            .profile
+            .get("wire_options")?
+            .get(name)?
+            .as_str()
+    };
+    if cfg.protocol.is_gemini() {
+        if let Some(level) = hint("tool_image_media_resolution") {
+            image["mediaResolution"] =
+                json!({"level":format!("MEDIA_RESOLUTION_{}",level.to_uppercase())});
+        }
+    } else if !cfg.protocol.is_messages()
+        && let Some(detail) = hint("tool_image_detail")
+    {
+        if cfg.protocol.is_chat() {
+            image["image_url"]["detail"] = json!(detail);
+        } else {
+            image["detail"] = json!(detail);
+        }
+    }
+}
+
 pub(crate) fn replay(cfg: &Config, response: &Value) -> Value {
     let mut response = response.clone();
     if cfg.protocol.is_chat()
