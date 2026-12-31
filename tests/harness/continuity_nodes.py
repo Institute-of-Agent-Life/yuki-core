@@ -2,6 +2,7 @@
 import json
 import queue
 import re
+import time
 
 from tests.harness.compact_rounds import Rounds, answer, kinds
 
@@ -79,7 +80,8 @@ class Hand:
 
     def over(self, key):
         self.r.d.until(lambda: self.r.d.rows("SELECT 1 FROM events e JOIN main_inputs i ON i.event=e.id "
-                                             "JOIN executions x ON x.id=i.execution WHERE e.source_key=? AND x.state='completed'", key))
+                                             "JOIN executions x ON x.id=i.execution WHERE e.source_key=? "
+                                             "AND x.state='completed'", key))
 
 
 def incident(ctx, r):
@@ -98,6 +100,22 @@ def incident(ctx, r):
     ctx.equal(effects, ([call for call, _, _ in calls], {state for _, _, state in calls}, r.sent[said:]),
               ([f"s{n}" for n in range(1, 31)] + ["deliver"], {"confirmed"}, [(None, "报告已经传到电脑上了")]))
     ctx.witness(FILE + "test_incident_private_execution_beyond_24_requests_completes_in_host_work", one, owner, effects)
+
+
+def incident_in_a_group(ctx, r):
+    before, said = known(r), len(r.sent)
+    r.group += 1
+    steps = [note(f"step-{n}", f"g{n}") for n in range(1, 27)]
+    turn = r.turn("群里长任务", script(*steps, send("完成", "group-deliver"), "done"), r.group)
+    works = new_works(r, before)
+    count, calls = owned(r, works[0][0])
+    one = "a group request said to the Bot runs its 28 requests in the one Work the Host admitted for it"
+    ctx.equal(one, (kinds(turn), [row[1:] for row in works], count, len(calls), r.sent[said:]),
+              (["main"] * 28, [("", "completed", "host", r.said)], 28, 27, [(r.group, "完成")]))
+    told = [facts(fact["body"]).get("work_id") for fact in turn]
+    ctx.equal("every request after the first is told that Work", told, [None] + [works[0][0]] * 27)
+    ctx.witness(FILE + "test_group_direct_turn_is_admitted_and_runs_beyond_24", one,
+                "every request after the first is told that Work")
 
 
 def batch(ctx, r):
@@ -227,12 +245,15 @@ def resumed(ctx, r):
         if "resume" in results(body):
             seen["receipt"] = results(body)["resume"]
             return "未交回", None
-        text = json.dumps(body["messages"][-1]["content"], ensure_ascii=False)
-        event = int(re.findall(r"#(\d+)[^>#]*>" + more, text)[-1])
+        event = int(re.findall(r"#(\d+)[^>#]*>" + more, json.dumps(body["messages"], ensure_ascii=False))[-1])
         return "", ("manage_task", {"action": "resume", "id": work, "event_id": event}, "resume")
-    r.turn(more, respond)
-    hand = Hand(r)
-    while not r.d.rows("SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", work):
+    # Two executions ask the model here: that of the message, and the one the message wakes.
+    key, hand, deadline = str(r._said(more)["message_id"]), Hand(r), time.monotonic() + 60
+    ended = ("SELECT 1 FROM work_nodes w,executions x JOIN events e ON e.id=x.source WHERE w.id=? "
+             "AND w.status='completed' AND e.source_key=? AND x.state='completed'")
+    while not r.d.rows(ended, work, key):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"the resumed Work did not end after {sorted(seen)}")
         try:
             raw, hand.reply = r.model.receive(timeout=0.2)
         except queue.Empty:
@@ -283,6 +304,7 @@ def reminded(ctx, r):
 def scenes(ctx):
     r = Rounds(ctx, "chat", "continuity")
     with r.running():
-        for scene in (fenced, batch, looked_back, passing, interjected, resumed, incident, reminded):
+        for scene in (fenced, batch, looked_back, passing, interjected, resumed, incident,
+                      incident_in_a_group, reminded):
             scene(ctx, r)
     return r
