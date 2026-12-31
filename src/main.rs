@@ -29,6 +29,16 @@ use tokio::sync::Notify;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// The version this server reports. A release build is given its own in YUKI_RELEASE_VERSION; any
+/// other build reports the crate's development version, which no deployment check accepts.
+const VERSION: &str = reported(option_env!("YUKI_RELEASE_VERSION"));
+const fn reported(release: Option<&'static str>) -> &'static str {
+    match release {
+        Some(version) if !version.is_empty() => version,
+        _ => env!("CARGO_PKG_VERSION"),
+    }
+}
+
 #[derive(Parser)]
 #[command(version, about = "Yuki Rust core")]
 struct Args {
@@ -97,6 +107,7 @@ async fn ready(State(store): State<store::Store>) -> (StatusCode, Json<serde_jso
 async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
     let database = store.health().await;
     let mut health = json!(database);
+    health["version"] = json!(VERSION);
     let available = database.reader_ok && database.writer_accepting;
     health["database"] = json!(if available { "ok" } else { "unavailable" });
     health["database_read"] = json!(if database.reader_ok {
@@ -426,6 +437,14 @@ mod tests {
 
     fn given(items: &[&str], input: &str) -> Result<Vec<OsString>> {
         arguments(items.iter().map(OsString::from).collect(), input.as_bytes())
+    }
+
+    #[test]
+    fn only_a_stamped_build_reports_a_release_version() {
+        assert_eq!(reported(Some("4.2.1")), "4.2.1");
+        for unstamped in [None, Some("")] {
+            assert_eq!(reported(unstamped), env!("CARGO_PKG_VERSION"));
+        }
     }
 
     #[test]

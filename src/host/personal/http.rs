@@ -473,7 +473,7 @@ async fn meta(State(store): State<Store>) -> Response {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         });
         Ok(json!({
-            "api_revision":21, "server_version":env!("CARGO_PKG_VERSION"),
+            "api_revision":21, "server_version":crate::VERSION,
             "server_revision":revision, "connector_protocol":5,
             "character":{"id":profile["id"],"display_name":profile["display_name"],
                          "accent":profile["accent"],"avatar_url":profile["avatar"]["sizes"]["128"]},
