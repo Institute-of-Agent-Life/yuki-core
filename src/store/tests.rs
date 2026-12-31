@@ -1425,8 +1425,9 @@ async fn an_import_is_taken_over_without_touching_what_was_here() {
     let conn = driver.connection();
     seed_history_event(conn).await;
     sqlx::raw_sql(
-        "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
-          SELECT 2,source_scope,'old',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,'{\"kind\":\"message\",\"text\":\"brought\"}',mentions FROM events WHERE id=1;
+        "UPDATE events SET envelope='{\"source\":\"new\",\"account\":\"a\",\"bot_stage\":\"self\",\"observed\":1,\"kind\":\"message\",\"segments\":[{\"type\":\"text\",\"text\":\"canary\"}]}';
+         INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+          SELECT 2,source_scope,'old',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,replace(envelope,'canary','brought'),mentions FROM events WHERE id=1;
          INSERT INTO executions(id,source,original_actor,state) VALUES('run',2,'00000000-0000-4000-8000-000000000088','running');
          INSERT INTO memory_facts(id,kind,person,visibility,fact_key,created_execution,status) VALUES
           ('one','person','00000000-0000-4000-8000-000000000088','subject','drink','run','active'),
