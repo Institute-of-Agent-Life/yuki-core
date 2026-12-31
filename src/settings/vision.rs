@@ -1,6 +1,6 @@
 //! Images on their way to the model. Main reads them itself and describes new stickers, under upstream's
-//! limits for that. A separate vision connection, the model file's `[vision]`, only describes stickers when
-//! Main cannot see; its other variables change nothing here.
+//! limits for that, and what a plugin asks about pictures under the same ones. A separate vision connection, the
+//! model file's `[vision]`, takes both when Main cannot see; its other variables change nothing here.
 use super::{Env, Family, Unsupported};
 use crate::{Result, config::Config, media::blob::MAX_BYTES};
 use std::{path::Path, time::Duration};
@@ -14,10 +14,10 @@ const DESCRIBED_BYTES: usize = 6_291_456;
 pub(crate) struct Settings {
     pub(crate) download_timeout: Duration,
     pub(crate) max_download_bytes: usize,
-    /// Stickers described in a minute, by who sent them and by the group they came in.
+    /// Looks bought in a minute, by who sent the picture and by the group it came in.
     pub(crate) per_person: i64,
     pub(crate) per_group: i64,
-    /// Stickers waiting to be described, and how long one waits at most.
+    /// Looks waiting for their turn, stickers and plugins counted apart, and how long one waits at most.
     pub(crate) queue_max_pending: i64,
     pub(crate) queue_timeout: Duration,
     clamped: bool,
@@ -25,7 +25,7 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
-    /// The largest picture a request to describe a sticker carries.
+    /// The most that the pictures of one look take.
     pub(crate) fn prepared_bytes(&self) -> usize {
         self.max_prepared_bytes
             .unwrap_or(DESCRIBED_BYTES)

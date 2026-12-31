@@ -8814,6 +8814,245 @@
         ],
         "additionalProperties": false
       }
+    },
+    "vision.analyze": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "vision.analyze",
+      "params": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "handle": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                },
+                "required": [
+                  "handle"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "event": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "event"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 16000
+          }
+        },
+        "required": [
+          "origin"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "observation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "maxItems": 5,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "index": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "description": {
+                          "type": "string",
+                          "maxLength": 1200
+                        },
+                        "ocr_text": {
+                          "type": "string",
+                          "maxLength": 2000
+                        },
+                        "expression": {
+                          "type": "string",
+                          "maxLength": 1200
+                        },
+                        "meme_intent": {
+                          "type": "string",
+                          "maxLength": 1200
+                        },
+                        "is_emoji": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "emotion_tags": {
+                          "type": "array",
+                          "maxItems": 20,
+                          "items": {
+                            "type": "string",
+                            "maxLength": 100
+                          }
+                        },
+                        "usage_scenarios": {
+                          "type": "array",
+                          "maxItems": 20,
+                          "items": {
+                            "type": "string",
+                            "maxLength": 100
+                          }
+                        },
+                        "intensity": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "recognized_character": {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "franchise": {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "character_candidates": {
+                          "type": "array",
+                          "maxItems": 3,
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "maxLength": 200
+                              },
+                              "work": {
+                                "type": "string",
+                                "maxLength": 200
+                              },
+                              "evidence": {
+                                "type": "string",
+                                "maxLength": 600
+                              },
+                              "confidence": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 1
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "work",
+                              "evidence",
+                              "confidence"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "notable_objects": {
+                          "type": "array",
+                          "maxItems": 20,
+                          "items": {
+                            "type": "string",
+                            "maxLength": 100
+                          }
+                        },
+                        "uncertainty": {
+                          "type": "string",
+                          "maxLength": 1200
+                        },
+                        "confidence": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      },
+                      "required": [
+                        "index",
+                        "description",
+                        "ocr_text",
+                        "expression",
+                        "meme_intent",
+                        "is_emoji",
+                        "emotion_tags",
+                        "usage_scenarios",
+                        "intensity",
+                        "recognized_character",
+                        "franchise",
+                        "character_candidates",
+                        "notable_objects",
+                        "uncertainty",
+                        "confidence"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "overall_description": {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
+                  "partial_failure": {
+                    "type": "boolean"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "latency_seconds": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "items",
+                  "overall_description",
+                  "partial_failure",
+                  "provider",
+                  "model",
+                  "latency_seconds"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok",
+          "observation",
+          "error"
+        ],
+        "additionalProperties": false
+      }
     }
   }
 }

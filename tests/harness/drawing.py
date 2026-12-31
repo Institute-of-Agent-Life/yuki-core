@@ -1033,6 +1033,27 @@ def commanded(ctx, evidence):
                         ("retouch", "1024x1536", "jpeg")], ["png"] * 3, [b[0] for b in bodies]))
             ctx.witness(DEFAULTS_E2E + "test_chat_controls_for_drawing_are_durable_and_reversible", bad, quiet, kept,
                         undone, used)
+        views = []
+        for route, alias in ((["missing"], "DRAW_FIXTURE_KEY"), (["missing", "secret"], "DRAW_FIXTURE_KEY"),
+                             (None, "MISSING_DRAW_KEY")):
+            studio.profiles({"main": profile(base(http), "openai_compatible", api_key_env=""),
+                             "missing": profile(address, api_key_env="MISSING_DRAW_KEY"),
+                             "secret": {**secret, "api_key_env": alias},
+                             "subscription": {**profile(address), "oauth_account": "private-plan", "api_key_env": alias}}, route)
+            with o.svc.running(environment=env):
+                views.append(json.loads(typed("model image")))
+        absent, spared, none = views
+        lacking = "a drawing route whose key is missing is shown as such, and the next one draws"
+        ctx.equal(lacking, (absent["profile"], bool(absent["reason"]), [row["status"] for row in absent["chain"]],
+                            spared["profile"], spared["model"], [(row["profile"], row["status"]) for row in spared["chain"]]),
+                  (None, True, ["missing_key"], "secret", "env", [("missing", "missing_key"), ("secret", "configured")]))
+        unkeyed = "without a route and without a key no drawing model is chosen, and the reason is given"
+        ctx.equal(unkeyed, (none["mode"], none["profile"], bool(none["reason"])), ("auto", None, True))
+        closed = "no such view holds a key, its variable, an account, an address or a private model, or asks a vendor"
+        ctx.equal(closed, ([word for word in ("draw-key-synthetic", "MISSING_DRAW_KEY", "private-plan", "private-draw-model",
+                                             address) if word in str(views)], art.wires.empty()), ([], True))
+        ctx.witness(MODEL_E2E + "test_missing_key_and_private_model_are_reported_without_disclosure", lacking, unkeyed,
+                    closed)
         evidence["commands"] = {"auto": auto, "explicit": explicit, "requests": bodies}
 
 
