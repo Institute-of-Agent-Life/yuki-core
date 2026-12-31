@@ -487,9 +487,17 @@ def bounds(ctx, live, seen):
                         "has failed with that and is not asked again")
                 ctx.equal(name, (live.work(execution), vendor.requests, len(live.receipts(execution)), rows),
                           (("failed", reason), 2, 1, [kept]))
-                if failure != "unavailable_with_usage":
-                    ctx.witness(f"{BOUNDS}test_native_transport_unknown_fails_original_activation_without_automatic_"
-                                f"replay[{failure}-GeminiProvider-{searching}]", name)
+                names = [name]
+                if failure == "unavailable_with_usage":
+                    # Upstream keeps the digest of what the provider said; here it is kept whole.
+                    status, said = live.o.rows(
+                        "SELECT t.status_code,t.response FROM model_attempts t JOIN model_requests q ON q.id=t.logical "
+                        "JOIN activations a ON a.id=q.activation WHERE a.execution=? ORDER BY q.rowid DESC,t.ordinal DESC "
+                        "LIMIT 1", execution)[0]
+                    names.append(f"the failed answer is kept with its status, search {'offered' if searching else 'not offered'}")
+                    ctx.equal(names[1], (status, json.loads(said)), (503, paid))
+                ctx.witness(f"{BOUNDS}test_native_transport_unknown_fails_original_activation_without_automatic_"
+                            f"replay[{failure}-GeminiProvider-{searching}]", *names)
     seen["bounds"] = [failure for failure in ("timeout", "authentication", "unavailable_with_usage")]
 
 
@@ -657,10 +665,12 @@ def paid(ctx, live, seen):
 
 
 class Silent:
-    """A place that takes every connection and then says nothing; as a proxy it opens each tunnel first."""
+    """A place that takes every connection and then says nothing; as a proxy it opens each tunnel first, and refuses
+    those it has a status in `refusing` for."""
 
     def __init__(self, proxy=False):
         self.proxy, self.count, self.open = proxy, 0, []
+        self.refusing, self.connects = [], []
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self.accept, daemon=True).start()
@@ -678,7 +688,12 @@ class Silent:
                     head = b""
                     while not head.endswith(b"\r\n\r\n"):
                         head += peer.recv(1) or b"\r\n\r\n"
-                    if head.startswith(b"CONNECT model.test:443 "):
+                    if head.startswith(b"CONNECT model.test:443 ") and self.refusing:
+                        status = self.refusing.pop(0)
+                        self.connects.append(status)
+                        peer.sendall(b"HTTP/1.1 %d Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" % status)
+                        peer.close()
+                    elif head.startswith(b"CONNECT model.test:443 "):
                         peer.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
                         self.count += 1
                 except OSError:
@@ -720,6 +735,15 @@ def transport(ctx, live, seen):
             name = "a TLS handshake that hangs in a proxy's tunnel ends at the connect timeout"
             ctx.equal(name, (got, took < 10), (expected, True))
             ctx.witness(file + "proxy_tunnel_tls_hang_is_a_connect_timeout", name)
+            proxy.refusing, opened = [502, 403, 502], proxy.count
+            live.point("https://model.test/v1", max_retries=2, **spoken("responses"))
+            execution, state, _ = live.lasted()
+            name = "a proxy that refuses the tunnel is asked twice more, and the turn then ends as one never sent"
+            ctx.equal(name, (state, live.result(execution), proxy.connects, proxy.count - opened, live.o.rows(
+                "SELECT t.state,t.refusal,t.diagnostic FROM model_attempts t JOIN model_requests q ON q.id=t.logical "
+                "JOIN activations a ON a.id=q.activation WHERE a.execution=?", execution)),
+                ("held", None, [502, 403, 502], 0, [("rejected", "connect_failed", None)] * 3))
+            ctx.witness(file + "responses_retries_a_refused_proxy_connect[exhausted]", name)
             got, expected, took = hung(silent, address, 1, max_retries=0, timeout_seconds=600.0, **spoken("responses"))
             name = "without a connect timeout of its own a profile of 600 seconds connects within the 10 of the default"
             ctx.equal(name, (got, 9.5 < took < 15), (expected, True))

@@ -607,6 +607,15 @@ pub(crate) async fn search(
         {
             return Err("search_profile_capability_unavailable".into());
         }
+        // The oracle does not cut what a search may write down to the limit: it makes no such search
+        // (NativeSearchBridge.__init__).
+        if let (Some(default), Some(limit)) = (
+            binding.profile["default_max_output_tokens"].as_i64(),
+            binding.profile["max_output_tokens_limit"].as_i64(),
+        ) && default > limit
+        {
+            return Err("search default exceeds configured provider output limit".into());
+        }
         cfg.connection_id = Some(binding.id.clone());
         cfg.credential_namespace = Some(binding.credential_hash.clone());
         ready(store, &mut profile)?;
