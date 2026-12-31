@@ -9,7 +9,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from tests.harness import outcome
+from tests.harness import memory_settings, outcome
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -433,6 +433,7 @@ def run(ctx):
             )
             reply(response, "done")
             o.finished(ev)
+    memory_settings.scenes(ctx)
     decision = json.loads((ctx.root / "bench/retrieval/decision.json").read_bytes())
     for name in ("core_matrix", "reference_matrix"):
         claim = decision["sources"][name]

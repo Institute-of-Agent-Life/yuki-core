@@ -1,0 +1,93 @@
+"""Upstream's memory variables through the real binary: each scene gives a variable a value and sees what the
+Host's own value could not show."""
+import json
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from tests.harness.memory_recall import World, vectors
+from tests.peers.chat.recorder import Recorder
+
+CANARY = "private-canary"
+ROWS = {"tea": {"body": "甲" + "茶" * 80, "importance": 3}, "book": {"body": "乙書" * 40, "importance": 3},
+        "walk": {"body": "丙路" * 40, "importance": 3}}
+
+
+def scenes(ctx):
+    w = World(ctx, "memory-settings")
+    with w.o.svc.running():
+        execution = w.claim("me")
+    w.facts(execution, {name: {"person": w.o.actor, "key": name, **row} for name, row in ROWS.items()})
+    with Recorder("/v1/embeddings") as peer:
+        clean = {name: value for name, value in os.environ.items() if not name.upper().startswith("MEMORY_")}
+        env = {**clean, "MEMORY_EMBEDDING_BASE_URL": peer.url.removesuffix("/embeddings"),
+               "MEMORY_EMBEDDING_API_KEY": CANARY, "MEMORY_EMBEDDING_PROVIDER": "openai_compatible",
+               "MEMORY_EMBEDDING_MODEL": "from-env", "MEMORY_EMBEDDING_DIMENSIONS": "2",
+               "MEMORY_EMBEDDING_MAX_TEXT_CHARACTERS": "60"}
+        embedding(ctx, w, execution, peer, env)
+
+
+def embedding(ctx, w, execution, peer, env):
+    """yuki.toml says lexical-only throughout, so every request here is the environment's doing."""
+    o = w.o
+
+    def ask(text):
+        return w.retrieve(execution, "me", text)
+
+    def wire():
+        raw, q = peer.receive()
+        return json.loads(raw), q
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with o.svc.running(environment={**env, "MEMORY_EMBEDDING_WORKER_ENABLED": "false",
+                                        "MEMORY_EMBEDDING_QUERY_CACHE_MAX_ENTRIES": "1"}):
+            asked = []
+            for text in ("甲", "乙", "甲"):
+                pending = pool.submit(ask, text)
+                body, q = wire()
+                asked.append((body["model"], body["dimensions"], body["input"]))
+                q.put(vectors([[1, 0]]))
+                pending.result()
+            ctx.equal("a worker switched off embeds no memory, and a cache of one entry forgets the query before",
+                      (asked, o.op("memory", "vector-status")["covered"], peer.wires.empty()),
+                      ([("from-env", 2, [text]) for text in ("甲", "乙", "甲")], 0, True))
+            ctx.check("the environment's key is sent as a key", all(shape["bearer"] for shape in peer.header_shapes))
+        with o.svc.running(environment={**env, "MEMORY_EMBEDDING_WORKER_CLAIM_LIMIT": "1",
+                                        "MEMORY_EMBEDDING_HTTP_CONCURRENCY": "1",
+                                        "MEMORY_EMBEDDING_REQUEST_TIMEOUT_SECONDS": "4",
+                                        "MEMORY_EMBEDDING_RETRY_INITIAL_SECONDS": "1",
+                                        "MEMORY_EMBEDDING_WORKER_INTERVAL_SECONDS": "4",
+                                        "MEMORY_EMBEDDING_QUERY_CACHE_TTL_SECONDS": "1"}):
+            first, q = wire()
+            sent = time.monotonic()
+            pending = pool.submit(ask, "丙")
+            o.until(lambda: o.rows("SELECT 1 FROM embedding_requests WHERE purpose='query' AND state='prepared'"))
+            time.sleep(0.3)
+            ctx.check("one request at a time leaves the second waiting unsent", peer.wires.empty())
+            q.put(({"error": {"message": "slow down"}}, 0, 429))
+            query, q = wire()
+            q.put(vectors([[1, 0]]))
+            pending.result()
+            documents = [first["input"]]
+            for _ in ROWS:
+                body, q = wire()
+                if len(documents) == 1:
+                    waited = time.monotonic() - sent
+                documents.append(body["input"])
+                q.put(vectors([[0, 1] if "Key: tea" in body["input"][0] else [1, 0]]))
+            o.until(lambda: o.op("memory", "vector-status")["covered"] == len(ROWS))
+            ctx.equal("a claim of one memory puts one bounded text in each request",
+                      ([len(texts) for texts in documents], {len(texts[0]) for texts in documents}), ([1] * 4, {60}))
+            # The Host's own values would ask again after 30 seconds, or look every 0.3.
+            ctx.check("a refusal is asked again once the retry and the interval allow it",
+                      documents[1] == first["input"] and 3.5 <= waited < 12)
+            pending = pool.submit(ask, "丙")
+            query, q = wire()
+            ctx.equal("a cached query past its lifetime is asked again", query["input"], ["丙"])
+            result = pending.result()
+            q.put(vectors([[1, 0]]))
+            time.sleep(0.5)
+            ctx.check("a request past its timeout fails the search's vector and is not sent again",
+                      result["provider_failure"] and peer.wires.empty())
+    stored = (o.svc.data / "core.sqlite").read_bytes() + (o.svc.data / "yuki.toml").read_bytes()
+    ctx.check("the environment's key is stored nowhere", CANARY.encode() not in stored)

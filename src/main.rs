@@ -157,7 +157,7 @@ async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
     health["memory_embedding_configured"] = json!(vectors);
     health["memory"] = json!({
         "mode":if vectors { "hybrid" } else { "lexical-only" },
-        "degraded":vectors && !vector_running
+        "degraded":vectors && settings::get().embedding.worker && !vector_running
     });
     let maintenance = if database.reader_ok {
         host::maintenance_state(&store).await.unwrap_or(Value::Null)
