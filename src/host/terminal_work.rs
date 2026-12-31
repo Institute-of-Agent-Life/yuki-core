@@ -387,7 +387,7 @@ pub(super) async fn callback(
 /// Bind a command to its run. False when the record has another run, or another command has this one.
 async fn bind(db: &mut SqliteConnection, h: &str, run: &str) -> Result<bool> {
     // An ended or a bound record stays as it is; a lost one goes on.
-    let bound = sqlx::query("UPDATE OR IGNORE terminal_work_calls SET run=?2,settled=CASE WHEN stage='unknown' THEN 0 ELSE settled END,
+    let bound = sqlx::query("UPDATE OR IGNORE terminal_work_calls SET run=?2,settled=CASE WHEN stage='unknown' THEN 0 ELSE settled END,doubt=NULL,doubted=NULL,
         stage=CASE WHEN stage IN('sent','unknown') THEN 'bound' ELSE stage END
         WHERE handle=?1 AND stage IN('sent','bound','ended','unknown') AND (run IS NULL OR run=?2)")
         .bind(h)
@@ -440,6 +440,8 @@ pub enum Found {
         run: String,
         manager: Option<String>,
     },
+    /// Nobody can say for now how it stands: `untold` by whoever answers, or `away` when none does.
+    Doubted { handle: String, doubt: &'static str },
     /// It ended.
     Ended(Exit),
     /// It never started.
@@ -476,6 +478,14 @@ pub(super) async fn found(db: &mut SqliteConnection, found: &Found) -> Result<bo
             .execute(db)
             .await?;
             Ok(towards.rows_affected() == 1)
+        }
+        Found::Doubted { handle, doubt } => {
+            let doubted = sqlx::query("UPDATE terminal_work_calls SET doubt=?1,doubted=unixepoch() WHERE handle=?2 AND stage IN('sent','bound') AND doubt IS NOT ?1")
+                .bind(doubt)
+                .bind(handle)
+                .execute(db)
+                .await?;
+            Ok(doubted.rows_affected() == 1)
         }
         Found::Runs {
             handle,

@@ -154,6 +154,15 @@ class Desk:
     def record(self, handle):
         return self.owner.rows("SELECT stage,run,ended,exit_code,settled FROM terminal_work_calls WHERE handle=?", handle)[0]
 
+    def doubt(self, handle):
+        return self.owner.rows("SELECT doubt FROM terminal_work_calls WHERE handle=?", handle)[0][0]
+
+    def later(self, handle, seconds=601):
+        """While the Host is stopped, that much time passes over a doubt."""
+        with closing(sqlite3.connect(self.owner.svc.data / "core.sqlite")) as db:
+            db.execute("UPDATE terminal_work_calls SET doubted=doubted-? WHERE handle=?", (seconds, handle))
+            db.commit()
+
     def work(self, handle):
         return self.owner.rows("SELECT w.id,w.status FROM terminal_work_calls t JOIN work_nodes w ON w.id=t.work"
                                " WHERE t.handle=?", handle)[0]
@@ -411,7 +420,8 @@ def in_another_environment(ctx, manager):
                 gone = json.loads((peer.folder / "ready.json").read_bytes())["pid"]
                 os.kill(gone, signal.SIGKILL)
                 owner.until(lambda: owner.rows("SELECT state FROM host_calls WHERE handle=?", carried) == [("unknown",)])
-                time.sleep(8)
+                # The Host waits seven seconds for this answer; its loop would have looked twice by now.
+                time.sleep(4.5)
                 ctx.equal("a command that is still being handed over is not looked for",
                           (desk.record(carried), looked(carried)), (("sent", None, None, None, 0), []))
             finally:
@@ -423,6 +433,25 @@ def in_another_environment(ctx, manager):
             desk.close()
             ctx.equal("it was handed over once",
                       [f["request_id"] for f in jobs.sent("terminal_exec_private")].count(carried), 1)
+            ctx.check("the Manager is asked for its name once, not before every command", len(jobs.sent("manager_identity")) <= 1)
+
+        # The store a command went to never comes back.
+        (peer.folder / "ready.json").unlink()
+        with owner.svc.running(environment=env):
+            owner.until(lambda: (peer.folder / "ready.json").is_file())
+            desk.open("旧环境不再回来")
+            orphan, frame = send("orphan")
+            jobs.become("second")
+            answer(frame, {})
+            desk.told("orphan")
+            desk.close()
+            owner.until(lambda: desk.doubt(orphan) == "untold")
+            ctx.equal("a replaced store is waited for at first", (desk.record(orphan)[0], desk.work(orphan)[1]), ("sent", "active"))
+        desk.later(orphan)
+        with owner.svc.running(environment=env):
+            owner.until(lambda: desk.record(orphan)[0] == "unknown")
+            ctx.equal("after a bounded time its command is unknown and holds its Work no longer; a late word still counts",
+                      (desk.record(orphan), desk.work(orphan)[1]), (("unknown", None, None, None, 0), "completed"))
     return owner.rows("SELECT stage,settled,manager FROM terminal_work_calls ORDER BY rowid")
 
 
@@ -481,7 +510,7 @@ class Shell(Computer):
         run = frame["run_id"]
         match frame["resource"], frame["action"]:
             case "terminal", "exec" if self.slow:
-                self.runs[run] = {"run_id": run, "status": "unknown", "pending": True, "phase": "starting",
+                self.runs[run] = {"run_id": run, "status": "unknown", "pending": True,
                                   "reason": "original_dispatch_not_confirmed"}
                 return None
             case "terminal", "exec":
@@ -489,6 +518,9 @@ class Shell(Computer):
                 return self.runs[run]
             case "terminal", "get":
                 return self.runs.get(frame["arguments"]["operation_id"], {"status": "not_found"})
+            case "terminal", "read" if self.runs[run].get("reason") == "original_dispatch_not_confirmed":
+                # No process yet: a read alone cannot tell it from one whose owner is gone.
+                return {**self.runs[run], "reason": "process_owner_lost", "output": "", "next_cursor": 0}
             case "terminal", "read":
                 return {**self.runs[run], "output": "", "next_cursor": 0}
             case "terminal", "close" | "cancel" if self.unsure:
@@ -602,7 +634,8 @@ def on_computer(ctx, manager, pair):
 
 
 def on_changing_computer(ctx, manager, pair):
-    """A Connector that tells where a command stands, answers late or not at all, and reports no exit."""
+    """The Connector's own words for a slow start and a lost observation (EXT-014 holds them against the package),
+    a stop with an unknown outcome, and an exit it never reports."""
     owner = Owner(ctx, "computer-phases", 63)
     peer = manager(owner, ctx.working / "computer-phases-peer")
     with Recorder() as model:
@@ -639,17 +672,19 @@ def on_changing_computer(ctx, manager, pair):
             owner.until(lambda: len(computer.did("get")) > 3)
             ctx.equal("a command that is only starting on the computer is not lost",
                       (desk.record(slow), desk.work(slow)[1]), (("sent", None, None, None, 0), "active"))
-            runs[slow].update(status="running", phase="running")
+            ctx.equal("nor asked for in a way that would call it lost", computer.did("read"), [])
+            del runs[slow]["reason"]
+            runs[slow].update(status="running", admitted=True)
             owner.until(lambda: desk.record(slow)[0] == "bound")
             listed = http(owner, "/agents/v1/terminals", app)["items"]
             ctx.equal("a run whose first answer never came is in its owner's list",
                       [(r["run_id"], r["device_id"], r["status"], r["pending"]) for r in listed],
                       [(slow, paired["device_id"], "running", True)])
-            runs[slow].update(phase="lost")
+            runs[slow].update(status="unknown", reason="terminal_observation_lost")
             computer.leave()
             computer = connect()
             owner.until(lambda: desk.record(slow)[0] == "unknown")
-            ctx.equal("a command nothing owns any more is lost, and holds its Work no longer",
+            ctx.equal("a command whose observation broke off is unknown, and holds its Work no longer",
                       (desk.record(slow)[1:], desk.work(slow)[1]), ((slow, None, None, 1), "completed"))
 
             desk.open("电脑上两条，一条要关")
@@ -674,8 +709,34 @@ def on_changing_computer(ctx, manager, pair):
             owner.until(lambda: desk.record(stubborn)[0] == "ended")
             ctx.equal("each command went to the computer once", sorted(r for a, r in computer.did("exec")),
                       sorted((quiet, stubborn, last)))
+            desk.open("启动到一半就没有下文")
+            far = launch("far", "wait")
+            computer.slow = True
+            reply(desk.answer, calls=[call("cut", "run_command", {"command": "serve", "device": paired["device_id"]})])
+            cut = owner.until(lambda: [r for _, r in computer.did("exec") if r not in (quiet, stubborn, last, far)])[0]
             computer.leave()
+            desk.told("cut")
+            desk.close()
+            computer = connect()
+            owner.until(lambda: desk.doubt(cut) == "untold" and desk.doubt(far) is None)
+            computer.leave()
+            owner.until(lambda: desk.doubt(far) == "away")
+            ctx.equal("a computer that left takes no doubt back and gives nothing up",
+                      (desk.doubt(cut), desk.record(cut)[0], desk.record(far)[0], desk.work(far)[1]),
+                      ("untold", "sent", "bound", "active"))
             took = round(time.monotonic() - started, 1)
+        desk.later(cut)
+        desk.later(far, 8 * 24 * 3600)
+        with owner.svc.running():
+            owner.until(lambda: desk.record(far)[0] == "unknown")
+            ctx.equal("a computer that stays away for a week holds no Work by its command, and the shorter wait needs its word",
+                      (desk.record(far), desk.record(cut)[0]), (("unknown", far, None, None, 0), "sent"))
+            computer = Shell(owner.svc.address, paired, runs)
+            computer.start()
+            owner.until(lambda: desk.record(cut)[0] == "unknown")
+            ctx.equal("a start nobody can confirm is unknown after a bounded time, neither done nor refused",
+                      (desk.record(cut), desk.work(cut)[1]), (("unknown", None, None, None, 0), "completed"))
+            computer.leave()
     return {"seconds": took, "listed": listed}
 
 

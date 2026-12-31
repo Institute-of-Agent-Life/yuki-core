@@ -10,6 +10,8 @@
 -- a plugin carries to a computer over its own connection is settled from the start: nobody reports its end.
 -- manager: the durable id of the Manager's store the command was handed to. Only that one can say that it never
 -- had it, or that its exit is acknowledged.
+-- doubt, doubted: why nobody can say how the command stands, and since when: whoever answers does not know (untold),
+-- or nobody answers (away). Kept here so that a restart begins no new wait.
 PRAGMA defer_foreign_keys=ON;
 PRAGMA legacy_alter_table=ON;
 DROP TRIGGER erase_terminal_run;
@@ -20,7 +22,8 @@ CREATE TABLE turn_terminal_calls (
  manager TEXT, finish TEXT CHECK(finish IN('wait','keep','close')),
  stage TEXT CHECK(stage IN('sent','bound','ended','refused','unknown')),
  ended TEXT CHECK(ended IN('succeeded','failed','cancelled')), exit_code INTEGER,
- settled INTEGER NOT NULL DEFAULT 0 CHECK(settled IN(0,1)), UNIQUE(plugin,run),
+ settled INTEGER NOT NULL DEFAULT 0 CHECK(settled IN(0,1)), doubt TEXT CHECK(doubt IN('untold','away')), doubted INTEGER,
+ UNIQUE(plugin,run), CHECK((doubt IS NULL)=(doubted IS NULL)),
  CHECK(run IS NULL OR tool='terminal_exec'), CHECK((tool='terminal_exec')=(stage IS NOT NULL)),
  CHECK((tool='terminal_exec')=(finish IS NOT NULL)),
  CHECK(stage IS NULL OR (stage='ended')=(ended IS NOT NULL)), CHECK(ended IS NULL OR run IS NOT NULL));

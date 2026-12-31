@@ -918,7 +918,35 @@ async fn socket() -> Result<Channel> {
     Err("plugin_grant_unavailable".into())
 }
 
+/// The Manager's store, as it was last named on this socket. A Manager that starts again makes its socket
+/// anew, so the name holds for as long as the socket is the same one and answers.
+static NAMED: LazyLock<Mutex<Option<(Place, Option<String>)>>> = LazyLock::new(Mutex::default);
+type Place = (u64, u64, i64, i64);
+#[cfg(unix)]
+fn place() -> Option<Place> {
+    use std::os::unix::fs::MetadataExt;
+    let found = std::fs::symlink_metadata(manager_path()?).ok()?;
+    Some((found.dev(), found.ino(), found.ctime(), found.ctime_nsec()))
+}
+#[cfg(not(unix))]
+fn place() -> Option<Place> {
+    None
+}
+
 async fn open(method: &str, args: Value, key: Option<&str>) -> Result<(Value, Channel)> {
+    let asked = place();
+    let answer = exchange(method, args, key).await;
+    match &answer {
+        Ok((header, _)) => {
+            if let (Some(place), Some(name)) = (asked, header["manager"].as_str()) {
+                *NAMED.lock().unwrap() = Some((place, Some(name.to_owned())));
+            }
+        }
+        Err(_) => *NAMED.lock().unwrap() = None,
+    }
+    answer
+}
+async fn exchange(method: &str, args: Value, key: Option<&str>) -> Result<(Value, Channel)> {
     let result = timeout(Duration::from_secs(7), async {
         let mut stream = socket().await?;
         let mut message = json!({"method":method,"args":args});
@@ -1032,6 +1060,7 @@ pub(crate) async fn submit_private(args: &Value, values: &Value, key: &str) -> S
     }
     let limit = Duration::from_secs(7);
     let Ok(Ok(mut stream)) = timeout(limit, socket()).await else {
+        *NAMED.lock().unwrap() = None;
         return Submitted::Unsent;
     };
     let answer = timeout(limit, async {
@@ -1046,17 +1075,30 @@ pub(crate) async fn submit_private(args: &Value, values: &Value, key: &str) -> S
     .await;
     match answer {
         Ok(Ok(value)) if value.is_object() => Submitted::Answer(value),
-        _ => Submitted::Lost,
+        _ => {
+            *NAMED.lock().unwrap() = None;
+            Submitted::Lost
+        }
     }
 }
 pub(crate) async fn rpc(method: &str, args: Value, key: &str) -> Result<Value> {
     Ok(open(method, args, Some(key)).await?.0)
 }
-/// The durable id of the Manager's store. None where it has none, or none answers.
+/// The durable id of the Manager's store, asked for once per Manager. None where it has none, or none answers.
 pub(crate) async fn manager() -> Option<String> {
-    let asked = rpc("manager_identity", json!({}), "manager-identity");
-    let answer = timeout(Duration::from_secs(7), asked).await.ok()?.ok()?;
-    answer["manager"].as_str().map(str::to_owned)
+    let place = place()?;
+    let named = NAMED.lock().unwrap().clone();
+    if let Some((known, name)) = named
+        && known == place
+    {
+        return name;
+    }
+    let answer = rpc("manager_identity", json!({}), "manager-identity")
+        .await
+        .ok()?;
+    let name = answer["manager"].as_str().map(str::to_owned);
+    *NAMED.lock().unwrap() = Some((place, name.clone()));
+    name
 }
 pub(super) async fn read_manager(method: &str) -> Result<Value> {
     let v = rpc(method, json!({}), &credentials::random::<24>()?).await?;
