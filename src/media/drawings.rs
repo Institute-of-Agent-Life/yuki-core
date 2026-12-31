@@ -211,6 +211,25 @@ fn remove(directory: &Root, name: &str, digest: &str) -> Result<()> {
     directory.sync()
 }
 
+/// The file a draft became, if its writer died before it recorded that. While the draft is there it is the same file;
+/// where the draft moved, it is the recorded picture under one of its names that no other record has (`taken`).
+fn became(directory: &Root, full: &str, digest: &str, taken: &[String]) -> Result<Option<String>> {
+    let written = directory.file_identity_optional(&draft(full))?;
+    for name in names(full) {
+        let is_it = match written {
+            Some(_) => directory.file_identity_optional(&name)? == written,
+            None if taken.contains(&name) => false,
+            None => directory
+                .snapshot_optional(&name)?
+                .is_some_and(|found| found.digest == digest),
+        };
+        if is_it {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
 /// The next forgotten drawings after `last` leave the workspace, and drafts whose writer is gone. One that cannot be
 /// read now is met again on the next round and holds up no other.
 async fn tidy(store: &Store, last: &mut (String, String)) -> Result<()> {
@@ -233,20 +252,19 @@ async fn tidy(store: &Store, last: &mut (String, String)) -> Result<()> {
         let done = async {
             if let Some(full) = name.strip_prefix('.') {
                 // Its writer may have died just after it gave the picture its name: that file is the drawing's too.
-                let (full, draft) = (full.to_owned(), name.clone());
-                let became = files(store, move |directory| {
-                    let Ok(written) = directory.file_identity(&draft) else {
-                        return Ok(None);
-                    };
-                    let is_it = |name: &String| {
-                        directory
-                            .file_identity(name)
-                            .is_ok_and(|found| found == written)
-                    };
-                    Ok(names(&full).into_iter().find(is_it))
+                let taken: Vec<String> = sqlx::query_scalar(
+                    "SELECT name FROM drawing_files WHERE run!=? AND name IN(SELECT value FROM json_each(?))",
+                )
+                .bind(&run)
+                .bind(serde_json::to_string(&names(full))?)
+                .fetch_all(store.readers())
+                .await?;
+                let (full, drawn) = (full.to_owned(), digest.clone());
+                let file = files(store, move |directory| {
+                    became(directory, &full, &drawn, &taken)
                 })
                 .await?;
-                if let Some(Some(name)) = became {
+                if let Some(Some(name)) = file {
                     let (run, digest) = (run.clone(), digest.clone());
                     change(store, Change::Kept { run, name, digest }).await?;
                 }
@@ -295,8 +313,16 @@ pub(crate) async fn serve(store: Store, mut end: tokio::sync::watch::Receiver<bo
 
 /// Downloads a picture from the short-lived address its vendor answered with. Only a configured
 /// origin may be private; any other host must resolve to public addresses alone, and the
-/// connection goes to the addresses that were checked.
-pub(crate) async fn fetch(store: &Store, address: &str) -> Result<Vec<u8>> {
+/// connection goes to the addresses that were checked. `allowed` judges every address before it is asked, those it is
+/// sent on to among them.
+pub(crate) async fn fetch(
+    store: &Store,
+    address: &str,
+    allowed: impl Fn(&str) -> bool,
+) -> Result<Vec<u8>> {
+    if !allowed(address) {
+        return Err("picture address not allowed".into());
+    }
     if let Some(found) = runtime(store)?.direct(address, ANSWER).await? {
         return Ok(found.data);
     }
@@ -330,6 +356,9 @@ pub(crate) async fn fetch(store: &Store, address: &str) -> Result<Vec<u8>> {
                 .and_then(|v| v.to_str().ok())
                 .ok_or("picture redirect")?;
             next = url.join(target)?.to_string();
+            if !allowed(&next) {
+                return Err("picture address not allowed".into());
+            }
             continue;
         }
         if !response.status().is_success() {
@@ -373,6 +402,32 @@ mod tests {
         remove(&root, &full, &drawn.digest).unwrap();
         assert_eq!(read(&full), Some(b"Yuki's".to_vec()));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        drop(root);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_whose_draft_moved_is_found_by_its_bytes_unless_another_drawing_has_it() {
+        let dir = std::env::temp_dir().join(format!("yuki-became-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let root = Root::open(&dir).unwrap();
+        let drawn = Snapshot::new(b"drawn".to_vec()).unwrap().digest;
+        let name = "6ccf1ac1-af55-5c6a-bcfd-02241e876715-1.png";
+        let [short, full] = names(name);
+        let find = |taken: &[String]| became(&root, name, &drawn, taken);
+        assert_eq!(find(&[]).unwrap(), None);
+        std::fs::write(dir.join(&short), b"drawn").unwrap();
+        assert_eq!(find(&[]).unwrap(), Some(short.clone()));
+        let other = [short];
+        std::fs::write(dir.join(&full), b"drawn").unwrap();
+        assert_eq!(find(&other).unwrap(), Some(full.clone()));
+        std::fs::write(dir.join(&full), b"Yuki's").unwrap();
+        assert_eq!(find(&other).unwrap(), None);
+        // One that cannot be read now is no answer: the record stays.
+        std::fs::remove_file(dir.join(&full)).unwrap();
+        std::fs::create_dir(dir.join(&full)).unwrap();
+        assert!(find(&other).is_err());
         drop(root);
         std::fs::remove_dir_all(dir).unwrap();
     }
