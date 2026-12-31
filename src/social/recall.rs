@@ -61,7 +61,7 @@ pub(crate) async fn original(
         }
     }
     let execution: String = row.get("namespace");
-    if crate::privacy::source::execution_erased(db, &execution, None).await? {
+    if crate::privacy::source::product_erased(db, &execution, None).await? {
         return Err("execution source erased".into());
     }
     if row.get::<&str, _>("kind") != "self" || row.get::<&str, _>("status") != "active" {

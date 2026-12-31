@@ -57,7 +57,12 @@ def exercise(ctx):
             words = json.dumps([{"role": "user", "content": "旧书摊今天开门"}], ensure_ascii=False)
             beside(o, ("INSERT INTO exec_compacts(id,execution,generation,profile,source_logical,candidate,covered,logical,base,"
                        "selected,retained,summary,state) VALUES('overheard-summary',?,1,'fixture',?,'c',1,'overheard-paid',?,?,?,?,'published')",
-                       (execution, logical, words, words, words, "有人说旧书摊今天开门")))
+                       (execution, logical, words, words, words, "有人说旧书摊今天开门")),
+                   ("INSERT INTO operations(namespace,operation_id,action,target,payload,state,result)"
+                    " VALUES(?,'overheard-draw','external','draw','{}','confirmed','{}')", (execution,)),
+                   ("INSERT INTO drawings(id,execution,operation,logical,state,result) VALUES('overheard-drawing',?,'overheard-draw',"
+                    "'overheard-drawn','failed','{\"message\":\"没画成\"}')", (execution,)),
+                   ("INSERT INTO drawing_files(run,name,digest) VALUES('overheard-drawing','n','d')", ()))
             o.op("privacy", "erase", "overheard-erase", PEOPLE["B"], json.dumps([chat[0]]))
             ctx.equal("its erasure cleans the request that showed it and leaves what the turn remembered of its own",
                       (o.rows("SELECT r.request_json FROM model_requests r JOIN activations a ON a.id=r.activation"
@@ -66,6 +71,9 @@ def exercise(ctx):
             ctx.equal("and the turn's private summary of it, which no later run can begin from",
                       o.rows("SELECT state,base,selected,retained,summary FROM exec_compacts WHERE execution=?", execution),
                       [("invalid", None, None, None, None)])
+            ctx.equal("a drawing the turn asked for rests on nothing it only read, and stays",
+                      o.rows("SELECT d.result,f.doomed FROM drawings d JOIN drawing_files f ON f.run=d.id WHERE d.execution=?", execution),
+                      [('{"message":"没画成"}', 0)])
             again, wire, q = room.open(asker, "还有谁")
             reply(q, "NO_REPLY")
             o.finished(again)

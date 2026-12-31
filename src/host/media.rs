@@ -92,7 +92,7 @@ pub(super) async fn select(
                 .bind(&producer)
                 .fetch_one(&mut *conn)
                 .await?;
-            if source::execution_erased(conn, &producer, src).await? {
+            if source::product_erased(conn, &producer, src).await? {
                 return Err("original version erased".into());
             }
             dependencies.extend(

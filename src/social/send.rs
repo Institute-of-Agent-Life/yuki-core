@@ -527,8 +527,7 @@ pub async fn settle(
     let child: String = row.try_get("child")?;
     let stage: String = row.try_get("stage")?;
     let entry: String = row.try_get("entry")?;
-    let erased =
-        crate::privacy::source::execution_erased(conn, exec, row.try_get("source")?).await?;
+    let erased = crate::privacy::source::product_erased(conn, exec, row.try_get("source")?).await?;
     let echoes:Vec<i64>=sqlx::query_scalar("SELECT e.id FROM event_locators l JOIN events e ON e.id=l.event_id
       WHERE l.receiver=? AND l.native_id=? AND e.entry_id=? AND json_extract(e.envelope,'$.kind')='echo' ORDER BY e.id LIMIT 2")
       .bind(&stage).bind(&locator).bind(&entry).fetch_all(&mut *conn).await?;
