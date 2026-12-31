@@ -524,5 +524,8 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         Change::Participation(change) => super::participation::apply(conn, change).await,
         Change::AuxModel(change) => super::aux_model::apply(conn, change).await,
         Change::Call(call) => super::calls::apply(conn, call).await,
+        Change::CommandEnded(exit) => {
+            Ok(json!(super::terminal_work::ended(conn, exit, None).await?))
+        }
     }
 }

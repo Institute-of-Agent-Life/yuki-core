@@ -10,7 +10,7 @@ use sqlx::{Row, SqliteConnection};
 /// One condition a wait ends on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Term {
-    /// A run this Work owns finishes.
+    /// A run this Work owns, a command of its tree included, finishes.
     Run(String),
     /// A new message arrives in this conversation.
     Message,
@@ -141,7 +141,10 @@ pub async fn propose(
                     if watched.rows_affected() == 0 {
                         return Err("delegation wait unavailable or repeated".into());
                     }
-                } else if !known && !drawing {
+                } else if !known
+                    && !drawing
+                    && !crate::host::terminal_work::owned(conn, work, key).await?
+                {
                     return Err("run is not owned by this Work".into());
                 }
                 if known {
@@ -248,7 +251,7 @@ async fn candidate(
         }
         Some("owned_run") => {
             let key = term["target"].as_str().ok_or("lost child target")?;
-            let ended = sqlx::query_scalar(
+            let ended: Option<String> = sqlx::query_scalar(
                 "SELECT 'child:'||b.work||':'||b.status FROM work_delegation_watches t
                  JOIN work_result_boundaries b ON b.work=t.work AND b.mail>t.after_mail
                  WHERE t.wait=?3 AND t.work=?2 AND b.mail=(
@@ -271,6 +274,12 @@ async fn candidate(
             .bind(id)
             .fetch_optional(&mut *conn)
             .await?;
+            let ended = match ended {
+                Some(hit) => Some(hit),
+                None => crate::host::terminal_work::outcome(conn, work, key)
+                    .await?
+                    .map(|status| format!("run:{key}:{status}")),
+            };
             match ended {
                 Some(hit) => Some(hit),
                 // A delegation's request or control result that reached this Work before its

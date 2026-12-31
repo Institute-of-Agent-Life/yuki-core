@@ -175,8 +175,44 @@ pub async fn private_input(conn: &mut SqliteConnection, exec: &str) -> Result<Ve
         None => Ok(Vec::new()),
     }
 }
+/// Mail that asks for another request. A command's exit does not: it is read with the next one.
 pub async fn has_mail(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_runs r JOIN work_mail m ON m.work=r.work WHERE r.execution=? AND m.body IS NOT NULL AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=r.work),0))").bind(exec).fetch_one(conn).await?)
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_runs r JOIN work_mail m ON m.work=r.work WHERE r.execution=? AND m.body IS NOT NULL AND m.kind!='sandbox_completion' AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=r.work),0))").bind(exec).fetch_one(conn).await?)
+}
+/// A command launched in `work` ended. A completion that waited for it commits as accepted; a Work that
+/// goes on gets the one notice, unless it read the exit itself.
+pub(crate) async fn command_ended(
+    conn: &mut SqliteConnection,
+    work: &str,
+    exec: &str,
+    launch: &str,
+    notice: Option<&str>,
+) -> Result<()> {
+    delegation::release(conn, work).await?;
+    let live: bool = sqlx::query_scalar("SELECT status IN('active','need_input','queued') AND goal IS NOT NULL FROM work_nodes WHERE id=?")
+        .bind(work)
+        .fetch_one(&mut *conn)
+        .await?;
+    if let Some(notice) = notice.filter(|_| live) {
+        let key = format!("completion:{launch}");
+        mailbox::put(conn, work, exec, &key, "sandbox_completion", notice, None).await?;
+    }
+    Ok(())
+}
+/// The Work read a command's exit before the notice of it: the unread notice says nothing new.
+pub(crate) async fn command_read(
+    conn: &mut SqliteConnection,
+    work: &str,
+    exec: &str,
+    launch: &str,
+) -> Result<()> {
+    sqlx::query("UPDATE work_mail SET body=NULL WHERE work=?1 AND origin_execution=?2 AND source_key=?3 AND id>coalesce((SELECT watermark FROM work_consumption WHERE work=?1),0)")
+        .bind(work)
+        .bind(exec)
+        .bind(format!("completion:{launch}"))
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 pub async fn settle(
     conn: &mut SqliteConnection,

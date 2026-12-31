@@ -447,6 +447,7 @@ async fn execute(args: Args) -> Result<()> {
             let runner = runtime::main::start(store.clone(), owner.data.clone(), qq.clone())?;
             let history = history::start(store.clone());
             let secrets = privacy::secrets::start(store.clone());
+            let exits = host::terminal_exits::start(store.clone());
             if let Some(domain) = &store.control {
                 for name in ["work", "automation", "subagents"] {
                     let on = name != "automation" || settings::get().automation.enabled;
@@ -491,6 +492,8 @@ async fn execute(args: Args) -> Result<()> {
             let _ = history.await;
             secrets.abort();
             let _ = secrets.await;
+            exits.abort();
+            let _ = exits.await;
             if let Some(runner) = runner {
                 runner.abort();
                 let _ = runner.await;

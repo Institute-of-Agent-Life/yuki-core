@@ -1,6 +1,7 @@
 mod activity;
 mod aux_model;
 pub(crate) mod calls;
+mod command_secrets;
 mod commands;
 pub(crate) mod configuration;
 mod control;
@@ -24,7 +25,8 @@ mod process;
 mod recall;
 pub(crate) mod selected_processor;
 mod send;
-mod terminal_work;
+pub(crate) mod terminal_exits;
+pub(crate) mod terminal_work;
 use crate::{
     Result,
     store::{Mutation, Store},
@@ -66,6 +68,8 @@ pub enum Change {
     Reported(i64, String),
     /// The sender of a message the deployment's limits refused was told, with this outcome.
     LimitReported(i64, String),
+    /// A run ended, by its Manager's own report.
+    CommandEnded(terminal_work::Exit),
 }
 pub(crate) async fn write(store: &Store, change: Change) -> Result<Value> {
     store.write(Mutation::Host(Box::new(change))).await
@@ -525,6 +529,9 @@ impl Hub {
         };
         if personal::device_link::reaches(store, &r).await? {
             return personal::device_link::run(store, &r, &generation, &handle).await;
+        }
+        if command_secrets::named(&r) {
+            return command_secrets::run(store, &r, &generation, &handle).await;
         }
         let result = session
             .call(store, &method, params, Some(handle.clone()))

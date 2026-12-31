@@ -971,7 +971,45 @@ pub(super) async fn environment_write(
         _ => json!({"error":"sandbox_unavailable","uncertain":true}),
     }))
 }
-async fn rpc(method: &str, args: Value, key: &str) -> Result<Value> {
+/// Whether this deployment names a Manager the Host can ask.
+pub(crate) fn managed() -> bool {
+    manager_path().is_some()
+}
+/// What became of a request that may have started a command.
+pub(crate) enum Submitted {
+    Answer(Value),
+    /// The Manager took no byte of it.
+    Unsent,
+    Lost,
+}
+/// One command with its private values, on the only method that takes them.
+pub(crate) async fn submit_private(args: &Value, values: &Value, key: &str) -> Submitted {
+    let frame =
+        json!({"method":"terminal_exec_private","args":args,"request_id":key,"secret_env":values});
+    let data = format!("{frame}\n");
+    if data.len() > 262144 {
+        return Submitted::Answer(json!({"error":"request_too_large"}));
+    }
+    let limit = Duration::from_secs(7);
+    let Ok(Ok(mut stream)) = timeout(limit, socket()).await else {
+        return Submitted::Unsent;
+    };
+    let answer = timeout(limit, async {
+        stream.get_mut().write_all(data.as_bytes()).await?;
+        let mut line = Vec::new();
+        (&mut stream)
+            .take(262145)
+            .read_until(b'\n', &mut line)
+            .await?;
+        Ok::<Value, Box<dyn std::error::Error + Send + Sync>>(serde_json::from_slice(&line)?)
+    })
+    .await;
+    match answer {
+        Ok(Ok(value)) if value.is_object() => Submitted::Answer(value),
+        _ => Submitted::Lost,
+    }
+}
+pub(crate) async fn rpc(method: &str, args: Value, key: &str) -> Result<Value> {
     Ok(open(method, args, Some(key)).await?.0)
 }
 pub(super) async fn read_manager(method: &str) -> Result<Value> {

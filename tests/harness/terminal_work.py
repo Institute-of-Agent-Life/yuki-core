@@ -234,23 +234,25 @@ def exercise(ctx, sdk, profile="ci"):
             _, q = o.wire(model)
             other, q = accepted(q)
             ctx.check("distinct Work accepted from new real ingress", other != w)
+            # Upstream (sandbox/client.py) lets a person's later task read a command of an earlier one.
             reply(
-                q, calls=[call("guess", "read_command", {"id": receipt["run_id"]})]
+                q, calls=[call("again", "read_command", {"id": receipt["run_id"]})]
             )
+            f = take()
+            scope = p.rpc("terminal.scope", {"handle": f["params"]["handle"]})
+            ctx.equal(
+                "the same person's other Work reads the original run without owning it",
+                (scope["mode"], scope["work_id"], scope["launch_request"], scope["run_id"]),
+                ("read", other, h, receipt["run_id"]),
+            )
+            p.rpc("terminal.bind", {**receipt, "handle": f["params"]["handle"]}, False)
+            p.answer(f, {"pending": True})
+            _, q = o.wire(model)
+            reply(q, calls=[call("guess", "read_command", {"id": "no-such-run"})])
             wire, q = o.wire(model)
-            ctx.check(
-                "cross Work guess produced no physical call",
-                len(list(p.folder.glob("call-*.json"))) == 4,
-            )
-            ctx.check(
-                "cross Work refusal reaches its own caller",
-                "manager-original-run"
-                not in next(
-                    m["content"]
-                    for m in wire["messages"]
-                    if m.get("tool_call_id") == "guess"
-                ),
-            )
+            guess = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "guess"))
+            ctx.equal("a guessed run is refused to its own caller without a physical call",
+                      (guess.get("error"), len(list(p.folder.glob("call-*.json")))), ("run_not_found", 5))
             reply(
                 q,
                 calls=[call("second", "run_command", {"command": "second fixture"})],
@@ -343,7 +345,7 @@ def exercise(ctx, sdk, profile="ci"):
         "independent_work": other,
         "manager_request": h,
         "recovered_request": h2,
-        "cross_work_dispatches": 0,
+        "same_person_cross_work_reads": 1,
         "physical_launches": 2,
         "recovered_effect": "unknown",
         "interrupted_observation": {

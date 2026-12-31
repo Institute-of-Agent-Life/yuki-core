@@ -70,6 +70,22 @@ pub(crate) async fn run(
     generation: &str,
     handle: &str,
 ) -> Result<Value> {
+    let call = Call {
+        store,
+        request,
+        generation,
+        handle,
+    };
+    carry(store, request, generation, handle, call.perform()).await
+}
+/// Dispatch a plugin's call, let the Host itself perform it, and settle it with what came of that.
+pub(crate) async fn carry(
+    store: &Store,
+    request: &calls::Request,
+    generation: &str,
+    handle: &str,
+    perform: impl Future<Output = Result<Outcome>>,
+) -> Result<Value> {
     let dispatched = write(
         store,
         Change::Call(calls::Change::Dispatch {
@@ -90,23 +106,16 @@ pub(crate) async fn run(
         .await?;
         return Err(error);
     }
-    let call = Call {
-        store,
-        request,
-        generation,
-        handle,
-    };
-    let (body, error) = match call.perform().await {
+    let (body, error) = match perform.await {
         Ok(Outcome::Done(data)) => (json!({"ok":true,"data":data}), false),
         Ok(Outcome::Refused(code, message)) => (
             json!({"ok":false,"error":code,"data":{"message":message}}),
             false,
         ),
-        // Whatever broke after dispatch, the computer may have acted.
-        Ok(Outcome::Unknown) | Err(_) => (
-            json!({"code":-32010,"message":"the computer's answer was lost"}),
-            true,
-        ),
+        // Whatever broke after dispatch, the other side may have acted.
+        Ok(Outcome::Unknown) | Err(_) => {
+            (json!({"code":-32010,"message":"the answer was lost"}), true)
+        }
     };
     write(
         store,
@@ -121,12 +130,12 @@ pub(crate) async fn run(
     .await
 }
 
-enum Outcome {
+pub(crate) enum Outcome {
     Done(Value),
     Refused(String, String),
     Unknown,
 }
-fn refused(code: &str, message: &str) -> Outcome {
+pub(crate) fn refused(code: &str, message: &str) -> Outcome {
     Outcome::Refused(code.into(), message.into())
 }
 
