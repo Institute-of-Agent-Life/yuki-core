@@ -356,8 +356,8 @@ async fn change(
             return Err(said(format!("{} 没有修改：{why}。", spec.key)));
         }
         sqlx::query(
-            "INSERT INTO config_overrides VALUES(?,?,?,?,1) ON CONFLICT(key,scope,scope_id)
-             DO UPDATE SET value=excluded.value,version=config_overrides.version+1",
+            "INSERT INTO config_overrides VALUES(?,?,?,?) ON CONFLICT(key,scope,scope_id)
+             DO UPDATE SET value=excluded.value",
         )
         .bind(&spec.key)
         .bind(scope)
@@ -376,6 +376,15 @@ async fn change(
             .execute(&mut *conn)
             .await?;
     }
+    let version: i64 = sqlx::query_scalar(
+        "INSERT INTO config_versions VALUES(?,?,?,1) ON CONFLICT(key,scope,scope_id)
+         DO UPDATE SET version=config_versions.version+1 RETURNING version",
+    )
+    .bind(&spec.key)
+    .bind(scope)
+    .bind(id)
+    .fetch_one(&mut *conn)
+    .await?;
     let number = changes::record(
         conn,
         who,
@@ -384,7 +393,7 @@ async fn change(
             target: &spec.key,
             before: json!(before),
             after: json!(to),
-            detail: json!({"scope":scope,"scope_id":id}),
+            detail: json!({"scope":scope,"scope_id":id,"version":version}),
         },
     )
     .await?;
@@ -464,17 +473,16 @@ pub(super) async fn rollback(
     let detail: Value = serde_json::from_str(row.try_get("detail")?)?;
     let scope = detail["scope"].as_str().ok_or("state_mismatch")?;
     let id = detail["scope_id"].as_str().ok_or("state_mismatch")?;
-    let newer: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM chat_changes WHERE id>?1 AND command LIKE 'config %' AND target=?2
-          AND json_extract(detail,'$.scope')=?3 AND json_extract(detail,'$.scope_id')=?4)",
+    // Who changed it later may be forgotten, with their change. The count is not.
+    let now: Option<i64> = sqlx::query_scalar(
+        "SELECT version FROM config_versions WHERE key=? AND scope=? AND scope_id=?",
     )
-    .bind(number)
     .bind(&spec.key)
     .bind(scope)
     .bind(id)
-    .fetch_one(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    if newer {
+    if now.is_none() || now != detail["version"].as_i64() {
         return Err(said("该作用域之后已有其他修改，拒绝覆盖较新的值。"));
     }
     let before: Option<String> = serde_json::from_str(row.try_get("before")?)?;

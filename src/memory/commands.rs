@@ -469,8 +469,16 @@ pub async fn deliver(store: Store, qq: qq::Hub) {
                     return Ok(r);
                 }
                 crate::social::deliver(&store, &qq, &exec, &id, &actor).await
-            }
-            .await;
+            };
+            // How a reply is split is a setting of who asked and of their group.
+            let scope = match store.readers().acquire().await {
+                Ok(mut reader) => crate::settings::stored::scope(&mut reader, &exec).await,
+                Err(error) => Err(error.into()),
+            };
+            let delivery = match scope {
+                Ok(scope) => crate::settings::stored::within(scope, delivery).await,
+                Err(error) => Err(error),
+            };
             if let Ok(r) = delivery
                 && let Some(state @ ("unknown" | "failed" | "confirmed")) = r["state"].as_str()
             {

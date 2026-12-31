@@ -48,6 +48,11 @@ impl ReflectionBudget {
         self.quiet_seconds = self.quiet_seconds.or(Some(300));
     }
 
+    /// The timezone and the calls of a day.
+    pub(crate) fn bounds(&self) -> (&str, u32) {
+        (&self.timezone, self.max_daily_calls)
+    }
+
     pub(crate) fn quiet_seconds(&self) -> Option<u32> {
         self.quiet_seconds
     }

@@ -471,6 +471,7 @@ async fn execute(args: Args) -> Result<()> {
             store.media = Some(media::Runtime::open(&owner.data, config.media)?);
             media::recover(&store).await?;
             let vectors = memory::embedding::start(&mut store, config.memory).await?;
+            settings::stored::vectors(store.vectors.is_some());
             let extraction = memory::extract::start(store.clone(), config.extraction).await?;
             store.search = model::search::start(config.search)?;
             store
