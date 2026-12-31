@@ -1481,6 +1481,7 @@ async fn a_message_is_read_the_same_way_for_everyone() {
             Ask::Command => "command",
             Ask::Plugin(_) => "plugin",
             Ask::Confirm(_) => "confirm",
+            Ask::Other(_) => "other",
             Ask::Forget(Request::Preview) => "preview",
             Ask::Forget(Request::Invalid) => "invalid",
             Ask::Forget(Request::Agree(_)) => "agree",

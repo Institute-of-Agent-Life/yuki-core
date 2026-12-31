@@ -607,6 +607,7 @@ async fn take(
         return Err("lost connection".into());
     }
     // A platform's ID is one of its conversation, and an echo or a recall is no message.
+    // QQ tells time in seconds: a message of the very second of an `/ai new` is not lost for it.
     let eligible: bool = sqlx::query_scalar(
         "WITH here AS(SELECT d.id,d.closed_at FROM entries d LEFT JOIN assignments s ON s.id=d.actor_stage
             LEFT JOIN accounts a ON a.id=s.account_id
@@ -624,7 +625,7 @@ async fn take(
                AND NOT EXISTS(SELECT 1 FROM recovered_groups WHERE ?7 IS NOT NULL AND namespace=?5 AND native_group=?6))
             ELSE NOT EXISTS(SELECT 1 FROM here WHERE closed_at>=?8)
              AND NOT EXISTS(SELECT 1 FROM main_controls c JOIN events x ON x.id=c.event JOIN here ON here.id=x.entry_id
-               WHERE c.command='/ai new' AND coalesce(x.occurred_at,x.observed_at)>=?8) END",
+               WHERE c.command='/ai new' AND coalesce(x.occurred_at,x.observed_at)>?8) END",
     )
     .bind(&target.entry)
     .bind(target.generation)
