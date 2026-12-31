@@ -1,6 +1,6 @@
 //! Web search, and the connections beside the chat models.
 use super::{Answer, Call, File, Plan, after, usage};
-use crate::{Result, commands::said};
+use crate::{Result, commands::said, model::profile_store::runtime::address};
 use serde_json::{Map, Value, json};
 
 const RETIRED: &str = "Tavily 在这里已停用，联网只用模型自带的搜索。没有修改。";
@@ -217,11 +217,12 @@ pub(super) async fn connection(call: &Call<'_>, file: &File, rest: &str) -> Resu
                 ));
             }
             let from = file.profile(source)?;
-            if !from["base_url"].is_string() {
-                return Err(said("独立连接需要直接写明地址的 API 配置。"));
-            }
+            // The key goes along, so the address is the one that key is sent to now.
+            let Some(url) = address(from)? else {
+                return Err(said("独立连接需要写明地址的 API 配置。"));
+            };
             // A chat endpoint takes the compatible path, not DashScope's native one.
-            let made = json!({"base_url":from["base_url"],
+            let made = json!({"base_url":url,
                 "api_key_env":from["api_key_env"].as_str().unwrap_or_default(),
                 "provider":"openai_compatible","model":model});
             Plan::new(

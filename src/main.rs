@@ -446,6 +446,13 @@ async fn execute(args: Args) -> Result<()> {
                     &owner.data,
                     path,
                     config.operator_registry_file.as_deref(),
+                    baseline.clone(),
+                )?);
+                model::profile_store::recover(&store, &owner.data).await?;
+                store.profile_files = Some(model::profile_store::Service::open(
+                    &owner.data,
+                    path,
+                    config.operator_registry_file.as_deref(),
                     baseline,
                 )?);
                 let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM core_meta WHERE key='model-profile-active-operation')")

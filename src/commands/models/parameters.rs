@@ -629,7 +629,7 @@ pub(super) async fn check(call: &Call<'_>, file: &File, plan: &Plan) -> Result<(
             } else {
                 edit["after"].clone()
             };
-            return answers(call, name, json!({(field):value})).await;
+            return answers(call, file, name, json!({(field):value})).await;
         }
         if live.contains(&name) && field == "capabilities" {
             let profile = json!({"capabilities":edit["after"]});
