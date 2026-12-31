@@ -52,21 +52,11 @@ pub(super) async fn answered(
     text: &str,
     model: &Value,
 ) -> Result<()> {
-    let Ok(answer) = serde_json::from_str::<Value>(text) else {
-        if found.family.name == "environment" {
-            let made = Record {
-                command: &found.title(),
-                target: text.split(' ').nth(1).unwrap_or_default(),
-                before: Value::Null,
-                after: json!("已提交"),
-                detail: json!({"request":who.request()}),
-            };
-            record(conn, who, &made).await?;
-        }
-        return Ok(());
-    };
+    let answer = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
     let (change, result) = (&answer["change"], &answer["result"]);
-    if !change.is_object() || result["changed"] == false {
+    // The environment answers in words: what it was asked to do is under way, not done.
+    let submitted = found.family.name == "environment" && found.command.changes;
+    if !submitted && (!change.is_object() || result["changed"] == false) {
         return Ok(());
     }
     let recorded: bool =
@@ -75,6 +65,17 @@ pub(super) async fn answered(
             .fetch_one(&mut *conn)
             .await?;
     if recorded {
+        return Ok(());
+    }
+    if submitted {
+        let made = Record {
+            command: &found.title(),
+            target: text.split(' ').nth(1).unwrap_or_default(),
+            before: Value::Null,
+            after: json!("已提交"),
+            detail: json!({"request":who.request()}),
+        };
+        record(conn, who, &made).await?;
         return Ok(());
     }
     let title = found.title();

@@ -4,7 +4,7 @@
 //! transaction, so none of them needs a device's own receipt.
 use super::{
     credentials::{self, Principal, Purpose},
-    grants, profile_api, sharing_api, updates,
+    devices_api, grants, profile_api, sharing_api, updates,
 };
 use crate::Result;
 use serde_json::{Value, json};
