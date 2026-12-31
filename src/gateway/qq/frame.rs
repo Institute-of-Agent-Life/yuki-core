@@ -117,6 +117,7 @@ async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
                 kind: "forward".into(),
                 onebot: None,
                 sticker: None,
+                name: None,
                 reference: id(&data["id"]).ok_or("forward lacks reference")?,
             },
             Some("reply") => Segment::Reply {
@@ -153,6 +154,7 @@ async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
                     reference,
                     onebot,
                     sticker: (kind == "image").then(|| sticker(data)).flatten(),
+                    name: id(&data["name"]).or_else(|| id(&data["filename"])),
                 }
             }
             Some(kind) => Segment::Opaque {

@@ -14,6 +14,7 @@ from tests.harness.permanent_history import fixture
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
+DIRECTORY = "tests/integration/test_history_directory.py::"
 ROUND = "tests/integration/test_history_query_roundtrip.py::"
 
 
@@ -35,6 +36,7 @@ def exercise(ctx):
             refused(reach)
             radar(reach)
             commands(reach)
+            threads(reach)
     return {"sent": reach.sent}
 
 
@@ -264,4 +266,33 @@ def commands(reach):
     page = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "reach-command"))
     ctx.equal("a command stands in the history a turn reads and in what read_chat finds",
               ([text for _, event, _, text in history if event == command], command in ids(page)), (["/ai help"], True))
+    reach.end(q, asked)
+
+
+def threads(reach):
+    """A group's topics are conversations of the one group, and so is one stored before its platform was known."""
+    ctx, o = reach.ctx, reach.o
+    space = reach.space(GROUPS["701"])
+    home = o.rows("SELECT id FROM entries WHERE space=?", GROUPS["701"])[0][0]
+    legacy, topics = str(uuid.uuid4()), {str(uuid.uuid4()): str(index) for index in range(23)}
+    fixture(o, ("UPDATE contact_spaces SET name='原群' WHERE id=?", (space,)),
+            ("INSERT INTO entries(id,scope,space) VALUES(?,'group',?)", (legacy, space)),
+            *(("INSERT INTO entries(id,scope,space,topic) VALUES(?,'group',?,?)", (entry, GROUPS["701"], topic))
+              for entry, topic in topics.items()))
+    asked, _, q = reach.turn("那个群有哪些话题", "700")
+    queries = [{"target": {"space_id": space}}, {"target": {"space_id": space}, "platform": "qq"}]
+    reply(q, calls=[call("threads-%d" % n, "find_contacts", query) for n, query in enumerate(queries)])
+    wire, q = o.wire(reach.model)
+    told = {m["tool_call_id"]: json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id")}
+    (item,), (qq,) = (told["threads-%d" % n]["items"] for n in range(2))
+    name = "a group is one contact with all its topics, and a conversation of an unknown platform names none"
+    ctx.equal(name, (item["type"], item["name"], {row["conversation_id"]: (row.get("platform"), row.get("thread_id"))
+                                                  for row in item["conversations"]}),
+              ("group", "原群", {legacy: (None, None), home: ("qq", None),
+                               **{entry: ("qq", topic) for entry, topic in topics.items()}}))
+    absent = "it says nothing of a platform rather than an empty one, and is not among the group's conversations on QQ"
+    ctx.equal(absent, ([key for row in item["conversations"] if row["conversation_id"] == legacy
+                        for key in ("platform", "thread_id") if key in row],
+                       legacy in {row["conversation_id"] for row in qq["conversations"]}, len(qq["conversations"])), ([], False, 24))
+    ctx.witness(DIRECTORY + "test_group_conversations_flatten_threads_and_keep_legacy_unknown_platform", name, absent)
     reach.end(q, asked)

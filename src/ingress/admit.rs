@@ -79,6 +79,9 @@ pub enum Segment {
         onebot: Option<Box<OneBotFile>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sticker: Option<Sticker>,
+        /// What the sender's file was called.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     Opaque {
         kind: String,
@@ -169,10 +172,22 @@ impl Frame {
     fn unmark_stickers(&mut self, stored: &Self) -> bool {
         let mut unmarked = false;
         for (mine, theirs) in self.segments.iter_mut().zip(&stored.segments) {
-            if let (Segment::Media { sticker, .. }, Segment::Media { sticker: None, .. }) =
-                (mine, theirs)
+            if let (
+                Segment::Media { sticker, name, .. },
+                Segment::Media {
+                    sticker: marked,
+                    name: named,
+                    ..
+                },
+            ) = (mine, theirs)
             {
-                unmarked |= sticker.take().is_some();
+                if marked.is_none() {
+                    unmarked |= sticker.take().is_some();
+                }
+                // Nor did it store what a file was called.
+                if named.is_none() {
+                    unmarked |= name.take().is_some();
+                }
             }
         }
         unmarked

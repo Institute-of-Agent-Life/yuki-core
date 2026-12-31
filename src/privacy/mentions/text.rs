@@ -306,9 +306,15 @@ pub(super) fn redact(frame: &mut Frame, hits: &BTreeSet<usize>, names: &mut BTre
                 mention += 1;
             }
             Segment::Media {
-                reference, sticker, ..
+                reference,
+                sticker,
+                name,
+                ..
             } => {
                 *reference = clean(reference, names);
+                if let Some(name) = name {
+                    *name = clean(name, names);
+                }
                 if let Some(sticker) = sticker {
                     sticker.summary = clean(&sticker.summary, names);
                 }
