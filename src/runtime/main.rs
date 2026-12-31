@@ -4,6 +4,7 @@ mod domain;
 #[cfg(test)]
 pub(crate) use domain::admit_human;
 pub(crate) use domain::{human_text as event_text, window};
+mod observed;
 pub(crate) mod quiet;
 mod self_report;
 mod step;
@@ -679,6 +680,9 @@ impl Runner {
                 let _live = store.active_turns.enter(&id, foreground);
                 if let Err(error) =
                     transport::run(&store, &cfg, &client, &data, &id, rx, &hub).await
+                    // A paused Work keeps its run where it is: the resume goes on with it, so nothing it was
+                    // told or answered is lost (upstream retires the worker's lease and keeps its checkpoint).
+                    && !error.is::<crate::runtime::effects::Suspended>()
                 {
                     let reason = if error.is::<crate::tools::registry::Retired>() {
                         "tool_contract_retired"
