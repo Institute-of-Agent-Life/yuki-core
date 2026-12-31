@@ -76,9 +76,10 @@ RUN python -P -c 'from yuki.config import Settings; from yuki.services.client_li
 import yuki.http_environment, yuki.sandbox.manager, yuki.sandbox.persistent; \
 import yuki.plugin_host.loader, yuki_plugin_sdk.testing.contract; \
 assert Settings().client_public_url == ""; pairing_link("https://yuki.example", "code")' \
-    && python -P -c 'import os, tomllib, yuki.sandbox.host_bridge, yuki_plugin_sdk.connection, yuki_plugin_sdk.host; \
-env, = tomllib.load(open(os.environ["YUKI_BUNDLED_PLUGINS"], "rb"))["plugins"]; \
-assert os.access(env["program"], os.X_OK) and env["args"][-1] == "yuki.sandbox.host_bridge"' \
+    && python -P -c 'import importlib.util, os, tomllib, yuki.sandbox.host_bridge, yuki.emoji.host_bridge, yuki_plugin_sdk.connection, yuki_plugin_sdk.host; \
+bundled = tomllib.load(open(os.environ["YUKI_BUNDLED_PLUGINS"], "rb"))["plugins"]; \
+assert {"env", "stickers"} <= {plugin["id"] for plugin in bundled}; \
+assert all(os.access(p["program"], os.X_OK) and importlib.util.find_spec(p["args"][-1]) for p in bundled if "-m" in p["args"])' \
     && yuki --help > /dev/null && yuki setup provider-presets > /dev/null && yuki-core --version
 ARG YUKI_VERSION=dev
 ARG VCS_REF=unknown

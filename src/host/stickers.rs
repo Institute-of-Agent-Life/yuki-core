@@ -668,7 +668,10 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
             }
             let error = match hub.hand_in(&store, &qq, &plugin, &row).await {
                 Ok(()) => None,
-                Err(error) if error.is::<Away>() => break,
+                // The plugin or the environment behind it is not up: all of them wait.
+                Err(error) if error.is::<Away>() || error.to_string() == "sandbox_unavailable" => {
+                    break;
+                }
                 Err(error) if error.is::<Unread>() || storage(&error) => {
                     let tries = before.map_or(0, |(tries, _)| tries) + 1;
                     let gone = matches!(
