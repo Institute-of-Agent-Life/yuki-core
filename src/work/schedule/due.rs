@@ -324,6 +324,69 @@ pub(crate) async fn group_receiver(
     Ok(Some((stage, revision, group.id()?)))
 }
 
+/// The private chat of a schedule that a notice's turn or a wake made there, for a run of it. It asks for the person
+/// the chat is with as they are now, not for the grant, the route or the window of what made it (upstream
+/// `require_counterpart`). None is any other run.
+async fn private_scene(
+    conn: &mut SqliteConnection,
+    exec: &str,
+) -> Result<Option<(crate::social::send::Route, bool)>> {
+    let found = sqlx::query(
+        "WITH RECURSIVE family(id) AS(SELECT ?1 UNION SELECT o.parent FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
+         SELECT s.entry,e.bot_stage,e.actor_stage,human.native,bot.platform,t.window,coalesce(w.generation,1) AS generation,
+           root.id AS person,mine.status='active' AND theirs.status='active' AND e.closed_at IS NULL AS open
+         FROM family f JOIN executions x ON x.id=f.id JOIN schedule_occurrences so ON so.id=x.source_occurrence
+         JOIN schedules s ON s.id=so.schedule JOIN entries e ON e.id=s.entry AND e.scope='private'
+         JOIN assignments mine ON mine.id=e.bot_stage JOIN accounts bot ON bot.id=mine.account_id
+         JOIN assignments theirs ON theirs.id=e.actor_stage JOIN accounts human ON human.id=theirs.account_id
+         JOIN persons p ON p.id=theirs.original_person JOIN persons root ON root.id=coalesce(p.current_root,p.id)
+         JOIN main_turns t ON t.execution=?1 LEFT JOIN main_windows w ON w.conversation=e.id
+         WHERE EXISTS(SELECT 1 FROM family a JOIN executions y ON y.id=a.id WHERE y.origin LIKE 'notification:%' OR y.origin LIKE 'wakeup:%')
+         LIMIT 1",
+    )
+    .bind(exec)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let acts = crate::runtime::acting::person(conn, exec).await?;
+    if !found.try_get::<bool, _>("open")?
+        || acts.map(|person| person.root) != Some(found.try_get("person")?)
+    {
+        return Err("original schedule scene changed".into());
+    }
+    if found.try_get::<&str, _>("platform")? != "qq" {
+        return Ok(None);
+    }
+    let window = found.try_get("window")?;
+    let route = crate::social::send::Route {
+        entry: found.try_get("entry")?,
+        stage: found.try_get("bot_stage")?,
+        target: found.try_get::<&str, _>("native")?.parse()?,
+        private_stage: Some(found.try_get("actor_stage")?),
+        group: false,
+        window,
+        revision: None,
+    };
+    Ok(Some((
+        route,
+        window == found.try_get::<i64, _>("generation")?,
+    )))
+}
+pub(crate) async fn authorize(conn: &mut SqliteConnection, exec: &str) -> Result<()> {
+    private_scene(conn, exec).await.map(|_| ())
+}
+pub(crate) async fn private_route(
+    conn: &mut SqliteConnection,
+    exec: &str,
+) -> Result<Option<crate::social::send::Route>> {
+    match private_scene(conn, exec).await? {
+        Some((_, false)) => Err("original conversation generation changed".into()),
+        found => Ok(found.map(|(route, _)| route)),
+    }
+}
+
 /// A scheduled SELF can use its own registered group receiver even without a human
 /// event in the execution ancestry. Its original entry, receiver and window must agree, and the
 /// receiver kept at creation must still be the one the group's route names.

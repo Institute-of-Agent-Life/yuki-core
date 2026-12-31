@@ -4,6 +4,7 @@ pub(crate) mod facts;
 pub(crate) mod handles;
 pub(crate) mod previews;
 mod public;
+pub(crate) use public::is_address;
 pub(crate) mod stickers;
 pub(crate) mod streamed;
 pub(crate) mod tools;

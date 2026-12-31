@@ -2077,6 +2077,7 @@ for line in sys.stdin.buffer:
 def stickers(trial, scene):
     """`sticker` asks the plugin that keeps the collections, and says so when there is none."""
     host, admin = scene.host, "/ai admin sticker"
+    host.env["PLUGIN_SYSTEM_ENABLED"] = "true"  # Off by default, as upstream (config.py:251).
 
     def ask(text="", **kw):
         return scene.answer(scene.send((admin + " " + text).strip(), **kw)["event"])
@@ -2129,7 +2130,7 @@ def plugins(trial, scene):
     from backend_lifecycle import wait
 
     host, actor = scene.host, scene.actor
-    host.env["CLI_CHAT_QQ"] = key()
+    host.env.update(CLI_CHAT_QQ=key(), PLUGIN_SYSTEM_ENABLED="true")  # Off by default, as upstream (config.py:251).
     with host.running():
         host.op("person", "set-admin", actor, "true")
         first = scene.send("/ai ping")["event"]

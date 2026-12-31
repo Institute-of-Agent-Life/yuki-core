@@ -38,7 +38,7 @@ def main():
     o=Owner(ctx,'client-extension',42)
     address=local_address();edge=local_address()
     while edge==address:edge=local_address()
-    env=dict(os.environ,YUKI_CLIENT_CORE=address,YUKI_CLIENT_LISTEN=edge,YUKI_FIXTURE_QQ='isolated-client-stream')
+    env=dict(os.environ,PLUGIN_SYSTEM_ENABLED='true',YUKI_CLIENT_CORE=address,YUKI_CLIENT_LISTEN=edge,YUKI_FIXTURE_QQ='isolated-client-stream')
     def http(method,path,body=None,token=None,extra=None):
         with closing(HTTPConnection(edge,timeout=12)) as s:
             hdr=dict(extra or {});data=None

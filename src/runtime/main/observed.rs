@@ -84,6 +84,40 @@ pub(super) async fn join(conn: &mut SqliteConnection, exec: &str) -> Result<()> 
     Ok(())
 }
 
+/// After a batch of calls, a Work whose turn holds the group lets the first message said to Yuki since be answered: it
+/// is queued, and goes on where it was once that turn is over (upstream `_yield_after_pairing`).
+pub(super) async fn give_way(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
+    let waiting: Vec<(String, String)> = sqlx::query_as(
+        "SELECT x.id,e.envelope FROM main_turns own JOIN work_runs r ON r.execution=own.execution AND r.kind='accept'
+         JOIN work_nodes w ON w.id=r.work AND w.parent IS NULL AND w.status='active'
+         JOIN entries d ON d.id=own.conversation AND d.scope='group'
+         JOIN main_turns t ON t.conversation=own.conversation AND t.rowid>own.rowid
+         JOIN executions x ON x.id=t.execution JOIN events e ON e.id=x.source
+         WHERE own.execution=?1 AND x.state='pending' AND NOT x.cancelled AND x.origin IS NULL AND x.work_id IS NULL
+         ORDER BY t.rowid",
+    )
+    .bind(exec)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (turn, envelope) in waiting {
+        if !addressed::stored(conn, &envelope).await? {
+            continue;
+        }
+        for statement in [
+            "INSERT INTO work_yields VALUES(?1,?2) ON CONFLICT(execution) DO UPDATE SET turn=excluded.turn",
+            "UPDATE work_nodes SET status='queued' WHERE ?2<>'' AND id=(SELECT work FROM work_runs WHERE execution=?1)",
+        ] {
+            sqlx::query(statement)
+                .bind(exec)
+                .bind(&turn)
+                .execute(&mut *conn)
+                .await?;
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Whether every message of the turn is open talk that may still be answered.
 async fn ordinary(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
     let events: Vec<i64> = sqlx::query_scalar("SELECT event FROM main_inputs WHERE execution=?")
@@ -103,14 +137,14 @@ async fn ordinary(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
 }
 
 /// What was said in the group, to Yuki or not, since the turn's own message and is not in it yet, as (event, line):
-/// the messages its history would show it. What came after a stop that has not been carried out is left out. Nothing is
-/// marked: the request that carries it may not go out.
+/// the messages its history would show it, commands among them. What came after a stop that has not been carried out is
+/// left out. Nothing is marked: the request that carries it may not go out.
 pub(super) async fn read(
     conn: &mut SqliteConnection,
     exec: &str,
     zone: &str,
 ) -> Result<Vec<(i64, String)>> {
-    let events: Vec<i64> = sqlx::query_scalar(&format!(
+    let events: Vec<i64> = sqlx::query_scalar(
         "SELECT e.id FROM main_turns t JOIN executions x ON x.id=t.execution
          JOIN entries d ON d.id=t.conversation AND d.scope='group'
          JOIN main_windows w ON w.conversation=t.conversation AND w.generation=t.window
@@ -124,9 +158,8 @@ pub(super) async fn read(
           AND h.id>coalesce((SELECT j.last_item FROM compact_views c JOIN compact_jobs j ON j.id=c.checkpoint WHERE c.execution=x.id),0)
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
           AND NOT EXISTS(SELECT 1 FROM stops_waiting s WHERE s.entry=t.conversation AND s.event<e.id)
-          AND NOT {} ORDER BY e.id",
-        crate::context::event::command("e.id")
-    ))
+         ORDER BY e.id",
+    )
     .bind(exec)
     .fetch_all(&mut *conn)
     .await?;
@@ -135,6 +168,70 @@ pub(super) async fn read(
         said.push((event, crate::context::event::line(conn, event, zone).await?));
     }
     Ok(said)
+}
+
+/// The lines of the turn's next request in the order they were said: what it overheard and its own new messages, whose
+/// whole text is `text`. Where talk stands between them, each part of them is a message of its own.
+pub(super) async fn merged(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    text: &str,
+    fresh: &[i64],
+    said: &[(i64, String)],
+    zone: &str,
+    audio: Option<&super::audio::Unheard>,
+) -> Result<Vec<String>> {
+    let parts = runs(fresh, said);
+    let whole = parts.iter().filter(|part| part.is_ok()).count() < 2;
+    if !whole && let (Some(first), Some(last)) = (fresh.first(), fresh.last()) {
+        // The turn keeps its messages as its request has them.
+        sqlx::query(
+            "DELETE FROM exec_public_tails WHERE execution=? AND first_event=? AND last_event=?",
+        )
+        .bind(exec)
+        .bind(first)
+        .bind(last)
+        .execute(&mut *conn)
+        .await?;
+    }
+    let mut lines = Vec::with_capacity(parts.len());
+    for part in parts {
+        lines.push(match part {
+            Err(line) => line.to_owned(),
+            Ok(_) if whole => text.to_owned(),
+            Ok(events) => {
+                let own = crate::context::event::trigger(conn, exec, events, zone, audio).await?;
+                sqlx::query("INSERT OR IGNORE INTO exec_public_tails(execution,first_event,last_event,message) VALUES(?,?,?,?)")
+                    .bind(exec)
+                    .bind(events[0])
+                    .bind(events[events.len() - 1])
+                    .bind(&own)
+                    .execute(&mut *conn)
+                    .await?;
+                own
+            }
+        });
+    }
+    Ok(lines)
+}
+/// The turn's messages, in runs no overheard line stands between, and those lines, by event.
+fn runs<'a>(
+    mut fresh: &'a [i64],
+    said: &'a [(i64, String)],
+) -> Vec<std::result::Result<&'a [i64], &'a str>> {
+    let mut parts = Vec::new();
+    for (event, line) in said {
+        let (before, after) = fresh.split_at(fresh.partition_point(|own| own < event));
+        if !before.is_empty() {
+            parts.push(Ok(before));
+        }
+        parts.push(Err(line.as_str()));
+        fresh = after;
+    }
+    if !fresh.is_empty() {
+        parts.push(Ok(fresh));
+    }
+    parts
 }
 
 /// A Work wakes in a group: what is said there after its first request is new to it. A worker reads no chat.
@@ -172,4 +269,20 @@ pub(super) async fn sent(
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runs;
+
+    #[test]
+    fn talk_and_the_turns_own_messages_stand_in_the_order_they_were_said() {
+        let said = [(12, "twelve".to_owned()), (15, "fifteen".to_owned())];
+        assert_eq!(
+            runs(&[11, 13, 14], &said),
+            [Ok(&[11][..]), Err("twelve"), Ok(&[13, 14]), Err("fifteen")]
+        );
+        assert_eq!(runs(&[16], &said[..1]), [Err("twelve"), Ok(&[16][..])]);
+        assert_eq!(runs(&[1, 2], &[]), [Ok(&[1, 2][..])]);
+    }
 }

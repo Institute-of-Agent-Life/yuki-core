@@ -98,8 +98,11 @@ async fn payload(
                 data["http_status"] = json!(row.try_get::<Option<i64>, _>("status_code")?);
             }
         }
+        "turn_end" => data["result"] = ended(db, execution).await?,
         _ => (),
     }
+    // The answer of /ai link holds its code until it is sent.
+    crate::commands::secrets::kept(&mut data);
     let mut paths = Vec::new();
     let mut data = redact(&data, "$", &mut paths, 0, false);
     // Bound independent sections so a large tool declaration never hides a small response.
@@ -119,6 +122,35 @@ async fn payload(
         return Ok(None);
     }
     Ok(Some(value))
+}
+
+/// What a turn came to: its counts, and whether it ended with words of its own. The words are not told.
+async fn ended(db: &mut SqliteConnection, execution: &str) -> Result<Value> {
+    let row = sqlx::query(
+        "SELECT t.result,x.work_id IS NOT NULL OR EXISTS(SELECT 1 FROM work_runs w WHERE w.execution=x.id) AS worked,
+          (SELECT count(*) FROM model_requests m JOIN activations a ON a.id=m.activation WHERE a.execution=x.id) AS requests,
+          (SELECT coalesce(sum(charged),0) FROM tool_charges WHERE execution=x.id) AS calls,
+          (SELECT count(*) FROM operations o LEFT JOIN social_parts p ON p.namespace=o.namespace AND p.operation_id=o.operation_id
+            WHERE o.namespace=x.id AND o.target='send' AND o.parent IS NULL AND coalesce(p.state,o.state)='confirmed') AS sent
+         FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.id=?",
+    )
+    .bind(execution)
+    .fetch_one(db)
+    .await?;
+    let result: Value = row
+        .try_get::<Option<&str>, _>("result")?
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or(Value::Null);
+    let text = [&result, &result["content"], &result["text"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let silent = text.is_empty() || (text == "NO_REPLY" && !row.try_get::<bool, _>("worked")?);
+    Ok(json!({"tool_calls_used":row.try_get::<i64,_>("calls")?,
+        "model_requests":row.try_get::<i64,_>("requests")?,
+        "messages_sent":row.try_get::<i64,_>("sent")?,"has_final_text":!silent}))
 }
 pub(super) async fn read(
     db: &mut SqliteConnection,

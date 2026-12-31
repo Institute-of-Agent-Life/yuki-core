@@ -57,14 +57,17 @@ pub(super) async fn admit(
         key: slot.into(),
         body: json!({"text":NOTE}).to_string(),
     };
-    domain::operator(db, cfg, &trigger).await
+    let made = domain::operator(db, cfg, &trigger).await?;
+    let exec = made["execution"].as_str().ok_or("wake turn missing")?;
+    crate::work::open(db, cfg, exec, NOTE).await?;
+    Ok(made)
 }
 
 /// The private route of a wake, or of Work it started, and whether its window is still the current
-/// one. None is a run no wake began; an error is a wake whose person or route changed since.
+/// one. A schedule a wake made comes due by itself. None is a run no wake began; an error is a wake whose person or route changed since.
 async fn bound(db: &mut SqliteConnection, exec: &str) -> Result<Option<(Route, bool)>> {
     let origin: Option<String> = sqlx::query_scalar(
-        "WITH RECURSIVE family(id) AS(SELECT ? UNION SELECT o.parent FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
+        "WITH RECURSIVE family(id) AS(SELECT ? UNION SELECT o.parent FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL AND o.kind!='schedule')
          SELECT s.origin FROM family f JOIN executions x ON x.id=f.id JOIN self_wakeups s ON s.origin=x.origin LIMIT 1",
     )
     .bind(exec)

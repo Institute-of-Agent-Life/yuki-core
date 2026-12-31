@@ -123,6 +123,12 @@ def scenes(ctx, talk, site):
         ctx.equal(name, ([action for action, _ in asked], paths, code in why), (["get_private_file_url"], [], True))
         ctx.witness(FILES + "test_onebot_file_lookup_reports_failure_before_downloading[%s]" % failure, name)
 
+    name = "a picture that came with its address is downloaded from it, and its file is not asked for"
+    ctx.equal(name, shelf.read("image", {"file": "original-file", "url": url}), ([], ["/native/fixture"], digest(PDF)))
+    name = "a picture whose address is none is asked for by its file"
+    ctx.equal(name, shelf.read("image", {"file": "original-file", "url": "original-url"},
+                               {"data": {"base64": base64.b64encode(PDF.encode()).decode()}}),
+              ([("get_image", {"file": "original-file"})], [], digest(PDF)))
     encoded = {"data": {"base64": base64.b64encode(b"original bytes").decode()}}
     for kind, segment, action, params in (("image", "image", "get_image", {}),
                                           ("audio", "record", "get_record", {"out_format": "mp3"})):

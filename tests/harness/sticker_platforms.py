@@ -64,7 +64,7 @@ class Telegram:
         log = self.folder / "read.log"
         return log.read_text(encoding="utf-8").splitlines().count(name) if log.exists() else 0
 
-    def say(self, segments, accept=False, edits=None, **beside):
+    def say(self, segments, accept=False, edits=None, nickname=None, **beside):
         """A private message as the plugin hands it over; returns its event. `edits` is the one it is an edit of, and
         `beside` what the plugin says of its files and of the message it answers."""
         number = next(self.numbers)
@@ -72,6 +72,8 @@ class Telegram:
         frame = {"source": native, "native_id": native, "sender": PERSON, "kind": "edit" if edits else "message",
                  "native_version": str(number) if edits else None, "accept": accept,
                  "occurred": 1_700_000_000_000 + number, "segments": segments, "media_identity": self.application, **beside}
+        if nickname:
+            frame["sender_profile"] = {"nickname": nickname}
         event = self.hand(frame)
         self.native, self.frame = native, frame
         return event
@@ -179,6 +181,24 @@ def command_line(entry):
         return (entry / "cmdline").read_bytes()
     except OSError:
         return b""  # it has ended since
+
+
+def named(ctx, stage, telegram):
+    """Whom a Telegram text names, by the name they use or by their account, as on QQ. The installed gateway sends the
+    names as they are written; the Host also tells it whose they are and where they stand."""
+    o = stage.o
+    telegram.say([{"type": "text", "text": "早"}], nickname="Ice")
+    execution = telegram.ask("叫我一声")
+    (account,), = o.rows("SELECT id FROM accounts WHERE platform='telegram' AND native=?", PERSON)
+    before, text = len(telegram.sent()), "前😀@Ice，@Ice 你好"
+    answered(stage, {"text": "前😀@Ice，@{account:%s} 你好" % account})
+    stage.close()
+    ctx.equal("a Telegram text names an account by the name its person uses, never by its reference",
+              [p["part"].get("text") for p in telegram.sent()[before:]], [text])
+    plan, = o.rows("SELECT payload FROM operations WHERE namespace=? AND operation_id LIKE '%:gateway:0'", execution)
+    ctx.equal("the gateway is told whose each name is and where it stands",
+              [(m["account"], m["native"], text.encode()[m["start"]:m["end"]].decode())
+               for m in json.loads(plan[0])["mentions"]], [(account, PERSON, "@Ice")] * 2)
 
 
 def telling(ctx, stage, telegram):
@@ -419,6 +439,7 @@ def scenes(ctx):
             telegram.online()
             received(ctx, stage, telegram)
             grown = streamed(ctx, stage, telegram)
+            named(ctx, stage, telegram)
             execution, sent = telling(ctx, stage, telegram)
         stage.sees()
         http.wires = Chat()

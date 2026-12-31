@@ -99,7 +99,7 @@ impl Guard {
 }
 
 /// Whether a reference is an address to download from.
-pub(super) fn is_address(value: &str) -> bool {
+pub(crate) fn is_address(value: &str) -> bool {
     let value = value.trim_start();
     ["http://", "https://"].iter().any(|scheme| {
         value

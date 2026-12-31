@@ -10,6 +10,9 @@ from tests.harness import unpaced  # noqa: F401  sets what every owner started h
 from tests.harness.cargo_target import cargo_binary
 
 WINDOWS = os.name == "nt"
+# Scenes of open groups do not each wait for a quiet group, as upstream's do not (test_ordinary_input_handoff_wire.py:69);
+# the ones about that wait set it.
+os.environ.setdefault("CONVERSATION_AUTONOMOUS_DEBOUNCE_SECONDS", "0")
 
 class Service:
     """An owner process on binary: the one cargo reported for profile in this run's build, unless a
