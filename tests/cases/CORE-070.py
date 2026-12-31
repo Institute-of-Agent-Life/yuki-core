@@ -95,6 +95,7 @@ LONG_QUERY = "tests/integration/test_memory_long_query_e2e.py::test_long_query_a
 CLAIMS = "tests/unit/test_embedding_claim_boundaries.py::"
 QUERY_VECTOR = (1.0, 0.0, 0.0, 0.0)
 NAME = "北川"
+OLD_GROUP_NAME, GROUP_NAME = "旧茶社", "咖啡同好群"
 TAILS = ["壶口瀑布", "tournier", "北川", "水壶"]
 
 
@@ -364,8 +365,8 @@ def lexical(ctx):
             events = {"group": w.say("me", "早上好", home), "private": w.say("me", "私聊"),
                       "away": w.say("other", "别的群", away), "other_private": w.say("other", "另一个私聊")}
             w.say("other", "早上好", home)
-            w.say("fan", "数学", mathclub)
-            w.say("twin", "数学", elsewhere)
+            renamed = [w.say("fan", "数学", mathclub) for _ in range(2)]
+            namesake = w.say("twin", "数学", elsewhere)
             source = w.claim("me")
             for label in ("fan", "dated", "student", *("asks%d" % i for i in range(len(TAILS)))):
                 execution[label] = w.claim(label)
@@ -396,7 +397,9 @@ def lexical(ctx):
                                ("end", "2026-09-09T16:00:00Z"), ("unknown", None))},
             **{who + str(i): {**both, "person": w.id(who + str(i)), "body": "武夷山" if tail == NAME else tail, "key": key}
                for i, tail in enumerate(TAILS) for who, key in (("asks", "travel"), ("same", "another"))}})
-        w.write(("INSERT INTO person_names VALUES(?,?)", (w.id("asks%d" % TAILS.index(NAME)), NAME)))
+        w.write(("INSERT INTO person_names VALUES(?,?)", (w.id("asks%d" % TAILS.index(NAME)), NAME)),
+                *[("UPDATE events SET envelope=json_set(envelope,'$.group_name',?) WHERE id=?", (name, event))
+                  for name, event in ((OLD_GROUP_NAME, renamed[0]), (GROUP_NAME, renamed[1]), (GROUP_NAME, namesake))])
         with o.svc.running():
             retrieval(ctx, w, model, facts, execution, home)
             long_queries(ctx, w, model, facts, execution)
@@ -424,6 +427,11 @@ def retrieval(ctx, w, model, facts, execution, home):
               sorted(names(found, facts)), ["first_group", "member", "zhang"])
     ctx.witness(RETRIEVAL + "test_lexical_search_hard_filters_people_groups_and_person_groups",
                 "a search finds the person's, their group's and their in-group facts, never another person's or group's")
+
+    ctx.equal("a group's current name finds that group's facts, not its members' facts there nor a group of the same name"
+              " the reader is not in",
+              [names(w.retrieve(execution["fan"], "fan", name), facts) for name in (GROUP_NAME, OLD_GROUP_NAME)],
+              [["first_group"], []])
 
     ctx.equal("a two-character query stays inside the subject", names(w.retrieve(execution["fan"], "fan", "杭州"), facts), ["city"])
     ctx.equal("query syntax in the text is only text, and stays inside the subject",
@@ -597,7 +605,9 @@ def retries(ctx):
     w = World(ctx, "recall-retries")
     o = w.o
     count, partial = 21, "tests/unit/test_embedding_partial_results.py::"
-    good = lambda inputs: vectors([(1.0, 0.0)] * len(inputs))
+
+    def good(inputs):
+        return vectors([(1.0, 0.0)] * len(inputs))
     with Recorder("/v1/embeddings") as peer, Embeddings(peer, good) as provider:
         with o.svc.running():
             source = w.claim("me")

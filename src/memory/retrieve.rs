@@ -42,6 +42,13 @@ fn date(raw: &Option<String>) -> Result<Option<i64>> {
         .map(|v| Ok(DateTime::parse_from_rfc3339(v)?.timestamp_millis()))
         .transpose()
 }
+/// The current name of each group with an eligible group fact, as its latest messages carry it. A
+/// person_group fact is about the person, so its group's name does not find it.
+const GROUP_NAMES: &str = "group_names AS MATERIALIZED (SELECT g.space,(SELECT m.name FROM
+  (SELECT e.id,json_extract(e.envelope,'$.group_name') AS name FROM events e WHERE e.entry_id IN(SELECT id FROM entries WHERE space=g.space)
+   AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id) ORDER BY e.id DESC LIMIT 64) m
+  WHERE m.name IS NOT NULL ORDER BY m.id DESC LIMIT 1) AS name
+ FROM (SELECT DISTINCT space FROM eligible WHERE scope_type='group') g)";
 const ELIGIBLE:&str="SELECT d.*,s.conflict_state FROM retrieval_documents d JOIN memory_fact_states s ON s.id=d.id JOIN json_each(?1) a ON d.id=a.value WHERE
  (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now')) AND
  (?2 IS NULL OR unixepoch(d.valid_from,'subsec')*1000>=?2) AND (?3 IS NULL OR unixepoch(d.valid_from,'subsec')*1000<?3)";
@@ -226,8 +233,9 @@ pub(super) async fn scoped(
         let mut scanned = BTreeMap::new();
         // Names and episode titles are mutable and are read in the same
         // authorization snapshot. A private document never contributes to IDF.
-        let sql=format!("{eligible} SELECT d.*,coalesce(f.title,'') AS title,
-            coalesce(root.name,'')||' '||coalesce((SELECT group_concat(n.name,' ') FROM person_names n WHERE n.person=root.id),'') AS entity
+        let sql=format!("{eligible},{GROUP_NAMES} SELECT d.*,coalesce(f.title,'') AS title,
+            CASE WHEN d.scope_type='group' THEN coalesce((SELECT g.name FROM group_names g WHERE g.space=d.space),'')
+            ELSE coalesce(root.name,'')||' '||coalesce((SELECT group_concat(n.name,' ') FROM person_names n WHERE n.person=root.id),'') END AS entity
             FROM eligible d JOIN memory_facts f ON f.id=d.id
             LEFT JOIN persons p ON p.id=d.person AND p.enabled
             LEFT JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled
