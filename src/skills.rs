@@ -81,13 +81,15 @@ pub(crate) struct Skill {
     pub last_used: Option<i64>,
     pub uses: i64,
     pub created: i64,
+    /// Grows with every change, also when the version falls back.
+    pub changes: i64,
     pub purpose: String,
     pub body: String,
 }
 
 /// Every skill with its current text and its teacher's present identity.
 const CURRENT: &str = "SELECT s.id,s.name,s.status='retired' AS retired,s.common,s.pinned,s.version,
-  coalesce(t.current_root,t.id) AS teacher,s.source_url,s.last_used,s.uses,s.created,v.purpose,v.body
+  coalesce(t.current_root,t.id) AS teacher,s.source_url,s.last_used,s.uses,s.created,s.changes,v.purpose,v.body
  FROM skills s JOIN skill_versions v ON v.skill=s.id AND v.version=s.version
  LEFT JOIN persons t ON t.id=s.teacher";
 
@@ -104,6 +106,7 @@ fn skill(row: &SqliteRow) -> Result<Skill> {
         last_used: row.try_get("last_used")?,
         uses: row.try_get("uses")?,
         created: row.try_get("created")?,
+        changes: row.try_get("changes")?,
         purpose: row.try_get("purpose")?,
         body: row.try_get("body")?,
     })
@@ -191,13 +194,23 @@ pub(crate) struct Author<'a> {
     pub source: i64,
 }
 
+/// Whose words a part of a text is.
+#[derive(Clone, Copy)]
+pub(crate) enum Origin {
+    Message(i64),
+    /// Taken over from this version, with whatever message it came from.
+    Version(i64),
+    /// A public file: no message here holds it.
+    File,
+}
+
 /// Append a text and make it the current one; earlier versions stay as they are, and a withdrawn one keeps
-/// its number. `from` is the version some of its words were taken from.
+/// its number. `origins` says whose words the purpose and the body are.
 pub(crate) async fn write(
     conn: &mut SqliteConnection,
     skill: i64,
     (purpose, body): (&str, &str),
-    from: Option<i64>,
+    origins: [Origin; 2],
     author: &Author<'_>,
 ) -> Result<i64> {
     let at = now()?;
@@ -219,16 +232,24 @@ pub(crate) async fn write(
         .bind(at)
         .execute(&mut *conn)
         .await?;
-    sqlx::query(
-        "INSERT INTO skill_version_sources(skill,version,source) SELECT ?1,?2,?3
-         UNION SELECT skill,?2,source FROM skill_version_sources WHERE skill=?1 AND version=?4",
-    )
-    .bind(skill)
-    .bind(version)
-    .bind(author.source)
-    .bind(from)
-    .execute(conn)
-    .await?;
+    for (part, origin) in ["purpose", "body"].into_iter().zip(origins) {
+        let (message, from) = match origin {
+            Origin::Message(event) => (Some(event), None),
+            Origin::Version(from) => (None, Some(from)),
+            Origin::File => continue,
+        };
+        sqlx::query(
+            "INSERT INTO skill_version_sources(skill,version,part,source) SELECT ?1,?2,?3,?4 WHERE ?4 IS NOT NULL
+             UNION SELECT skill,?2,part,source FROM skill_version_sources WHERE skill=?1 AND version=?5 AND part=?3",
+        )
+        .bind(skill)
+        .bind(version)
+        .bind(part)
+        .bind(message)
+        .bind(from)
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(version)
 }
 
@@ -239,6 +260,7 @@ pub(crate) async fn create(
     common: bool,
     source_url: Option<&str>,
     (purpose, body): (&str, &str),
+    origins: [Origin; 2],
     author: &Author<'_>,
 ) -> Result<Option<i64>> {
     let at = now()?;
@@ -255,7 +277,7 @@ pub(crate) async fn create(
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(id) = id {
-        write(conn, id, (purpose, body), None, author).await?;
+        write(conn, id, (purpose, body), origins, author).await?;
     }
     Ok(id)
 }

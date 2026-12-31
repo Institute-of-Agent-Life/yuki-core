@@ -20,7 +20,16 @@ def store_through_the_host(ctx, owner, secrets):
     def person(name): return owner.op('person','create','secret-'+name)['root']
     first,second=person('first'),person('second')
     ctx.equal('a current person stores a command secret',store(first),True)
-    ctx.equal('it is in the one file under that person',json.loads(secrets.read_text()),{first:{'KEY':{'value':'synthetic-command-value'}}})
+    def held():
+        saved=json.loads(secrets.read_text()); one=saved[first]['KEY']
+        shape={person:{name:sorted(entry) for name,entry in names.items()} for person,names in saved.items()}
+        return shape,one['value'],str(uuid.UUID(one['id']))==one['id'],one['id']
+    *kept,earlier=held()
+    ctx.equal('it is in the one file under that person',kept,[{first:{'KEY':['id','value']}},'synthetic-command-value',True])
+    ctx.equal('the same name is stored again',store(first),True)
+    *kept,later=held()
+    ctx.equal('a save under the same name has an id of its own',[kept,later!=earlier],
+              [[{first:{'KEY':['id','value']}},'synthetic-command-value',True],True])
     ctx.equal('the file is private',secrets.stat().st_mode & 0o777,0o600)
     for label,given,code in (('an unknown person',('nobody',),'secret_owner_required'),('a bad name',(first,'key'),'invalid_name'),
                              ('a short value',(first,'KEY','abc'),'short_secret'),('two lines',(first,'KEY','abcd\nefgh'),'invalid_value')):

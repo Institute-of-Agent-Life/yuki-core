@@ -457,10 +457,9 @@ async fn ask(
     };
     let mut view = waiting(event, review.command(), &affects);
     if !review.document.is_empty() {
-        // Whatever of the reply is cut, the file says what is installed: the purpose may be one of their own.
-        let artifact = file(conn, call, &affects).await?;
+        let artifact = file(conn, call, &review.document).await?;
         view["action"] = json!({"send":{"file":{"artifact_id":artifact},
-            "text":format!("{}\n核对附件全文后，如同意请单独回复“确认 {event}”。",review.affects)}});
+            "text":review.caption(event)}});
     }
     Ok(view)
 }
