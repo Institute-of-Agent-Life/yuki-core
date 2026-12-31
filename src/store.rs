@@ -152,8 +152,8 @@ pub enum Mutation {
     RecoverGroup(Box<crate::ingress::group_recovery::Recovery>),
     DisableGroup(Box<crate::ingress::group_recovery::Disable>),
     Privacy(crate::privacy::Action),
-    /// These people have no command secrets left.
-    SecretsErased(Vec<String>),
+    /// These people have no command secrets left, and these deleted ones are in no file.
+    SecretsErased(Vec<String>, Vec<String>),
     SecretPlace(String),
     SecretPlaceGone(String),
     Search(Box<crate::model::search::Change>),
@@ -385,7 +385,13 @@ impl Driver for SqliteDriver {
             Mutation::Privacy(action) => {
                 return crate::privacy::apply(self.connection(), action).await;
             }
-            Mutation::SecretsErased(people) => {
+            Mutation::SecretsErased(people, deleted) => {
+                sqlx::query(
+                    "DELETE FROM secret_removals WHERE id IN(SELECT value FROM json_each(?))",
+                )
+                .bind(serde_json::to_string(deleted)?)
+                .execute(self.connection())
+                .await?;
                 sqlx::query("DELETE FROM pending_secret_erasures WHERE person IN(SELECT value FROM json_each(?))")
                     .bind(serde_json::to_string(people)?)
                     .execute(self.connection())
@@ -629,6 +635,7 @@ impl Store {
                                 });
                             }
                         }
+                        crate::commands::secrets::admitted(result.is_ok());
                         state.active.store(false, Ordering::SeqCst);
                         if result.is_ok() {
                             let revision = state.commits.fetch_add(1, Ordering::SeqCst) + 1;
