@@ -217,17 +217,33 @@ def failing(ctx, gallery):
     return lost
 
 
+def revived(gallery):
+    """The plugin ends by itself once and is started again; returns the generation that runs now."""
+    o = gallery.o
+
+    def generation():
+        rows = o.rows("SELECT generation FROM host_installations WHERE plugin='stickers' AND online")
+        return rows and rows[0][0]
+    o.until(lambda: not generation())
+    o.op("host", "restart", "stickers", name="start the plugin that ended again")
+    return o.until(generation)
+
+
 def interrupted(ctx, gallery):
     """The plugin ends while an original is on its way, and once after it stored one without saying so."""
-    folder, long, short = gallery.stage.folder, noise(60, 128), noise(61, 8)
+    o, folder, long, short = gallery.o, gallery.stage.folder, noise(60, 128), noise(61, 8)
     (folder / "quit-part").touch()
+    running, = o.rows("SELECT generation FROM host_installations WHERE plugin='stickers' AND online")[0]
     first = gallery.give("cut-short", long, 221)
+    again = revived(gallery)
     states = gallery.collected(first)
     whole, = (gallery.stage.studio.workspace / "stickers/qq/files").glob(gallery.digest(first) + ".*")
     ctx.equal("an original whose plugin ended between two parts is handed over whole from its beginning",
               ((folder / "quit-part").exists(), states, whole.read_bytes() == long), (False, ["collected"], True))
     (folder / "quit-last").touch()
     second = gallery.give("unheard", short, 222)
+    last = revived(gallery)
+    ctx.equal("each time the plugin ended another process of it went on", len({running, again, last}), 3)
     _, _, answer = gallery.asked()
     answer.put(seen(["还在"]))
     ctx.equal("a sticker stored by a plugin that ended before it said so is still described, once",
@@ -237,6 +253,8 @@ def interrupted(ctx, gallery):
 
 def crowded(ctx, gallery, telegram):
     """A gateway without room has done nothing: it is asked again, for the original and for its still picture."""
+    # The Telegram sender is the person who sent the first pictures: their minute is over.
+    sticker_previews.change(gallery.stage, "UPDATE sticker_description_limits SET at=at-120000")
     folder, still = telegram.folder, picture((31, 4, 160))
     for name in ("full-crowded", "full-still-crowded"):
         (folder / name).touch()
