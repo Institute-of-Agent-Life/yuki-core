@@ -133,11 +133,11 @@ pub async fn prepare(
             {
                 // What is said meanwhile does not wait with it.
                 let told: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM main_inputs i JOIN events e ON e.id=i.event
-                     WHERE i.execution=? AND NOT i.consumed AND e.observed_at>=?)",
+                    "SELECT EXISTS(SELECT 1 FROM main_inputs i WHERE i.execution=?1 AND NOT i.consumed
+                     AND i.event>(SELECT m.event FROM work_request_marks m WHERE m.logical=?2))",
                 )
                 .bind(exec)
-                .bind(due.since)
+                .bind(&logical)
                 .fetch_one(&mut *conn)
                 .await?;
                 if !told && super::now()? < due.at {

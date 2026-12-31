@@ -59,7 +59,6 @@ async fn refused(conn: &mut SqliteConnection, logical: &str) -> Result<Option<Re
 /// What a Work that asks again waits for, in milliseconds.
 pub(crate) struct Due {
     pub at: i64,
-    pub since: i64,
     pub reason: &'static str,
 }
 
@@ -87,7 +86,6 @@ pub(crate) async fn due(conn: &mut SqliteConnection, logical: &str) -> Result<Op
     let wait = WAITS[times - 1].max(last.retry_after);
     Ok(Some(Due {
         at: last.since + (wait * 1000.0).ceil() as i64,
-        since: last.since,
         reason: last.class,
     }))
 }
