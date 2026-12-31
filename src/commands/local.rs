@@ -13,8 +13,7 @@ const PAGE: i64 = 20;
 pub(super) fn holds(found: &Found) -> bool {
     match found.family.name.as_str() {
         "automation" | "share" | "computer" | "device" | "route" | "agent" | "delegation"
-        | "trace" | "changes" | "config" | "skill" | "preference" | "group" => true,
-        "session" => found.command.name == "stop",
+        | "trace" | "changes" | "config" | "skill" | "preference" | "group" | "session" => true,
         "update" => !found.command.name.is_empty(),
         "memory" => {
             crate::memory::commands::MORE.contains(&found.command.name.as_str())
@@ -83,6 +82,17 @@ pub(super) async fn apply(
         return super::night::apply(conn, who, found, prefix).await;
     }
     if found.family.name == "session" {
+        if who.call.is_some() {
+            return super::wishes::make(conn, who, found).await;
+        }
+        // Main runs a typed `session new` and `session compact`; what comes here is not one of them.
+        if found.command.name != "stop" {
+            return Err(said(super::catalog::usage(
+                prefix,
+                found.family,
+                found.command,
+            )));
+        }
         return own(conn, who, &found.command.name, &found.rest).await;
     }
     let facts = &crate::memory::commands::FACTS;

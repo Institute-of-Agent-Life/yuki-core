@@ -158,17 +158,6 @@ pub(super) async fn impact(store: &Store, who: &Caller, found: &Found) -> Result
             line = Some(reviewed);
             affects
         }
-        "memory embedding rebuild" => {
-            if store.vectors.is_none() {
-                return Err(unavailable());
-            }
-            let set = crate::memory::embedding::rebuildable(store).await?;
-            let (facts, calls, left) = set.cost;
-            preview.vectors = Some(set);
-            format!(
-                "会丢弃当前 Profile 的向量，为 {facts} 条记忆重新请求，至少 {calls} 次付费调用。完成前这些记忆只按文字检索。\n另有 {left} 条的请求还没有结果或结果未知，不会重发。"
-            )
-        }
         "environment restore" => super::ops::restore_impact(&call, &found.rest).await?,
         "person forget" => {
             if first.is_empty() {
@@ -1014,8 +1003,7 @@ async fn memory(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
             return pretty(&vectors(call, embedding::Task::Retry).await?);
         }
         "embedding rebuild" => {
-            let seen = call.who.seen.vectors.clone().ok_or("version_conflict")?;
-            let done = vectors(call, embedding::Task::Rebuild(seen)).await?;
+            let done = vectors(call, embedding::Task::Rebuild).await?;
             return Ok(format!(
                 "已为当前 Profile 重新排队 {} 条 active facts。",
                 done["queued"]

@@ -10,12 +10,14 @@ import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from tests.harness.compact import Owner, call
+from tests.harness.compact import Owner, call, reply
 from tests.harness.layer_nodes import Lab
 
 NODE = "tests/integration/test_skills_e2e.py::test_"
+OPS = "tests/integration/test_yuki_ops_e2e.py::test_"
 WHEN = "主人要每周总结时"
 BODY = "1. 先看这一周的任务记录。\n2. 按项目分段，每段三句话。"
 LINE = f"- 周报「{WHEN}」"
@@ -753,9 +755,6 @@ def managed(ctx, c):
               [bool(out(added)), json.loads(out(added))["fact"] != fact, "喜欢绿色的灯" in out(shown), bool(out(changed)),
                after, bool(out(removed)), c.o.rows(body, member)[0][1] != "active"],
               [True, True, True, True, [("喜欢红色的灯", "active")], True, True])
-    stopped, new, told = c.yuki("member", "停下，再开新会话", ["session stop", "session new", "help session new"])
-    ctx.equal("commands: a stop from the tool leaves its own turn, and a new session is its sender's own line",
-              [bool(out(stopped)), errors([new]), "Yuki 不能代发" in out(told)], [True, ["own_message_required"], True])
     group = c.group()
     c.said("owner", "在吗", group)
     space = c.o.rows("SELECT space FROM entries WHERE scope='group' ORDER BY rowid DESC LIMIT 1")[0][0]
@@ -763,6 +762,76 @@ def managed(ctx, c):
     ctx.equal("commands: a group switch from the tool names what it cannot find",
               [errors([unknown]), "没有收到过这个群的消息" in json.dumps(unknown, ensure_ascii=False), errors([unrouted])],
               [["not_done"], True, ["not_done"]])
+
+
+def sessions(ctx, c):
+    """What the tool is asked to do with the session comes after the answer that promises it."""
+    def generation(entry):
+        return c.o.rows("SELECT generation FROM main_windows WHERE conversation=?", entry)[0][0]
+
+    def settled(turn):
+        return c.o.until(lambda: c.o.rows("SELECT action,state FROM session_wishes WHERE execution=? AND state<>'waiting'",
+                                          turn.execution))
+
+    def ask(who, text, command, group=None):
+        t = c.turn(who, text, group)
+        c.calls += 1
+        answer, = t.tools(call("session-call-%d" % c.calls, "yuki", {"command": command}))
+        return t, answer
+
+    first, _ = ask("member", "第一条", "help")
+    first.done()
+    start = generation(first.entry)
+    turn, requested = ask("member", "开始新会话", "session new")
+    during = generation(first.entry)
+    turn.done()
+    ended = settled(turn)
+    boundary = c.o.rows("SELECT event FROM session_starts WHERE generation=? AND event=?", start + 1, turn.event)
+    ledger = c.o.rows("SELECT json_extract(e.envelope,'$.segments[0].text') FROM events e JOIN history_items h"
+                      " ON h.source_event=e.id AND h.visible WHERE e.id=?", first.event)
+    later = c.said("member", "接下来呢")
+    kept = "commands: a session asked for in a turn starts once it has ended, and the ledger stays"
+    ctx.equal(kept, ["会话" in out(requested), during, ended, generation(first.entry), ledger, len(boundary), first.event < turn.event,
+                     "第一条" in json.dumps(later.wire["messages"][1:], ensure_ascii=False),
+                     c.o.rows("SELECT command,before,after FROM chat_changes WHERE source LIKE ?||':%'", turn.execution)],
+              [True, start, [("new", "done")], start + 1, [("第一条",)], 1, True, False,
+               [("session new", str(start), str(start + 1))]])
+    c.typed("member", "/ai admin session new")
+    typed = "commands: the same command typed starts the next session"
+    ctx.equal(typed, generation(first.entry), start + 2)
+    ctx.witness(OPS + "session_new_is_applied_after_the_turn_and_keeps_the_ledger[True]", kept, typed)
+
+    ask("owner", "我正在收拾材料", "help")[0].done()
+    began = time.monotonic()
+    t = c.turn("owner", "请压缩")
+    c.calls += 1
+    name = "session-call-%d" % c.calls
+    reply(t.q, calls=[call(name, "yuki", {"command": "session compact 保留材料"})])
+    request, q = c.o.wire(c.model)
+    reply(q, "材料要保留的检查点。")
+    wire, t.q = c.o.wire(c.model)
+    asked, = [json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id") == name]
+    t.done()
+    took = time.monotonic() - began
+    after = c.said("owner", "还在吗")
+    compacted = "commands: a compaction asked for in a turn does not wait for that turn, and holds nothing private of it"
+    ctx.equal(compacted, ["压缩" in out(asked), took < 12, "整理重点：保留材料" in request["messages"][-1]["content"],
+                          name in json.dumps(request["messages"]), settled(t),
+                          c.o.rows("SELECT state,focus FROM compact_jobs WHERE execution=?", t.execution),
+                          "材料要保留的检查点。" in json.dumps(after.wire["messages"], ensure_ascii=False)],
+              [True, True, True, False, [("compact", "done")], [("published", "保留材料")], True])
+    t, stopped = ask("owner", "停一下", "session stop")
+    t.done()
+    stop = "commands: a stop asked for in a turn lets that turn end"
+    ctx.equal(stop, ["停止" in out(stopped), settled(t), c.o.rows("SELECT state,cancelled FROM executions WHERE id=?", t.execution)],
+              [True, [("stop", "done")], [("completed", 0)]])
+    ctx.witness(OPS + "session_compact_can_finish_outside_the_running_turn[True]", compacted, stop)
+
+    group = c.group()
+    refused = c.yuki("member", "改群", ["session new", "session compact"], group=group)
+    ctx.equal("commands: a member does not reset or compact a group's session from the tool",
+              [errors(refused), c.o.rows("SELECT count(*) FROM session_wishes w JOIN entries d ON d.id=w.conversation"
+                                         " WHERE d.scope='group'")], [["superuser_required"] * 2, [(0,)]])
 
 
 def resumed(ctx, c):
@@ -909,7 +978,7 @@ def run(ctx, model):
             c.member("other")
             first = tool(c), directory(c.system("owner"))
             for part in (teach, versions, names, approval, ownership, groups, stable, shared, uses, deletion, renamed, withdrawn, preferences,
-                         secrets, managed, resumed, everywhere, forms, authority):
+                         secrets, managed, sessions, resumed, everywhere, forms, authority):
                 part(ctx, c)
             install(ctx, c, site)
             reviewed(ctx, c, site)

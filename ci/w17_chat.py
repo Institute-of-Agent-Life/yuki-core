@@ -1389,21 +1389,14 @@ token_env="CLI_CHAT_QQ"
             with trial.run("embedding rebuild"):
                 wait(lambda: list(covered().values()) == [active], "vectors missing")
                 bought = state["vectors"]
-                number = chat.confirm(memory + "embedding rebuild")
-                check(state["vectors"] == bought and list(covered().values()) == [active], "rebuilt before confirmation")
-                # One memory more than was shown: the new number of paid requests is shown first.
-                chat.data(memory + "add fixture late lantern")
-                active += 1
-                wait(lambda: list(covered().values()) == [active], "vector of the new memory missing")
-                bought = state["vectors"]
-                again = chat.ask(f"确认 {number}")
-                number = chat.event
-                check("version_conflict" in again and f"为 {active} 条记忆" in again and state["vectors"] == bought,
-                      "another set was rebuilt than was shown")
-                check(f"重新排队 {active} 条" in chat.ask(f"确认 {number}"), "not queued")
+                check(f"重新排队 {active} 条" in chat.ask(memory + "embedding rebuild"), "not queued")
                 wait(lambda: list(covered().values()) == [active], "vectors not rebuilt")
                 check(state["vectors"] == bought + active, "vectors bought more than once")
-                chat.proved(memory + "embedding rebuild", confirmed=number, vectors=active)
+                chat.proved(memory + "embedding rebuild", vectors=active)
+                # The same message once more is the same request.
+                chat.post(memory + "embedding rebuild", 200, chat.number)
+                check(chat.ask("/ai ping").startswith("pong") and list(covered().values()) == [active]
+                      and state["vectors"] == bought + active, "a repeat was queued again")
             current, = covered()
         with closing(sqlite3.connect(host.data / "core.sqlite")) as db:
             db.execute("""INSERT INTO fact_vectors SELECT fact,?,purpose,dimension,content_hash,revision,vector
@@ -1624,11 +1617,25 @@ merge_ms=2
                       "a later change was overwritten")
                 check(saved()["profiles"]["head"]["default_temperature"] == 0.7, "conflict had an effect")
                 change("add gone head gone-model", lambda d: d["profiles"]["gone"]["model"], "gone-model")
-                asked = scene.send("/ai admin undo")["event"]
-                check(f"确认 {asked}" in scene.answer(asked) and "gone" in saved()["profiles"],
-                      "an undo deleted a configuration unasked")
-                check(scene.answer(scene.send(f"确认 {asked}")["event"]).startswith("已执行 model delete。")
-                      and "gone" not in saved()["profiles"], "the confirmed undo did not delete it")
+                added, = scene.rows("SELECT max(id) FROM chat_changes")[0]
+                json.loads(ask("fallback gone"))
+                check("仍用于" in ask(f"rollback {added}") and "gone" in saved()["profiles"], "a profile in use was deleted")
+                json.loads(ask("rollback"))
+                json.loads(ask(f"rollback {added}"))
+                check("gone" not in saved()["profiles"], "a rollback did not delete the added profile")
+                change("add spare head spare-model", lambda d: d["profiles"]["spare"]["model"], "spare-model")
+                added, = scene.rows("SELECT max(id) FROM chat_changes")[0]
+                change("edit spare model other-model", lambda d: d["profiles"]["spare"]["model"], "other-model")
+                check("version_conflict" in ask(f"rollback {added}")
+                      and saved()["profiles"]["spare"]["model"] == "other-model", "a changed profile was deleted")
+                json.loads(scene.answer(scene.send("/ai admin undo")["event"]))
+                json.loads(ask(f"rollback {added}"))
+                check("spare" not in saved()["profiles"], "the profile as it was added was not deleted")
+                change("add last head last-model", lambda d: d["profiles"]["last"]["model"], "last-model")
+                source = key()
+                for _ in range(2):
+                    json.loads(scene.answer(scene.send("/ai admin undo", source=source)["event"]))
+                check("last" not in saved()["profiles"], "an undo did not delete the added profile")
             with trial.run("model stale confirmation"):
                 change("add stale head stale-model", lambda d: d["profiles"]["stale"]["model"], "stale-model")
                 asked = scene.send(admin + " delete stale")["event"]

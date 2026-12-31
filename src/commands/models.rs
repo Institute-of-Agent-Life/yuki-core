@@ -705,17 +705,8 @@ async fn fallback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
     plan.save(call, file).await
 }
 
-/// The profile that going back over a change would delete: the one it had added.
-pub(super) async fn removes(store: &crate::store::Store, number: &str) -> Result<Option<String>> {
-    Ok(sqlx::query_scalar(
-        "SELECT json_extract(e.value,'$.path[1]') FROM chat_changes c,json_each(c.detail,'$.model') e
-         WHERE c.id=CAST(? AS INTEGER) AND json_type(c.detail,'$.model')='array'
-          AND json_extract(e.value,'$.path[0]')='profiles' AND json_array_length(e.value,'$.path')=2
-          AND json_type(e.value,'$.before')='null' LIMIT 1",
-    )
-    .bind(word(number).0)
-    .fetch_optional(store.readers())
-    .await?)
+fn path(edit: &Value) -> Option<Vec<&str>> {
+    edit["path"].as_array()?.iter().map(Value::as_str).collect()
 }
 
 /// Back over a recorded change: the one `undo` named, else the latest change of who answers. It asks
@@ -736,11 +727,18 @@ async fn rollback(call: &Call<'_>, file: &File, words: &[&str]) -> Result<Answer
     .await?
     .ok_or_else(|| said("还没有用命令切换过模型，没有可撤回的。"))?;
     let made: Vec<Value> = serde_json::from_str(row.try_get("model")?)?;
-    let edits = made
+    let edits: Vec<Value> = made
         .iter()
         .rev()
         .map(|edit| json!({"path":edit["path"],"before":edit["after"],"after":edit["before"]}))
         .collect();
+    // Taking an addition back deletes the configuration, unless something came to use it since.
+    if let [edit] = edits.as_slice()
+        && let Some(["profiles", name]) = path(edit).as_deref()
+        && edit["after"].is_null()
+    {
+        parameters::deletable(file, name)?;
+    }
     let value =
         |name: &str| -> Result<Value> { Ok(serde_json::from_str(row.try_get::<&str, _>(name)?)?) };
     let command: &str = row.try_get("command")?;

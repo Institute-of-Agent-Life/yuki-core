@@ -1,5 +1,5 @@
 //! Rules of the management commands against a store with its real schema.
-use super::changes;
+use super::{catalog, changes, model, wishes};
 use crate::{
     Result,
     operator::config::{Authority, authorize},
@@ -130,6 +130,107 @@ async fn a_revocation_is_not_undone_once_the_same_was_granted_again() {
                 .await
                 .is_ok()
         );
+        Ok(())
+    })
+    .await;
+}
+
+/// Ask for something in the turn of message 3, as the tool does, and end the turn.
+async fn wished(db: &mut SqliteConnection, call: &str, line: &str) -> Result<i64> {
+    let who = model::caller(db, "turn-3", call).await?;
+    let found = catalog::parse(line).unwrap();
+    let said = wishes::make(db, &who, &found).await?;
+    assert!(said.starts_with("本轮说完后将"));
+    // The call run again is the same wish.
+    assert_eq!(wishes::make(db, &who, &found).await?, said);
+    Ok(
+        sqlx::query_scalar("SELECT id FROM session_wishes WHERE call=?")
+            .bind(call)
+            .fetch_one(db)
+            .await?,
+    )
+}
+
+async fn number(db: &mut SqliteConnection, sql: &'static str) -> Result<i64> {
+    Ok(sqlx::query_scalar(sql).fetch_one(db).await?)
+}
+
+const GENERATION: &str = "SELECT generation FROM main_windows WHERE conversation='private'";
+const TURN: &str = "INSERT INTO main_windows(conversation,generation) VALUES('private',1);
+ INSERT INTO main_turns(execution,conversation,window,ready_after) VALUES('turn-3','private',1,0);";
+
+#[tokio::test]
+async fn a_new_session_starts_once_for_a_turn_that_completed() {
+    opened("session-wish", async |db| {
+        sqlx::raw_sql(TURN).execute(&mut *db).await?;
+        let new = wished(db, "new", "session new").await?;
+        assert_eq!(number(db, GENERATION).await?, 1);
+        let stop = wished(db, "stop", "session stop").await?;
+        wishes::apply(db, new, false).await?;
+        wishes::apply(db, new, false).await?;
+        assert_eq!(number(db, GENERATION).await?, 2);
+        assert_eq!(
+            number(db, "SELECT event FROM session_starts WHERE generation=2").await?,
+            3
+        );
+        assert_eq!(
+            number(
+                db,
+                "SELECT count(*) FROM chat_changes WHERE command='session new'"
+            )
+            .await?,
+            1
+        );
+        // It was asked in the session that is over by now.
+        wishes::apply(db, stop, false).await?;
+        assert_eq!(status(db, "work-1").await?, "active");
+        assert_eq!(
+            number(
+                db,
+                "SELECT count(*) FROM session_wishes WHERE state='dropped'"
+            )
+            .await?,
+            1
+        );
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_turn_that_did_not_complete_leaves_its_session_alone() {
+    opened("session-wish-held", async |db| {
+        sqlx::raw_sql(TURN).execute(&mut *db).await?;
+        let new = wished(db, "new", "session new").await?;
+        sqlx::query("UPDATE executions SET state='held' WHERE id='turn-3'")
+            .execute(&mut *db)
+            .await?;
+        wishes::apply(db, new, false).await?;
+        assert_eq!(number(db, GENERATION).await?, 1);
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_group_session_is_reset_by_one_who_still_is_an_administrator() {
+    opened("session-wish-group", async |db| {
+        sqlx::raw_sql(TURN).execute(&mut *db).await?;
+        sqlx::query(r#"UPDATE entries SET scope='group',actor_stage=NULL,bot_stage=NULL,space='["qq","qq","701"]' WHERE id='private'"#)
+            .execute(&mut *db)
+            .await?;
+        let first = wished(db, "first", "session new").await?;
+        let second = wished(db, "second", "session new").await?;
+        sqlx::query("UPDATE persons SET admin=0")
+            .execute(&mut *db)
+            .await?;
+        wishes::apply(db, first, false).await?;
+        assert_eq!(number(db, GENERATION).await?, 1);
+        sqlx::query("UPDATE persons SET admin=1")
+            .execute(&mut *db)
+            .await?;
+        wishes::apply(db, second, false).await?;
+        assert_eq!(number(db, GENERATION).await?, 2);
         Ok(())
     })
     .await;

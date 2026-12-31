@@ -194,32 +194,6 @@ async fn prepare_documents(
 const OUT: &str =
     "EXISTS(SELECT 1 FROM embedding_items i JOIN embedding_requests j ON j.logical=i.logical
  WHERE i.fact=f.id AND i.revision=f.revision AND i.state IN('pending','unknown') AND j.profile=?1)";
-/// What a rebuild asks for again and what it leaves alone, told apart from every other such set.
-pub(super) async fn rebuildable(conn: &mut SqliteConnection, p: &Profile) -> Result<Set> {
-    use sha2::{Digest, Sha256};
-    let profile = p.identity();
-    let rows: Vec<(String, i64, bool)> = sqlx::query_as(&format!(
-        "SELECT f.id,f.revision,{OUT} FROM memory_facts f
-         JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision
-         WHERE f.status='active' AND v.body IS NOT NULL ORDER BY f.id"
-    ))
-    .bind(&profile)
-    .fetch_all(conn)
-    .await?;
-    let (mut again, mut left) = ((0i64, Sha256::new()), (0i64, Sha256::new()));
-    for (fact, revision, out) in rows {
-        let (count, digest) = if out { &mut left } else { &mut again };
-        *count += 1;
-        digest.update(format!("{fact} {revision}\n"));
-    }
-    let batch = i64::try_from(p.batch_size)?.max(1);
-    Ok(Set {
-        profile,
-        cost: (again.0, (again.0 + batch - 1) / batch, left.0),
-        again: format!("{:x}", again.1.finalize()),
-        left: format!("{:x}", left.1.finalize()),
-    })
-}
 pub(super) async fn retry(conn: &mut SqliteConnection, profile: &str) -> Result<Value> {
     let n=sqlx::query("UPDATE embedding_items SET state='released' WHERE state='missing' AND logical IN(SELECT logical FROM embedding_requests WHERE profile=? AND state IN('partial','failed','erased'))").bind(profile).execute(&mut *conn).await?.rows_affected();
     // Memories an upgrade took over wait for exactly this request.
@@ -252,12 +226,7 @@ pub(super) async fn managed(
     let (name, result) = match task {
         Task::Retry => ("retry", retry(conn, &profile).await?),
         Task::Purge => ("purge-old", purge(conn, &profile).await?),
-        Task::Rebuild(seen) => {
-            if rebuildable(conn, p).await? != *seen {
-                return Err("version_conflict".into());
-            }
-            ("rebuild", rebuild(conn, &profile).await?)
-        }
+        Task::Rebuild => ("rebuild", rebuild(conn, &profile).await?),
     };
     sqlx::query("INSERT INTO core_meta(key,value) VALUES(?,?)")
         .bind(key)

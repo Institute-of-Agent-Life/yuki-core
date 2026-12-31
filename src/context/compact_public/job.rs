@@ -241,6 +241,15 @@ pub async fn consider(
         return Ok(Some(Value::Null));
     }
     let manual = manual.map(|(_, focus)| focus.unwrap_or_default());
+    // Yuki was asked for one in this turn. It is made here and the turn goes on; it has no answer of its own.
+    let mut wish = crate::commands::wishes::compaction(conn, exec).await?;
+    if let Some((id, event, _)) = &wish
+        && !permitted(conn, *event).await?
+    {
+        crate::commands::wishes::compacted(conn, *id, false).await?;
+        wish = None;
+    }
+    let asked = manual.is_some() || wish.is_some();
     let limit = input_budget(
         shape.max_input_tokens,
         shape.context_window,
@@ -277,7 +286,7 @@ pub async fn consider(
     }
     let previous = current_published(conn, &entry, generation).await?;
     let prior = view.try_get::<Option<String>, _>("checkpoint")?;
-    if manual.is_none() && previous.as_ref().map(|h| h.0.as_str()) == prior.as_deref() {
+    if !asked && previous.as_ref().map(|h| h.0.as_str()) == prior.as_deref() {
         let tokens = wire::estimate(shape, body);
         if !measure.due(cfg, tokens) && limit.is_none_or(|l| tokens <= l) {
             return Ok(None);
@@ -316,16 +325,20 @@ pub async fn consider(
     }
     let tokens = wire::estimate(shape, body);
     let hard = limit.is_some_and(|l| tokens > l);
-    if manual.is_none() && !hard && !measure.due(cfg, tokens) {
+    if !asked && !hard && !measure.due(cfg, tokens) {
         return Ok(None);
     }
-    let focus = manual.as_deref().unwrap_or("");
+    let focus = manual
+        .as_deref()
+        .or(wish.as_ref().map(|(_, _, focus)| focus.as_str()))
+        .unwrap_or("");
     let static_program: String = view.try_get("static_program")?;
     let mut leading = vec![json!({"role":"system","content":static_program})];
     leading.extend(checkpoint_messages);
     // Whether Main needs P is judged with the limits of the hop it is sent to; P's own prefix
     // with those of the hop P is sent to.
-    let chosen = if usable && !opaque && !structured {
+    // A body that must stay as it is keeps its old prefix; what the wish leaves is for the next turn.
+    let chosen = if usable && (!opaque || wish.is_some()) && !structured {
         let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
         let mut frame = chat::frame(None, manifest.declarations());
         frame["stream"] = json!(false);
@@ -344,6 +357,9 @@ pub async fn consider(
         None
     };
     let Some((cut, ask, raw)) = chosen else {
+        if let Some((wish, ..)) = &wish {
+            crate::commands::wishes::compacted(conn, *wish, false).await?;
+        }
         if manual.is_some() {
             finish_manual(conn, exec, "no_legal_public_prefix").await?;
             return Ok(Some(Value::Null));
@@ -353,7 +369,7 @@ pub async fn consider(
         }
         return Ok(None);
     };
-    if manual.is_none()
+    if !asked
         && !hard
         && let Some(trigger) = crate::context::trigger::watermark(cfg)
     {
@@ -390,6 +406,9 @@ pub async fn consider(
     let source_hash = hash(&stamp);
     let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM compact_jobs WHERE entry=? AND generation=? AND source_hash=?)").bind(&entry).bind(generation).bind(&source_hash).fetch_one(&mut *conn).await?;
     if exists {
+        if let Some((wish, ..)) = &wish {
+            crate::commands::wishes::compacted(conn, *wish, false).await?;
+        }
         if manual.is_some() {
             finish_manual(conn, exec, "original_public_candidate_already_recorded").await?;
             return Ok(Some(Value::Null));
@@ -398,6 +417,9 @@ pub async fn consider(
             return Err("model_request_capacity".into());
         }
         return Ok(None);
+    }
+    if let Some((wish, ..)) = &wish {
+        crate::commands::wishes::compacted(conn, *wish, true).await?;
     }
     let id = new_id(conn).await?;
     let logical = format!("compact:{id}");

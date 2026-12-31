@@ -67,7 +67,7 @@ async fn asker(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Result<A
 }
 
 /// The sender of the same command typed in chat.
-async fn caller(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<Caller> {
+pub(super) async fn caller(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<Caller> {
     let turn = turn(conn, exec).await?;
     let (actor, root, admin) = turn
         .person
@@ -150,12 +150,6 @@ fn admit(who: &Asker, found: &Found) -> Result<()> {
         Who::Own => "本人（查看或修改别人的要超级管理员）",
         Who::Superuser => "超级管理员",
     };
-    if command.typed {
-        return Err(refused(
-            "own_message_required",
-            format!("“{name}”不能代为执行，请对方直接发 /ai {}。", command.name),
-        ));
-    }
     if (command.message_only || command.irreversible) && who.event.is_none() {
         return Err(refused(
             "own_message_required",
@@ -170,7 +164,9 @@ fn admit(who: &Asker, found: &Found) -> Result<()> {
             ),
         ));
     }
-    if command.who == Who::Superuser && !who.admin {
+    // A group's session is everyone's; stopping one's own work in it is not.
+    let shared = found.family.name == "session" && command.name != "stop" && !who.private;
+    if (command.who == Who::Superuser || shared) && !who.admin {
         return Err(refused(
             "superuser_required",
             format!("“{name}”只限超级管理员。"),
@@ -252,7 +248,6 @@ async fn elsewhere(store: &Store, who: &Caller, found: Found) -> Result<Value> {
         return preview(store, who, &found).await;
     }
     match super::way(store, who, found, "").await {
-        Way::Ask(found) => preview(store, who, &found).await,
         Way::Inside => Ok(Value::Null),
         Way::Outside(result, ran) => {
             let text = result.map_err(undone)?;
@@ -534,6 +529,12 @@ mod tests {
             Some("superuser_required")
         );
         assert_eq!(code(&schedule, "model test head"), own);
+        assert_eq!(code(&schedule, "session new"), own);
+        assert_eq!(code(&member, "session compact 重点"), None);
+        assert_eq!(code(&group, "session stop"), None);
+        for line in ["session new", "session compact"] {
+            assert_eq!(code(&group, line).as_deref(), Some("superuser_required"));
+        }
         assert_eq!(code(&nobody, "model show"), None);
         assert!(parse("Skill list").is_ok() && parse("nonsense").is_err());
     }

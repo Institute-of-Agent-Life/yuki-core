@@ -70,19 +70,10 @@ pub enum Change {
 pub(crate) enum Task {
     /// Ask again for what failed.
     Retry,
-    /// Ask for every vector again, for exactly the memories its sender was shown.
-    Rebuild(Set),
+    /// Ask for every vector again.
+    Rebuild,
     /// Drop the vectors of every profile that nothing uses.
     Purge,
-}
-/// What a rebuild comes to: the memories it asks for again and those it leaves alone, by digest.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Set {
-    profile: String,
-    again: String,
-    left: String,
-    /// Memories asked for again, requests at least, and memories left alone.
-    pub cost: (i64, i64, i64),
 }
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
@@ -131,11 +122,6 @@ pub async fn status(store: &Store) -> Result<Value> {
 }
 pub async fn retry_missing(store: &Store) -> Result<Value> {
     write(store, Change::Retry(engine(store)?.profile.identity())).await
-}
-/// What asking for every vector again would come to now.
-pub(crate) async fn rebuildable(store: &Store) -> Result<Set> {
-    let profile = &engine(store)?.profile;
-    writer::rebuildable(&mut *store.readers().acquire().await?, profile).await
 }
 pub(crate) async fn manage(
     store: &Store,

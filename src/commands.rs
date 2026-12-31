@@ -20,11 +20,11 @@ mod skills;
 mod sticker;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod wishes;
 
 use crate::{
     Result,
     ingress::admit::{self, Frame, Segment},
-    memory::embedding,
     operator::{config::Authority, domain::Seen},
     runtime::effects,
     store::{Mutation, Store},
@@ -62,6 +62,8 @@ pub enum Change {
     DeleteSecret(i64, String, crate::privacy::secrets::Saves),
     /// What an irreversible skill command showed, kept until its sender confirms it.
     Review(Box<skills::Review>),
+    /// What a turn that ended was asked to do with its session, or that it is given up.
+    Session(i64, bool),
     /// Its sender may no longer be answered.
     Abandon(i64),
 }
@@ -88,8 +90,6 @@ pub struct Impact {
 struct Preview {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     domain: Vec<Seen>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    vectors: Option<embedding::Set>,
 }
 
 /// The sender of a command, as the store knows them now.
@@ -654,6 +654,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
             finish(conn, &who, "asked", text).await?;
         }
         Change::Review(review) => skills::keep(conn, review).await?,
+        Change::Session(id, give_up) => wishes::apply(conn, *id, *give_up).await?,
         Change::Abandon(event) => {
             sqlx::query("UPDATE chat_commands SET state='done' WHERE event=? AND state='pending'")
                 .bind(event)
@@ -698,8 +699,6 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
 
 /// Where a command runs: in the writer's own transaction, or here with an answer to store.
 enum Way {
-    /// It comes to something that is confirmed first.
-    Ask(Found),
     Inside,
     Outside(Result<String>, Option<Ran>),
 }
@@ -726,20 +725,6 @@ async fn way(store: &Store, who: &Caller, found: Found, prefix: &'static str) ->
             Ok(Undo::Run(reverse, left)) => {
                 found = reverse;
                 seen = left;
-            }
-            Err(error) => return Way::Outside(Err(error), None),
-        }
-    }
-    if found.title() == "model rollback" {
-        match models::removes(store, &found.rest).await {
-            Ok(None) => {}
-            // Taking an addition back deletes a configuration, and is asked for as that is.
-            Ok(Some(name)) => {
-                return match managed(&format!("model delete {name}"), who, prefix) {
-                    Plan::Ask(found) => Way::Ask(found),
-                    Plan::Say(text) => Way::Outside(Err(said(text)), None),
-                    _ => Way::Outside(Err("state_mismatch".into()), None),
-                };
             }
             Err(error) => return Way::Outside(Err(error), None),
         }
@@ -895,7 +880,6 @@ async fn step(store: &Store, event: i64) -> Result<()> {
             }
             match way(store, &who, found, prefix).await {
                 Way::Inside => Change::Perform(event),
-                Way::Ask(found) => review(store, &who, &found, None).await,
                 // What they confirmed is no longer what would happen, so they see it again.
                 Way::Outside(Err(error), _)
                     if who.confirmed && error.to_string() == "version_conflict" =>
