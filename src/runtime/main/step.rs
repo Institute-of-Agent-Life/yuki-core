@@ -18,6 +18,7 @@ pub async fn prepare(
     exec: &str,
     soul: &str,
     audio: Option<&std::collections::BTreeSet<i64>>,
+    changed: &std::collections::HashMap<String, String>,
 ) -> Result<Value> {
     crate::model::profile_store::runtime::pin(conn, exec, cfg).await?;
     let actor = execution::eligible(conn, exec).await?;
@@ -455,6 +456,7 @@ pub async fn prepare(
             crate::context::compact_exec::adopt(conn, target, exec, logical, &mut body).await?;
         }
         loop {
+            crate::media::withhold(conn, exec, target.protocol, &mut body, changed).await?;
             if !media.carry(target, &mut body)? {
                 return hold(conn, exec, "media_request_budget_exceeded").await;
             }
@@ -479,6 +481,7 @@ pub async fn prepare(
             }
             break;
         }
+        crate::media::withhold(conn, exec, target.protocol, &mut body, changed).await?;
         if !media.carry(target, &mut body)? {
             return hold(conn, exec, "media_request_budget_exceeded").await;
         }

@@ -14,6 +14,7 @@ import queue
 import sys
 import threading
 import time
+from functools import lru_cache
 from pathlib import Path
 
 folder = Path(sys.argv[1])
@@ -44,15 +45,22 @@ def ask(method, params):
     return answer.get(timeout=10)
 
 
+@lru_cache(2)
+def content(path, _changed):
+    data = path.read_bytes()
+    return data, hashlib.sha256(data).hexdigest()
+
+
 def original(params):
     if params["offset"] == 0:
         with mutex, (folder / "read.log").open("a", encoding="utf-8") as log:
             log.write(params["reference"] + "\n")
         while (folder / ("hold-" + params["reference"])).exists():
             time.sleep(0.02)
-    data = (folder / "originals" / params["reference"]).read_bytes()
+    path = folder / "originals" / params["reference"]
+    data, digest = content(path, path.stat().st_mtime_ns)
     at = params["offset"]
-    return {"transfer": params["transfer"], "offset": at, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+    return {"transfer": params["transfer"], "offset": at, "size": len(data), "sha256": digest,
             "data": base64.b64encode(data[at:at + params["length"]]).decode()}
 
 

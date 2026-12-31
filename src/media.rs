@@ -3,6 +3,7 @@ pub(crate) mod drawings;
 pub(crate) mod handles;
 pub(crate) mod previews;
 pub(crate) mod stickers;
+pub(crate) mod streamed;
 pub(crate) mod tools;
 use crate::{
     Result,
@@ -20,7 +21,10 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-pub(crate) use tools::{View, append_image, native_image as append_native_image, perform};
+use streamed::{Arrived, Arriving};
+pub(crate) use tools::{
+    View, append_image, changed_files, native_image as append_native_image, perform, withhold,
+};
 
 #[derive(Default, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -112,7 +116,7 @@ impl Runtime {
         hub: &Hub,
         proof: &Value,
         bound: Bound,
-    ) -> Result<Snapshot> {
+    ) -> Result<Arrived> {
         let reference = proof["origin"]
             .as_str()
             .ok_or("original media reference unavailable")?;
@@ -161,7 +165,7 @@ impl Runtime {
             if let Some(value) = info[key].as_str() {
                 if key == "base64" && !value.starts_with("data:") && !value.starts_with("base64://")
                 {
-                    return decode(value, bound.bytes);
+                    return Arrived::of(&decode(value, bound.bytes)?).await;
                 }
                 if let Some(s) = self.direct(value, bound).await? {
                     return Ok(s);
@@ -170,16 +174,16 @@ impl Runtime {
         }
         Err("receiver returned no authorized bytes".into())
     }
-    async fn direct(&self, value: &str, bound: Bound) -> Result<Option<Snapshot>> {
+    async fn direct(&self, value: &str, bound: Bound) -> Result<Option<Arrived>> {
         if let Some(encoded) = value.strip_prefix("base64://") {
-            return decode(encoded, bound.bytes).map(Some);
+            return Arrived::of(&decode(encoded, bound.bytes)?).await.map(Some);
         }
         if let Some(data) = value.strip_prefix("data:") {
             let (header, encoded) = data.split_once(',').ok_or("invalid media data URL")?;
             if !header.ends_with(";base64") {
                 return Err("base64 media required".into());
             }
-            return decode(encoded, bound.bytes).map(Some);
+            return Arrived::of(&decode(encoded, bound.bytes)?).await.map(Some);
         }
         if !value.starts_with("http://") && !value.starts_with("https://") {
             return Ok(None);
@@ -208,17 +212,14 @@ impl Runtime {
         {
             return Err("media too large".into());
         }
-        let mut bytes = Vec::new();
+        let mut arriving = Arriving::new()?;
         while let Some(part) = response.chunk().await? {
-            if part.len() > bound.bytes - bytes.len() {
-                return Err("media too large".into());
-            }
-            bytes.extend_from_slice(&part);
+            arriving.push(&part, bound.bytes).await?;
         }
-        Snapshot::new(bytes).map(Some)
+        arriving.done().await.map(Some)
     }
 }
-fn decode(encoded: &str, most: usize) -> Result<Snapshot> {
+fn decode(encoded: &str, most: usize) -> Result<Vec<u8>> {
     if encoded.len() > most.div_ceil(3) * 4 {
         return Err("encoded media too large".into());
     }
@@ -226,7 +227,7 @@ fn decode(encoded: &str, most: usize) -> Result<Snapshot> {
     if bytes.len() > most {
         return Err("media too large".into());
     }
-    Snapshot::new(bytes)
+    Ok(bytes)
 }
 /// How large one original may be, and how long its download may take.
 #[derive(Clone, Copy)]
@@ -312,7 +313,7 @@ pub enum Change {
         event: i64,
         slot: i64,
         proof: Value,
-        data: Snapshot,
+        data: Arrived,
     },
     /// The still picture of the sticker at this event and slot.
     Preview {
@@ -550,6 +551,26 @@ async fn original_file(store: &Store, proof: &Value) -> Result<(&'static str, Va
     }
 }
 
+type Turns = std::collections::HashMap<(i64, i64), std::sync::Weak<tokio::sync::Mutex<()>>>;
+static TURNS: std::sync::LazyLock<std::sync::Mutex<Turns>> =
+    std::sync::LazyLock::new(std::sync::Mutex::default);
+/// The turn to fetch one original. Who waited for it finds what the one before has fetched, so that several who want
+/// the same original at once cost one download.
+pub(crate) async fn fetching(source: i64, slot: i64) -> tokio::sync::OwnedMutexGuard<()> {
+    let turn = {
+        let mut turns = TURNS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        turns.retain(|_, turn| turn.strong_count() > 0);
+        let turn = turns
+            .get(&(source, slot))
+            .and_then(std::sync::Weak::upgrade)
+            .unwrap_or_default();
+        turns.insert((source, slot), Arc::downgrade(&turn));
+        turn
+    };
+    turn.lock_owned().await
+}
 pub(crate) async fn acquire(
     store: &Store,
     hub: &Hub,
@@ -582,6 +603,24 @@ pub(crate) async fn acquire(
     let source = proof["source"]
         .as_i64()
         .ok_or("missing attachment source")?;
+    let _turn = fetching(source, proof["slot"].as_i64().ok_or("missing slot")?).await;
+    proof = handles::original(
+        &mut *store.readers().acquire().await?,
+        exec,
+        actor,
+        event,
+        slot,
+    )
+    .await?;
+    if proof["source"] != source {
+        return Err("attachment changed while it was fetched".into());
+    }
+    if proof["state"] == "expired" {
+        return Err("media expired; metadata retained".into());
+    }
+    if proof["state"] == "cached" {
+        return Ok(proof);
+    }
     let hosted =
         crate::host::gateway_media::hosted(&mut *store.readers().acquire().await?, source).await?;
     let snapshot = if hosted {
@@ -596,14 +635,17 @@ pub(crate) async fn acquire(
         )
         .await?;
         proof["gateway_fetch"] = serde_json::to_value(gate)?;
-        data
+        data.snapshot().await?
     } else if let Some((_, _, path)) = local {
         let path = path.to_owned();
         let root = rt.inputs.clone();
         tokio::task::spawn_blocking(move || root.snapshot(&path)).await??
     } else {
         let bound = Bound::of(proof["kind"].as_str().ok_or("missing media kind")?);
-        rt.receive(store, hub, &proof, bound).await?
+        rt.receive(store, hub, &proof, bound)
+            .await?
+            .snapshot()
+            .await?
     };
     proof["acquired_via"] = json!(if hosted {
         "gateway.media"
