@@ -1549,9 +1549,12 @@ async fn recompute(conn: &mut SqliteConnection, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether a native run under `work`, at any depth, still holds its session: a delegation record
-/// the device has not let go.
+/// Whether a native run under `work`, at any depth, still holds its session, a delegation record the
+/// device has not let go, or a command in its tree that a finish waits for still runs.
 async fn holds(conn: &mut SqliteConnection, work: &str) -> Result<bool> {
+    if crate::host::terminal_work::holds(conn, work).await? {
+        return Ok(true);
+    }
     Ok(sqlx::query_scalar("WITH RECURSIVE below(id) AS(SELECT id FROM work_nodes WHERE parent=?1
         UNION SELECT w.id FROM work_nodes w JOIN below b ON w.parent=b.id)
         SELECT EXISTS(SELECT 1 FROM below b JOIN work_delegations d ON d.work=b.id
@@ -1590,6 +1593,11 @@ async fn release_above(conn: &mut SqliteConnection, id: &str) -> Result<()> {
         .fetch_one(&mut *conn)
         .await?;
     release_chain(conn, parent).await
+}
+
+/// A command `work` launched ended: the completions it held may commit.
+pub(super) async fn release(conn: &mut SqliteConnection, work: &str) -> Result<()> {
+    release_chain(conn, Some(work.into())).await
 }
 
 async fn release_chain(conn: &mut SqliteConnection, mut next: Option<String>) -> Result<()> {

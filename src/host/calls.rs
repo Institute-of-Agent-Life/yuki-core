@@ -499,6 +499,9 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 },
             )
             .await?;
+            if publish && state == "confirmed" && method == "tool.call" {
+                super::terminal_work::observed(conn, handle, &data).await?;
+            }
             if method == "gateway.recall" {
                 super::recall::settled(conn, &exec, row.try_get("operation")?, state).await?;
             }
