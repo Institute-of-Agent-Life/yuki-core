@@ -593,7 +593,9 @@ async fn connection(
         // One that is silent past its heartbeat's deadline has no place left to defend.
         if matches!(&join, Join::Snow(generation) | Join::Current(generation)
             if *generation == inner.credentials.generation(&bot))
-            && active.get(&bot).is_some_and(|p| p.health.silent())
+            && active
+                .get(&bot)
+                .is_some_and(|p| p.health.silent(inner.adopted))
             && let Some(old) = active.remove(&bot)
         {
             inner.monitor.lost(&bot, &old.health);
@@ -702,6 +704,8 @@ async fn outbound(
                 }
             },
             body = outgoing.recv() => match body {
+                // What takes its place may have done so since.
+                Some(_) if !matches!(*cancelled.borrow(), Phase::Live) => {}
                 Some(body) => if sink.send(Message::Text(body.into())).await.is_err() { return },
                 None => return std::future::pending().await,
             },
@@ -744,6 +748,11 @@ async fn inbound(
                         if frame::user(&packet["self_id"]).as_deref()!=Some(bot){break}
                         if inner.credentials.generation(bot)!=generation{
                             inner.credentials.late(bot);
+                            continue;
+                        }
+                        // Another connection has this one's place, and may not have heard it.
+                        if !matches!(*cancelled.borrow(),Phase::Live){
+                            inner.monitor.missed.note(bot,&[Message::Text(raw)],snowluma::now());
                             continue;
                         }
                         let handling = snowluma::observe(inner, bot, session, &packet);

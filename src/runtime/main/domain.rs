@@ -200,13 +200,17 @@ pub async fn admit_human(
         .bind(event).fetch_one(&mut *conn).await?;
     let (entry, actor): (String, String) = (row.try_get("entry_id")?, row.try_get("raw_actor")?);
     let envelope: String = row.try_get("envelope")?;
-    let text = match serde_json::from_str(&envelope) {
-        Ok(frame) => crate::ingress::reading::words(conn, &frame).await?,
-        Err(_) => human_text(&envelope)?,
+    // Which of the session commands it is, when it was read as one.
+    let session = match serde_json::from_str(&envelope) {
+        Ok(frame) => {
+            let reading = crate::ingress::reading::of(conn, event, &frame).await?;
+            Some(reading.text).filter(|_| reading.session)
+        }
+        Err(_) => Some(human_text(&envelope)?),
     };
     let generation = window(conn, &entry).await?;
     // The ingress claim revalidates original actor and route after any concurrent assignment change.
-    match crate::commands::session(&text) {
+    match session.as_deref().and_then(crate::commands::session) {
         Some(crate::commands::Session::New) => {
             let proof = admit::claim(conn, event).await?;
             let execution = proof["execution"].as_str().ok_or("missing execution")?;
@@ -318,17 +322,7 @@ pub async fn admit_human(
     };
     if let Some(pause) = waits {
         let frame: admit::Frame = serde_json::from_str(&envelope)?;
-        let asked = addressed::is(
-            conn,
-            &frame.bot_stage,
-            (
-                frame.space.as_deref().unwrap_or_default(),
-                frame.topic.as_deref(),
-            ),
-            &frame.segments,
-            &text,
-        )
-        .await?;
+        let asked = addressed::is(conn, &frame).await?;
         quiet::wait(conn, &target, fresh, asked, now + pause, now + cfg.merge_ms).await?;
     }
     sqlx::query("INSERT INTO main_inputs(event,execution) VALUES(?,?)")

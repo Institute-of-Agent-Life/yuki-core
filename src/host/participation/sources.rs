@@ -48,8 +48,26 @@ pub(super) async fn checked(
     policy: &Policy,
     event: i64,
 ) -> Result<Value> {
-    let source = original(db, plugin, policy, event).await?;
+    let source = readable(db, plugin, policy, event).await?;
     Ok(serde_json::from_str(&source.envelope)?)
+}
+
+/// A message a plugin may read or show a model. One a limit refused is none.
+async fn readable(
+    db: &mut SqliteConnection,
+    plugin: &str,
+    policy: &Policy,
+    event: i64,
+) -> Result<OriginalSource> {
+    let refused: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM limited_inputs WHERE event=?)")
+            .bind(event)
+            .fetch_one(&mut *db)
+            .await?;
+    if refused {
+        return Err("the message was refused by a limit".into());
+    }
+    original(db, plugin, policy, event).await
 }
 
 async fn original(
@@ -87,7 +105,7 @@ pub(in crate::host) async fn authorize_review(
     event: i64,
 ) -> Result<()> {
     let (_, policy) = super::policy(db, plugin).await?;
-    let original = original(db, plugin, &policy, event).await?;
+    let original = readable(db, plugin, &policy, event).await?;
     let envelope: Value = serde_json::from_str(&original.envelope)?;
     if original.observed_generation != Some(original.current_generation)
         || envelope["kind"] != "message"
@@ -161,7 +179,7 @@ pub(super) async fn read(db: &mut SqliteConnection, c: &Change, policy: &Policy)
     {
         return self_source::read(db, c, policy, id).await;
     }
-    let original = original(db, &c.plugin, policy, id).await?;
+    let original = readable(db, &c.plugin, policy, id).await?;
     let frame: Value = serde_json::from_str(&original.envelope)?;
     let raw = serde_json::to_vec(&frame)?;
     let mut page = page(c, id, &raw)?;
@@ -212,7 +230,8 @@ async fn reply_reference(
     };
     if reply.observed_generation != Some(generation)
         || sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM participation_erased_mentions WHERE event=?)",
+            "SELECT EXISTS(SELECT 1 FROM participation_erased_mentions WHERE event=?1)
+              OR EXISTS(SELECT 1 FROM limited_inputs WHERE event=?1)",
         )
         .bind(reply.event)
         .fetch_one(&mut *db)
@@ -266,7 +285,7 @@ pub(super) async fn context_body(
         source::retain_self_delivery(db, plugin, &format!("participation:{event}"), event).await?;
         return Ok(delivery);
     }
-    let prior = original(db, plugin, policy, event).await?;
+    let prior = readable(db, plugin, policy, event).await?;
     let body: Value = serde_json::from_str(&prior.envelope)?;
     if prior.entry_id != entry
         || prior.observed_generation != Some(generation)

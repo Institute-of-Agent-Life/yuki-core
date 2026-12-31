@@ -158,8 +158,10 @@ fn text(frame: &Frame) -> String {
 
 /// What `/ai …` names, or None when the message is no command.
 pub(crate) fn command(text: &str) -> Option<&str> {
-    let (ai, rest) = word(text);
-    ai.eq_ignore_ascii_case("/ai").then_some(rest)
+    // Upstream: `lower == "/ai" or lower.startswith("/ai ")`. No other blank follows the word.
+    let (ai, rest) = text.trim().split_at_checked("/ai".len())?;
+    (ai.eq_ignore_ascii_case("/ai") && (rest.is_empty() || rest.starts_with(' ')))
+        .then(|| rest.trim())
 }
 
 pub(crate) fn starts(line: &str, words: &[&str]) -> bool {
@@ -326,7 +328,7 @@ pub(crate) async fn route(conn: &mut SqliteConnection, event: i64, text: &str) -
 
 async fn caller(conn: &mut SqliteConnection, event: i64) -> Result<(Caller, String)> {
     let row = sqlx::query(
-        "SELECT c.execution,c.confirms,e.raw_actor,e.entry_id,d.scope,r.id AS root,r.admin,
+        "SELECT coalesce(c.confirms,c.event) AS asked,c.execution,c.confirms,e.raw_actor,e.entry_id,d.scope,r.id AS root,r.admin,
           (SELECT line FROM chat_commands WHERE event=c.confirms) AS line,
           (SELECT seen FROM chat_commands WHERE event=c.confirms) AS seen,
           (SELECT envelope FROM events WHERE id=coalesce(c.confirms,c.event)) AS envelope
@@ -348,7 +350,7 @@ async fn caller(conn: &mut SqliteConnection, event: i64) -> Result<(Caller, Stri
         Some(line) => line,
         None => {
             let frame: Frame = serde_json::from_str(row.try_get("envelope")?)?;
-            command(&crate::ingress::reading::words(conn, &frame).await?)
+            command(&crate::ingress::reading::text(conn, row.try_get("asked")?, &frame).await?)
                 .ok_or("state_mismatch")?
                 .to_owned()
         }

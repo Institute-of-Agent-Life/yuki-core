@@ -15,7 +15,7 @@ pub(super) async fn register(conn: &mut SqliteConnection, work: &str, exec: &str
          AND NOT EXISTS(SELECT 1 FROM personal_work_moves n WHERE n.previous=m.id)))
        AND o.locator IS NOT NULL AND NOT o.recalled AND o.body!='{}' ORDER BY o.id DESC LIMIT 1) FROM main_turns t WHERE t.execution=? ON CONFLICT(work) DO UPDATE SET execution=excluded.execution,generation=excluded.generation,source_event=excluded.source_event,outbound=excluded.outbound")
         .bind(work).bind(exec).execute(&mut *conn).await?;
-    let events:Vec<i64>=sqlx::query_scalar("SELECT e.id FROM events e JOIN accepted_sources a ON a.event_id=e.id JOIN work_user_questions q ON q.work=? AND e.id>q.source_event JOIN work_nodes w ON w.id=q.work AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id) AND e.entry_id=coalesce(
+    let events:Vec<i64>=sqlx::query_scalar("SELECT e.id FROM events e JOIN accepted_sources a ON a.event_id=e.id JOIN work_user_questions q ON q.work=? AND e.id>q.source_event JOIN work_nodes w ON w.id=q.work AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM message_readings WHERE event=e.id AND ask!='chat') AND e.entry_id=coalesce(
         (SELECT m.destination FROM personal_work_moves m WHERE m.work=w.root
          AND NOT EXISTS(SELECT 1 FROM personal_work_moves newer WHERE newer.previous=m.id)), w.entry)
        ORDER BY e.id").bind(work).fetch_all(&mut *conn).await?;
@@ -261,6 +261,7 @@ pub(super) async fn answer(
         WHERE w.id=?1 AND json_extract(e.envelope,'$.kind')='message'
           AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id)
           AND NOT EXISTS(SELECT 1 FROM memory_command_events WHERE event=e.id)
+          AND NOT EXISTS(SELECT 1 FROM message_readings WHERE event=e.id AND ask!='chat')
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
           AND NOT EXISTS(SELECT 1 FROM work_wait_routed wr WHERE wr.work=w.work AND wr.event=e.id)
           AND EXISTS(SELECT 1 FROM json_each(e.envelope,'$.segments') s
