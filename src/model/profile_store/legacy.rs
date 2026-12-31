@@ -521,6 +521,43 @@ mod tests {
     }
 
     #[test]
+    fn asr_comes_from_the_chat_connection_only_as_the_old_install_took_it() -> Result<()> {
+        let original = Catalog::parse(catalog::ORIGINAL)?;
+        let chat = "http://127.0.0.1:9/chat";
+        let own = "http://127.0.0.1:9/own";
+        for (model, asr, enabled, url, key) in [
+            ("Qwen-Plus", "", true, chat, "chat-key"),
+            ("Qwen-Plus", "", false, chat, "chat-key"),
+            ("Qwen-Plus", own, true, own, "own-key"),
+            ("other", "", true, "", ""),
+        ] {
+            let supplied = json!({"LLM_MODEL":model,"LLM_BASE_URL":chat,"LLM_API_KEY":"chat-key",
+                "ASR_BASE_URL":asr,"ASR_API_KEY":if asr.is_empty() {""} else {"own-key"},
+                "ASR_ENABLED":enabled,"VISION_ENABLED":false,"VISION_BASE_URL":"","VISION_API_KEY":""});
+            let imported = transform::convert(
+                &original,
+                &BTreeMap::new(),
+                &[],
+                supplied.to_string().as_bytes(),
+                None,
+            )?;
+            let chosen = &imported.document["asr"];
+            assert_eq!(chosen["base_url"], url, "{model} {asr}");
+            assert_eq!(chosen["enabled"], enabled && !url.is_empty());
+            let stored = chosen["api_key_env"]
+                .as_str()
+                .and_then(|name| imported.keys.get(name))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert_eq!(stored, key);
+            // The document names a key and never holds one.
+            assert!(!imported.document.to_string().contains("chat-key"));
+            assert!(!imported.document.to_string().contains("own-key"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn asr_overrides_round_trip_through_the_import_and_admin_schemas() -> Result<()> {
         let input = catalog::ORIGINAL.as_bytes();
         let original = Catalog::parse(catalog::ORIGINAL)?;

@@ -180,7 +180,7 @@ pub(crate) fn client_for<'a>(
         return Ok(Cow::Borrowed(client));
     }
     Ok(Cow::Owned(
-        reqwest::Client::builder()
+        crate::https::client()?
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(connect)
@@ -303,10 +303,8 @@ pub(crate) fn native_tools(body: &Value) -> bool {
     body["tools"].as_array().is_some_and(|items| {
         items.iter().any(|t| {
             t["googleSearch"].is_object()
-                || matches!(
-                    t["type"].as_str(),
-                    Some("web_search" | "web_search_20250305")
-                )
+                || t["type"] == "web_search_20250305"
+                || super::responses::searches(t)
         })
     })
 }

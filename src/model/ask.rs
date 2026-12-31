@@ -125,11 +125,16 @@ impl Ask {
         };
         let mut layout = self.layout.clone();
         layout["messages"] = json!(turns[..opening]);
+        if p.is_chat() {
+            for turn in layout["messages"].as_array_mut().into_iter().flatten() {
+                rehint(cfg, turn);
+            }
+        }
         layout["model"] = json!(cfg.model);
         layout["max_tokens"] = json!(cfg.max_output);
         let mut body = p.request(layout, cfg, self.task.as_ref())?;
         for turn in &turns[opening..] {
-            append(p, &mut body, turn)?;
+            append(cfg, &mut body, turn)?;
         }
         for media in &self.media {
             attach(p, &mut body, media)?;
@@ -192,7 +197,8 @@ fn items(p: Protocol, body: &mut Value) -> Result<&mut Vec<Value>> {
 }
 
 /// Appends one turn of the logical request to a body of another protocol than Chat.
-fn append(p: Protocol, body: &mut Value, turn: &Value) -> Result<()> {
+fn append(cfg: &Config, body: &mut Value, turn: &Value) -> Result<()> {
+    let p = cfg.protocol;
     let text = turn["content"].as_str();
     match turn["role"].as_str() {
         Some("system") => {
@@ -222,8 +228,9 @@ fn append(p: Protocol, body: &mut Value, turn: &Value) -> Result<()> {
         Some("user") => match &turn["content"] {
             Value::String(text) => p.user(body, text),
             Value::Array(parts) => {
+                let made = crate::context::request_media::made(turn);
                 for part in parts {
-                    user_part(p, body, part)?;
+                    user_part(cfg, body, part, made)?;
                 }
                 Ok(())
             }
@@ -249,7 +256,23 @@ fn append(p: Protocol, body: &mut Value, turn: &Value) -> Result<()> {
     }
 }
 
-fn user_part(p: Protocol, body: &mut Value, part: &Value) -> Result<()> {
+/// Has the pictures a tool made in a Chat turn read at the resolution `cfg` asks for, not the one another hop did.
+fn rehint(cfg: &Config, turn: &mut Value) {
+    if !crate::context::request_media::made(turn) {
+        return;
+    }
+    for part in turn["content"].as_array_mut().into_iter().flatten() {
+        if part["type"] == "image_url" {
+            if let Some(image) = part["image_url"].as_object_mut() {
+                image.remove("detail");
+            }
+            super::profile_store::wire::tool_image(cfg, part);
+        }
+    }
+}
+
+fn user_part(cfg: &Config, body: &mut Value, part: &Value, made: bool) -> Result<()> {
+    let p = cfg.protocol;
     match part["type"].as_str() {
         Some("text") => p.user(body, part["text"].as_str().ok_or("invalid text part")?),
         Some("image_url") => {
@@ -261,7 +284,11 @@ fn user_part(p: Protocol, body: &mut Value, part: &Value) -> Result<()> {
                 .strip_prefix("data:")
                 .and_then(|rest| rest.split_once(";base64,"))
                 .ok_or("only an inline image is carried to another protocol")?;
-            crate::media::append_native_image(p, body, mime, data)
+            let mut image = crate::media::image_block(p, mime, data);
+            if made {
+                super::profile_store::wire::tool_image(cfg, &mut image);
+            }
+            crate::media::push_image(p, body, image)
         }
         Some("input_audio") => {
             let audio = &part["input_audio"];
@@ -489,6 +516,91 @@ mod tests {
             Some(json!({"type":"input_image","image_url":"data:image/png;base64,AAAA"}))
         );
         assert!(!request.admits(&on("openai_responses", false, &["tools"])));
+    }
+
+    #[test]
+    fn only_a_picture_a_tool_made_says_how_it_is_read_and_each_hop_says_it_its_own_way() {
+        let with = |vendor: &str, protocol: &str, options: Value| {
+            let mut cfg = on(protocol, true, &["tools"]);
+            let mut profile = json!({"id":"p","provider":vendor,"wire_options":options});
+            profile["wire_options"] = crate::model::profile_store::options(&profile).unwrap();
+            cfg.profile_binding.as_mut().unwrap().profile = profile;
+            cfg
+        };
+        let picture = json!({"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA","detail":"original"}});
+        let sent = json!({"type":"image_url","image_url":{"url":"data:image/png;base64,BBBB"}});
+        let title = crate::context::request_media::header(
+            "c",
+            "o",
+            &["media_artifact_handle=h".to_owned()],
+        );
+        let request = ask(
+            json!([{"role":"user","content":[{"type":"text","text":title},picture]},
+                {"role":"user","content":[{"type":"text","text":"look"},sent]}]),
+            vec![],
+        );
+        let quiet = json!({"tool_image_detail":null});
+        for (vendor, protocol, options, made) in [
+            ("openai", "chat", json!({}), json!({"detail":"original"})),
+            (
+                "azure_openai",
+                "chat",
+                json!({}),
+                json!({"detail":"original"}),
+            ),
+            ("qwen", "chat", json!({}), json!({})),
+            ("openrouter", "chat", json!({}), json!({})),
+            (
+                "qwen",
+                "chat",
+                json!({"tool_image_detail":"high"}),
+                json!({"detail":"high"}),
+            ),
+            (
+                "openai",
+                "openai_responses",
+                json!({}),
+                json!({"detail":"original"}),
+            ),
+            ("openai", "openai_responses", quiet, json!({})),
+            ("fixture", "openai_responses", json!({}), json!({})),
+            ("gemini", "gemini", json!({}), json!({})),
+            (
+                "gemini",
+                "gemini",
+                json!({"tool_image_media_resolution":"ultra_high"}),
+                json!({"mediaResolution":{"level":"MEDIA_RESOLUTION_ULTRA_HIGH"}}),
+            ),
+            ("anthropic", "anthropic_messages", json!({}), json!({})),
+        ] {
+            let cfg = with(vendor, protocol, options);
+            let body = request.encode(&cfg).unwrap();
+            let mut seen = vec![];
+            for turn in body[objects::key(cfg.protocol)].as_array().unwrap() {
+                for part in turn["parts"]
+                    .as_array()
+                    .or(turn["content"].as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    let text = part.to_string();
+                    if !text.contains("AAAA") && !text.contains("BBBB") {
+                        continue;
+                    }
+                    let mut hints = json!({});
+                    for hint in [&part["detail"], &part["image_url"]["detail"]] {
+                        if !hint.is_null() {
+                            hints["detail"] = hint.clone();
+                        }
+                    }
+                    if !part["mediaResolution"].is_null() {
+                        hints["mediaResolution"] = part["mediaResolution"].clone();
+                    }
+                    seen.push(hints);
+                }
+            }
+            assert_eq!(seen, [made, json!({})], "{vendor} {protocol}");
+        }
     }
 
     #[test]

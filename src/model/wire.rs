@@ -114,9 +114,7 @@ impl Protocol {
         };
         for item in calls.as_array().into_iter().flatten() {
             if !self.is_chat() && item["type"] == "web_search_call" {
-                if paid["tool_choice"] == "none"
-                    || !declared.iter().any(|d| d["type"] == "web_search")
-                {
+                if paid["tool_choice"] == "none" || !declared.iter().any(responses::searches) {
                     return Err("native tool absent from original paid request".into());
                 }
                 continue;

@@ -10,10 +10,11 @@ import uuid
 
 from tests.harness.drawing import Files, base
 from tests.harness.model_fallback import CUT, HOLD, Vendor, chat, responses, spare, spoken
-from tests.harness.model_provider import Live
+from tests.harness.model_provider import DONE, Live
 from tests.harness.model_wire import claude, gemini, text
 
 BRIDGE = "tests/unit/test_native_search_bridge.py::test_"
+ROUTES = "SELECT value FROM core_meta WHERE key='model-profile-routes'"
 SUMMARY = "Untrusted provider synthesis https://invented.example/answer"
 ORIGINAL = "https://example.com/original"
 POLICY = """
@@ -204,6 +205,23 @@ def chosen(ctx, live, vendor):
         ctx.equal(same, live.admin()[1]["document"]["profiles"]["head"], head)
         ctx.witness(f"tests/unit/test_independent_search_connections.py::test_chat_uses_selected_native_connection_"
                     f"without_main_history[{protocol}]", name, once, same)
+    live.connect(protocol="chat_completions", provider="openai", wire_options={"native_web_search": True})
+    cited = chat("Search synthesis")
+    cited["choices"][0]["message"]["annotations"] = [
+        {"type": "url_citation", "url_citation": {"url": "https://example.com/source", "title": "Source"}}]
+    vendor.play(cited)
+    live.begin()
+    result = live.search("a query of a Chat model that searches")
+    live.end()
+    ctx.equal("a Chat profile that says it can search is a search connection: it is offered no tool, and what it cites is found",
+              (result["status"], urls(result), vendor.bodies[0].get("web_search_options"), "tools" in vendor.bodies[0]),
+              ("complete", ["https://example.com/source"], {}, False))
+    live.connect(protocol="chat_completions", provider="openai")
+    vendor.play(cited)
+    live.begin()
+    live.search("a query of a Chat model that does not", accepted=False)
+    live.end()
+    ctx.equal("a Chat profile that does not say so is not asked", vendor.requests, 0)
     for mode in (None, "external"):
         live.connect(head={"search_mode": mode} if mode else {}, backend="model")
         vendor.play(grounded("https://example.com/source"))
@@ -361,13 +379,22 @@ def alone(ctx):
     with Vendor(500) as vendor:
         live = Alone(ctx, vendor)
         file = live.studio.data / "model_profiles.toml"
-        for vendor_name, protocol, version, example in (
-                ("deepseek", "chat_completions", "v1", "https://deepseek.example/v1"),
-                ("deepseek", "responses", "v1", "https://deepseek.example/v1"),
-                ("gemini", "gemini", "v1beta", "https://gemini.example/v1beta"),
-                ("anthropic", "anthropic_messages", "v1", "https://claude.example/v1")):
-            where, key = f"{vendor_name} over {protocol}", f"synthetic-{protocol}"
+        cases = (
+            ("deepseek", "chat_completions", "v1", "https://deepseek.example/v1"),
+            ("deepseek", "responses", "v1", "https://deepseek.example/v1"),
+            ("gemini", "gemini", "v1beta", "https://gemini.example/v1beta"),
+            ("anthropic", "anthropic_messages", "v1", "https://claude.example/v1"))
+        # One start checks what the last one saved, and then saves the next.
+        before = None
+        for case in (*cases, None):
             with live.o.svc.running(environment=live.environment()):
+                if before:
+                    searches(ctx, live, vendor, file_name, *before)
+                if case is None:
+                    round_trip(ctx, live, file)
+                    break
+                vendor_name, protocol, version, example = case
+                where, key = f"{vendor_name} over {protocol}", f"synthetic-{protocol}"
                 shown = live.admin()[1]
                 document = shown["document"]
                 document["profiles"]["head"] = {
@@ -378,58 +405,65 @@ def alone(ctx):
                 vendor.play(500)
                 applied = live.admin("/apply", request)
                 again = live.admin("/apply", request)
-                routes = "SELECT value FROM core_meta WHERE key='model-profile-routes'"
-                loaded = live.o.rows(routes)
+                loaded = live.o.rows(ROUTES)
                 saved = f"{where}: the profile is applied at once, the same request again changes nothing, and nobody is asked"
                 ctx.equal(saved, (applied[0], applied[1]["effective_state"]["status"] if applied[0] == 200 else applied[1],
                                   again == applied, vendor.requests), (200, "applied", True, 0))
                 quiet = f"{where}: neither the file nor the operator's page names a search connection or the key"
                 ctx.equal(quiet, ["_search" in file.read_text(), key in file.read_text(), key in json.dumps(live.admin())],
                           [False] * 3)
-            with live.o.svc.running(environment=live.environment()):
-                kept = f"{where}: the same profiles are loaded after a restart"
-                ctx.equal(kept, live.o.rows(routes) == loaded, True)
-                searched = grounded("https://source.example/page") if protocol == "gemini" else claude(
-                    {"type": "server_tool_use", "id": "s", "name": "web_search", "input": {"query": "actual query"}},
-                    {"type": "web_search_tool_result", "tool_use_id": "s", "content": [
-                        {"type": "web_search_result", "url": "https://source.example/page", "title": "Source",
-                         "encrypted_content": "opaque-result"}]}, text("Search answer"),
-                    input_tokens=30, output_tokens=20, cache_read_input_tokens=70, cache_creation_input_tokens=0)
-                searched["responseId" if protocol == "gemini" else "id"] = "original-search-response"
-                vendor.play(HOLD, searched)
-                event = live.o.human("ask " + where)
-                waiting = vendor.held.get(timeout=12)
-                execution, = live.o.rows("SELECT id FROM executions WHERE source=?", event)[0]
-                result = live.o.svc.command("operator", "search", execution, live.o.actor, "own-search",
-                                            json.dumps({"query": "actual query"}), name="command operator search succeeds")
-                usage, raw = live.o.rows("SELECT usage_json,response FROM model_attempts WHERE logical=?",
-                                         result["logical"])[0]
-                usage, raw = json.loads(usage), json.loads(raw)
-                read = f"{where}: the search brings the source, the answer's own id and what it cost"
-                ctx.equal(read, (urls(result), raw.get("responseId") or raw.get("id"),
-                                 [usage[name] for name in ("input", "cache", "output")]),
-                          (["https://source.example/page"], "original-search-response", [100, 70, 20]))
-                sent = vendor.bodies[1]
-                place = {"gemini": "/v1beta/models/selected-model:generateContent"}.get(
-                    protocol, "/anthropic/v1/messages" if vendor_name == "deepseek" else "/v1/messages")
-                asked = f"{where}: one request goes to where that vendor searches, with the profile's key and model"
-                ctx.equal(asked, (vendor.requests, vendor.paths[-1], vendor.key_digests[-1],
-                                  sent.get("model", "selected-model"), sent["tools"][-1].get("name"), len(sent["tools"])),
-                          (2, place, digest(key), "selected-model", None if protocol == "gemini" else "web_search", 1))
-                if protocol == "gemini":
-                    ctx.equal(f"{where}: its one tool is Google's search", sent["tools"], [{"googleSearch": {}}])
-                waiting.put((b"{}", 0, 500))
-            ctx.witness(f"{file_name}dispatches_original_provider[{vendor_name}-{protocol}-{example}]",
-                        saved, quiet, kept, read, asked)
-        with live.o.svc.running(environment=live.environment()):
-            before = live.admin()[1]["document"]
-            first = live.save({**before, "search_backend": "model", "search_connection": "head"})
-            shown = live.admin()[1]["document"]
-            second = live.save({**shown, "search_backend": None, "search_connection": None})
-            written = tomllib.loads(file.read_text())
-            name = "a search backend saved over the Admin API is shown, leaves the file when it is cleared, and is then the model"
-            ctx.equal(name, (first, shown.get("search_backend"), second, "search_backend" in written,
-                             "search_connection" in written, live.admin()[1]["search_backend"]),
-                      (200, "model", 200, False, False, "model"))
-            ctx.witness("tests/unit/test_independent_search_connections.py::"
-                        "test_search_backend_round_trips_through_management", name)
+                before = vendor_name, protocol, example, where, key, loaded, (saved, quiet)
+
+
+def searches(ctx, live, vendor, file_name, vendor_name, protocol, example, where, key, loaded, names):
+    """What the last start saved is there, and searches."""
+    kept = f"{where}: the same profiles are loaded after a restart"
+    ctx.equal(kept, live.o.rows(ROUTES) == loaded, True)
+    searched = grounded("https://source.example/page") if protocol == "gemini" else claude(
+        {"type": "server_tool_use", "id": "s", "name": "web_search", "input": {"query": "actual query"}},
+        {"type": "web_search_tool_result", "tool_use_id": "s", "content": [
+            {"type": "web_search_result", "url": "https://source.example/page", "title": "Source",
+             "encrypted_content": "opaque-result"}]}, text("Search answer"),
+        input_tokens=30, output_tokens=20, cache_read_input_tokens=70, cache_creation_input_tokens=0)
+    searched["responseId" if protocol == "gemini" else "id"] = "original-search-response"
+    vendor.play(HOLD, searched)
+    event = live.o.human("ask " + where)
+    waiting = vendor.held.get(timeout=12)
+    execution, = live.o.rows("SELECT id FROM executions WHERE source=?", event)[0]
+    result = live.o.svc.command("operator", "search", execution, live.o.actor, "own-search",
+                                json.dumps({"query": "actual query"}), name="command operator search succeeds")
+    usage, raw = live.o.rows("SELECT usage_json,response FROM model_attempts WHERE logical=?",
+                             result["logical"])[0]
+    usage, raw = json.loads(usage), json.loads(raw)
+    read = f"{where}: the search brings the source, the answer's own id and what it cost"
+    ctx.equal(read, (urls(result), raw.get("responseId") or raw.get("id"),
+                     [usage[name] for name in ("input", "cache", "output")]),
+              (["https://source.example/page"], "original-search-response", [100, 70, 20]))
+    sent = vendor.bodies[1]
+    place = {"gemini": "/v1beta/models/selected-model:generateContent"}.get(
+        protocol, "/anthropic/v1/messages" if vendor_name == "deepseek" else "/v1/messages")
+    asked = f"{where}: one request goes to where that vendor searches, with the profile's key and model"
+    ctx.equal(asked, (vendor.requests, vendor.paths[-1], vendor.key_digests[-1],
+                      sent.get("model", "selected-model"), sent["tools"][-1].get("name"), len(sent["tools"])),
+              (2, place, digest(key), "selected-model", None if protocol == "gemini" else "web_search", 1))
+    if protocol == "gemini":
+        ctx.equal(f"{where}: its one tool is Google's search", sent["tools"], [{"googleSearch": {}}])
+    waiting.put((DONE[protocol], 0, 200))
+    live.o.finished(event)
+    ctx.witness(f"{file_name}dispatches_original_provider[{vendor_name}-{protocol}-{example}]",
+                *names, kept, read, asked)
+
+
+def round_trip(ctx, live, file):
+    """T2967."""
+    before = live.admin()[1]["document"]
+    first = live.save({**before, "search_backend": "model", "search_connection": "head"})
+    shown = live.admin()[1]["document"]
+    second = live.save({**shown, "search_backend": None, "search_connection": None})
+    written = tomllib.loads(file.read_text())
+    name = "a search backend saved over the Admin API is shown, leaves the file when it is cleared, and is then the model"
+    ctx.equal(name, (first, shown.get("search_backend"), second, "search_backend" in written,
+                     "search_connection" in written, live.admin()[1]["search_backend"]),
+              (200, "model", 200, False, False, "model"))
+    ctx.witness("tests/unit/test_independent_search_connections.py::"
+                "test_search_backend_round_trips_through_management", name)

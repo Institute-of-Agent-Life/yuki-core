@@ -563,7 +563,9 @@ pub(crate) fn image_block(p: Protocol, mime: &str, encoded: &str) -> Value {
     }
 }
 pub(crate) fn native_image(p: Protocol, body: &mut Value, mime: &str, encoded: &str) -> Result<()> {
-    let image = image_block(p, mime, encoded);
+    push_image(p, body, image_block(p, mime, encoded))
+}
+pub(crate) fn push_image(p: Protocol, body: &mut Value, image: Value) -> Result<()> {
     let (key, part) = if p.is_chat() {
         ("messages", json!({"role":"user","content":[image]}))
     } else if p.is_gemini() {
