@@ -17,7 +17,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from tests.harness import drawing, model_fallback, model_provider, model_switch, model_wire
+from tests.harness import bridge_search, drawing, model_fallback, model_provider, model_switch, model_wire
 from tests.harness.compact import Owner, call, reply
 from tests.harness.service import Service, previous_schema
 from tests.peers.chat.recorder import Recorder
@@ -1039,6 +1039,24 @@ REFUSED_EMBEDDINGS = [
 ]
 
 
+def embedding_statuses(ctx, owner, peer, pool, execution):
+    """T0702: what an embedding endpoint refused is asked once, told by its kind, and never in its own words."""
+    for status, code, kind in ((401, "embedding_authentication_failed", "authentication"),
+                               (429, "embedding_rate_limited", "rate_limited"),
+                               (500, "embedding_provider_unavailable", "unavailable")):
+        before = len(owner.rows("SELECT id FROM model_attempts"))
+        query = pool.submit(vector_query, owner, execution, f"q-status-{status}", f"refused with {status}")
+        _, q = peer.receive()
+        q.put(({"error": {"message": "fixture-private-key"}}, 0, status))
+        told = query.result(timeout=30)
+        rows = owner.rows("SELECT state,refusal FROM model_attempts ORDER BY rowid")[before:]
+        name = f"an embedding query refused with {status} is sent once, kept as {kind}, and does not say what was answered"
+        ctx.equal(name, (rows, peer.wires.empty(), "fixture-private-key" in told.stdout + told.stderr),
+                  ([("rejected", kind)], True, False))
+        ctx.witness("tests/integration/test_embedding_connection_bundle.py::test_compatible_failure_has_one_request_no_"
+                    f"key_echo[{status}-{code}]", name)
+
+
 def embedding_refusals(ctx, wire):
     """An embedding refusal is classed from its structured error and usage; a cut body stays unknown."""
     vectors = card_module(ctx, "CORE-028")
@@ -1067,6 +1085,7 @@ def embedding_refusals(ctx, wire):
                               "WHERE e.purpose='query' LIMIT 1")[0][0]
             totals = owner.svc.command("operator", "model", "usage", root,
                                        name="command operator model usage <embedding root> succeeds")
+            embedding_statuses(ctx, owner, peer, pool, exec_id)
     # The shape a success without usage was stored in before this rule: an object whose counts are all null.
     with closing(sqlite3.connect(owner.svc.data / "core.sqlite")) as db:
         db.execute("UPDATE model_attempts SET usage_json='{\"input\":null}' WHERE id=(SELECT t.id FROM model_attempts t "
@@ -1140,6 +1159,7 @@ def run(ctx):
     model_switch.run(ctx)
     model_wire.run(ctx)
     model_provider.run(ctx)
+    bridge_search.run(ctx)
     ctx.write("quota-empty-wire.json", wire)
     kinds(ctx)
     source_review(ctx)

@@ -67,22 +67,39 @@ struct Proof {
     /// Pages the provider proved it opened; a search hit or a citation is not a read.
     opened: BTreeSet<String>,
     seen: BTreeSet<String>,
-    limit: usize,
     partial: bool,
+    /// An answer the oracle takes for no search at all: a call of a tool nobody offered, or a result of a
+    /// search nobody made. Nothing in it is a source.
+    invalid: bool,
     events: u64,
+    /// Whether any search came to its end.
+    searched: bool,
 }
 impl Proof {
-    fn add(&mut self, node: &Value, href: &str) {
-        if let Some((url, domain)) = node[href].as_str().and_then(public)
-            && self.sources.len() < self.limit
-            && self.seen.insert(url.clone())
-        {
+    fn add(&mut self, node: &Value, href: &str, excerpt: &str) {
+        let Some((url, domain)) = node[href].as_str().and_then(public) else {
+            return;
+        };
+        let title = node["title"].as_str().unwrap_or("");
+        let snippet = node[excerpt].as_str().unwrap_or("");
+        if self.seen.insert(url.clone()) {
             let id = format!("{:x}", Sha256::digest(url.as_bytes()));
-            // A provider gives no snippet here; an empty one is left out, as upstream drops empty fields.
-            self.sources.push(json!({"source_id":format!("native-{}",&id[..16]),"url":url,"domain":domain,"title":node["title"].as_str().unwrap_or("")}));
+            self.sources.push(json!({"source_id":format!("native-{}",&id[..16]),"url":url,"domain":domain,"title":title}));
+        }
+        // What one mention of a page leaves out another may say. An empty snippet is left out, as upstream
+        // drops empty fields.
+        if let Some(source) = self.sources.iter_mut().find(|s| s["url"] == url.as_str()) {
+            if source["title"] == "" {
+                source["title"] = json!(title);
+            }
+            if source["snippet"].is_null() && !snippet.is_empty() {
+                source["snippet"] = json!(snippet);
+            }
         }
     }
     fn responses(&mut self, v: &Value) {
+        // A page it opened is named after what it found and cited.
+        let mut opened = Vec::new();
         self.partial |= v["status"] != "completed";
         for i in v["output"].as_array().into_iter().flatten() {
             if i["type"] == "web_search_call" {
@@ -91,13 +108,14 @@ impl Proof {
                     self.partial = true;
                     continue;
                 }
+                self.searched = true;
                 for source in i["action"]["sources"].as_array().into_iter().flatten() {
-                    self.add(source, "url")
+                    self.add(source, "url", "")
                 }
                 if matches!(i["action"]["type"].as_str(), Some("open_page" | "find")) {
-                    self.add(&i["action"], "url");
                     if let Some((url, _)) = i["action"]["url"].as_str().and_then(public) {
                         self.opened.insert(url);
+                        opened.push(&i["action"]);
                     }
                 }
             } else if i["type"] == "message" {
@@ -113,12 +131,15 @@ impl Proof {
                         .flatten()
                         .filter(|p| p["type"] == "url_citation")
                     {
-                        self.add(a, "url")
+                        self.add(a, "url", "")
                     }
                 }
             } else if i["type"] == "function_call" {
-                self.partial = true
+                self.invalid = true
             }
+        }
+        for action in opened {
+            self.add(action, "url", "")
         }
     }
     fn messages(&mut self, v: &Value) {
@@ -139,25 +160,34 @@ impl Proof {
                         .as_str()
                         .is_none_or(|id| !active.remove(id))
                     {
-                        self.partial = true;
+                        self.invalid = true;
                         continue;
                     }
                     if !block["content"].is_array() {
                         self.partial = true;
                         continue;
                     }
+                    self.searched = true;
                     for s in block["content"]
                         .as_array()
                         .into_iter()
                         .flatten()
                         .filter(|s| s["type"] == "web_search_result")
                     {
-                        self.add(s, "url")
+                        self.add(s, "url", "content")
                     }
                 }
-                // Text citations cannot vouch for an unattached server result. The
-                // matched server_tool_use/result pair above owns the public source.
-                Some("tool_use") => self.partial = true,
+                Some("text") => {
+                    for cited in block["citations"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|c| c["type"] == "web_search_result_location")
+                    {
+                        self.add(cited, "url", "cited_text")
+                    }
+                }
+                Some("tool_use") => self.invalid = true,
                 _ => {}
             }
         }
@@ -167,11 +197,24 @@ impl Proof {
         let candidate = &v["candidates"][0];
         self.partial |= candidate["finishReason"] != "STOP";
         let metadata = &candidate["groundingMetadata"];
-        if metadata.is_object() {
-            self.events += 1
+        let any = |name: &str| {
+            metadata[name]
+                .as_array()
+                .is_some_and(|list| !list.is_empty())
+        };
+        if any("groundingChunks") || any("webSearchQueries") {
+            self.events += 1;
+            self.searched = true;
         }
         for part in metadata["groundingChunks"].as_array().into_iter().flatten() {
-            self.add(&part["web"], "uri")
+            self.add(&part["web"], "uri", "")
+        }
+        for part in candidate["content"]["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            self.invalid |= part["functionCall"].is_object();
         }
     }
 }
@@ -208,16 +251,10 @@ pub fn collect(p: Protocol, raw: &Value, request: &super::Query) -> Value {
         sources: vec![],
         opened: BTreeSet::new(),
         seen: BTreeSet::new(),
-        // A page read keeps every proven source until the asked URL is picked out below.
-        limit: if request.url.is_some() {
-            usize::MAX
-        } else {
-            request.max_results
-        },
-        partial: request.start_date.is_some()
-            || request.end_date.is_some()
-            || request.time_range.is_some(),
+        partial: false,
+        invalid: false,
         events: 0,
+        searched: false,
     };
     if p.is_messages() {
         proof.messages(raw)
@@ -225,6 +262,11 @@ pub fn collect(p: Protocol, raw: &Value, request: &super::Query) -> Value {
         proof.gemini(raw)
     } else {
         proof.responses(raw)
+    }
+    if proof.invalid {
+        proof.sources.clear();
+        proof.opened.clear();
+        proof.partial = true;
     }
     if let Some(asked) = &request.url {
         // read_webpage extracts the page it was asked for (upstream provider.extract): only
@@ -249,7 +291,51 @@ pub fn collect(p: Protocol, raw: &Value, request: &super::Query) -> Value {
             "partial_failure":status != "complete","content":read.then_some(text),"sources":page,"native_events":proof.events});
     }
     let no_sources = proof.sources.is_empty();
-    json!({"provider":"native_search_bridge","query":request.query,"status":if no_sources{"no_search_evidence"}else if proof.partial{"partial"}else{"complete"},"partial_failure":proof.partial||no_sources,"sources":proof.sources,"native_events":proof.events})
+    let mut found = json!({"provider":"native_search_bridge","query":request.query,"status":if no_sources{"no_search_evidence"}else if proof.partial{"partial"}else{"complete"},"partial_failure":proof.partial||no_sources,"sources":proof.sources,"native_events":proof.events,"searched":proof.searched});
+    if !no_sources {
+        // The days reached the provider only as words, so no source was held to them. That is said, and
+        // makes the search no less whole.
+        if request.start_date.is_some()
+            || request.end_date.is_some()
+            || request.time_range.is_some()
+        {
+            found["date_filter_unverified"] = json!(true);
+        }
+        let mut summary = answer_text(p, raw);
+        if p == Protocol::OpenaiResponses {
+            summary = unmarked(&summary);
+        }
+        if !summary.trim().is_empty() {
+            found["provider_summary"] = json!(summary.trim());
+        }
+    }
+    found
+}
+/// The text without the marks OpenAI puts where it cites (oracle `openai_responses._CITATION`).
+fn unmarked(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((at, open)) = first(rest, ["\u{e200}", "\\ue200"]) {
+        let inside = &rest[at + open..];
+        let Some((end, close)) = first(inside, ["\u{e201}", "\\ue201"]) else {
+            break;
+        };
+        if inside[..end].contains('\n') {
+            out.push_str(&rest[..at + open]);
+            rest = inside;
+        } else {
+            out.push_str(&rest[..at]);
+            rest = &inside[end + close..];
+        }
+    }
+    out + rest
+}
+/// Where the first of two marks is, and how long it is.
+fn first(text: &str, marks: [&str; 2]) -> Option<(usize, usize)> {
+    marks
+        .iter()
+        .filter_map(|mark| text.find(mark).map(|at| (at, mark.len())))
+        .min()
 }
 
 #[cfg(test)]
@@ -284,5 +370,80 @@ mod tests {
         ] {
             assert!(public(link).is_some(), "{link}");
         }
+    }
+
+    fn asked(topics: Value) -> super::super::Query {
+        serde_json::from_value(topics).unwrap()
+    }
+
+    #[test]
+    fn only_what_its_own_search_proved_is_a_source() {
+        let whole = "original source body ".repeat(1000);
+        let answer = json!({"stop_reason":"end_turn","content":[
+            {"type":"text","text":"see https://invented.example/body","citations":[
+                {"type":"web_search_result_location","url":"https://example.com/cited","title":"Cited","cited_text":whole},
+                {"type":"char_location","url":"https://example.com/other"},
+                {"type":"web_search_result_location","url":"http://127.0.0.1/private"}]},
+            {"type":"server_tool_use","name":"web_search","id":"a"},
+            {"type":"web_search_tool_result","tool_use_id":"a","content":[
+                {"type":"web_search_result","url":"https://example.com/native","title":"N","content":whole},
+                {"type":"web_search_result","url":"https://example.com/cited","title":"later"}]},
+            {"type":"server_tool_use","name":"web_search","id":"b"},
+            {"type":"web_search_tool_result","tool_use_id":"b","content":{"error_code":"unavailable"}}]});
+        let query = asked(json!({"query":"q","max_results":1}));
+        let found = collect(Protocol::AnthropicMessages, &answer, &query);
+        let urls: Vec<_> = found["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["url"].as_str().unwrap(), s["title"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                ("https://example.com/cited", "Cited"),
+                ("https://example.com/native", "N")
+            ]
+        );
+        assert_eq!(found["sources"][0]["snippet"], whole.as_str());
+        assert_eq!(found["sources"][1]["snippet"], whole.as_str());
+        assert_eq!(found["status"], "partial");
+        let mut foreign = answer;
+        foreign["content"][2]["tool_use_id"] = json!("nobody's");
+        let found = collect(Protocol::AnthropicMessages, &foreign, &query);
+        assert_eq!(
+            (found["status"].as_str(), &found["sources"]),
+            (Some("no_search_evidence"), &json!([]))
+        );
+        assert!(found.get("provider_summary").is_none());
+    }
+
+    #[test]
+    fn a_search_within_days_is_whole_and_says_the_days_were_not_checked() {
+        let answer = json!({"status":"completed","output":[
+            {"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://example.com/opened"}},
+            {"type":"message","content":[{"type":"output_text",
+                "text":" It is so\u{e200}cite\u{e202}turn0\u{e201}. ",
+                "annotations":[{"type":"url_citation","url":"https://example.com/cited"}]}]}]});
+        let found = collect(
+            Protocol::OpenaiResponses,
+            &answer,
+            &asked(json!({"query":"q","time_range":"week"})),
+        );
+        assert_eq!(found["status"], "complete");
+        assert_eq!(found["date_filter_unverified"], true);
+        assert_eq!(found["provider_summary"], "It is so.");
+        assert_eq!(found["sources"][0]["url"], "https://example.com/cited");
+        assert_eq!(found["sources"][1]["url"], "https://example.com/opened");
+        let found = collect(
+            Protocol::OpenaiResponses,
+            &answer,
+            &asked(json!({"query":"q"})),
+        );
+        assert!(found.get("date_filter_unverified").is_none());
+        assert_eq!(
+            unmarked("a\\ue200b\\ue201c \u{e200}open"),
+            "ac \u{e200}open"
+        );
     }
 }
