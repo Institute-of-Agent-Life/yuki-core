@@ -47,6 +47,7 @@ async fn principal(
         root,
         admin: from.admin,
         entry: Some(from.entry.into()),
+        live: true,
     })
 }
 

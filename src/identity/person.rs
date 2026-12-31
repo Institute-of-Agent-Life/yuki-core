@@ -67,7 +67,12 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
         Action::SetAdmin { id, admin } => Change::Admin(id, admin),
         Action::BindDevice { device, original } => Change::BindDevice(device, original),
     };
-    store.write(Mutation::Person(change)).await
+    let merged = matches!(change, Change::Merge(..));
+    let result = store.write(Mutation::Person(change)).await?;
+    if merged {
+        crate::settings::stored::reread(store).await?;
+    }
+    Ok(result)
 }
 
 async fn view(pool: &SqlitePool, id: &str) -> Result<Value> {
@@ -160,6 +165,26 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             let target = root(conn, into).await?;
             if source != target {
                 // Superuser authority belongs to its original principal, never to a merge target.
+                let lost: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM persons s JOIN persons t ON t.id=?2
+                    WHERE s.id=?1 AND s.admin AND NOT t.admin)",
+                )
+                .bind(&source)
+                .bind(&target)
+                .fetch_one(&mut *conn)
+                .await?;
+                if lost {
+                    return Err("superuser_merge_direction".into());
+                }
+                crate::settings::stored::merge(conn, &source, &target).await?;
+                crate::host::configuration::merge(conn, &source, &target).await?;
+                // The name a merged person had still finds them.
+                sqlx::query(
+                    "INSERT OR IGNORE INTO person_names SELECT id,name FROM persons WHERE id=? AND name<>''",
+                )
+                .bind(&source)
+                .execute(&mut *conn)
+                .await?;
                 sqlx::query(
                     "UPDATE persons SET
                     name=CASE WHEN name='' THEN (SELECT name FROM persons WHERE id=?) ELSE name END,
