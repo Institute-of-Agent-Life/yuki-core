@@ -20,6 +20,11 @@ pub(super) async fn read(
 ) -> Result<Value> {
     let mut detail = tree::detail(db, scope, id).await?;
     detail["id"] = json!(id);
+    if detail["goal"] == ""
+        && let Some(text) = super::unnamed::request(db, id).await?
+    {
+        detail["request"] = json!(super::unnamed::excerpt(&text));
+    }
     let (limit, cursor) = match view {
         View::Overview => (1, None),
         View::Summary(limit) => (limit.unwrap_or(3), None),

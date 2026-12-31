@@ -424,7 +424,7 @@ def k00_admission(ctx, s):
         works = o.rows("SELECT w.id,w.goal,w.status,w.parent IS NULL FROM work_nodes w")
         s.equal("the Host admits one Work for the private request before its first tool runs",
                 [(goal, status, root) for _, goal, status, root in works],
-                [(f"完成本人私聊请求 event:{first}", "active", 1)])
+                [("", "active", 1)])
         work = works[0][0]
         s.equal("the admission names the original input and says the Host made it",
                 o.rows("SELECT event,work,admission FROM work_accept_sources"), [(first, work, "host")])
