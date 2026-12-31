@@ -230,7 +230,7 @@ def directory(ctx, g, ask):
     pages = ask({"target": {"person_id": former}}, {"target": {"person_id": root}},
                 {"target": {"person_id": root}, "platform": "telegram"}, tool="find_contacts")
     title = "either ID of two merged people finds the one they are now, with both chats, and a platform keeps its own"
-    ctx.equal(title, [(page["id"], {row["conversation_id"] for row in page["conversations"]}) for page in pages],
+    ctx.equal(title, [(item["id"], {row["conversation_id"] for row in item["conversations"]}) for page in pages for item in page["items"]],
               [(root, {first, second}), (root, {first, second}), (root, {first})])
     ctx.witness(DIRECTORY + "test_person_family_keeps_both_entries_and_filters_original_platform", title)
 

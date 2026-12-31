@@ -241,7 +241,6 @@ impl Dispatch {
             }
             request @ (Request::Members(_)
             | Request::Contacts(_)
-            | Request::Conversations(_)
             | Request::Status
             | Request::Manage(_)
             | Request::ShortNote(_)
