@@ -22,6 +22,10 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         return public_v4(v4);
     }
     let s = ip.segments();
+    // 6to4 carries the IPv4 address its packets go to.
+    if s[0] == 0x2002 {
+        return public_v4(Ipv4Addr::from((u32::from(s[1]) << 16) | u32::from(s[2])));
+    }
     (s[0] & 0xe000) == 0x2000 && !(s[0] == 0x2001 && (s[1] == 0xdb8 || s[1] <= 0x01ff))
 }
 pub(crate) fn public_ip(ip: IpAddr) -> bool {
@@ -246,4 +250,39 @@ pub fn collect(p: Protocol, raw: &Value, request: &super::Query) -> Value {
     }
     let no_sources = proof.sources.is_empty();
     json!({"provider":"native_search_bridge","query":request.query,"status":if no_sources{"no_search_evidence"}else if proof.partial{"partial"}else{"complete"},"partial_failure":proof.partial||no_sources,"sources":proof.sources,"native_events":proof.events})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_that_leads_inside_is_not_public() {
+        for link in [
+            "http://127.0.0.1/",
+            "http://2130706433/",
+            "http://0x7f.1/",
+            "http://[::1]/",
+            "http://[::ffff:10.0.0.1]/",
+            "http://[64:ff9b::a00:1]/",
+            "http://[2002:a00:1::1]/",
+            "http://[2001:0:a00:1::1]/",
+            "http://[fd00::1]/",
+            "http://169.254.169.254/",
+            "http://localhost./",
+            "http://a.localhost/",
+            "http://user@example.org/",
+            "http://user:word@example.org/",
+            "ftp://example.org/",
+        ] {
+            assert!(public(link).is_none(), "{link}");
+        }
+        for link in [
+            "https://example.org:8443/a",
+            "http://[2606:4700::1111]/",
+            "http://[2002:808:808::1]/",
+        ] {
+            assert!(public(link).is_some(), "{link}");
+        }
+    }
 }
