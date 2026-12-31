@@ -136,7 +136,7 @@ pub async fn status(db: &mut SqliteConnection, key: &str) -> Result<Value> {
     let files:i64=sqlx::query_scalar("SELECT count(*) FROM forgotten_transfers t JOIN media_transfer_files f USING(relative) WHERE t.watermark=?").bind(mark).fetch_one(&mut *db).await?;
     let pending:Vec<String>=sqlx::query_scalar("SELECT DISTINCT e.owner FROM owner_erasures e WHERE e.proof IS NULL AND (e.watermark=?2 OR EXISTS(SELECT 1 FROM json_each(e.sources) s JOIN json_each(?1) erased ON s.value=erased.value)) ORDER BY e.owner").bind(&body).bind(mark).fetch_all(&mut *db).await?;
     let secrets: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pending_secret_erasures s JOIN forgotten_people f USING(person) WHERE f.watermark=?",
+        "SELECT count(DISTINCT s.person) FROM pending_secret_erasures s JOIN forgotten_people f USING(person) WHERE f.watermark=?",
     )
     .bind(mark)
     .fetch_one(db)
