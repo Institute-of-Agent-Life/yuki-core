@@ -784,6 +784,9 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         } else {
             &verified
         };
+        if let Some(known) = from_forgotten(conn, f, &scope, facts).await? {
+            return Ok((known, false));
+        }
         // It may name somebody forgotten since it was sent: what is stored, indexed and shown never does.
         let arrival = mentions::arrive(conn, f, &facts.mentions).await?;
         let (f, mentions) = arrival
@@ -876,6 +879,46 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         if state=="preview"{receipt["forgetme"]["number"]=json!(id);}
     }
     Ok((receipt, created))
+}
+
+/// A message somebody sent before they were forgotten, and that arrives after: only its key stays, already erased, so
+/// that the same message again is the same event and nobody reads its words or takes over its names.
+async fn from_forgotten(
+    conn: &mut SqliteConnection,
+    f: &Frame,
+    scope: &str,
+    facts: &Facts,
+) -> Result<Option<Value>> {
+    let Some((person, watermark)) = sqlx::query_as::<_, (String, i64)>(
+        "SELECT person,watermark FROM forgotten_people WHERE person=?",
+    )
+    .bind(&facts.actor)
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO events(source_scope,source_key,account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,envelope,mentions)
+         VALUES(?,?,?,?,?,?,?,?,'{}','[]') RETURNING id",
+    )
+    .bind(scope)
+    .bind(&f.source)
+    .bind(&f.account)
+    .bind(&person)
+    .bind(&facts.stage)
+    .bind(&f.bot_stage)
+    .bind(f.occurred)
+    .bind(f.observed)
+    .fetch_one(&mut *conn)
+    .await?;
+    sqlx::query("INSERT INTO invalidated_sources(source,subject,watermark) VALUES(?,?,?)")
+        .bind(id)
+        .bind(&person)
+        .bind(watermark)
+        .execute(conn)
+        .await?;
+    Ok(Some(json!({"event":id,"accepted":false,"erased":true})))
 }
 
 async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -> Result<bool> {

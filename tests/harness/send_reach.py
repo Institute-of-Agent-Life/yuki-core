@@ -102,6 +102,14 @@ def allowed(reach):
     fixture(o, ("INSERT INTO main_windows(conversation,generation) VALUES(?,2)"
                 " ON CONFLICT(conversation) DO UPDATE SET generation=2", (private,)))
     asked, _, q = reach.turn("替我转告", "700")
+
+    def tool(name, args):
+        nonlocal q
+        key = str(uuid.uuid4())
+        reply(q, calls=[call(key, name, args)])
+        wire, q = o.wire(reach.model)
+        return json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == key))
+
     for name, target in (("person", {"person_id": bea}), ("account", {"binding_id": hers["assignment"]}),
                          ("conversation", {"conversation_id": private})):
         event, went, q = reach.goes(q, "转告 " + name, target)
@@ -112,6 +120,10 @@ def allowed(reach):
     ctx.equal("somebody she knows only from a group is written to in private, in a conversation of their own",
               (went, o.rows("SELECT scope,actor_stage,bot_stage FROM entries WHERE id=?", opened)),
               (("send_private_msg", 71003), [("private", his["assignment"], o.bot["assignment"])]))
+    page = tool("read_chat", {"target": {"conversation_id": private}})
+    ctx.equal("what was just sent elsewhere can be read there, and the turn goes on",
+              sorted(row["content"] for row in page["events"] if row["content"].startswith("转告")),
+              ["转告 account", "转告 conversation", "转告 person"])
     event, went, q = reach.goes(q, "转告那个群", {"space_id": reach.space(GROUPS["701"])})
     ctx.equal("a group the asking person never spoke in is written to", went, ("send_group_msg", 701))
     reach.end(q, asked)

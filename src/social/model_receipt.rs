@@ -295,7 +295,10 @@ pub(crate) async fn stale(db: &mut SqliteConnection, exec: &str, actor: &str) ->
             JOIN entries e ON e.id=l.entry AND e.closed_at IS NULL
             JOIN assignments b ON b.id=l.stage AND b.status='active'
             LEFT JOIN main_windows w ON w.conversation=l.entry
-            WHERE l.id=a.id AND l.event=d.event AND coalesce(w.generation,1)=p.window
+            WHERE l.id=a.id AND l.event=d.event
+            -- A new session elsewhere is no matter of this turn's own conversation.
+            AND (coalesce(w.generation,1)=p.window
+                OR NOT EXISTS(SELECT 1 FROM main_turns t WHERE t.execution=d.execution AND t.conversation=l.entry))
             AND (NOT (s.wire_action IN ('upload_private_file','upload_group_file') OR coalesce(json_extract(s.params,'$.message[0].type'),'')='file') OR EXISTS(
                 SELECT 1 FROM personal_artifact_events v JOIN media_version_readers reader ON reader.version=v.id
                 WHERE v.event=l.event AND v.namespace=l.namespace AND reader.reader=d.execution))) AS visible

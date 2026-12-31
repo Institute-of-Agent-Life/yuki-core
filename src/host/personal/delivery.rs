@@ -366,7 +366,7 @@ async fn person(db: &mut SqliteConnection, near: &str, target: &Canonical) -> Re
 
 /// The message by which Yuki may write to this person: they are not paused, and have written to her. The newest one,
 /// in the conversation `there` if they wrote in it.
-async fn known(
+pub(crate) async fn known(
     db: &mut SqliteConnection,
     person: &str,
     there: Option<&str>,
