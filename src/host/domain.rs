@@ -255,6 +255,7 @@ async fn inbound(
     }
     let media = super::gateway_media::inbound_identity(conn, id, generation, p).await?;
     let account = new_id(conn).await?;
+    let sender = crate::identity::native(&platform, sender);
     sqlx::query("INSERT INTO accounts(id,platform,namespace,native) VALUES(?,?,?,?) ON CONFLICT(platform,namespace,native) DO NOTHING").bind(account).bind(&platform).bind(&namespace).bind(sender).execute(&mut *conn).await?;
     let account: String =
         sqlx::query_scalar("SELECT id FROM accounts WHERE platform=? AND namespace=? AND native=?")
@@ -278,7 +279,7 @@ async fn inbound(
                 )
                 .bind(&platform)
                 .bind(&namespace)
-                .bind(native.as_str())
+                .bind(crate::identity::native(&platform, native))
                 .fetch_optional(&mut *conn)
                 .await?;
             }

@@ -45,6 +45,7 @@ pub async fn route(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Resu
     let destination = envelope["reply_bot"]
         .as_str()
         .ok_or("no unique original receiver")?;
+    let destination = crate::identity::native("qq", destination);
     let stage:String=sqlx::query_scalar("SELECT s.id FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE a.platform='qq' AND a.namespace=? AND a.native=? AND s.status='active' AND s.kind='self'")
         .bind(r.try_get::<String,_>("namespace")?).bind(destination).fetch_one(&mut *conn).await?;
     if !group && stage != r.try_get::<String, _>("bot_stage")? {
