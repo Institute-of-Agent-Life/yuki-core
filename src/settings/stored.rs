@@ -41,6 +41,8 @@ pub(crate) struct Spec {
     pub sensitive: bool,
     settings_fields: Vec<String>,
     pub category: String,
+    /// Upstream's value where nothing sets it, written only where this Host uses the same one.
+    default: Option<String>,
 }
 
 static CATALOG: LazyLock<Vec<Spec>> = LazyLock::new(|| {
@@ -252,7 +254,10 @@ impl Layer {
         } else {
             name.as_str()
         };
-        self.file.get(place).cloned()
+        if let Some(found) = self.file.get(place) {
+            return Some(found.clone());
+        }
+        spec.default.clone().map(|value| (value, "default"))
     }
     /// The settings this start was made of.
     fn of_start(&self) -> Result<Settings> {
@@ -741,6 +746,19 @@ mod tests {
         assert_eq!(limit(Some("g"), None), 8);
         assert_eq!(limit(Some("g"), Some("p")), 9);
         assert_eq!(limit(Some("other"), Some("other")), 7);
+    }
+
+    #[test]
+    fn a_setting_nothing_sets_has_upstreams_default() {
+        let trigger = spec("context.compact_trigger_tokens").unwrap();
+        let unset = layer(&[], Vec::new(), Vec::new());
+        assert_eq!(unset.below(trigger), Some(("96000".into(), "default")));
+        let set = layer(
+            &[("CONTEXT_COMPACT_TRIGGER_TOKENS", "7")],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(set.below(trigger), Some(("7".into(), "env")));
     }
 
     #[test]

@@ -289,10 +289,11 @@ def configured(ctx):
     def value(scope="", group=None):
         return r.config_command(f"get {KEY} {scope}".strip(), group).splitlines()[0].removeprefix(KEY + " = ")
 
-    for given in ("2097153", "1"):
-        with r.running(CONTEXT_COMPACT_TRIGGER_TOKENS=given):
-            bound = f"a trigger of {given} in the environment is taken as it is"
-            ctx.equal(bound, value(), given)
+    for given in ("2097153", "1", None):
+        with r.running(**{"CONTEXT_COMPACT_TRIGGER_TOKENS": given} if given else {}):
+            bound = f"a trigger of {given} in the environment is taken as it is" if given \
+                else "without one in the environment the trigger is 96000"
+            ctx.equal(bound, value(), given or "96000")
             ctx.witness(SETTING + "test_compact_trigger_environment_and_domain_have_only_positive_bound"
                         f"[{given}]", bound)
     with r.running():
@@ -301,7 +302,7 @@ def configured(ctx):
         refused = "a trigger of 0 is refused in chat and nothing is stored"
         ctx.equal(refused, ("没有修改" in zero, "已立即生效" in zero, value(),
                             r.d.rows("SELECT count(*) FROM config_overrides WHERE key=?", KEY)),
-                  (True, False, "默认", [(0,)]))
+                  (True, False, "96000", [(0,)]))
         ctx.witness(SETTING + "test_hot_trigger_rejects_nonpositive_values", refused)
 
         # Between the person's 70000 and the default trigger, so only the person's own value would compact it.
