@@ -62,8 +62,20 @@ pub(super) async fn stop(
             denied
         });
     }
-    // An ended Work is ended. Only a failed one can still be given up.
     if !record && s.work.as_deref() != Some(id) {
+        // What an earlier session of this conversation left is no longer this turn's own.
+        let earlier: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM work_admin_metadata m JOIN main_turns t ON t.execution=?2
+              WHERE m.work=?1 AND m.generation<>t.window)",
+        )
+        .bind(id)
+        .bind(exec)
+        .fetch_one(&mut *conn)
+        .await?;
+        if earlier {
+            return Err(tree::denied());
+        }
+        // An ended Work is ended. Only a failed one can still be given up.
         let over: bool = sqlx::query_scalar(
             "SELECT status IN('completed','cancelled') OR (status='failed' AND ?2!='cancelled') FROM work_nodes WHERE id=?1",
         )

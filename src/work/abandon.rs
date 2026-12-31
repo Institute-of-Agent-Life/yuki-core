@@ -2,7 +2,7 @@
 //! read access, no retry, and no operator-provided text enters the target.
 use super::{
     Call, Request, control,
-    tree::{self, Scope},
+    tree::{self, DENIED, Scope, denied},
 };
 use crate::{Result, tools::contract::Refusal};
 use serde_json::{Value, json};
@@ -26,7 +26,7 @@ pub(super) async fn run(
             };
             let attached = scope.work.is_some() || scope.child;
             match transition(db, &call.exec, &call.op, target, attached).await {
-                Err(denied) if denied.to_string() == DENIED => Err(error),
+                Err(second) if second.to_string() == DENIED => Err(error),
                 other => other,
             }
         }
@@ -63,14 +63,6 @@ pub(super) async fn overview(
     .transpose()
 }
 
-use tree::DENIED;
-fn denied() -> crate::Error {
-    Refusal::new(
-        DENIED,
-        "id 对应的任务不存在或无权操作；先用 get_tasks 查看。",
-    )
-    .into()
-}
 fn refused(code: &str) -> crate::Error {
     let words = match code {
         "superuser_abandon_private_only" => {

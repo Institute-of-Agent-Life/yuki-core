@@ -40,16 +40,19 @@ pub(super) fn tick() -> Result<i64> {
 }
 /// The Work is not there, or not this source's to use: the two are not told apart.
 pub(super) const DENIED: &str = "work_not_found_or_not_authorized";
+pub(super) fn denied() -> crate::Error {
+    crate::tools::contract::Refusal::new(
+        DENIED,
+        "id 对应的任务不存在或无权操作；先用 get_tasks 查看。",
+    )
+    .into()
+}
 pub async fn authorize(conn: &mut SqliteConnection, s: &Scope, target: &str) -> Result<()> {
     let found:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_nodes w JOIN executions owner ON owner.id=w.owner_execution WHERE w.id=? AND w.entry=? AND w.principal=? AND w.goal IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=owner.source OR i.source IN(SELECT event FROM main_dependencies WHERE execution=owner.id)))")
         .bind(target).bind(&s.entry).bind(&s.principal).fetch_one(&mut *conn).await?;
     if !found {
-        return Err(crate::tools::contract::Refusal::new(
-            DENIED,
-            "id 对应的任务不存在或无权操作；先用 get_tasks 查看。",
-        )
-        .into());
+        return Err(denied());
     }
     if s.child {
         let subtree:bool=sqlx::query_scalar("WITH RECURSIVE tree(id) AS(SELECT ? UNION SELECT w.id FROM work_nodes w JOIN tree t ON w.parent=t.id) SELECT EXISTS(SELECT 1 FROM tree WHERE id=?)")
