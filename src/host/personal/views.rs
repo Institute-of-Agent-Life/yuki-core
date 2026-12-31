@@ -61,7 +61,12 @@ pub async fn works(
         .bind(&who.root).bind(cursor.as_ref().map(|(t,_)|(*t*1000.).round() as i64)).bind(cursor.as_ref().map(|(_,k)|k)).bind(limit+1).bind(group).bind(origin).bind(&who.entry).fetch_all(&mut *conn).await?;
     let mut out = Vec::new();
     for (id, _) in rows.iter().take(limit as usize) {
-        out.push(work::project(conn, who, id).await?);
+        let mut item = work::project(conn, who, id).await?;
+        // A list carries an excerpt; the Work itself, the whole.
+        if let Some(goal) = item["goal"].as_str() {
+            item["goal"] = json!(goal.chars().take(240).collect::<String>());
+        }
+        out.push(item);
     }
     let next = if rows.len() > limit as usize {
         rows.get(limit as usize - 1)

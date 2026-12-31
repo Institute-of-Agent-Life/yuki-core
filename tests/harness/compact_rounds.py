@@ -117,22 +117,24 @@ def calls_of(body):
     return found
 
 
-def answer(kind, index, text="", call=None, usage=None):
-    """One model reply as its provider sends it. A round's opaque state is the provider's own signature."""
-    name, args, call_id = call or (None, None, None)
+def answer(kind, index, text="", call=None, usage=None, pad=""):
+    """One model reply as its provider sends it. A round's opaque state is the provider's own signature, and `pad` makes
+    it longer. In the chat protocol `call` may be a list of calls."""
     if kind == "chat":
         message = {"role": "assistant", "content": text or None}
         if call:
             message["tool_calls"] = [{"id": call_id, "type": "function",
-                                      "function": {"name": name, "arguments": json.dumps(args)}}]
+                                      "function": {"name": name, "arguments": json.dumps(args)}}
+                                     for name, args, call_id in (call if isinstance(call, list) else [call])]
         body = {"id": f"c-{index}",
                 "choices": [{"finish_reason": "tool_calls" if call else "stop", "message": message}]}
         if usage is not None:
             body["usage"] = {"prompt_tokens": usage, "completion_tokens": 1, "total_tokens": usage + 1}
         return body
+    name, args, call_id = call or (None, None, None)
     if kind == "gemini":
         part = {"functionCall": {"id": call_id, "name": name, "args": args},
-                "thoughtSignature": f"signature-{call_id}"} if call else {"text": text}
+                "thoughtSignature": f"signature-{call_id}{pad}"} if call else {"text": text}
         return {"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [part]}}]}
     if kind == "anthropic":
         blocks = [{"type": "thinking", "thinking": "synthetic private", "signature": f"signature-{call_id}"},
@@ -162,7 +164,7 @@ class Rounds:
                             CONVERSATION_PROACTIVE_WAKEUP_ENABLED="false")
         self.config = (self.d.svc.data / "yuki.toml").read_text(encoding="utf-8")
         self.lock, self.sent = threading.Lock(), []
-        self.admin = None
+        self.admin, self.pad = None, ""
 
     @contextmanager
     def running(self, limits="", **environment):
@@ -203,8 +205,11 @@ class Rounds:
 
     def config_command(self, line, group=None):
         """An administrator's configuration command said in chat, and what the Bot answers to it."""
+        return self.command("/ai admin config " + line, group)
+
+    def command(self, line, group=None):
         before = len(self.sent)
-        packet = self.d.packet("/ai admin config " + line, group)
+        packet = self.d.packet(line, group)
         with self.lock:
             self.peer.send(packet)
         self.d.until(lambda: len(self.sent) > before)
@@ -216,8 +221,15 @@ class Rounds:
         if "已立即生效" not in done:
             raise AssertionError(f"the trigger was not set: {done}")
 
-    def turn(self, text, respond, group=None, *, usage=None, command=False):
-        """Say it and answer the model until the turn is over. Returns what each request was."""
+    def interject(self, text):
+        """The person says this too, in private, while the model thinks. Returns once their running turn has it."""
+        packet = self._said(text)
+        self.d.until(lambda: self.d.rows("SELECT 1 FROM main_inputs i JOIN events e ON e.id=i.event "
+                                         "WHERE e.source_key=? AND NOT i.consumed", str(packet["message_id"])))
+
+    def turn(self, text, respond, group=None, *, usage=None, command=False, private=EXECUTION_CHECKPOINT):
+        """Say it and answer the model until the turn is over. Returns what each request was. `private` is what a
+        private compaction answers."""
         first = self.d.rows("SELECT coalesce(max(rowid),0) FROM model_requests")[0][0]
         if command:
             packet = self.d.packet(text, group)
@@ -244,8 +256,8 @@ class Rounds:
             facts.append({"kind": kind, "estimate": size, "usage": used, "body": body, "raw": raw})
             self.calls += 1
             text_, call = {"public_compact": (PUBLIC_CHECKPOINT, None),
-                           "execution_compact": (EXECUTION_CHECKPOINT, None)}.get(kind) or respond(body, kind)
-            q.put((answer(self.kind, self.calls, text_, call, used), 0))
+                           "execution_compact": (private, None)}.get(kind) or respond(body, kind)
+            q.put((answer(self.kind, self.calls, text_, call, used, self.pad), 0))
         rows = self.d.rows("SELECT request_kind,request_chain,id FROM model_requests WHERE rowid>? ORDER BY rowid",
                            first)
         if len(rows) != len(facts):

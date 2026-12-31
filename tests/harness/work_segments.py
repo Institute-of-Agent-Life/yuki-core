@@ -39,7 +39,7 @@ def run(ctx):
             reply(q, calls=[call("read", "find_contacts", {"target": {"person_id": o.actor}})])
             body, q = o.wire(peer)
             read = json.loads(next(m["content"] for m in body["messages"] if m.get("tool_call_id") == "read"))
-            ctx.equal("the Work runs past the retired limit and sees the exact original contact", read["target_id"], o.actor)
+            ctx.equal("the Work runs past the retired limit and sees the exact original contact", read["items"][0]["id"], o.actor)
             reply(q, calls=[call("finish", "manage_task", {"action": "finish", "result": "original task finished"})])
             o.finished(original)
             ctx.equal("terminal proposal settles before another request", o.rows("SELECT reserved_requests FROM root_budgets"), [(4,)])

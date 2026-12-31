@@ -67,7 +67,7 @@ pub async fn prepare(
     }
     let activation = format!("main:{exec}");
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
-    let prior=sqlx::query("SELECT r.id,r.ordinal,r.request_json,p.id AS attempt,p.state,p.response,p.diagnostic,p.hop,p.usage_json,r.request_chain,
+    let prior=sqlx::query("SELECT r.id,r.ordinal,r.request_json,p.id AS attempt,p.state,p.response,p.diagnostic,p.hop,p.usage_json,r.request_chain,r.continuation,
       coalesce(p.hop_request,r.request_json) AS sent FROM model_requests r LEFT JOIN model_attempts p ON p.logical=r.id WHERE r.activation=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1")
         .bind(&activation).fetch_optional(&mut *conn).await?;
     super::observed::join(conn, exec).await?;
@@ -91,6 +91,7 @@ pub async fn prepare(
     let mut media = crate::context::request_media::Window::default();
     let mut measure = crate::context::trigger::Measure::default();
     let mut original_logical = None;
+    let mut refused = None;
     let mut private = None;
     let mut observed = Vec::new();
     // The hop whose protocol the conversation is held in: the one that answered the previous
@@ -125,49 +126,72 @@ pub async fn prepare(
             }
             return Ok(json!({"logical":logical,"actor":actor,"task":material.structured}));
         }
-        if matches!(
+        let ended = matches!(
             state.as_deref(),
             Some("unknown" | "response_held" | "rejected" | "dispatched")
-        ) {
-            // A Work waits out an outage; nothing was bought, so it asks again (oracle work_supervisor).
-            if let Some(work) = crate::work::bound(conn, exec).await?
-                && let Some(due) = crate::model::retry::due(conn, &logical).await?
+        );
+        if ended {
+            let state = state.as_deref().unwrap_or_default();
+            let Some(work) = crate::work::bound(conn, exec).await? else {
+                return hold(conn, exec, state).await;
+            };
+            let due = crate::model::retry::due(conn, &logical).await?;
+            // What is said meanwhile does not wait with it.
+            if let Some(due) = &due
+                && fresh.is_empty()
+                && super::now()? < due.at
             {
-                // What is said meanwhile does not wait with it.
-                let told: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM main_inputs i WHERE i.execution=?1 AND NOT i.consumed
-                     AND i.event>(SELECT m.event FROM work_request_marks m WHERE m.logical=?2))",
-                )
-                .bind(exec)
-                .bind(&logical)
-                .fetch_one(&mut *conn)
-                .await?;
-                if !told && super::now()? < due.at {
-                    return wait_out(conn, exec, &work, &due).await;
-                }
-                let again = format!("{exec}:logical:{}", row.try_get::<i64, _>("ordinal")? + 1);
-                if crate::model::retry::reserve(conn, &logical, &again).await? {
-                    sqlx::query("UPDATE main_turns SET diagnostic=NULL WHERE execution=?")
-                        .bind(exec)
-                        .execute(conn)
-                        .await?;
-                    return Ok(json!({"logical":again,"actor":actor,"task":material.structured}));
-                }
+                return wait_out(conn, exec, &work, due).await;
             }
-            hold(conn, exec, state.as_deref().unwrap()).await?;
-            return Ok(Value::Null);
+            if chain::chained(cfg)
+                && crate::work::failed::root(conn, &work).await?
+                && let Some(due) = crate::model::retry::renewal(conn, &logical).await?
+            {
+                hold(conn, exec, state).await?;
+                crate::work::failed::renew(conn, exec, &work, &logical, &due).await?;
+                return Ok(Value::Null);
+            }
+            // With something new to say the request is made again with it, whatever became of this one.
+            if fresh.is_empty() && !crate::work::has_mail(conn, exec).await? {
+                if due.is_some() {
+                    // A Work waits out an outage; nothing was bought, so it asks again (oracle work_supervisor).
+                    let again = format!("{exec}:logical:{}", row.try_get::<i64, _>("ordinal")? + 1);
+                    if crate::model::retry::reserve(conn, &logical, &again).await? {
+                        sqlx::query("UPDATE main_turns SET diagnostic=NULL WHERE execution=?")
+                            .bind(exec)
+                            .execute(conn)
+                            .await?;
+                        return Ok(
+                            json!({"logical":again,"actor":actor,"task":material.structured}),
+                        );
+                    }
+                } else if let Some(reason) = crate::model::ended::reason(conn, &logical).await? {
+                    return fail(conn, exec, state, reason).await;
+                }
+                return hold(conn, exec, state).await;
+            }
+            refused = due.map(|_| logical.clone());
         }
-        let raw: String = row.try_get("response")?;
         let task = material.structured.as_ref();
         index = row.try_get::<i64, _>("ordinal")? + 1;
         // The conversation continues from the bytes the answering hop was sent, in that hop's
-        // protocol and with its own replay rules.
-        let hop = usize::try_from(row.try_get::<i64, _>("hop")?)?;
+        // protocol and with its own replay rules; a request nobody answered, from its own.
+        let hop = if ended {
+            row.try_get::<Option<i64>, _>("continuation")?.unwrap_or(0)
+        } else {
+            row.try_get("hop")?
+        };
+        let hop = usize::try_from(hop)?;
         let answering = chain::carried(cfg, hop)?;
         let p = answering.protocol;
-        body = serde_json::from_str::<Value>(row.try_get("sent")?)?;
+        body = serde_json::from_str::<Value>(row.try_get(if ended {
+            "request_json"
+        } else {
+            "sent"
+        })?)?;
         media.remember(p, &body);
-        if let Some(chain) = row.try_get::<Option<&str>, _>("request_chain")?
+        if !ended
+            && let Some(chain) = row.try_get::<Option<&str>, _>("request_chain")?
             && chain == attempt::main_chain(conn, exec).await?
         {
             measure = crate::context::trigger::Measure::prior(
@@ -176,11 +200,15 @@ pub async fn prepare(
                 row.try_get("usage_json")?,
             );
         }
-        let result = answering.protocol.decode(&raw, task, &answering, &body);
+        let raw = row
+            .try_get::<Option<String>, _>("response")?
+            .unwrap_or_default();
+        let result = (!ended).then(|| answering.protocol.decode(&raw, task, &answering, &body));
         let fresh_mail = crate::work::has_mail(conn, exec).await?;
         let mut continue_turn = !fresh.is_empty() || fresh_mail;
         match result {
-            Ok(mut parsed) => {
+            None => {}
+            Some(Ok(mut parsed)) => {
                 let original: Value = serde_json::from_str(&raw)?;
                 p.replay(
                     &mut body,
@@ -247,6 +275,23 @@ pub async fn prepare(
                     continue_turn = true;
                 }
                 if !continue_turn {
+                    // A search is no answer, and nothing says that asking again would not repeat it.
+                    if task.is_none()
+                        && ["content", "text"].iter().all(|field| {
+                            parsed.result[*field]
+                                .as_str()
+                                .is_none_or(|text| text.trim().is_empty())
+                        })
+                        && !crate::model::answered::searches(&raw).is_empty()
+                    {
+                        return fail(
+                            conn,
+                            exec,
+                            "native_search_unanswered",
+                            crate::model::ended::NATIVE,
+                        )
+                        .await;
+                    }
                     if task.is_none() {
                         super::self_report::retain(
                             conn,
@@ -282,10 +327,15 @@ pub async fn prepare(
                     return Ok(Value::Null);
                 }
             }
-            Err(err) => {
+            Some(Err(err)) => {
                 if task.is_none_or(|task| index > i64::from(task.validation_retries)) {
-                    hold(conn, exec, "validation_failed").await?;
-                    return Ok(Value::Null);
+                    return fail(
+                        conn,
+                        exec,
+                        "validation_failed",
+                        crate::model::ended::INVALID,
+                    )
+                    .await;
                 }
                 p.user(&mut body, &format!("Correct the structured result: {err}"))?;
             }
@@ -325,9 +375,12 @@ pub async fn prepare(
                 .bind(&origin)
                 .fetch_one(&mut *conn)
                 .await?;
-            material
-                .context
-                .insert(0, json!({"source_kind":kind,"source_ref":origin}));
+            // A plugin's notice says itself what it is.
+            if !origin.starts_with("notification:") {
+                material
+                    .context
+                    .insert(0, json!({"source_kind":kind,"source_ref":origin}));
+            }
             origin_kind = Some(kind);
         }
         let mut work = crate::work::context(conn, exec).await?;
@@ -359,7 +412,12 @@ pub async fn prepare(
         let slots =
             crate::tools::transient::live(conn, exec, crate::tools::transient::now()?).await?;
         if !slots.is_empty() {
-            material.context.push(json!({"short_state":slots}));
+            // The occupied slots as they read, without how they are stored (upstream `project_short_state`).
+            let shown: Vec<Value> = slots
+                .iter()
+                .map(|slot| json!({"slot":slot["slot"],"text":slot["text"]}))
+                .collect();
+            material.context.push(json!({"short_state":shown}));
         }
         let layout = assemble::body(
             cfg,
@@ -461,7 +519,8 @@ pub async fn prepare(
     if chain::chained(cfg)
         && let Err(chain::Refusal::Capability) = chain::admit(target, main.as_ref(), &body)
     {
-        return hold(conn, exec, chain::Refusal::Capability.diagnostic()).await;
+        let diagnostic = chain::Refusal::Capability.diagnostic();
+        return fail(conn, exec, diagnostic, crate::model::ended::UNSUPPORTED).await;
     }
     match crate::context::compact_exec::consider(
         conn,
@@ -511,6 +570,18 @@ pub async fn prepare(
         }),
     )
     .await?;
+    if let Some(refused) = refused {
+        // Said again with more, it is still that request: another refusal makes the next wait longer.
+        sqlx::query("UPDATE model_requests SET retry_of=? WHERE id=?")
+            .bind(refused)
+            .bind(&logical)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("UPDATE main_turns SET diagnostic=NULL WHERE execution=?")
+            .bind(exec)
+            .execute(&mut *conn)
+            .await?;
+    }
     crate::tools::registry::refreeze(conn, exec, cfg).await?;
     if let Some(last) = private {
         crate::work::private_sent(conn, exec, last).await?;
@@ -640,6 +711,18 @@ async fn wait_out(
     .bind(exec)
     .execute(conn)
     .await?;
+    Ok(Value::Null)
+}
+
+/// Holds a turn whose model request ended for good; its Work, if it has one, has failed for `reason`.
+async fn fail(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    diagnostic: &str,
+    reason: &str,
+) -> Result<Value> {
+    hold(conn, exec, diagnostic).await?;
+    crate::work::failed::fail(conn, exec, reason).await?;
     Ok(Value::Null)
 }
 

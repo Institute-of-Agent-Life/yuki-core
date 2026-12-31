@@ -120,6 +120,7 @@ pub(super) async fn read(
           AND NOT EXISTS(SELECT 1 FROM main_inputs WHERE execution=x.id AND event=e.id)
           AND NOT EXISTS(SELECT 1 FROM exec_public_tails WHERE execution=x.id AND first_event=e.id AND last_event=e.id)
           AND NOT EXISTS(SELECT 1 FROM compact_view_items v WHERE v.execution=x.id AND v.item=h.id)
+          AND h.id>coalesce((SELECT j.last_item FROM compact_views c JOIN compact_jobs j ON j.id=c.checkpoint WHERE c.execution=x.id),0)
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
           AND NOT EXISTS(SELECT 1 FROM stops_waiting s WHERE s.entry=t.conversation AND s.event<e.id)
           AND NOT {} ORDER BY e.id",

@@ -156,9 +156,6 @@ pub async fn perform(
             lower::Request::Contacts(q) => {
                 history::query::contacts::find_contacts(&mut tx, exec, actor, q).await
             }
-            lower::Request::Conversations(q) => {
-                history::query::contacts::find_conversations(&mut tx, exec, actor, q).await
-            }
             lower::Request::Manage(line) => {
                 // A fetch or the secret file must not hold a reader's snapshot.
                 drop(tx);
@@ -292,14 +289,6 @@ pub(crate) async fn finish_guarded(
             }
             lower::Request::Contacts(q) => {
                 output = history::query::contacts::find_contacts(conn, exec, actor, q)
-                    .await
-                    .map_err(text);
-                if let Ok(value) = &output {
-                    history::query::contacts::bind_sources(conn, exec, actor, value).await?;
-                }
-            }
-            lower::Request::Conversations(q) => {
-                output = history::query::contacts::find_conversations(conn, exec, actor, q)
                     .await
                     .map_err(text);
                 if let Ok(value) = &output {

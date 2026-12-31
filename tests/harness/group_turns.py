@@ -246,6 +246,31 @@ def scenes(results, texts):
             g.ctx.witness(NODE + f"open_group_observation_keeps_ordinary_admission_even_for_same_author[{other}]", seen, own)
         return scene
 
+    def said_later(g):
+        """test_ordinary_context_boundary.py: a request carries what was there when it was chosen, the next one the rest."""
+        g.begin("said after a request was chosen")
+        works = g.works()
+        a, first, q = g.opens()
+        b = g.waits(g.says(B, other=True))
+        second, q = g.read(q)
+        c = g.waits(g.says(C))
+        g.equal("the later message is not in the request already asked, and still waits",
+                (g.turn(b) == g.turn(a), g.turn(c) == g.turn(a), shown(first, b, B)), (True, False, False))
+        third, q = g.read(q)
+        kept = g.equal("each request adds the message chosen for it, once, and neither is skipped",
+                       [[sum(text in str(m["content"]) for m in body["messages"] if m["role"] == "user")
+                         for text in (B, C)] for body in (first, second, third)], [[0, 0], [1, 0], [1, 1]])
+        reply(q, "NO_REPLY")
+        g.quiet("nothing more is answered")
+        same = g.equal("the first turn took both, keeps its own person and message, and has no task",
+                       (g.turn(b) == g.turn(c) == g.turn(a), g.claimed(b) + g.claimed(c), g.o.rows(
+                           "SELECT original_actor,source,work_id FROM executions WHERE id=?", g.turn(a)), g.requests(a),
+                        g.works() - works), (True, 0, [(g.o.actor, a, None)], 3, 0))
+        file = "tests/unit/test_ordinary_context_boundary.py::test_"
+        g.ctx.witness(file + "selected_ordinary_input_keeps_original_activation_and_private_material[None]", same)
+        g.ctx.witness(file + "later_arrival_is_not_added_to_selected_request_or_skipped_by_watermark[after_selection]",
+                      kept, same)
+
     def addressed(g):
         """Upstream answers what is said to the Bot in a turn of its own: test_direct_stays_immediate, its first half."""
         g.begin("said to the Bot")
@@ -276,4 +301,5 @@ def scenes(results, texts):
 
     return [("group-joins", staged("group-a", joined("NO_REPLY", "NO_REPLY"), joined("普通 final", r"\u666e\u901a final"),
                                    answered_once, said_again, attachments, ended(False), ended(True))),
-            ("group-rights", staged("group-b", authority(False), authority(True), beside_task(False), beside_task(True), addressed))]
+            ("group-rights", staged("group-b", authority(False), authority(True), beside_task(False), beside_task(True), said_later,
+                                    addressed))]

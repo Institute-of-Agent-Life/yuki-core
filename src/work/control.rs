@@ -33,7 +33,7 @@ async fn list(
         .status
         .unwrap_or(if children_only { "all" } else { "active" });
     let limit = a.limit.unwrap_or(8).clamp(1, 50);
-    let rows:Vec<String>=sqlx::query_scalar("WITH RECURSIVE mine(id) AS(SELECT ?1 UNION SELECT w.id FROM work_nodes w JOIN mine m ON w.parent=m.id) SELECT w.id FROM work_nodes w JOIN executions owner ON owner.id=w.owner_execution WHERE w.principal=?2 AND w.entry=?3 AND w.goal IS NOT NULL AND (NOT ?4 OR w.id IN mine) AND (?5 IS NULL OR w.parent=?5) AND (NOT ?6 OR w.parent IS NOT NULL) AND w.id>?7 AND (?8='all' OR (?8='terminal')=(w.status IN('completed','failed','cancelled'))) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=owner.source OR i.source IN (SELECT event FROM main_dependencies WHERE execution=owner.id)) ORDER BY w.id LIMIT ?9")
+    let rows:Vec<String>=sqlx::query_scalar("WITH RECURSIVE mine(id) AS(SELECT ?1 UNION SELECT w.id FROM work_nodes w JOIN mine m ON w.parent=m.id) SELECT w.id FROM work_nodes w JOIN executions owner ON owner.id=w.owner_execution WHERE w.principal=?2 AND w.entry=?3 AND w.goal IS NOT NULL AND (?5 IS NOT NULL OR ?6 OR w.goal<>'' OR w.status NOT IN('completed','cancelled')) AND (NOT ?4 OR w.id IN mine) AND (?5 IS NULL OR w.parent=?5) AND (NOT ?6 OR w.parent IS NOT NULL) AND w.id>?7 AND (?8='all' OR (?8='terminal')=(w.status IN('completed','failed','cancelled'))) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=owner.source OR i.source IN (SELECT event FROM main_dependencies WHERE execution=owner.id)) ORDER BY w.id LIMIT ?9")
         .bind(&s.work).bind(&s.principal).bind(&s.entry).bind(s.child).bind(parent).bind(children_only).bind(a.cursor.unwrap_or("")).bind(status).bind(limit+1).fetch_all(&mut *conn).await?;
     let mut items = Vec::new();
     for id in rows.iter().take(limit as usize) {
@@ -396,24 +396,17 @@ async fn start(
     }
     Ok(json!({"work_id":id,"attached":!queued,"queued":queued}))
 }
-/// The goal of a Work the Host admitted, until the model names one.
-fn admitted_goal(event: i64) -> String {
-    format!("完成本人私聊请求 event:{event}")
-}
 /// Whether the Host admitted this Work for the request and nobody has named its goal. Upstream lets
 /// the model's own start name it then, instead of refusing or accepting a second Work.
 async fn unnamed(conn: &mut SqliteConnection, id: &str, requested: Option<i64>) -> Result<bool> {
-    let found: Option<(i64, Option<String>)> = sqlx::query_as(
-        "SELECT a.event,w.goal FROM work_accept_sources a JOIN work_nodes w ON w.id=a.work
-         WHERE a.work=? AND a.admission='host'",
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM work_accept_sources a JOIN work_nodes w ON w.id=a.work
+         WHERE a.work=?1 AND a.admission='host' AND w.goal='' AND (?2 IS NULL OR a.event=?2))",
     )
     .bind(id)
-    .fetch_optional(conn)
-    .await?;
-    Ok(found.is_some_and(|(event, goal)| {
-        requested.is_none_or(|want| want == event)
-            && goal.as_deref() == Some(admitted_goal(event).as_str())
-    }))
+    .bind(requested)
+    .fetch_one(conn)
+    .await?)
 }
 /// #577: the Host admits a private request into a Work before its first batch that does more than
 /// send, in the writer that pairs the batch. The Work, its root and its occurrence stay the
@@ -426,8 +419,7 @@ pub(crate) async fn admit(
     event: i64,
 ) -> Result<String> {
     let s = tree::scope(conn, exec, actor, true).await?;
-    let goal = admitted_goal(event);
-    let id = tree::create(conn, cfg, exec, &s, &goal, None, false).await?;
+    let id = tree::create(conn, cfg, exec, &s, "", None, false).await?;
     sqlx::query("INSERT INTO work_accept_sources(event,work,admission) VALUES(?,?,'host')")
         .bind(event)
         .bind(&id)

@@ -98,8 +98,8 @@ impl Config {
                     search.bridge() && !(main.protocol.is_messages() && main.native_web_search);
                 main.bridge_search_limit = main.bridge_search.then_some(search.max_results);
             }
-            main.validate()?;
         }
+        config.main_valid()?;
         if let Some(extract) = &config.extraction {
             extract.validate()?;
         }
@@ -107,6 +107,21 @@ impl Config {
             budget.validate()?;
         }
         Ok(config)
+    }
+    /// `[main]` as it is written. Beside a model file its address and model may both be left empty: each profile
+    /// brings its own, checked as it is compiled.
+    pub(crate) fn main_valid(&self) -> Result<()> {
+        let Some(main) = &self.main else {
+            return Ok(());
+        };
+        if self.model_profiles_file.is_none() || !main.endpoint.is_empty() || !main.model.is_empty()
+        {
+            return main.validate();
+        }
+        let mut rest = main.clone();
+        rest.endpoint = "http://127.0.0.1/".into();
+        rest.model = "profile".into();
+        rest.validate()
     }
 }
 

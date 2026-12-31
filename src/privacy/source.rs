@@ -349,13 +349,25 @@ pub(super) async fn scrub_participation_mentions(
 /// person forgotten, or an event its writer came to depend on after the read. Reads are recorded by fact and
 /// version (`memory_reads`), not by the events behind the fact when it was read. An execution started from a
 /// cleaned one is cleaned with it, and each stays recorded so a late reply to it is held.
+/// So is each execution whose history, whose summary of it, or whose talk read on the way showed an erased message
+/// it did not depend on.
 pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()> {
     let shown: Vec<String> = sqlx::query_scalar(
-        "WITH RECURSIVE shown(execution) AS (
+        "WITH RECURSIVE gone(item,event) AS (
+           SELECT h.id,h.source_event FROM invalidated_sources i JOIN history_items h ON h.source_event=i.source
+         ), folded(job,event) AS (
+           SELECT f.job,g.event FROM gone g JOIN compact_fragments f ON f.item=g.item
+           UNION SELECT j.id,p.event FROM folded p JOIN compact_jobs j ON j.prior_checkpoint=p.job
+         ), viewed(execution,event) AS (
+           SELECT v.execution,g.event FROM gone g JOIN compact_view_items v ON v.item=g.item
+           UNION SELECT j.execution,p.event FROM folded p JOIN compact_jobs j ON j.id=p.job
+           UNION SELECT v.execution,p.event FROM folded p JOIN compact_views v ON v.checkpoint=p.job
+           UNION SELECT t.execution,i.source FROM invalidated_sources i JOIN exec_public_tails t ON t.first_event=i.source AND t.last_event=i.source
+         ), shown(execution) AS (
            SELECT r.execution FROM memory_reads r JOIN memory_facts f ON f.id=r.fact WHERE f.status='erased'
            UNION
-           SELECT t.execution FROM invalidated_sources i JOIN exec_public_tails t ON t.first_event=i.source AND t.last_event=i.source
-            WHERE NOT EXISTS(SELECT 1 FROM main_dependencies d WHERE d.execution=t.execution AND d.event=i.source)
+           SELECT v.execution FROM viewed v WHERE NOT EXISTS(
+             SELECT 1 FROM main_dependencies d WHERE d.execution=v.execution AND d.event=v.event)
            UNION
            SELECT child.id FROM shown s JOIN main_origins o ON o.parent=s.execution JOIN executions child ON child.origin=o.ref
          )
