@@ -85,6 +85,40 @@ pub(super) async fn join(conn: &mut SqliteConnection, exec: &str) -> Result<()> 
     Ok(())
 }
 
+/// After a batch of calls, a Work whose turn holds the group lets the first message said to Yuki since be answered: it
+/// is queued, and goes on where it was once that turn is over (upstream `_yield_after_pairing`).
+pub(super) async fn give_way(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
+    let waiting: Vec<(String, String)> = sqlx::query_as(
+        "SELECT x.id,e.envelope FROM main_turns own JOIN work_runs r ON r.execution=own.execution AND r.kind='accept'
+         JOIN work_nodes w ON w.id=r.work AND w.parent IS NULL AND w.status='active'
+         JOIN entries d ON d.id=own.conversation AND d.scope='group'
+         JOIN main_turns t ON t.conversation=own.conversation AND t.rowid>own.rowid
+         JOIN executions x ON x.id=t.execution JOIN events e ON e.id=x.source
+         WHERE own.execution=?1 AND x.state='pending' AND NOT x.cancelled AND x.origin IS NULL AND x.work_id IS NULL
+         ORDER BY t.rowid",
+    )
+    .bind(exec)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (turn, envelope) in waiting {
+        if !addressed::stored(conn, &envelope).await? {
+            continue;
+        }
+        for statement in [
+            "INSERT INTO work_yields VALUES(?1,?2) ON CONFLICT(execution) DO UPDATE SET turn=excluded.turn",
+            "UPDATE work_nodes SET status='queued' WHERE ?2<>'' AND id=(SELECT work FROM work_runs WHERE execution=?1)",
+        ] {
+            sqlx::query(statement)
+                .bind(exec)
+                .bind(&turn)
+                .execute(&mut *conn)
+                .await?;
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Whether every message of the turn is open talk that may still be answered.
 async fn ordinary(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
     let events: Vec<i64> = sqlx::query_scalar("SELECT event FROM main_inputs WHERE execution=?")

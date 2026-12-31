@@ -230,6 +230,45 @@ def scenes(results, texts):
         once = g.equal("the task sent its two lines and the guest's turn the one between", senders, [(1,), (0,), (1,)])
         g.ctx.witness("tests/integration/test_work_interrupted_send_order_e2e.py::test_interrupted_send_order[wake]", view, order, once)
 
+    def yielded(g):
+        """The turn that began a task lets another member's request go first, and the task goes on after it."""
+        g.begin("a turn waits behind a task's own turn")
+        start, _, q = g.opens("Yuki，跟进 C")
+        reply(q, calls=[call("start-y", "manage_task", {"action": "start", "goal": "跟进 C"})])
+        _, q = g.wire("the task's own turn is asked again")
+        work, = g.o.rows("SELECT id FROM work_nodes WHERE owner_execution=?", g.turn(start))[0]
+        _, q = sends(g, q, "SEND_y0")
+        asked = g.waits(g.says("Yuki，有空吗", other=True))
+        reply(q, calls=[call("peek-y", "read_chat", {"limit": 1})])
+        guest, gq = g.wire("the model is asked for the guest's message")
+        held = g.equal("the guest's turn is asked before the task, which is queued", (
+            shown(guest, asked, "有空吗"), g.o.rows("SELECT status FROM work_nodes WHERE id=?", work)), (True, [("queued",)]))
+        reply(gq, calls=[call("greet-y", "send", {"text": "在的呢"})])
+        _, gq = g.wire("the model is asked after its answer")
+        g.equal("the guest's turn is asked to its end while the task waits", g.state(asked), [("running",)])
+        reply(gq, "NO_REPLY")
+        body, q = g.wire("the task is asked again")
+        g.equal("the task goes on with the result it had, in the same run", (
+            any(m.get("tool_call_id") == "peek-y" for m in body["messages"]), g.state(asked), g.o.rows(
+                "SELECT count(*) FROM work_runs WHERE work=?", work)), (True, [("completed",)], [(1,)]))
+        _, q = sends(g, q, "SEND_y1")
+        reply(q, calls=[call("finish-y", "manage_task", {"action": "finish", "result": "done"})])
+        g.until("the task is complete", lambda: g.o.rows("SELECT status FROM work_nodes WHERE id=?", work) == [("completed",)])
+        g.waits(g.says("Yuki，再看看记录"))
+        later, q = g.wire("the model is asked for a later message")
+        reply(q, "NO_REPLY")
+        marks = ("跟进 C", "SEND_y0", "有空吗", "在的呢", "SEND_y1")
+        view = g.equal("the guest's turn has the task's first line before the guest's message", lines(guest, *marks),
+                       [("user", "跟进 C"), ("assistant", "SEND_y0"), ("user", "有空吗")])
+        order = g.equal("a later turn has the guest between the task's two lines, each once", lines(later, *marks),
+                        [("user", "跟进 C"), ("assistant", "SEND_y0"), ("user", "有空吗"), ("assistant", "在的呢"),
+                         ("assistant", "SEND_y1")])
+        senders = g.o.rows("SELECT x.work_id IS ? FROM operations o JOIN executions x ON x.id=o.namespace "
+                           "WHERE o.target='send' AND o.state='confirmed' ORDER BY o.rowid DESC LIMIT 3", work)[::-1]
+        once = g.equal("the task sent its two lines and the guest's turn the one between", senders, [(1,), (0,), (1,)])
+        g.ctx.witness("tests/integration/test_work_interrupted_send_order_e2e.py::test_interrupted_send_order[start]",
+                      held, view, order, once)
+
     def joined(final, name):
         def scene(g):
             g.begin("joins, final " + name)
@@ -446,4 +485,4 @@ def scenes(results, texts):
                                    answered_once, said_again, attachments, ended(False), ended(True))),
             ("group-rights", staged("group-b", authority(False), authority(True), beside_task(False), beside_task(True),
                                     said_later, between_inputs, addressed)),
-            ("group-overheard", staged("group-c", overheard, exposed, interrupted, between(False), between(True)))]
+            ("group-overheard", staged("group-c", overheard, exposed, interrupted, yielded, between(False), between(True)))]
