@@ -257,7 +257,7 @@ async fn admin(store: &Store, h: &HeaderMap) -> Result<Principal> {
 pub(super) type Call = (Value, oneshot::Sender<Value>);
 static LINKS: LazyLock<Mutex<BTreeMap<String, mpsc::Sender<Call>>>> =
     LazyLock::new(Default::default);
-pub(super) fn online(connection: &str) -> bool {
+pub(in crate::host) fn online(connection: &str) -> bool {
     LINKS.lock().unwrap().contains_key(connection)
 }
 /// Where commands for an open connection go. The caller has proven whose computer it is.
@@ -580,7 +580,7 @@ async fn record_event(db: &mut SqliteConnection, who: &Principal, v: &Value) -> 
     sqlx::query("INSERT INTO agent_events(device,event_id,operation,terminal,fingerprint,kind) VALUES(?,?,?,?,?,?) ON CONFLICT(device,event_id)
        DO UPDATE SET fingerprint=excluded.fingerprint WHERE fingerprint=excluded.fingerprint RETURNING event_id")
         .bind(&who.device).bind(event).bind(operation).bind(terminal).bind(credentials::hash(&v.to_string())).bind(kind)
-        .fetch_optional(db).await?.ok_or("request_conflict")?;
+        .fetch_optional(&mut *db).await?.ok_or("request_conflict")?;
     if terminal
         && kind == "completed"
         && let Some(exit) = crate::host::terminal_work::Exit::of(operation, &v["result"])

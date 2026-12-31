@@ -334,7 +334,9 @@ async fn settle(
     if item.state != "open" {
         return Ok(settled(&item, false));
     }
-    let row: Option<(String, Option<String>, Option<String>, Option<bool>)> = sqlx::query_as(
+    /// The request, why it stopped, its last attempt's state and whether that one is overdue.
+    type Sent = (String, Option<String>, Option<String>, Option<bool>);
+    let row: Option<Sent> = sqlx::query_as(
         "SELECT q.id,q.stopped,a.state,unixepoch('now')-unixepoch(a.dispatched_at)>? FROM host_aux_requests q
          LEFT JOIN model_attempts a ON a.logical=q.logical AND a.ordinal=(SELECT max(ordinal) FROM model_attempts WHERE logical=q.logical)
          WHERE q.plugin=? AND q.origin=? AND q.original_key=?",

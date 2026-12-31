@@ -263,7 +263,6 @@ impl Import {
                 account: account.id.clone(),
                 person,
                 platform: account.platform.clone(),
-                native: account.native.clone(),
                 begun,
                 ended,
             },

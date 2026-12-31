@@ -499,7 +499,7 @@ async fn close(
             "error":reason,"detail":detail})
         .to_string();
         let notice =
-            (!record.erased && !(told && stage == "refused")).then_some(("lost", notice.as_str()));
+            (!(record.erased || told && stage == "refused")).then_some(("lost", notice.as_str()));
         crate::work::command_ended(db, &work, &record.exec, h, notice).await?;
     }
     Ok(true)

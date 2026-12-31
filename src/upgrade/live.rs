@@ -155,7 +155,6 @@ struct Stage {
     account: String,
     person: Option<String>,
     platform: String,
-    native: String,
     begun: i64,
     ended: Option<i64>,
 }
