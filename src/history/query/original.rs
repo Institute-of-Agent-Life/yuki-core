@@ -83,7 +83,7 @@ fn date(raw: Option<&str>) -> Result<Option<DateTime<Utc>>> {
 /// The first stored millisecond at or after a boundary: half-open bounds keep their meaning when the
 /// caller's clock is finer than the ledger's.
 fn boundary(t: DateTime<Utc>) -> i64 {
-    t.timestamp_millis() + i64::from(t.timestamp_subsec_nanos() % 1_000_000 != 0)
+    t.timestamp_millis() + i64::from(!t.timestamp_subsec_nanos().is_multiple_of(1_000_000))
 }
 impl Request {
     pub(crate) fn parse(args: &str) -> Result<Self> {

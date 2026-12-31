@@ -1490,9 +1490,9 @@ async fn a_message_is_read_the_same_way_for_everyone() {
     }
 }
 
-/// What a limit refused is in nothing a model reads later.
+/// What a limit refused stays a message of its conversation, and memory takes nothing from it.
 #[tokio::test]
-async fn a_refused_message_is_in_no_history() {
+async fn a_refused_message_stays_in_the_history() {
     let (_temp, mut driver, _readers) = fixture().await;
     let conn = driver.connection();
     seed_history_event(conn).await;
@@ -1519,7 +1519,7 @@ async fn a_refused_message_is_in_no_history() {
     .fetch_one(conn)
     .await
     .unwrap();
-    assert_eq!(shown, (false, false));
+    assert_eq!(shown, (true, false));
 }
 
 async fn close_group(conn: &mut SqliteConnection, group: &str) {

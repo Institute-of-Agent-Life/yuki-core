@@ -7,6 +7,7 @@ import select
 import uuid
 from contextlib import closing
 
+from tests.harness import turn_material
 from tests.harness.compact import Owner, call, reply
 from tests.harness.history_ledger import ids
 from tests.harness.own_lines import GROUPS, RELAY, Lines
@@ -14,6 +15,7 @@ from tests.harness.permanent_history import fixture
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
+DIRECTORY = "tests/integration/test_history_directory.py::"
 ROUND = "tests/integration/test_history_query_roundtrip.py::"
 
 
@@ -34,6 +36,10 @@ def exercise(ctx):
             others(reach)
             refused(reach)
             radar(reach)
+            commands(reach)
+            threads(reach)
+            once(reach)
+            turn_material.exercise(reach)
     return {"sent": reach.sent}
 
 
@@ -88,6 +94,13 @@ class Reach(Lines):
         params = self.wanted["params"]
         return event, (self.wanted["action"], params.get("user_id") or params.get("group_id")), q
 
+    def turn_wire(self, text, group):
+        """A turn that says nothing, and the request it began with."""
+        event = self.o.human(text, GROUPS[group])
+        wire, q = self.o.wire(self.model)
+        self.end(q, event)
+        return wire
+
     def quiet(self):
         return not select.select([self.qq.socket], [], [], 0.3)[0]
 
@@ -102,6 +115,14 @@ def allowed(reach):
     fixture(o, ("INSERT INTO main_windows(conversation,generation) VALUES(?,2)"
                 " ON CONFLICT(conversation) DO UPDATE SET generation=2", (private,)))
     asked, _, q = reach.turn("替我转告", "700")
+
+    def tool(name, args):
+        nonlocal q
+        key = str(uuid.uuid4())
+        reply(q, calls=[call(key, name, args)])
+        wire, q = o.wire(reach.model)
+        return json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == key))
+
     for name, target in (("person", {"person_id": bea}), ("account", {"binding_id": hers["assignment"]}),
                          ("conversation", {"conversation_id": private})):
         event, went, q = reach.goes(q, "转告 " + name, target)
@@ -112,6 +133,10 @@ def allowed(reach):
     ctx.equal("somebody she knows only from a group is written to in private, in a conversation of their own",
               (went, o.rows("SELECT scope,actor_stage,bot_stage FROM entries WHERE id=?", opened)),
               (("send_private_msg", 71003), [("private", his["assignment"], o.bot["assignment"])]))
+    page = tool("read_chat", {"target": {"conversation_id": private}})
+    ctx.equal("what was just sent elsewhere can be read there, and the turn goes on",
+              sorted(row["content"] for row in page["events"] if row["content"].startswith("转告")),
+              ["转告 account", "转告 conversation", "转告 person"])
     event, went, q = reach.goes(q, "转告那个群", {"space_id": reach.space(GROUPS["701"])})
     ctx.equal("a group the asking person never spoke in is written to", went, ("send_group_msg", 701))
     reach.end(q, asked)
@@ -235,3 +260,56 @@ def radar(reach):
               (("send_group_msg", text), home, [(o.bot["assignment"], text)], [(0,)]))
     ctx.witness(ROUND + "test_qq_discovers_telegram_group_reads_all_authors_and_replies_to_original_entry",
                 found, whole, silent, answered)
+
+
+def commands(reach):
+    """A command is a message of its conversation, for the next turn and for read_chat."""
+    ctx, o = reach.ctx, reach.o
+    command = o.human("/ai help", GROUPS["700"])
+    o.until(lambda: o.rows("SELECT 1 FROM main_controls WHERE event=?", command))
+    o.until(lambda: select.select([reach.qq.socket], [], [], 0.05)[0])
+    packet = reach.qq.receive()
+    reach.qq.send({"status": "ok", "retcode": 0, "data": {"message_id": 9999}, "echo": packet["echo"]})
+    asked, history, q = reach.turn("刚才的命令", "700")
+    reply(q, calls=[call("reach-command", "read_chat", {"limit": 5})])
+    wire, q = o.wire(reach.model)
+    page = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "reach-command"))
+    ctx.equal("a command stands in the history a turn reads and in what read_chat finds",
+              ([text for _, event, _, text in history if event == command], command in ids(page)), (["/ai help"], True))
+    reach.end(q, asked)
+
+
+def threads(reach):
+    """A group's topics are conversations of the one group, and so is one stored before its platform was known."""
+    ctx, o = reach.ctx, reach.o
+    space = reach.space(GROUPS["701"])
+    home = o.rows("SELECT id FROM entries WHERE space=?", GROUPS["701"])[0][0]
+    legacy, topics = str(uuid.uuid4()), {str(uuid.uuid4()): str(index) for index in range(23)}
+    fixture(o, ("UPDATE contact_spaces SET name='原群' WHERE id=?", (space,)),
+            ("INSERT INTO entries(id,scope,space) VALUES(?,'group',?)", (legacy, space)),
+            *(("INSERT INTO entries(id,scope,space,topic) VALUES(?,'group',?,?)", (entry, GROUPS["701"], topic))
+              for entry, topic in topics.items()))
+    asked, _, q = reach.turn("那个群有哪些话题", "700")
+    queries = [{"target": {"space_id": space}}, {"target": {"space_id": space}, "platform": "qq"}]
+    reply(q, calls=[call("threads-%d" % n, "find_contacts", query) for n, query in enumerate(queries)])
+    wire, q = o.wire(reach.model)
+    told = {m["tool_call_id"]: json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id")}
+    (item,), (qq,) = (told["threads-%d" % n]["items"] for n in range(2))
+    name = "a group is one contact with all its topics, and a conversation of an unknown platform names none"
+    ctx.equal(name, (item["type"], item["name"], {row["conversation_id"]: (row.get("platform"), row.get("thread_id"))
+                                                  for row in item["conversations"]}),
+              ("group", "原群", {legacy: (None, None), home: ("qq", None),
+                               **{entry: ("qq", topic) for entry, topic in topics.items()}}))
+    absent = "it says nothing of a platform rather than an empty one, and is not among the group's conversations on QQ"
+    ctx.equal(absent, ([key for row in item["conversations"] if row["conversation_id"] == legacy
+                        for key in ("platform", "thread_id") if key in row],
+                       legacy in {row["conversation_id"] for row in qq["conversations"]}, len(qq["conversations"])), ([], False, 24))
+    ctx.witness(DIRECTORY + "test_group_conversations_flatten_threads_and_keep_legacy_unknown_platform", name, absent)
+    reach.end(q, asked)
+
+
+def once(reach):
+    """What many turns showed alike is stored once, and each turn only names it."""
+    rows = reach.o.rows("SELECT item,revision,source_key,source_hash,message FROM compact_view_items")
+    reach.ctx.equal("a message that several turns showed alike is stored once",
+                    (reach.o.rows("SELECT count(*) FROM compact_view_texts"), len(rows) > 3 * len(set(rows))), ([(len(set(rows)),)], True))
