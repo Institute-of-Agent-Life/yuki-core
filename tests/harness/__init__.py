@@ -52,7 +52,8 @@ class Context:
     def witness(self, node, *names):
         """Name the assertions of this run that establish the behaviour of one upstream pytest node, by its
         full nodeid with parameters. ci/upstream_nodes.py finds the T number, so none is written here."""
-        passed = {a["name"] for a in self.assertions if a["passed"]}
+        failed = {a["name"] for a in self.assertions if not a["passed"]}
+        passed = {a["name"] for a in self.assertions} - failed
         absent = [name for name in names if name not in passed]
         if not names or absent or node in self.upstream:
             raise CaseFailure(f"no fresh passing assertion for {node}: {absent}")

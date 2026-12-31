@@ -1,82 +1,95 @@
-"""python3.12 -B ci/upstream_nodes.py RUN_DIR... [--audit DIR]
+"""python3.12 -B ci/upstream_nodes.py SUITE --collection collection.json
 
-Turn what verified cases witnessed (Context.witness) into result rows for the W17 evidence index.
-RUN_DIR holds check.py manifests, of one card or of a whole suite. A T number is reported only when every
-parameter of it recorded in collected-nodes.json was witnessed by a verified run of one clean commit. The
-rest is listed under "partial" with its count, never as a result. Reads evidence only and prints JSON.
+Turn what the cases of one complete ssh win suite witnessed (Context.witness) into rows for the W17 evidence index.
+SUITE is the output folder of ci/win_docker.py for this clean checkout. It passes the merge gate's own checks first
+(local_matrix.verify_suite), so a focused run, a failed assertion or an altered file yields nothing. The collection is
+the reviewed union of every platform's pytest nodes. A T number becomes a result only when all its nodes there were
+witnessed; every other one is listed under "open" with its count. Reads evidence only and prints an intermediate JSON.
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
+from local_matrix import require, rules_of, verify_suite
+from source import digest, source_identity
+
 ROOT = Path(__file__).resolve().parents[1]
 AUDIT = ROOT / "docs/taskbook/main/audit"
+COLLECTION = "4d61e335bed5f75222b9ac37e230c9504622d9a9b4784024d914d91aab672b4a"
+SOURCE_MAP = "4b7eb2887de5b4c129590cc0936ce7068e91b1e85ad58b8b3ef180fbc1ab113c"
 
 
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
+def reference(collection, source_map):
+    """{T: (ledger row, its nodes)} for the tests a witness can answer, from the two reviewed files."""
+    require(digest(collection) == COLLECTION and digest(source_map) == SOURCE_MAP, "unreviewed node inventory")
+    nodes, items = json.loads(collection)["nodes"], json.loads(source_map)["items"]
+    require(nodes.keys() == {key for key, row in items.items() if "reference_nodes" in row}, "wrong inventory")
+    return select(nodes, items)
 
 
-def reference(audit):
-    """Every reference node digest, with its T number, and the ledger's row for each T number."""
-    nodes = json.loads((audit / "collected-nodes.json").read_bytes())["nodes"]
-    items = json.loads((audit / "source-map.json").read_bytes())["items"]
-    return {digest: key for key, digests in nodes.items() for digest in digests}, nodes, items
+def select(nodes, items):
+    for key, names in nodes.items():
+        row = items[key]
+        require(len(names) == len(set(names)) >= (row["minimum_variants"] or 1)
+                and set(row["reference_nodes"]) <= {digest(name.encode()) for name in names}, "wrong nodes of " + key)
+    # Retired, historical and native definitions need their own kind of evidence.
+    return {key: (items[key], names) for key, names in nodes.items()
+            if items[key]["expected"] == "passed" and "native_agent" not in items[key]}
 
 
-def witnessed(manifest_path):
-    """The (card, commit, {node: assertion names}) a verified run recorded, its files checked against the manifest."""
-    raw = manifest_path.read_bytes()
-    manifest = json.loads(raw)
-    proof = manifest_path.with_name("upstream-nodes.json")
-    if not proof.is_file():
-        return None
-    card = manifest["card"]
-    if manifest["status"] != "verified" or manifest["exit_code"] or manifest["source"]["dirty"]:
-        raise ValueError(card + ": only a verified run of a clean commit counts")
-    body = proof.read_bytes()
-    if manifest["artifacts"].get("upstream-nodes.json") != sha(body):
-        raise ValueError(card + ": witness changed after the run")
-    passed = {a["name"] for a in manifest["assertions"] if a["passed"]}
-    nodes = json.loads(body)
-    for node, names in nodes.items():
-        if not names or not passed.issuperset(names):
-            raise ValueError(f"{card}: {node} names an assertion that did not pass")
-    return card, manifest["source"]["commit"], nodes
-
-
-def collect(runs, audit=AUDIT):
-    by_digest, expected, items = reference(audit)
-    commits, found = set(), {}
-    for path in sorted({p for run in runs for p in Path(run).rglob("manifest.json")}):
-        result = witnessed(path)
-        if not result:
-            continue
-        card, commit, nodes = result
-        commits.add(commit)
+def collect(tests, proofs):
+    """proofs: (manifest path, its digest, {node: assertion names}) of cards whose assertions all passed."""
+    owner = {name: key for key, (_, names) in tests.items() for name in names}
+    found = {}
+    for file, sha, nodes in proofs:
         for node, names in nodes.items():
-            key = by_digest.get(sha(node.encode()))
-            if not key:
-                raise ValueError(f"{card}: {node} is not a node of the locked upstream")
-            if items[key]["expected"] != "passed" or "native_agent" in items[key]:
-                raise ValueError(f"{card}: {key} needs retirement or native evidence, not a witness")
-            found.setdefault(key, {}).setdefault(node, []).append(
-                {"card": card, "manifest": str(path), "sha256": sha(path.read_bytes()), "assertions": names})
-    if len(commits) > 1:
-        raise ValueError("runs of different commits: " + ", ".join(sorted(commits)))
-    results, partial = {}, {}
-    for key, nodes in sorted(found.items()):
-        if len(nodes) == len(expected[key]):
-            results[key] = {"owner": items[key]["owner"], "status": "passed", "variants": nodes}
+            require(node in owner, f"{file}: {node} is not a node a witness can answer")
+            require(names, f"{file}: {node} names no assertion")
+            found.setdefault(owner[node], {}).setdefault(
+                node, dict(status="passed", file=file, sha256=sha, assertions=sorted(names)))
+    results, unfinished = {}, {}
+    for key, (row, names) in sorted(tests.items()):
+        seen = found.get(key, {})
+        # Parameters are separate inputs, so one assertion alone cannot stand for two of them.
+        distinct = {tuple(proof["assertions"]) for proof in seen.values()}
+        require(len(distinct) == len(seen), key + ": two parameters rest on the same assertions")
+        if len(seen) == len(names):
+            results[key] = dict(owner=row["owner"], status="passed", variants=seen)
         else:
-            partial[key] = {"owner": items[key]["owner"], "witnessed": len(nodes), "required": len(expected[key])}
-    return {"commit": next(iter(commits), None), "results": results, "partial": partial}
+            unfinished[key] = dict(owner=row["owner"], witnessed=len(seen), required=len(names))
+    return results, unfinished
+
+
+def proofs(suite, verified):
+    """What each verified card witnessed, its assertions read from the manifest the suite's digest names."""
+    for card, sha in sorted(verified["manifest_sha256"].items()):
+        folder = suite / card / "ci"
+        raw = (folder / "manifest.json").read_bytes()
+        manifest = json.loads(raw)
+        require(digest(raw) == sha, card + ": manifest changed")
+        if "upstream-nodes.json" not in manifest["artifacts"]:
+            continue
+        body = (folder / "upstream-nodes.json").read_bytes()
+        require(digest(body) == manifest["artifacts"]["upstream-nodes.json"], card + ": witness changed")
+        nodes = json.loads(body)
+        passed = {a["name"] for a in manifest["assertions"] if a["passed"] is True}
+        require(all(passed.issuperset(names) for names in nodes.values()), card + ": names an unrecorded assertion")
+        yield f"{card}/ci/manifest.json", sha, nodes
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("suite", type=Path)
+    parser.add_argument("--collection", type=Path, required=True)
+    args = parser.parse_args()
+    source = source_identity(ROOT)
+    require(source["dirty"] is False, "needs the clean checkout the suite ran")
+    verified = verify_suite(args.suite, source, *rules_of(ROOT))
+    tests = reference(args.collection.read_bytes(), (AUDIT / "source-map.json").read_bytes())
+    results, unfinished = collect(tests, proofs(args.suite, verified))
+    print(json.dumps(dict(commit=source["commit"], suite_sha256=verified["suite_sha256"], results=results,
+                          open=unfinished), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("runs", nargs="+", type=Path)
-    parser.add_argument("--audit", type=Path, default=AUDIT)
-    args = parser.parse_args()
-    print(json.dumps(collect(args.runs, args.audit), ensure_ascii=False, indent=2))
+    main()
