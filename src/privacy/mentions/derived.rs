@@ -95,7 +95,8 @@ pub(super) async fn scrub_copies(
         "UPDATE host_late_receipts SET body=NULL WHERE handle IN(
           SELECT handle FROM host_calls WHERE execution IN(SELECT value FROM json_each(?1)))",
         "UPDATE social_parts SET params='{}' WHERE namespace IN(SELECT value FROM json_each(?1))
-          AND NOT EXISTS(SELECT 1 FROM social_outbound o WHERE o.namespace=social_parts.namespace AND o.child=social_parts.child)",
+          AND NOT EXISTS(SELECT 1 FROM social_outbound o WHERE o.namespace=social_parts.namespace AND o.child=social_parts.child)
+          AND NOT EXISTS(SELECT 1 FROM kept_in_flight k WHERE k.namespace=social_parts.namespace AND k.child=social_parts.child)",
         "UPDATE work_proposals SET summary=NULL WHERE execution IN(SELECT value FROM json_each(?1))",
         "UPDATE work_progress SET latest=NULL WHERE execution IN(SELECT value FROM json_each(?1))",
         "UPDATE work_nodes SET goal=NULL,note=NULL,summary=NULL WHERE owner_execution IN(SELECT value FROM json_each(?1))
