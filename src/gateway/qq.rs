@@ -6,6 +6,7 @@ mod card;
 mod credentials;
 mod early;
 mod frame;
+mod joining;
 pub(crate) fn native_id(v: &serde_json::Value) -> Option<String> {
     frame::id(v)
 }
@@ -779,7 +780,7 @@ async fn inbound(
                             }
                             continue;
                         }
-                        match frame::receive(inner,bot,&packet).await {
+                        match frame::receive(inner,bot,&packet,true).await {
                             Err(_) => break,
                             Ok(None) if controls.len()<8 && !frame::ignored(&packet) && recovery::commanded(&packet,bot) => {
                                 controls.spawn(recovery::hint(inner.clone(),bot.to_owned(),session,packet));

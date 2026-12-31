@@ -13,6 +13,7 @@ from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
 ENTRIES = "tests/unit/test_personal_entry_contract.py::"
+RECIPIENTS = "tests/unit/test_current_person_recipients.py::"
 SECRET = "app-entries-synthetic-key"
 
 
@@ -185,6 +186,39 @@ def groups(ctx, e):
         e.app.answered(event, answer)
 
 
+def former(ctx, e):
+    """Somebody who was paused and then turned out to be another person is written to as that person."""
+    o, app = e.o, e.app
+    old, now = app.person("Before the merge"), app.person("Since the merge")
+    account = app.account("71009", old)
+    entry = e.entry(account)
+    app.enabled(old, False)
+    app.merge(old, now)
+
+    def written(name, person):
+        event, execution = e.asks(name, dict(target=dict(conversation_id=entry), text="to whoever they are now"))
+        sent = None if person is None else e.peer.receive()
+        if sent is not None:
+            e.acknowledges(sent, {"message_id": "8509"})
+        value, answer = e.told(name)
+        quiet = e.quiet()
+        app.answered(event, answer)
+        return sent and (sent["action"], sent["params"]["user_id"]), value, quiet, e.where(execution, name)
+
+    route = "the current person's own place to be written to may be the paused person's conversation"
+    o.op("main", "proactive-route", now, entry)
+    ctx.equal(route, o.rows("SELECT entry,enabled FROM proactive_routes WHERE person IN(?,?)", old, now), [(entry, 1)])
+    sent, value, quiet, where = written("former-live", now)
+    reached = "a message to the paused person's conversation reaches their account, by its own binding"
+    ctx.equal(reached, (sent, outcome.settled(o, "former-live", value), quiet, where),
+              (("send_private_msg", 71009), "confirmed", True, [(entry, account["assignment"], 1, "confirmed")]))
+    app.enabled(now, False)
+    _, value, quiet, where = written("former-paused", None)
+    stopped = "once the current person is paused nobody is written to there"
+    ctx.equal(stopped, (value.get("error"), quiet, where), ("contact_not_allowed", True, []))
+    ctx.witness(RECIPIENTS + "test_recipient_routes_use_current_person_without_reviving_original_actor", route, reached, stopped)
+
+
 def run(ctx, make):
     """`make` gives the App of an owner and a model."""
     o = Owner(ctx, "app-entries", 72)
@@ -196,5 +230,5 @@ def run(ctx, make):
         with o.svc.running(environment={**os.environ, "YUKI_APP_ENTRIES_QQ": SECRET}), \
                 closing(Peer(o.svc.address, "100", SECRET)) as peer:
             e = Entries(ctx, make(ctx, o, model), peer)
-            for scene in (explicit, unnamed, file, groups):
+            for scene in (explicit, unnamed, file, groups, former):
                 scene(ctx, e)

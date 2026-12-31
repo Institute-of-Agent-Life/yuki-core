@@ -7,7 +7,7 @@
 //! the two reads the first result back.
 mod catalog;
 mod changes;
-mod local;
+pub(crate) mod local;
 pub(crate) mod model;
 mod models;
 mod night;

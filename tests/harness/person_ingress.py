@@ -6,7 +6,8 @@ import time
 import uuid
 from contextlib import closing
 
-from tests.harness.adopted_bot import Deployment, prove
+from tests.harness.adopted_bot import Deployment, ack, expect, plain_text, prove
+from tests.harness.person_claims import MERGED, ROUTES, UNUSABLE
 
 OBSERVED = "tests/integration/test_ingress_person_observation.py::"
 IDENTITY = "tests/unit/test_person_identity.py::"
@@ -274,6 +275,88 @@ def heard_again(ctx, i, sent, event, back):
         ctx.witness(HISTORY + "test_yuki_role_replacement_deduplicates_by_stable_receiver_account", same, kept)
 
 
+def places(ctx, i):
+    """Where a merged person is written to of Yuki's own accord, by whether her account is connected and who is paused."""
+    d = i.d
+
+    def somebody(native, name):
+        """A person with a private conversation: who they are, their binding and the conversation."""
+        who = i.person(name)
+        binding = i.account(native, who)["assignment"]
+        return who, binding, i.heard(i.packet(native, "hello"))[3]
+
+    def written_to(person):
+        return i.rows("SELECT r.entry,r.enabled,v.revision FROM proactive_routes r JOIN proactive_versions v"
+                      " ON v.person=r.person WHERE r.person=?", person)
+
+    def route(person, *entry):
+        i.op("main", "proactive-route", person, *entry, name="where a person is written to is set")
+
+    def merge(source, target):
+        i.op("person", "merge", source, target, name="two people are merged")
+
+    def types(native, line):
+        """What a paused person's typed command is answered."""
+        i.peer.send(i.packet(native, line))
+        while True:
+            frame = expect(i.peer, "send_private_msg")
+            ack(i.peer, frame, {"message_id": 1})
+            said = plain_text(frame["params"]["message"])
+            # Yuki may still be answering what somebody said before: that there is no model here.
+            if str(frame["params"]["user_id"]) == native and said in (MERGED, UNUSABLE):
+                return said
+
+    d.until(lambda: not d.state()[1]["connected"])
+    with closing(d.connect()) as i.peer:
+        prove(i.peer, "100")
+        d.until(lambda: d.state()[1]["online"])
+        (a, _, at_a), (b, _, at_b) = (somebody(native, name) for native, name in (("93001", "Has a place"), ("93002", "Has none")))
+        route(a, at_a)
+        for number, state in enumerate(("paused", "missing", "disabled_binding")):
+            case = "claim-%s-False" % state
+            mine, theirs = str(93011 + 10 * number), str(93012 + 10 * number)
+            source, _, source_entry = somebody(mine, "Paused, " + state)
+            target, binding, target_entry = somebody(theirs, "Of the code, " + state)
+            route(source, source_entry)
+            if state != "missing":
+                route(target, target_entry)
+            if state == "paused":
+                route(target)
+            if state == "disabled_binding":
+                i.op("account", "enabled", binding, "false", int(time.time() * 1000), name="a binding is paused")
+            i.op("person", "set-enabled", source, "false", name="a person is paused")
+            before = written_to(target)
+            code = i.op("personal", "issue", target, str(uuid.uuid4()), "chat", name="a code is issued")["code"]
+            said = types(mine, "/ai link " + code)
+            root = i.op("person", "get", source, name="a person is read")["root"]
+            whole = "the two people are one: " + case
+            ctx.equal(whole, (said, root), (MERGED, target))
+            expected = before if state == "paused" else []
+            place = "the person is written to at their own place, else at the one that works, else nowhere: " + case
+            ctx.equal(place, (written_to(target), written_to(source)), (expected, []))
+            again = types(mine, "/ai link " + code)
+            once = "the same request again changes nothing: " + case
+            ctx.equal(once, (again, written_to(target)), (UNUSABLE, expected))
+            ctx.witness(ROUTES + "test_merge_keeps_live_target_or_inherits_only_available_source[%s]" % case, whole, place, once)
+    d.until(lambda: not i.rows("SELECT stage FROM qq_connections"))
+    merge(a, b)
+    nowhere = "without a connection of Yuki's the merged person's place is not taken over"
+    ctx.equal(nowhere, (written_to(a), written_to(b)), ([], []))
+    with closing(d.connect()) as i.peer:
+        prove(i.peer, "100")
+        d.until(lambda: i.rows("SELECT stage FROM qq_connections"))
+        route(b, at_a)
+        original = [row[:2] for row in written_to(b)]
+        route(b, at_b)
+        own = written_to(b)
+        merge(i.person("Without an account"), b)
+        accepted = "the current person may be written to at the merged person's own binding, and be moved to theirs"
+        ctx.equal(accepted, (original, [row[:2] for row in own]), ([(at_a, 1)], [(at_b, 1)]))
+        stays = "another merge leaves the place they have"
+        ctx.equal(stays, written_to(b), own)
+    ctx.witness(IDENTITY + "test_route_trigger_accepts_root_to_original_binding_and_keeps_target_route", nowhere, accepted, stays)
+
+
 def registered(ctx, i):
     """Yuki's number is taken off the books and registered anew while its connection stays."""
     d = i.d
@@ -376,6 +459,7 @@ def run(ctx):
             i.heard(i.packet("555", "somebody is here"))
             for scene in (names, renamed, hands, unproven, ends):
                 scene(ctx, i)
+        places(ctx, i)
         sent, event, back = bot_again(ctx, i)
     with d.running():
         heard_again(ctx, i, sent, event, back)

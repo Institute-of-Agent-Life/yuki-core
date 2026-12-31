@@ -28,7 +28,7 @@ use crate::{
 use credentials::Purpose;
 pub use http::router;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 #[derive(clap::Subcommand, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "method", rename_all = "snake_case")]
@@ -57,6 +57,8 @@ pub enum Operator {
 pub enum Request {
     PublishWork(String, String, String),
     Operator(Operator),
+    /// A code typed from an account whose person is paused: the person, and the code.
+    Join(String, String),
     Pair {
         purpose: Purpose,
         code_hash: String,
@@ -97,6 +99,9 @@ pub async fn write(store: &Store, r: Request) -> Result<Value> {
 pub async fn apply(conn: &mut SqliteConnection, r: &Request) -> Result<Value> {
     match r {
         Request::PublishWork(exec, actor, op) => delivery::publish(conn, exec, actor, op).await,
+        Request::Join(person, code) => {
+            Ok(json!({"merged":credentials::claim(conn, code, person).await?}))
+        }
         Request::Operator(Operator::Issue {
             owner,
             request_id,

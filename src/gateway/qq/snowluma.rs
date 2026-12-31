@@ -641,7 +641,7 @@ async fn take(
         return Ok(None);
     }
     let _handling = observe(inner, bot, session, &item);
-    let receipt = frame::receive(inner, bot, &item).await?;
+    let receipt = frame::receive(inner, bot, &item, false).await?;
     Ok(receipt.map(|receipt| receipt["accepted"] == true))
 }
 

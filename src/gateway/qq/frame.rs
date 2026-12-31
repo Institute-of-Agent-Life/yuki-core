@@ -234,7 +234,13 @@ pub(super) fn ignored(packet: &Value) -> bool {
 }
 
 /// The receipt of admission, or None for what this gateway leaves out.
-pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<Option<Value>> {
+/// `live`: it has just arrived, and was not fetched from the history of a conversation.
+pub(super) async fn receive(
+    inner: &Inner,
+    bot: &str,
+    packet: &Value,
+    live: bool,
+) -> Result<Option<Value>> {
     if packet["post_type"] == "notice"
         && packet["notice_type"] == "notify"
         && packet["sub_type"] == "group_name"
@@ -405,6 +411,10 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         return Ok(None);
     }
     if message && admit::paused(&mut *inner.store.readers().acquire().await?, &frame).await? {
+        // It is not recorded, so a history would show it again and again.
+        if live && !group && packet["sender"]["is_bot"] != true {
+            super::joining::paused(inner, bot, &frame).await?;
+        }
         return Ok(None);
     }
     if inner.adopted && message {
