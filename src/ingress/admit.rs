@@ -463,6 +463,7 @@ async fn canonical(
 ) -> Result<(Frame, Option<String>)> {
     frame.space = group_recovery::canonical(conn, frame.space.as_deref(), &frame.bot_stage).await?;
     let group_name = frame.group_name.take();
+    crate::commands::secrets::mask(&mut frame);
     Ok((frame, group_name))
 }
 
@@ -586,7 +587,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
             .bind(&f.bot_stage).bind(f.occurred).bind(f.observed).bind(envelope)
             .bind(mentions.to_string()).fetch_one(&mut *conn).await?;
         if let (Some(entry), Some(name)) = (&entry, &request.group_name) {
-            space_name::observe(conn, entry, name).await?;
+            space_name::observe(conn, entry, &f.bot_stage, name).await?;
         }
         if let Some(entry) = entry.as_ref().filter(|_| f.kind == Kind::Message) {
             crate::runtime::main::quiet::interrupt(conn, entry).await?;

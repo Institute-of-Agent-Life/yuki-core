@@ -232,11 +232,20 @@ fn failure(category: &str) -> &'static str {
 /// Send one real request with every tool to a profile. It is on record before it leaves, so the
 /// message that asked for it never pays twice.
 async fn attempt(call: &Call<'_>, name: &str, changes: Value) -> Result<Value> {
-    let source = call.who.source();
+    // Asked for twice in one message, it is still the same trial.
+    let source = match call.who.event {
+        super::NO_MESSAGE => call.who.source(),
+        event => event.to_string(),
+    };
+    let tried = if changes == json!({}) {
+        name.to_owned()
+    } else {
+        format!("{name} {changes}")
+    };
     let record = |result: Option<Value>| {
         Mutation::Command(Box::new(Change::Trial {
             source: source.clone(),
-            profile: name.to_owned(),
+            profile: tried.clone(),
             result,
         }))
     };

@@ -793,11 +793,212 @@ token_env="CLI_CHAT_QQ"
             chat.data(admin + "usage all")
             chat.proved(admin + "usage")
             names = chat.ask(admin + "secret list")
-            check(names == "FIXTURE_KEY", "wrong secret names")
+            check(names == "FIXTURE_KEY  最近使用 未使用", "wrong secret names")
             chat.proved(admin + "secret list", admin + "secret")
 
         stored = "".join(r[0] for r in scene.rows("SELECT payload FROM operations WHERE operation_id LIKE 'memory-reply:%'"))
         check("fixture-canary" not in stored and host.env["CLI_CHAT_QQ"] not in stored, "secret in an answer")
+
+
+SKILL = """---
+name: w17-weekly
+description: when a weekly summary is due
+allowed-tools: shell
+---
+# Weekly
+Read the fixture calendar.
+"""
+
+
+@contextmanager
+def public_file():
+    """One SKILL.md on loopback, an origin the configuration names."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    site = dict(text=SKILL, asked=[])
+
+    class Peer(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            site["asked"].append(self.path)
+            raw = site["text"].encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Peer) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        site["origin"] = f"http://127.0.0.1:{server.server_port}"
+        try:
+            yield site
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def knowledge(trial, scene):
+    """A person's preferences, command secrets and skills, from typed messages."""
+    from peer import Peer
+    from backend_lifecycle import wait
+
+    host, actor, other = scene.host, scene.actor, scene.other
+    host.env["CLI_CHAT_QQ"] = key()
+    folder = host.work / "webui-config"
+    folder.mkdir(exist_ok=True)
+    secrets = folder / "command.secrets.json"
+    canary, admin = "typed-canary-value", "/ai admin "
+
+    def kept():
+        return json.loads(secrets.read_text()) if secrets.exists() else {}
+
+    def texts(name):
+        return scene.rows("""SELECT v.version,v.purpose,v.body FROM skill_versions v JOIN skills s ON s.id=v.skill
+                             WHERE s.name=? ORDER BY v.version""", name)
+
+    def state(name):
+        row, = scene.rows("SELECT version,status,common,pinned FROM skills WHERE name=?", name)
+        return row
+
+    with public_file() as site:
+        media = f"\n[media]\ndownload_origins={json.dumps([site['origin']])}\n"
+        host.config.write_text(host.base + media + f"""
+[qq]
+namespace="compact"
+designated_ingress="100"
+[[qq.bots]]
+self_id="100"
+stage={json.dumps(scene.bot)}
+token_env="CLI_CHAT_QQ"
+""")
+        with host.running(), closing(Peer(f"127.0.0.1:{host.port}", "100", host.env["CLI_CHAT_QQ"])) as peer:
+            wait(lambda: host.op("qq", "status", "100")["online"], "OneBot offline")
+            chat = Chat(trial, scene, peer)
+
+            with trial.run("own preferences"):
+                for door in ("/ai ", admin):
+                    empty = chat.ask(door + "preference")
+                    check(empty == f"Person {actor} 暂无交互偏好。", "wrong empty list")
+                    chat.proved(door + "preference")
+                    check("无 → 中文" in chat.ask(door + "preference set language 中文"), "preference not set")
+                    check(scene.rows("""SELECT f.person,v.body,d.kind FROM memory_facts f
+                                        JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision
+                                        JOIN extract_fact_details d ON d.fact=f.id
+                                        WHERE f.fact_key='language' AND f.status='active'""")
+                          == [(actor, "中文", "preference")], "preference is no fact of its sender")
+                    chat.proved(door + "preference set")
+                    check(chat.ask(door + "preference list") == "language = 中文", "wrong list")
+                    chat.proved(door + "preference list")
+                    for text in (f"list user {other}", f"set user {other} language x", f"delete user {other} language"):
+                        check("别人的记忆和偏好" in chat.ask(door + "preference " + text), "member named another person")
+                    check(chat.ask(door + "preference list", 201) == f"Person {other} 暂无交互偏好。", "another's preference shown")
+                    check("中文 → 无" in chat.ask(door + "preference delete language"), "preference not deleted")
+                    check(chat.ask(door + "preference list") == empty, "preference kept")
+                    chat.proved(door + "preference delete")
+
+            with trial.run("own secrets"):
+                check(chat.ask(f"/ai secret set DEPLOY_KEY {canary}") == "密钥已保存。请撤回平台上的原消息。", "secret refused")
+                check(kept() == {actor: {"DEPLOY_KEY": {"value": canary}}}, "secret not saved for its sender alone")
+                chat.proved("/ai secret set")
+                check(chat.ask(admin + "secret delete DEPLOY_KEY", 201) == "没有这个名称的密钥。" and kept(),
+                      "another person deleted a secret")
+                check(chat.ask(admin + "secret list") == "DEPLOY_KEY  最近使用 未使用", "wrong secret names")
+                check("密钥已删除" in chat.ask(admin + "secret delete DEPLOY_KEY") and not kept(), "secret not deleted")
+                chat.proved(admin + "secret delete")
+
+            skill, title = admin + "skill ", "w17-note"
+            with trial.run("skills"):
+                check("没有 → 第 1 版" in chat.ask(skill + f"new {title} when a fixture note is due\nstep one", 201), "not taught")
+                check(texts(title) == [(1, "when a fixture note is due", "step one")] and state(title) == (1, "active", 0, 0),
+                      "wrong first version")
+                chat.proved(skill + "new")
+                for command in ("list", ""):
+                    check(title in chat.ask((skill + command).strip(), 201), "taught skill not listed")
+                    chat.proved((skill + command).strip())
+                check(title in chat.ask(skill + "search fixture note", 201), "taught skill not found")
+                chat.proved(skill + "search")
+                shown = chat.ask(skill + "show " + title, 201)
+                check("step one" in shown and "不增加任何权限" in shown, "wrong text")
+                chat.proved(skill + "show")
+                for text in ("show " + title, "history " + title, "edit " + title + " 1 stolen", "retire " + title):
+                    check("没有“" + title + "”这个技能" in chat.ask(skill + text), "unapproved skill disclosed")
+                check(title not in chat.ask(skill + "list") and title not in chat.ask(skill + "search fixture note"),
+                      "unapproved skill listed to another person")
+                for text in ("pin", "approve", "export", "delete"):
+                    check("只限超级管理员" in chat.ask(skill + f"{text} {title}", 201), "member ran an administrator's command")
+                check("第 1 版 → 第 2 版" in chat.ask(skill + f"edit {title} 1\nstep two", 201), "not edited")
+                check("没有覆盖" in chat.ask(skill + f"edit {title} 1\nstale", 201), "stale edit accepted")
+                check([row[2] for row in texts(title)] == ["step one", "step two"], "wrong versions")
+                chat.proved(skill + "edit", stale_edit_refused=True)
+                check("第 2 版 → 第 3 版" in chat.ask(skill + f"rollback {title} 1", 201), "not rolled back")
+                check([row[2] for row in texts(title)] == ["step one", "step two", "step one"], "rollback lost a version")
+                chat.proved(skill + "rollback")
+                history = chat.ask(skill + "history " + title, 201)
+                check(all(f"第 {n} 版，" in history for n in (1, 2, 3)), "wrong history")
+                chat.proved(skill + "history")
+                check("已退役" in chat.ask(skill + "retire " + title, 201) and state(title)[1] == "retired", "not retired")
+                chat.proved(skill + "retire")
+                check("使用中" in chat.ask(skill + "restore " + title, 201) and state(title)[1] == "active", "not restored")
+                chat.proved(skill + "restore")
+
+                host.op("person", "set-admin", actor, "true")
+                check("所有对话通用" in chat.ask(skill + "approve " + title) and state(title)[2] == 1, "not approved")
+                chat.proved(skill + "approve")
+                check("只限超级管理员" in chat.ask(skill + f"edit {title} 3 stolen", 201), "teacher changed a common skill")
+                check("不固定 → 固定" in chat.ask(skill + "pin " + title) and state(title)[3] == 1, "not pinned")
+                chat.proved(skill + "pin")
+                exported = chat.ask(skill + "export " + title)
+                check(exported.startswith("---\nname: w17-note\n") and exported.rstrip().endswith("step one"), "wrong export")
+                chat.proved(skill + "export")
+
+                asked = chat.confirm(skill + "delete " + title)
+                chat.ask(skill + f"edit {title} 3 a changed purpose")
+                check("技能已变更" in chat.ask(f"确认 {asked}") and len(texts(title)) == 4, "deleted an unseen version")
+                asked = chat.confirm(skill + "delete " + title)
+                check(chat.ask(f"确认 {asked}").startswith("已执行 skill delete。") and not texts(title), "not deleted")
+                chat.proved(skill + "delete", stale_confirmation_refused=True)
+
+                link = site["origin"] + "/SKILL.md"
+                check("请单独回复" not in chat.ask(skill + "install http://127.0.0.1:9/SKILL.md"), "private address read")
+                asked = chat.confirm(skill + "install " + link)
+                review = scene.answer(asked)
+                check(link in review and SKILL.strip() in review and not texts("w17-weekly"), "installed or not shown whole")
+                site["text"] = SKILL.replace("fixture", "replaced")
+                check(chat.ask(f"确认 {asked}").startswith("已执行 skill install。"), "not installed")
+                check(texts("w17-weekly") == [(1, "when a weekly summary is due", "# Weekly\nRead the fixture calendar.")]
+                      and site["asked"] == ["/SKILL.md"], "installed another text than was shown")
+                chat.proved(skill + "install", changed_source_ignored=True)
+
+            with trial.run("another's preferences"):
+                check("无 → brief" in chat.ask(admin + f"preference set user {other} tone brief"), "not set for the person")
+                check(chat.ask(admin + f"preference list user {other}") == "tone = brief"
+                      and chat.ask("/ai preference list", 201) == "tone = brief"
+                      and "tone" not in chat.ask(admin + "preference list"), "wrong person")
+                check("别人的记忆和偏好" in chat.ask(f"/ai preference delete user {other} tone"), "self path took a person")
+                check("brief → 无" in chat.ask(admin + f"preference delete user {other} tone"), "not deleted")
+
+        # Groups and repeated messages, without the platform.
+        host.config.write_text(host.base + media)
+        with host.running(), trial.run("personal places"):
+            check(scene.answer(scene.send(f"/ai secret set DEPLOY_KEY {canary}", group="700")["event"])
+                  .startswith("只接受本人私聊设置密钥，未保存。") and not kept(), "secret taken in a group")
+            for text in ("/ai preference list", admin + "secret list"):
+                check("只在私聊里返回" in scene.answer(scene.send(text, group="700")["event"]), "private list in a group")
+            for text, count in ((admin + "skill new w17-twice when repeated\nonce",
+                                 "SELECT count(*) FROM skill_versions v JOIN skills s ON s.id=v.skill WHERE s.name='w17-twice'"),
+                                ("/ai preference set twice yes",
+                                 "SELECT count(*) FROM memory_versions v JOIN memory_facts f ON f.id=v.fact WHERE f.fact_key='twice'")):
+                source = key()
+                first = scene.send(text, source=source)["event"]
+                answer = scene.answer(first)
+                again = scene.send(text, source=source)["event"]
+                check(again == first and scene.answer(again) == answer and scene.rows(count) == [(1,)], "repeated message ran twice")
+        held = b"".join(path.read_bytes() for path in host.data.glob("core.sqlite*"))
+        check(canary.encode() not in held, "typed secret in the database")
 
 
 @contextmanager
@@ -875,6 +1076,12 @@ default_temperature = 0.4
 default_max_output_tokens = 128
 thinking_mode = "disabled"
 capabilities = ["tools"]""")
+        lines.append(f"""[semantic_observation.connections.observer]
+provider = "openai_compatible"
+endpoint = "{url}"
+api_key_env = "MODEL_FIXTURE_KEY"
+request_model = "observer-model"
+""")
         lines.append("[routes]")
         lines += [f'{task} = "head"' for task in ("chat_agent", "memory_extraction", "memory_self_reflection",
                                                   "memory_dream", "plugin_agent_session", "utility_structured")]
@@ -931,6 +1138,39 @@ merge_ms=2
                 change("thinking head off", lambda d: d["profiles"]["head"]["thinking_enabled"], False)
                 change("unset head thinking_enabled", lambda d: d["profiles"]["head"].get("thinking_enabled"), None)
                 change("effort head high", lambda d: d["profiles"]["head"]["reasoning_effort"], "high")
+            typed = []
+
+            def give(text, **kw):
+                """One `/ai secret` message with a value no other message has. Its answer never repeats it."""
+                typed.append(f"typed-canary-{len(typed)}")
+                answer = scene.answer(scene.send(f"/ai secret {text} {typed[-1]}", **kw)["event"])
+                check(answer.endswith("请撤回平台上的原消息。") and typed[-1] not in answer, "wrong reminder")
+                return answer
+
+            with trial.run("model keys"):
+                kept = document.read_bytes(), secret.read_bytes()
+                check("只限超级管理员" in give("model head", other=True), "member saved a model key")
+                check(give("model head", group="700").startswith("只接受本人私聊设置密钥，未保存。"), "saved in a group")
+                check("没有这项配置" in give("model missing"), "unknown profile accepted")
+                check((document.read_bytes(), secret.read_bytes()) == kept, "refused key had an effect")
+                for action, line, read in (
+                        ("model", "head", lambda d: d["profiles"]["head"]),
+                        ("provider", f"second custom second-model chat_completions {url}", lambda d: d["profiles"]["second"]),
+                        ("auto", f"{url}/chat/completions auto-model", lambda d: d["profiles"]["custom"]),
+                        ("semantic", "observer", lambda d: d["semantic_observation"]["connections"]["observer"]),
+                        ("embedding", f"{url} embedding-model 8", lambda d: d["embedding"]),
+                        ("connection", "embedding", lambda d: d["embedding"])):
+                    check(give(f"{action} {line}").startswith("密钥已保存"), "key refused: " + action)
+                    alias = read(saved())["api_key_env"]
+                    check(alias.startswith("YUKI_PRIVATE_")
+                          and json.loads(secret.read_text())["keys"][alias] == typed[-1], "key not saved: " + action)
+                    trial.observe("/ai secret " + action, "Rust ingress", private_alias=True, member_refused=True,
+                                  group_refused=True)
+                check(saved()["profiles"]["custom"]["base_url"] == url
+                      and saved()["embedding"]["dimensions"] == 8, "wrong connection")
+                check(json.loads(secret.read_text())["keys"]["MODEL_FIXTURE_KEY"] == "fixture-canary", "shared key replaced")
+            envelopes = "".join(r[0] for r in scene.rows("SELECT envelope FROM events"))
+            check(not any(value in envelopes for value in typed), "typed key in an event")
         stored = "".join(r[0] for r in scene.rows("SELECT payload FROM operations WHERE operation_id LIKE 'memory-reply:%'"))
         check("fixture-canary" not in stored, "model key in an answer")
 
@@ -1036,9 +1276,7 @@ def skills(trial, binary, ext, folder):
     reopened = Personal(Management(binary, folder, role))
     check(reopened.export(None, title)["body"] == "one" and reopened.read(None, title, 2)["body"] == "two",
           "wrong durable version")
-    for action in ("new", "approve", "edit", "rollback", "retire", "restore", "export"):
-        trial.observe("/ai admin skill " + action, "SQLite skill adapter with synthetic principal",
-                      wire_pending=True, versions=3, replay=True, stale_edit_refused=True)
+    # The commands themselves are proved by messages in `knowledge`; this store is the setup manager's own.
 
 
 def scenarios(root, source, lease):
@@ -1086,7 +1324,8 @@ def scenarios(root, source, lease):
         base = Path(tmp)
         with trial.run("skills"):
             skills(trial, binary, root / "ext", base / "skills")
-        for name, case in (("controls", controls), ("management", management), ("models", models),
+        for name, case in (("controls", controls), ("management", management),
+                           ("knowledge", knowledge), ("models", models),
                            ("groups", groups), ("forget", forget),
                            ("memory", lambda t, s: memory(t, s, False)),
                            ("admin-memory", lambda t, s: memory(t, s, True))):
@@ -1108,8 +1347,6 @@ def scenarios(root, source, lease):
         reason = None
         if not actions:
             reason = "no verified command effect or response on this candidate"
-        elif any(a.get("wire_pending") for a in actions):
-            reason = "adapter verified, chat routing pending"
         elif policy["gaps"]:
             reason = "authority contract differs"
         path = f"chat/{n+1:03}.json"

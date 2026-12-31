@@ -46,7 +46,7 @@ struct Changed {
 
 impl Call<'_> {
     pub fn authority(&self) -> Authority {
-        Authority::Chat(self.who.execution.clone())
+        self.who.authority()
     }
     async fn read(&self, method: &str, args: Value) -> Result<Value> {
         domain::invoke(
@@ -185,6 +185,7 @@ pub(super) async fn impact(
                 presence["external_account_id"].as_str().unwrap_or("")
             )
         }
+        _ if found.family.name == "skill" => super::skills::impact(store, who, found).await?,
         _ => return Err(unavailable()),
     };
     Ok((affects, None))
@@ -260,7 +261,7 @@ pub(super) async fn run(
             "" => Ok(status(store).await),
             _ => features(&call).await,
         },
-        "secret" if name == "list" => secrets(&call).await,
+        "secret" => super::secrets::run(store, who, name, rest).await,
         _ => Err(unavailable()),
     };
     text.map(Answer::said)
@@ -1080,16 +1081,4 @@ async fn features(call: &Call<'_>) -> Result<String> {
         })
         .collect();
     Ok(lines.join("\n"))
-}
-
-/// The names of the sender's own command secrets, never a value.
-async fn secrets(call: &Call<'_>) -> Result<String> {
-    let path = call.store.command_secrets.clone().ok_or_else(unavailable)?;
-    let root = call.who.root.clone();
-    let names =
-        tokio::task::spawn_blocking(move || crate::privacy::secrets::names(&path, &root)).await??;
-    if names.is_empty() {
-        return Ok("没有保存的命令密钥。".into());
-    }
-    Ok(names.join("\n"))
 }

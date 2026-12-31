@@ -150,7 +150,10 @@ pub(crate) async fn discard(store: &Store, name: &str) -> Result<()> {
 /// origin may be private; any other host must resolve to public addresses alone, and the
 /// connection goes to the addresses that were checked.
 pub(crate) async fn fetch(store: &Store, address: &str) -> Result<Vec<u8>> {
-    if let Some(found) = runtime(store)?.direct(address).await? {
+    if let Some(found) = runtime(store)?
+        .direct(address, super::Bound::of("image"))
+        .await?
+    {
         return Ok(found.data);
     }
     let mut next = address.to_owned();

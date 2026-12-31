@@ -234,6 +234,7 @@ impl Dispatch {
             | Request::Contacts(_)
             | Request::Conversations(_)
             | Request::Status
+            | Request::Manage(_)
             | Request::ShortNote(_)
             | Request::ReadResult(_)) => {
                 crate::tools::perform(store, exec, actor, id, request).await?;

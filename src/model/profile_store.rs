@@ -88,6 +88,22 @@ impl Service {
             .insert(hash.clone(), Arc::new(credentials));
         Ok(hash)
     }
+    /// Whether a text holds a configured model key, saved here or named from the environment.
+    pub(crate) fn quotes_key(&self, text: &str) -> Result<bool> {
+        let bundle = files::Bundle::read(&self.root, &self.filename)?;
+        let named = match &bundle.configuration {
+            Some(found) => files::referenced_keys(
+                &catalog::Catalog::parse(std::str::from_utf8(&found.data)?)?.public,
+            ),
+            None => Default::default(),
+        };
+        Ok(bundle
+            .keys
+            .values()
+            .cloned()
+            .chain(named.iter().filter_map(|name| std::env::var(name).ok()))
+            .any(|value| !value.trim().is_empty() && text.contains(&value)))
+    }
     pub(crate) fn connections_suspended(&self) -> bool {
         self.connections_suspended
     }

@@ -13,7 +13,7 @@ const PAGE: i64 = 20;
 pub(super) fn holds(found: &Found) -> bool {
     match found.family.name.as_str() {
         "automation" | "share" | "computer" | "device" | "route" | "agent" | "delegation"
-        | "trace" | "changes" | "config" => true,
+        | "trace" | "changes" | "config" | "skill" | "preference" => true,
         "update" => !found.command.name.is_empty(),
         "memory" => crate::memory::commands::MORE.contains(&found.command.name.as_str()),
         _ => false,
@@ -175,6 +175,8 @@ async fn perform(conn: &mut SqliteConnection, who: &Caller, found: &Found) -> Re
         "delegation" => delegations(conn, who, name, rest).await,
         "trace" => trace(conn, who, name, rest).await,
         "changes" => changes::list(conn, who, rest).await,
+        "skill" => super::skills::chat(conn, who, found).await,
+        "preference" => super::preferences::chat(conn, who, found, prefix).await,
         "memory" => {
             let value = crate::memory::commands::more(
                 conn,
@@ -339,7 +341,7 @@ async fn delegations(
         conn,
         None,
         &manager,
-        &format!("chat-command:{}", who.event),
+        &format!("chat-command:{}", who.source()),
         first,
         "cancelled",
         "stopped by a chat command",
@@ -469,7 +471,7 @@ pub(super) async fn own(
             .execute(&mut *conn)
             .await?
             .rows_affected();
-            let key = format!("chat-stop:{}", who.event);
+            let key = format!("chat-stop:{}", who.source());
             let works =
                 crate::work::management::stop_open(conn, &who.entry, &who.root, &key).await?;
             Ok(if stopped > 0 || works > 0 {

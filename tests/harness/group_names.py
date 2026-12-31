@@ -235,14 +235,14 @@ def notices(ctx):
                     "another Bot cannot take this Bot's connection",
                     "the group keeps its name after the refused connections")
         with closing(g.connect()) as peer:
-            legacy(ctx, g, peer, notice)
+            legacy(ctx, g, peer, notice, record)
         events = [record("telegram" if n % 2 else "qq", "directory-%d" % n if n % 2 else 50000 + n, "同名群")
                   for n in range(48)]
     expected = sorted(outcome.space(o, event) for event in events[1::2])
     return directory(ctx, g, expected)
 
 
-def legacy(ctx, g, peer, notice):
+def legacy(ctx, g, peer, notice, record):
     """Groups stored by an earlier reader under the bare number say nothing of the account space they were in."""
     o = g.o
     home, = o.rows("SELECT a.namespace FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE s.id=?",
@@ -264,6 +264,11 @@ def legacy(ctx, g, peer, notice):
     ctx.equal("a rename reaches a group stored by its bare number only when all it received came through this Bot's account space",
               o.rows("SELECT space_key,name FROM contact_spaces WHERE space_key IN('40077','40078','40079','40080') ORDER BY space_key"),
               [("40077", "original"), ("40078", "旧群新名"), ("40079", "original"), ("40080", "original")])
+    events = [record("qq", native, "消息里的群名") for native in ("40078", "40079")]
+    ctx.equal("a message is stored in the old group and renames it only on the same proof",
+              (o.rows("SELECT entry_id FROM events WHERE id IN(?,?) ORDER BY entry_id", *events),
+               o.rows("SELECT space_key,name FROM contact_spaces WHERE space_key IN('40078','40079') ORDER BY space_key")),
+              ([("legacy-40078",), ("legacy-40079",)], [("40078", "消息里的群名"), ("40079", "original")]))
 
 
 def directory(ctx, g, expected):

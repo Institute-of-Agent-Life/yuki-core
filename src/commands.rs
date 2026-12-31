@@ -8,13 +8,18 @@
 mod catalog;
 mod changes;
 mod local;
+pub(crate) mod model;
 mod models;
+mod preferences;
 mod run;
+pub(crate) mod secrets;
 mod settings;
+mod skills;
 
 use crate::{
     Result,
     ingress::admit::{self, Frame, Segment},
+    operator::config::Authority,
     runtime::effects,
     store::{Mutation, Store},
 };
@@ -23,10 +28,13 @@ use serde_json::json;
 use sqlx::{Row, SqliteConnection};
 use std::time::Duration;
 
+const NO_MESSAGE: i64 = i64::MAX;
+
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 const ADMIN: &str = "/ai admin ";
 const PAGE: i64 = 20;
+const SELF: &str = "/ai ";
 pub(crate) const GROUP_SESSION: &str = "权限不足：群聊新会话和公共历史压缩仅限超级管理员。";
 
 pub enum Change {
@@ -43,6 +51,8 @@ pub enum Change {
         profile: String,
         result: Option<serde_json::Value>,
     },
+    /// What an irreversible skill command showed, kept until its sender confirms it.
+    Review(Box<skills::Review>),
     /// Its sender may no longer be answered.
     Abandon(i64),
 }
@@ -57,6 +67,7 @@ pub struct Ran {
 
 /// The sender of a command, as the store knows them now.
 struct Caller {
+    /// The message that asked. `NO_MESSAGE` for a schedule, which comes after every message.
     event: i64,
     /// The tool call, when Yuki runs the command for the sender of an ordinary message.
     call: Option<String>,
@@ -69,32 +80,38 @@ struct Caller {
     confirmed: bool,
 }
 impl Caller {
+    fn authority(&self) -> Authority {
+        match &self.call {
+            None => Authority::Chat(self.execution.clone()),
+            Some(call) => Authority::Tool {
+                execution: self.execution.clone(),
+                operation: call.clone(),
+            },
+        }
+    }
     /// One stable request ID for each command, so a repeated run is the same request.
     fn request(&self) -> String {
-        request(self.event, self.call.as_deref())
+        let asked = json!(["chat-command", self.event]);
+        let hash = crate::memory::scope::hash(&match &self.call {
+            None => asked,
+            Some(call) => json!(["chat-command", self.execution, call]),
+        });
+        format!(
+            "{}-{}-4{}-8{}-{}",
+            &hash[..8],
+            &hash[8..12],
+            &hash[13..16],
+            &hash[17..20],
+            &hash[20..32]
+        )
     }
     /// The same request as the store's own records name it.
     fn source(&self) -> String {
         match &self.call {
             None => self.event.to_string(),
-            Some(call) => format!("{}:{call}", self.event),
+            Some(call) => format!("{}:{call}", self.execution),
         }
     }
-}
-
-fn request(event: i64, call: Option<&str>) -> String {
-    let hash = crate::memory::scope::hash(&match call {
-        None => json!(["chat-command", event]),
-        Some(call) => json!(["chat-command", event, call]),
-    });
-    format!(
-        "{}-{}-4{}-8{}-{}",
-        &hash[..8],
-        &hash[8..12],
-        &hash[13..16],
-        &hash[17..20],
-        &hash[20..32]
-    )
 }
 
 fn text(frame: &Frame) -> String {
@@ -315,10 +332,15 @@ async fn caller(conn: &mut SqliteConnection, event: i64) -> Result<(Caller, Stri
          WHERE c.event=? AND c.state='pending'",
     )
     .bind(event)
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await?
     .ok_or("unauthenticated")?;
-    let line = match row.try_get::<Option<String>, _>("line")? {
+    // What was shown is what runs, whoever wrote the command: the sender or Yuki for them.
+    let shown = match row.try_get::<Option<String>, _>("line")? {
+        Some(line) => Some(line),
+        None => skills::reviewed(conn, event).await?,
+    };
+    let line = match shown {
         Some(line) => line,
         None => {
             let frame: Frame = serde_json::from_str(row.try_get("envelope")?)?;
@@ -350,9 +372,9 @@ enum Plan {
     Own(&'static str, String),
 }
 
-const OWN: [&str; 5] = ["ping", "status", "whoami", "stop", "link"];
+const OWN: [&str; 6] = ["ping", "status", "whoami", "stop", "link", "secret"];
 /// Self commands of Yuki 4.2.1 that this Host has no store for.
-const UNAVAILABLE: [&str; 3] = ["preference", "secret", "plugin"];
+const UNAVAILABLE: [&str; 1] = ["plugin"];
 const SELF_HELP: &str = "Yuki 命令：
 /ai help | ping | status | whoami
 /ai new | compact [重点] | stop（当前会话；群内 new/compact 需要管理员资格）
@@ -360,6 +382,8 @@ const SELF_HELP: &str = "Yuki 命令：
 /ai forgetme（另发一条消息确认后删除本人数据）
 /ai memory list|add|update|delete|evidence|show|explain|history|conflicts|correct|invalidate|restore
 /ai automation list|completed|show|pause|resume|cancel|run|history
+/ai preference list|set|delete
+/ai secret set|list|delete|cancel（限私聊）
 /ai admin help（查看状态、配置和用量；修改全局设置要管理员资格）";
 /// What `/ai memory` takes; the rest of the family is under `/ai admin memory`.
 const OWN_MEMORY: [&str; 9] = [
@@ -399,6 +423,9 @@ fn plan(line: &str, who: &Caller) -> Plan {
     if starts(line, &["automation", "archive"]) {
         let page = word(rest).1;
         return managed(&format!("automation completed {page}"), who, "/ai ");
+    }
+    if first.eq_ignore_ascii_case("preference") {
+        return managed(line, who, SELF);
     }
     if first.eq_ignore_ascii_case("memory") || first.eq_ignore_ascii_case("automation") {
         return match catalog::parse(line) {
@@ -453,6 +480,9 @@ fn managed(line: &str, who: &Caller, prefix: &'static str) -> Plan {
 fn refusal(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
     if let Some(said) = error.downcast_ref::<Said>() {
         return said.0.clone();
+    }
+    if let Some(refused) = error.downcast_ref::<crate::tools::contract::Refusal>() {
+        return refused.message.clone();
     }
     let code = error.to_string();
     let words = match code.as_str() {
@@ -578,6 +608,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
                 .await?;
             finish(conn, &who, "asked", text).await?;
         }
+        Change::Review(review) => skills::keep(conn, review).await?,
         Change::Abandon(event) => {
             sqlx::query("UPDATE chat_commands SET state='done' WHERE event=? AND state='pending'")
                 .bind(event)
@@ -624,7 +655,16 @@ enum Way {
 
 async fn way(store: &Store, who: &Caller, found: Found, prefix: &'static str) -> Way {
     if local::holds(&found) {
-        return Way::Inside;
+        // Yuki's own skill call was screened where it was reviewed.
+        let screened = if who.call.is_none() {
+            skills::typed(store, who, &found).await
+        } else {
+            Ok(())
+        };
+        return match screened {
+            Ok(()) => Way::Inside,
+            Err(error) => Way::Outside(Err(error), None),
+        };
     }
     let mut found = found;
     if found.family.name == "undo" {
@@ -711,6 +751,10 @@ async fn step(store: &Store, event: i64) -> Result<()> {
             ),
             Err(e) => Change::Settle(event, refusal(e.as_ref()), None),
         },
+        Plan::Own("secret", rest) => {
+            let result = secrets::receive(store, &who, &rest).await;
+            Change::Settle(event, worded(&who, "secret", result), None)
+        }
         Plan::Own(name, _) if name != "status" => Change::Perform(event),
         Plan::Run(found, prefix) => {
             family = &found.family.name;
@@ -725,6 +769,9 @@ async fn step(store: &Store, event: i64) -> Result<()> {
         Plan::Own(..) => Change::Settle(event, run::status(store).await, None),
     };
     store.write(Mutation::Command(Box::new(change))).await?;
+    if starts(&line, &["secret"]) {
+        secrets::settled(store, event).await;
+    }
     reread(store, family).await
 }
 

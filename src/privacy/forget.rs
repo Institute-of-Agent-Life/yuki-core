@@ -1,4 +1,4 @@
-use super::owner_erasure;
+use super::{mentions, owner_erasure};
 use crate::Result;
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
@@ -66,30 +66,41 @@ pub async fn apply(db: &mut SqliteConnection, key: &str, person: &str) -> Result
         .bind(mark)
         .execute(&mut *db)
         .await?;
-    reach(db, &family, mark).await?;
+    let due = mentions::due(db, &[mark]).await?;
+    reach(db, &family, mark, &due[&mark]).await?;
     status(db, key).await
 }
 /// Everything a forget changes in what other people wrote and in what was made from it. Which messages name
 /// the person is settled first; what plugins must drop follows from it.
-async fn reach(db: &mut SqliteConnection, family: &str, mark: i64) -> Result<()> {
-    super::mentions::scrub(db, family, mark).await?;
+async fn reach(
+    db: &mut SqliteConnection,
+    family: &str,
+    mark: i64,
+    due: &mentions::Due,
+) -> Result<()> {
+    mentions::scrub(db, family, mark, due).await?;
     super::source::scrub_participation_mentions(db, mark).await?;
-    owner_erasure::owe_mentions(db, mark).await?;
+    let reached = owner_erasure::reached(db, mark).await?;
+    crate::host::plugin_sessions::erase_sources(db, &reached).await?;
+    owner_erasure::owe_mentions(db, mark, &reached).await?;
     // The person's facts are erased without an event: every execution that showed one.
     super::source::redact_memory_reads(db).await?;
     crate::host::plugin_sessions::scrub_inactive(db).await
 }
 /// Finish the forgets an earlier reader applied without cleaning other people's messages. The store runs this
-/// before any worker or reader starts, one forget to a transaction, so a stop in between resumes at the next.
+/// before any worker or reader starts, one forget to a transaction, so a stop in between resumes at the next. The
+/// messages are read once for all of them.
 pub(crate) async fn finish_earlier(db: &mut SqliteConnection) -> Result<()> {
     let due: Vec<(i64, String)> = sqlx::query_as(
         "SELECT watermark,f.members FROM mention_cleanups_due JOIN person_forgets f USING(watermark) ORDER BY watermark",
     )
     .fetch_all(&mut *db)
     .await?;
+    let marks: Vec<i64> = due.iter().map(|(mark, _)| *mark).collect();
+    let found = mentions::due(db, &marks).await?;
     for (mark, family) in due {
         let mut tx = sqlx::Connection::begin(&mut *db).await?;
-        reach(&mut tx, &family, mark).await?;
+        reach(&mut tx, &family, mark, &found[&mark]).await?;
         sqlx::query("DELETE FROM mention_cleanups_due WHERE watermark=?")
             .bind(mark)
             .execute(&mut *tx)

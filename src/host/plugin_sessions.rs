@@ -126,7 +126,7 @@ pub(super) async fn apply(db: &mut SqliteConnection, c: &Change) -> Result<Value
     Ok(value)
 }
 
-pub(crate) use model::{authorize, scrub_inactive};
+pub(crate) use model::{authorize, erase_sources, scrub_inactive};
 pub(super) use model::{bind_execution, model_input, resolve_origin};
 
 pub(super) fn visible_text(result: &Value) -> Option<&str> {

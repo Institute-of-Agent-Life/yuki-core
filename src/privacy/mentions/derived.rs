@@ -1,63 +1,48 @@
 //! What was made from the cleaned messages: who read them, their search index, and the copies kept beside a request.
-use super::text::Names;
 use crate::Result;
 use sqlx::SqliteConnection;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
-pub(super) fn json_keys<K: serde::Serialize, V>(map: &BTreeMap<K, V>) -> Result<String> {
-    Ok(serde_json::to_string(&map.keys().collect::<Vec<_>>())?)
-}
-
-/// Every execution that read one of these messages, each with the names that left what it read. Yuki's own
-/// messages are read without an event of their own: through an extraction, a history page, a Compact or a
-/// delivery. An execution started from a reader read what its parent did.
+/// Every execution that read one of these messages. Yuki's own messages are read without an event of their own:
+/// through an extraction, a history page, a Compact or a delivery. An execution started from a reader read what
+/// its parent did.
 pub(super) async fn readers(
     db: &mut SqliteConnection,
-    events: &BTreeMap<i64, Names>,
-    sent: &BTreeMap<i64, Names>,
-) -> Result<BTreeMap<String, Names>> {
-    let rows: Vec<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
-        "WITH RECURSIVE item(id,event,outbound) AS (
-           SELECT id,source_event,outbound FROM history_items WHERE source_event IN(SELECT value FROM json_each(?1))
+    events: &str,
+    sent: &str,
+) -> Result<BTreeSet<String>> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "WITH RECURSIVE item(id) AS (
+           SELECT id FROM history_items WHERE source_event IN(SELECT value FROM json_each(?1))
              OR outbound IN(SELECT value FROM json_each(?2))
-         ), folded(job,event,outbound) AS (
-           SELECT f.job,i.event,i.outbound FROM item i JOIN compact_fragments f ON f.item=i.id
-           UNION SELECT j.id,p.event,p.outbound FROM folded p JOIN compact_jobs j ON j.prior_checkpoint=p.job
-         ), reader(execution,event,outbound) AS (
-           SELECT id,source,NULL FROM executions WHERE source IN(SELECT value FROM json_each(?1))
-           UNION SELECT execution,event,NULL FROM main_dependencies WHERE event IN(SELECT value FROM json_each(?1))
-           UNION SELECT execution,event,NULL FROM main_inputs WHERE event IN(SELECT value FROM json_each(?1))
-           UNION SELECT namespace,NULL,id FROM social_outbound WHERE id IN(SELECT value FROM json_each(?2))
-           UNION SELECT b.execution,NULL,o.outbound FROM extraction_outbound o JOIN extraction_batches b ON b.id=o.batch
+         ), folded(job) AS (
+           SELECT f.job FROM item i JOIN compact_fragments f ON f.item=i.id
+           UNION SELECT j.id FROM folded p JOIN compact_jobs j ON j.prior_checkpoint=p.job
+         ), reader(execution) AS (
+           SELECT id FROM executions WHERE source IN(SELECT value FROM json_each(?1))
+           UNION SELECT execution FROM main_dependencies WHERE event IN(SELECT value FROM json_each(?1))
+           UNION SELECT execution FROM main_inputs WHERE event IN(SELECT value FROM json_each(?1))
+           UNION SELECT namespace FROM social_outbound WHERE id IN(SELECT value FROM json_each(?2))
+           UNION SELECT b.execution FROM extraction_outbound o JOIN extraction_batches b ON b.id=o.batch
              WHERE o.outbound IN(SELECT value FROM json_each(?2))
-           UNION SELECT d.execution,NULL,p.outbound FROM personal_deliveries p JOIN main_dependencies d ON d.event=p.event
+           UNION SELECT d.execution FROM personal_deliveries p JOIN main_dependencies d ON d.event=p.event
              WHERE p.outbound IN(SELECT value FROM json_each(?2))
-           UNION SELECT d.execution,NULL,o.id FROM social_outbound o JOIN main_dependencies d ON d.event=o.echo_event
+           UNION SELECT d.execution FROM social_outbound o JOIN main_dependencies d ON d.event=o.echo_event
              WHERE o.id IN(SELECT value FROM json_each(?2))
-           UNION SELECT r.execution,i.event,i.outbound FROM item i JOIN history_anchor_rows r ON r.item=i.id
-           UNION SELECT r.execution,i.event,i.outbound FROM item i JOIN history_public_rows r ON r.item=i.id
-           UNION SELECT v.execution,i.event,i.outbound FROM item i JOIN compact_view_items v ON v.item=i.id
-           UNION SELECT j.execution,p.event,p.outbound FROM folded p JOIN compact_jobs j ON j.id=p.job
-           UNION SELECT v.execution,p.event,p.outbound FROM folded p JOIN compact_views v ON v.checkpoint=p.job
-           UNION SELECT child.id,r.event,r.outbound FROM reader r JOIN main_origins o ON o.parent=r.execution
+           UNION SELECT r.execution FROM item i JOIN history_anchor_rows r ON r.item=i.id
+           UNION SELECT r.execution FROM item i JOIN history_public_rows r ON r.item=i.id
+           UNION SELECT v.execution FROM item i JOIN compact_view_items v ON v.item=i.id
+           UNION SELECT j.execution FROM folded p JOIN compact_jobs j ON j.id=p.job
+           UNION SELECT v.execution FROM folded p JOIN compact_views v ON v.checkpoint=p.job
+           UNION SELECT child.id FROM reader r JOIN main_origins o ON o.parent=r.execution
              JOIN executions child ON child.origin=o.ref
-         ) SELECT execution,event,outbound FROM reader",
+         ) SELECT execution FROM reader",
     )
-    .bind(json_keys(events)?)
-    .bind(json_keys(sent)?)
+    .bind(events)
+    .bind(sent)
     .fetch_all(db)
     .await?;
-    let mut found: BTreeMap<String, Names> = BTreeMap::new();
-    for (execution, event, outbound) in rows {
-        let names = event
-            .and_then(|id| events.get(&id))
-            .or_else(|| outbound.and_then(|id| sent.get(&id)));
-        found
-            .entry(execution)
-            .or_default()
-            .extend(names.into_iter().flatten().cloned());
-    }
-    Ok(found)
+    Ok(rows.into_iter().collect())
 }
 
 /// A new revision rebuilds the search index and closes every Compact made from the old text.

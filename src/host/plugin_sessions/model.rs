@@ -270,6 +270,30 @@ pub(super) async fn invalidate(
     }
     Ok(())
 }
+/// Erase every session that holds one of these messages, a JSON list, as the erasure of a source does by trigger.
+/// `scrub_inactive` then ends what their turns had started.
+pub(crate) async fn erase_sources(db: &mut SqliteConnection, sources: &str) -> Result<()> {
+    for (statement, id) in [
+        (
+            "UPDATE plugin_sessions SET state='erased',name=NULL,instructions=NULL",
+            "id",
+        ),
+        ("UPDATE plugin_session_messages SET body=NULL", "session"),
+        (
+            "UPDATE plugin_session_turns SET state='redacted',model_params=NULL",
+            "session",
+        ),
+    ] {
+        sqlx::query(&format!(
+            "{statement} WHERE (plugin,{id}) IN(SELECT plugin,session FROM plugin_session_sources
+             WHERE source IN(SELECT value FROM json_each(?)))"
+        ))
+        .bind(sources)
+        .execute(&mut *db)
+        .await?;
+    }
+    Ok(())
+}
 pub(crate) async fn scrub_inactive(db: &mut SqliteConnection) -> Result<()> {
     let sessions: Vec<(String, String, String)> =
         sqlx::query_as("SELECT plugin,id,state FROM plugin_sessions WHERE state!='active'")
