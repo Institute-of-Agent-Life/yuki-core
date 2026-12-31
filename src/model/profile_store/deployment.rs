@@ -101,7 +101,7 @@ pub(crate) fn needed(source: &Path) -> bool {
 
 /// 4.2.1 ignores the deleted tasks' routes and chains, however real the profiles they name, so none is
 /// carried over: a model the operator gave up is not called again.
-fn rewrite(text: &str) -> Result<(String, Vec<String>)> {
+pub(super) fn rewrite(text: &str) -> Result<(String, Vec<String>)> {
     let mut document: DocumentMut = text
         .parse()
         .map_err(|_| crate::refused("it is not valid TOML"))?;
