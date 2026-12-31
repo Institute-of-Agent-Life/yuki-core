@@ -417,6 +417,7 @@ async fn execute(args: Args) -> Result<()> {
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             let listener = tokio::net::TcpListener::bind(config.listen).await?;
             let mut store = store::Store::open(&owner).await?;
+            model::profile_store::clear(&owner.data, config.model_profiles_file.as_deref()).await?;
             store.main = config.main.clone().map(Arc::new);
             store.command_secrets = Some(
                 privacy::secrets::location(&owner.data, config.model_profiles_file.as_deref())?

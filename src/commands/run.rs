@@ -263,6 +263,12 @@ pub(super) async fn run(
             domain::settled(&mut reader, &who.actor, &who.request()).await?
         };
         if let Some(mut result) = first {
+            // A model file's save keeps its whole answer, with the change to put on record.
+            if found.family.name == "model"
+                && let Some(answer) = super::models::resumed(&call).await?
+            {
+                return Ok(answer);
+            }
             if let Some(fields) = result.as_object_mut() {
                 fields.remove("code");
             }

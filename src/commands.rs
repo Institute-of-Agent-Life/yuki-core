@@ -809,6 +809,14 @@ async fn undo(store: &Store, who: &Caller, asked: &str, prefix: &'static str) ->
     }
     let ran = crate::operator::domain::settled(&mut reader, &who.actor, &who.request()).await?;
     if ran.is_some() {
+        // A model file's save is on record only once it is answered, and still has its whole answer.
+        if let Ok(found) = reversal("model rollback", who, prefix)
+            && crate::model::profile_store::resume(store, who.authority(), who.request())
+                .await
+                .is_ok_and(|earlier| !earlier.is_null())
+        {
+            return Ok(Undo::Run(found, Vec::new()));
+        }
         return Ok(Undo::Answer("原请求已有成功回执，没有重复执行。".into()));
     }
     let reverse = changes::reverse(&mut reader, who, word(asked).0).await?;

@@ -163,6 +163,29 @@ impl Catalog {
         Ok(text)
     }
 
+    /// A digest of everything written at a place, the fields that are never shown among them.
+    fn whole(&self, path: &[&str]) -> String {
+        let mut place = &self.raw;
+        for name in path {
+            place = &place[*name];
+        }
+        crate::memory::scope::hash(place)
+    }
+
+    /// The digest of each profile the edits add, as the file holds it now.
+    pub(super) fn added(&self, edits: &Value) -> Vec<(usize, String)> {
+        let edits = edits.as_array().into_iter().flatten().enumerate();
+        edits
+            .filter(|(_, edit)| edit["before"].is_null() && !edit["after"].is_null())
+            .filter_map(|(index, edit)| match edit["path"].as_array()?.as_slice() {
+                [group, name] if group == "profiles" => {
+                    Some((index, self.whole(&["profiles", name.as_str()?])))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Set or remove named places, each only while it still has the value it is said to replace.
     /// A place outside the public document is reached the same way; everything else stays as written.
     pub(super) fn edit(mut self, edits: &[Value]) -> Result<String> {
@@ -185,7 +208,9 @@ impl Catalog {
             if let (["profiles", _], Some(fields)) = (path.as_slice(), before.as_object_mut()) {
                 fields.remove("headers");
             }
-            if before != edit["before"] {
+            if before != edit["before"]
+                || edit["whole"].is_string() && edit["whole"] != json!(self.whole(&path))
+            {
                 return Err("version_conflict".into());
             }
             place(self.original.as_table_mut(), &path, &edit["after"])?;
@@ -513,6 +538,30 @@ utility_structured = 'primary'
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_added_profile_is_taken_back_only_while_nothing_of_it_changed() {
+        let original = Catalog::parse(ORIGINAL).unwrap();
+        let copy = original.public["profiles"]["primary"].clone();
+        let edits =
+            json!([{"path":["profiles","copy"],"before":null,"after":copy,"headers_of":"primary"}]);
+        let saved = original.edit(edits.as_array().unwrap()).unwrap();
+        let written = Catalog::parse(&saved).unwrap();
+        let added = written.added(&edits);
+        assert_eq!(added.len(), 1);
+        assert!(!added[0].1.contains("header-canary"));
+        let mut now = written.raw["profiles"]["copy"].clone();
+        now.as_object_mut().unwrap().remove("headers");
+        let back =
+            [json!({"path":["profiles","copy"],"before":now,"after":null,"whole":added[0].1})];
+        // Only its headers differ since.
+        let mut changed = saved.parse::<DocumentMut>().unwrap();
+        changed["profiles"]["copy"]["headers"]["x-private-provider"] = toml_edit::value("later");
+        let changed = changed.to_string();
+        for (text, kept) in [(&saved, true), (&changed, false)] {
+            assert_eq!(Catalog::parse(text).unwrap().edit(&back).is_ok(), kept);
+        }
+    }
 
     #[test]
     fn profile_patch_keeps_unknown_fields_comments_and_hidden_headers() {
