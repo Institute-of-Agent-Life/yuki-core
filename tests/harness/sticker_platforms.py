@@ -40,7 +40,7 @@ class Telegram:
         (self.folder / "originals").mkdir(parents=True)
         self.plugin, self.application = plugin, {"application": bot}
         o = stage.o
-        with o.svc.running(environment=stage.env):
+        with stage.opening():
             self.bot = o.op("account", "open", "telegram", namespace, bot, 1, "--start", 1,
                             name="open Yuki's Telegram account")
             o.op("account", "open", "telegram", namespace, PERSON, 1, "--person", o.actor, "--start", 1,

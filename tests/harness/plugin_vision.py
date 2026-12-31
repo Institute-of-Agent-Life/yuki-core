@@ -231,8 +231,9 @@ def scenes(ctx):
     with Recorder() as http, Recorder() as vision:
         eyes = vision.wires = Eyes()
         stage = Stage(ctx, http, "plugin-vision")
-        telegram = Telegram(stage, "plugin-vision-telegram")
-        other = Telegram(stage, "plugin-vision-other", "80003", "telegram-other", "stand-in-two")
+        with stage.opening():
+            telegram = Telegram(stage, "plugin-vision-telegram")
+            other = Telegram(stage, "plugin-vision-other", "80003", "telegram-other", "stand-in-two")
         looker = Looker(stage, telegram, eyes)
         connection = ["[vision]", "enabled = true", 'protocol = "chat_completions"',
                       f"base_url = {json.dumps(base(vision))}", 'model = "fixture-vision"',
