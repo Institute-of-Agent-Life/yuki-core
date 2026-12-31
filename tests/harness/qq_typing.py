@@ -13,6 +13,7 @@ from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
 NODE = "tests/unit/test_processing_status.py::test_"
+ADAPTER = "tests/unit/test_platform_activity.py::test_"
 KEY = "typing-synthetic-key"
 SECRET = "private transport credentials must not be logged"
 
@@ -103,6 +104,8 @@ def scenes():
                                     before, after)
                         ctx.witness(NODE + "actual_main_starts_typing_while_model_is_pending_and_stops_on_exit[success]",
                                     before, after, quiet)
+                        ctx.witness(ADAPTER + "qq_private_typing_and_cancel_use_original_account_and_native_status",
+                                    before, after)
                     else:
                         ctx.witness(NODE + f"actual_main_starts_typing_while_model_is_pending_and_stops_on_exit[{outcome}]",
                                     before, after)
@@ -125,6 +128,7 @@ def scenes():
                 group = "a group turn shows no typing"
                 ctx.equal(group, line.since(start)[0], [])
                 ctx.witness(NODE + "supported_scope_keeps_the_original_route_and_unsupported_scope_stops_in_memory[True]", group)
+                ctx.witness(ADAPTER + "qq_group_has_no_private_typing_operation", group)
 
                 start = len(line.frames)
                 peer.send(d.packet("两件事一起做"))
@@ -291,6 +295,8 @@ def answers(ctx, s):
                 ctx.equal(name, (told(start), logged(phase, "refused"), SECRET in log.read_text(encoding="utf-8")),
                           ([1] * refused + [0], True, False))
                 ctx.witness(NODE + "failed_start_or_refresh_ends_status_without_retry_or_sensitive_logging[%d]" % refused, name)
+                if refused == 1:
+                    ctx.witness(ADAPTER + "qq_typing_failure_is_not_retried_by_the_adapter", name)
             line.refused = ()
             start = len(line.frames)
             finish(*ask("最后一次请求"))

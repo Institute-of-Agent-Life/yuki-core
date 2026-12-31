@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 
 from tests.harness.group_recovery import Room
+from tests.harness.skills import Site
 
 MENTIONS = "tests/integration/test_indexed_mention_delivery.py::"
 NATIVE = "tests/integration/test_native_social_delivery.py::"
@@ -142,12 +143,16 @@ def scenes(ctx):
         identity(ctx, talk)
         merged(ctx, talk)
     settings = talk.o.svc.data / "yuki.toml"
-    settings.write_text(settings.read_text(encoding="utf-8").replace(
-        "max_qq_message_chars=16\nhard_max_messages=20", "max_qq_message_chars=200\nhard_max_messages=2"), encoding="utf-8")
-    with talk.o.svc.running(environment=talk.environment), ExitStack() as stack:
-        stack.callback(talk.close)
-        talk.connect("100")
-        long(ctx, talk)
+    with Site() as site:
+        settings.write_text(settings.read_text(encoding="utf-8").replace(
+            "max_qq_message_chars=16\nhard_max_messages=20", "max_qq_message_chars=200\nhard_max_messages=2").replace(
+            "[media]\n", "[media]\ndownload_origins=" + json.dumps([site.origin]) + "\n"), encoding="utf-8")
+        with talk.o.svc.running(environment=talk.environment), ExitStack() as stack:
+            stack.callback(talk.close)
+            talk.connect("100")
+            long(ctx, talk)
+            from tests.harness import qq_files  # it builds on this module
+            qq_files.scenes(ctx, talk, site)
     return {"sends": talk.o.rows("SELECT operation_id,state,result FROM operations WHERE target='send' ORDER BY rowid")}
 
 
@@ -551,6 +556,39 @@ def identity(ctx, talk):
                      [body.get("answers") for body in talk.kept(execution, receipt)]),
               (1, [("external", None)], words, ["confirmed"], [[text("收到")]], [original]))
     ctx.witness(IDENTITY + "test_qq_reply_does_not_cross_the_receiving_account_namespace", name)
+
+    original = talk.say("wait", "200", "Owner", text("the quoted message"))
+    asked = talk.say("wait", "200", "Owner", {"type": "reply", "data": {"id": str(talk.mid)}}, text("read the quoted message"))
+    number = str(talk.mid - 1)
+    execution = talk.o.op("ingress", "claim", asked, name="claim the message")["execution"]
+    frames, receipt = talk.send(execution, "quoting", {"text": "reply delivered", "reply_to": original})
+    quote = {"type": "reply", "data": {"id": number}}
+    name = "a send may quote the message its own message quotes, once, and the ledger keeps the quote"
+    ctx.equal(name, (frames, states(receipt), talk.result(execution, "quoting") is not None,
+                     [quote in body["message"] for body in talk.kept(execution, receipt)]),
+              ([("send_group_msg", {"group_id": int(GROUPS["wait"]), "message": [quote, text("reply delivered")]})],
+               ["confirmed"], True, [True]))
+    ctx.witness("tests/integration/test_social_canonical_source.py::"
+                "test_ordinary_inbound_reply_reaches_social_send_and_persists_original_receipt", name)
+
+    bots = [talk.o.op("account", "open", "telegram", "entries", bot, 1, "--start", 1)["assignment"] for bot in ("7100", "7101")]
+    person = "00000000-0000-4000-8000-000000000731"
+    talk.o.op("person", "create", person)
+    user = talk.o.op("account", "open", "telegram", "entries", "42", 1, "--person", person, "--start", 1)["assignment"]
+    first, second, again = (talk.o.op("entry", "private", user, bot, name="open the private conversation")["entry"]
+                            for bot in (*bots, bots[0]))
+    people = talk.o.rows("SELECT DISTINCT s.original_person FROM entries d JOIN assignments s ON s.id=d.actor_stage"
+                         " WHERE d.id IN(?,?)", first, second)
+    name = "one person's private conversations with two Bots are two, each of them found again"
+    ctx.equal(name, (first != second, again == first, people), (True, True, [(person,)]))
+    ctx.witness("tests/unit/test_platform_entries.py::test_private_entries_share_person_without_merging_bot_history", name)
+    space = json.dumps(["telegram", "entries", "-10042"], separators=(",", ":"))
+    first, second, again = (talk.o.op("entry", "group", space, "--topic", topic, name="open the topic")["entry"]
+                            for topic in ("1", "2", "1"))
+    spaces = talk.o.rows("SELECT DISTINCT space FROM entries WHERE id IN(?,?)", first, second)
+    name = "two topics of one group are two conversations of one space, each of them found again"
+    ctx.equal(name, (first != second, again == first, spaces), (True, True, [(space,)]))
+    ctx.witness("tests/unit/test_platform_entries.py::test_topics_keep_one_space_and_distinct_conversations", name)
 
     long = "x" * 128
     first = talk.say("keys", "200", "Owner", native=long + "A")

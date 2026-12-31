@@ -1693,6 +1693,8 @@ def snowluma(s):
         s.until(lambda: not state()["connected"])
         with closing(Peer(service.address, BOT, key, path=path + "/")) as peer:
             s.until(lambda: state()["online"])
+            ctx.equal("the account connects again when its first connection is gone, by the path with a slash",
+                      state()["connected"], True)
             target = s.packet("missed while reconnecting", private=True)
             target["time"] = packet["time"]
             old = s.packet("beyond maximum replay age", private=True)
@@ -1715,6 +1717,9 @@ def snowluma(s):
                     "a rejected socket receives a close", "authentication precedes duplicate-account checks")
         ctx.witness(upstream + "test_closing_unauthenticated_socket_does_not_hold_the_account",
                     "a refused socket that is still closing does not hold the account")
+        ctx.witness("tests/unit/test_gateway_providers.py::test_snowluma_registers_dedicated_websocket_routes",
+                    "a refused socket that is still closing does not hold the account",
+                    "the account connects again when its first connection is gone, by the path with a slash")
         return {"initial": offline, "live": live, "busy": busy, "closed": state(), "conflict": "provider_conflict",
                 "catchup": target["message_id"]}
 

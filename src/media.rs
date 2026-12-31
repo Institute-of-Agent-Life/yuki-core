@@ -134,7 +134,7 @@ impl Runtime {
             )
             .await?;
         if response["status"] != "ok" || response["retcode"] != 0 {
-            return Err("original receiver could not resolve media".into());
+            return Err(crate::refused(format!("{action}_failed")));
         }
         let info = &response["data"];
         let info = if info["data"].is_object() {
@@ -146,7 +146,7 @@ impl Runtime {
             let url = info["url"]
                 .as_str()
                 .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
-                .ok_or("original receiver returned no file URL")?;
+                .ok_or_else(|| crate::refused(format!("{action}_invalid_response")))?;
             return self
                 .direct(url, bound)
                 .await?
@@ -168,7 +168,7 @@ impl Runtime {
                 }
             }
         }
-        Err("receiver returned no authorized bytes".into())
+        Err(crate::refused("resource_unavailable"))
     }
     async fn direct(&self, value: &str, bound: Bound) -> Result<Option<Snapshot>> {
         if let Some(encoded) = value.strip_prefix("base64://") {
@@ -515,10 +515,10 @@ async fn original_file(store: &Store, proof: &Value) -> Result<(&'static str, Va
     .fetch_one(&mut *conn).await?;
     let file: crate::ingress::admit::OneBotFile = serde_json::from_str(
         r.try_get::<Option<&str>, _>("locator")?
-            .ok_or("original file ID unavailable")?,
+            .ok_or_else(|| crate::refused("resource_unavailable"))?,
     )?;
     if file.file_id.trim().is_empty() {
-        return Err("empty OneBot file ID".into());
+        return Err(crate::refused("resource_unavailable"));
     }
     let mut params = json!({"file_id":file.file_id});
     if let Some(space) = r.try_get::<Option<&str>, _>("space")? {
