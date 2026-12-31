@@ -202,10 +202,11 @@ struct Peer {
     generation: u64,
     tx: mpsc::Sender<String>,
     cancel: watch::Sender<Phase>,
-    echoes: HashSet<String>,
+    /// Typing statuses told, each with who waits for its answer.
+    echoes: HashMap<String, tokio::sync::oneshot::Sender<Value>>,
     probes: HashMap<String, tokio::sync::oneshot::Sender<Value>>,
     matched: u64,
-    leases: HashMap<String, activity::Leases>,
+    leases: HashMap<String, activity::Lease>,
 }
 
 impl Hub {
@@ -313,7 +314,7 @@ impl Hub {
                 event,
                 lease,
                 begin,
-            } => activity::change(inner, event, lease, begin).await,
+            } => activity::change(inner, event, lease, begin, None).await,
             Action::Rotate { bot, file } => inner.credentials.stage(&bot, &file),
         }
     }
@@ -567,8 +568,9 @@ fn answered(inner: &Inner, bot: &str, session: u64, echo: &str, packet: Value) {
     if let Some(peer) = peer {
         if let Some(probe) = peer.probes.remove(echo) {
             let _ = probe.send(packet);
-        } else if peer.echoes.remove(echo) {
+        } else if let Some(waiter) = peer.echoes.remove(echo) {
             peer.matched += 1;
+            let _ = waiter.send(packet);
         }
     }
 }
@@ -632,7 +634,7 @@ async fn connection(
                 generation,
                 tx,
                 cancel,
-                echoes: HashSet::new(),
+                echoes: HashMap::new(),
                 probes: HashMap::new(),
                 matched: 0,
                 leases: HashMap::new(),
@@ -674,6 +676,7 @@ async fn connection(
         _ = drained(cancelled.clone()) => {}
         _ = snowluma::catchup(&inner, &bot, session, snow) => {}
         _ = snowluma::expired(&inner, &bot, session) => {}
+        () = activity::follow(&inner, &bot, session) => {}
         _ = inbound(&inner, &bot, &mut stream, session, generation, cancelled.clone()) => {}
         _ = outbound(&mut sink, cancelled.clone(), outgoing) => {}
     }
@@ -737,8 +740,6 @@ async fn inbound(
 ) {
     use futures_util::StreamExt;
     let mut controls = tokio::task::JoinSet::new();
-    let mut refresh = tokio::time::interval(Duration::from_secs(4));
-    refresh.tick().await;
     loop {
         tokio::select! {
             biased;
@@ -822,7 +823,6 @@ async fn inbound(
                 _=>break,
             }},
             _=controls.join_next(), if !controls.is_empty()=>{},
-            _=refresh.tick()=>activity::refresh(inner,bot,session).await,
         }
     }
 }
