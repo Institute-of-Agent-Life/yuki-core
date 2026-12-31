@@ -38,6 +38,19 @@ pub(super) async fn supersede(conn: &mut SqliteConnection, entry: &str, actor: &
     Ok(())
 }
 
+/// Whether a message later than `event` already waits for the group to be quiet.
+pub(super) async fn passed(conn: &mut SqliteConnection, entry: &str, event: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM main_quiet_turns q JOIN main_turns t ON t.execution=q.execution
+          JOIN executions x ON x.id=q.execution JOIN main_inputs i ON i.execution=x.id
+          WHERE t.conversation=? AND x.state='pending' AND NOT x.cancelled AND i.event>?)",
+    )
+    .bind(entry)
+    .bind(event)
+    .fetch_one(conn)
+    .await?)
+}
+
 /// Start or restart the turn's wait. `fresh` is a turn this message opened; a message said to the
 /// Bot makes the turn an ordinary one.
 pub(super) async fn wait(

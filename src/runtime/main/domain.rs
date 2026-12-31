@@ -280,7 +280,17 @@ pub async fn admit_human(
         .conversation
         .quiet_ms;
     let waits = (group && quiet > 0).then_some(quiet);
+    let asked = group && addressed::stored(conn, &envelope).await?;
     if waits.is_some() {
+        // Found meant for Yuki only after a later message began to wait: that one speaks for the group's talk.
+        if !asked && quiet::passed(conn, &entry, event).await? {
+            admit::claim(conn, event).await?;
+            sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE source=?")
+                .bind(event)
+                .execute(conn)
+                .await?;
+            return Ok(());
+        }
         quiet::supersede(conn, &entry, &actor).await?;
     }
     let previous = format!("SELECT x.id,x.state,x.work_id,t.ready_after,{} AS crossed
@@ -294,7 +304,6 @@ pub async fn admit_human(
         .fetch_optional(&mut *conn)
         .await?;
     let mut target = None;
-    let asked = group && addressed::stored(conn, &envelope).await?;
     if let Some(p) = previous {
         let id: String = p.try_get("id")?;
         let state: String = p.try_get("state")?;
