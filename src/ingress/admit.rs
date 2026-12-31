@@ -127,6 +127,16 @@ pub struct Sender {
     pub card: Option<String>,
 }
 
+/// What arrived under a number that is already another message's. The first one stays as it is.
+#[derive(Debug)]
+pub(crate) struct Conflict(&'static str);
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Conflict {}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Frame {
@@ -231,6 +241,26 @@ impl Frame {
                     },
                 ) if mine.is_none() => {
                     *mine = Some(theirs.clone());
+                    taken = true;
+                }
+                // Another address of the same picture: the platform signs each one anew.
+                (
+                    Segment::Media {
+                        kind: mine_kind,
+                        reference: mine,
+                        ..
+                    },
+                    Segment::Media {
+                        kind,
+                        reference: theirs,
+                        ..
+                    },
+                ) if *mine_kind == *kind
+                    && matches!(kind.as_str(), "image" | "video")
+                    && *mine != *theirs
+                    && crate::media::is_address(mine.as_str()) =>
+                {
+                    mine.clone_from(theirs);
                     taken = true;
                 }
                 _ => {}
@@ -865,12 +895,12 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
                 && original != *f
                 && !(hidden && original == f.without_reply_snapshot()))
         {
-            return Err("source key reused with different envelope".into());
+            return Err(Conflict("source key reused with different envelope").into());
         }
         let same_actor = row.try_get::<Option<String>, _>("actor_stage")? == verified.stage
             && row.try_get::<Option<String>, _>("raw_actor")? == verified.actor;
         if shared_peer && !same_actor {
-            return Err("conflicting actor for shared QQ key".into());
+            return Err(Conflict("conflicting actor for shared QQ key").into());
         }
         (
             row.try_get("id")?,
@@ -945,7 +975,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         .fetch_one(&mut *conn)
         .await?;
         if saved != *native {
-            return Err("conflicting locator for the same receiver".into());
+            return Err(Conflict("conflicting locator for the same receiver").into());
         }
     }
     if created && let Some(typed) = &request.typed {

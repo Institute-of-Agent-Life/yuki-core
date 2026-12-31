@@ -138,9 +138,13 @@ pub(super) fn segment(index: usize, item: &Value) -> Result<Option<Named>> {
             } else {
                 None
             };
-            let reference = (kind == "file")
-                .then(|| id(&data["url"]))
-                .flatten()
+            // A recording is converted by the platform, whatever address it has.
+            let reference = id(&data["url"])
+                .filter(|url| match kind {
+                    "file" => true,
+                    "record" => false,
+                    _ => crate::media::is_address(url),
+                })
                 .or_else(|| id(&data["file"]))
                 .or_else(|| id(&data["file_id"]))
                 .or_else(|| id(&data["url"]))
