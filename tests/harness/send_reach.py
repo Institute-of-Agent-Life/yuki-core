@@ -37,6 +37,7 @@ def exercise(ctx):
             radar(reach)
             commands(reach)
             threads(reach)
+            once(reach)
     return {"sent": reach.sent}
 
 
@@ -296,3 +297,10 @@ def threads(reach):
                        legacy in {row["conversation_id"] for row in qq["conversations"]}, len(qq["conversations"])), ([], False, 24))
     ctx.witness(DIRECTORY + "test_group_conversations_flatten_threads_and_keep_legacy_unknown_platform", name, absent)
     reach.end(q, asked)
+
+
+def once(reach):
+    """What many turns showed alike is stored once, and each turn only names it."""
+    rows = reach.o.rows("SELECT item,revision,source_key,source_hash,message FROM compact_view_items")
+    reach.ctx.equal("a message that several turns showed alike is stored once",
+                    (reach.o.rows("SELECT count(*) FROM compact_view_texts"), len(rows) > 3 * len(set(rows))), ([(len(set(rows)),)], True))
