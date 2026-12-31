@@ -817,7 +817,10 @@ pub async fn run(
             event_id: None,
         } if record => super::delegation::resume(conn, s, exec, op, id, text.as_deref()).await,
         Request::Agents { device } => {
-            crate::host::personal::chat::agents(conn, &s.principal, device.as_deref()).await
+            // Whoever the turn acts for sees their own computers.
+            let person = crate::runtime::acting::person(conn, exec).await?;
+            let person = person.map_or_else(|| s.principal.clone(), |person| person.root);
+            crate::host::personal::chat::agents(conn, &person, device.as_deref()).await
         }
         Request::List {
             parent,

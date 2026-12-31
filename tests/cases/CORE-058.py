@@ -117,7 +117,6 @@ def run(ctx):
                 ctx.equal("same publisher replay has one actual send", owner.rows("SELECT count(*) FROM social_outbound"), [(1,)])
                 for changed in [
                     {"text": "changed text"}, {"event_type": "other-type"}, {"agent_intent": "different intent"},
-                    {"target": {**original["target"], "conversation_id": alternate}},
                     {"ask_agent": True}, {"resume_waiting_work": True},
                 ]:
                     a.call("notification.publish", {**original, **changed}, False)
@@ -143,6 +142,15 @@ def run(ctx):
                           [quiet["delivery_enqueued"], owner.rows("SELECT count(*) FROM social_outbound")], [False, [(2,)]])
                 ctx.equal("Main evaluation keeps its plugin origin",
                           owner.rows("SELECT x.original_actor,o.kind FROM executions x JOIN main_origins o ON o.ref=x.origin WHERE x.id=?", quiet["agent_execution"]), [(None, "plugin")])
+                # An event key belongs to its conversation (upstream notification_repository.py:1903-1920).
+                elsewhere = {**original, "target": {**original["target"], "conversation_id": alternate}}
+                apart = a.call("notification.publish", elsewhere)
+                actual.append(receive(ctx, qq, "send_group_msg", 5804))
+                owner.until(lambda: owner.rows("SELECT publication FROM notification_deliveries WHERE publication=? AND state='confirmed'", apart["notification_id"]))
+                again = a.call("notification.publish", elsewhere)
+                ctx.equal("the same key in another conversation is a notification of its own, once",
+                          [apart["notification_id"] != first["notification_id"], again["notification_id"], again["deduplicated"]],
+                          [True, apart["notification_id"], True])
                 hidden = a.call("notification.publish", request(private, space, "private-original",
                     target={"target_type":"private","target_id":owner.actor,"conversation_id":private}, text="Private notification canary"))
                 actual.append(receive(ctx, qq, "send_private_msg", 5803))
