@@ -189,7 +189,6 @@ pub(crate) async fn command_ended(
     conn: &mut SqliteConnection,
     work: &str,
     exec: &str,
-    launch: &str,
     notice: Option<(&str, &str)>,
 ) -> Result<()> {
     delegation::release(conn, work).await?;
@@ -197,10 +196,33 @@ pub(crate) async fn command_ended(
         .bind(work)
         .fetch_one(&mut *conn)
         .await?;
-    if let Some((kind, notice)) = notice.filter(|_| live) {
-        let key = format!("{kind}:{launch}");
-        mailbox::put(conn, work, exec, &key, "sandbox_completion", notice, None).await?;
+    // What came of the command is stored whether or not its notice can be put.
+    if let Some((key, notice)) = notice.filter(|_| live)
+        && mailbox::put(conn, work, exec, key, "sandbox_completion", notice, None)
+            .await
+            .is_err()
+    {
+        eprintln!("the notice of a command could not be put into its Work");
     }
+    Ok(())
+}
+/// The accepted finish of `work` commits if nothing holds it any more.
+pub(crate) async fn released(conn: &mut SqliteConnection, work: &str) -> Result<()> {
+    delegation::release(conn, work).await
+}
+/// The Works whose turn is over and whose accepted finish nothing holds any more: what held it went away
+/// without a word that would have released it.
+pub(crate) async fn releasable(conn: &mut SqliteConnection) -> Result<Vec<String>> {
+    delegation::releasable(conn).await
+}
+/// A command that was lost runs or ended after all: the unread notices of its loss are not true any more.
+pub(crate) async fn command_found(conn: &mut SqliteConnection, launch: &str) -> Result<()> {
+    sqlx::query("UPDATE work_mail SET body=NULL WHERE body IS NOT NULL AND work=(SELECT work FROM terminal_work_calls WHERE handle=?1)
+        AND origin_execution=(SELECT execution FROM host_calls WHERE handle=?1) AND substr(source_key,1,length(?1)+6)='lost:'||?1||':'
+        AND id>coalesce((SELECT watermark FROM work_consumption c WHERE c.work=work_mail.work),0)")
+        .bind(launch)
+        .execute(conn)
+        .await?;
     Ok(())
 }
 /// The Work read a command's exit before the notice of it: the unread notice says nothing new.

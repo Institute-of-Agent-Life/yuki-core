@@ -52,11 +52,15 @@ pub(crate) async fn run_device(db: &mut SqliteConnection, run: &str) -> Result<O
 }
 
 /// Whether this call goes to a computer connected here, not to the plugin's process.
-pub(crate) async fn reaches(store: &Store, request: &calls::Request) -> Result<bool> {
+pub(crate) async fn reaches(store: &Store, request: &calls::Request, handle: &str) -> Result<bool> {
     if request.method != "tool.call" || Method::from_rpc(&request.name).is_none() {
         return Ok(false);
     }
     let mut db = store.readers().acquire().await?;
+    // A command goes the way its record says, whatever has connected or left since.
+    if let Some(host) = crate::host::terminal_work::carried_by_host(&mut db, handle).await? {
+        return Ok(host);
+    }
     for key in ["device_id", "to_device"] {
         if let Some(device) = request.args[key].as_str()
             && linked(&mut db, device).await?
