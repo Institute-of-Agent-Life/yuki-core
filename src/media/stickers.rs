@@ -71,7 +71,7 @@ pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) ->
         let bound = Bound::of("sticker");
         runtime(store)?.receive(store, hub, &found, bound).await?
     };
-    if !mime(&data).starts_with("image/") && !(hosted && animation(&data.data)) {
+    if !(mime(&data).starts_with("image/") || hosted && animation(&data.data)) {
         return Err("sticker_not_an_image".into());
     }
     let kept = Snapshot::new(data.data.clone())?;
