@@ -111,8 +111,8 @@ impl Canonical {
             .map(|b| b.to_ascii_lowercase());
         let sql = if self.kind == "person" {
             "SELECT EXISTS(SELECT 1 FROM entries e JOIN assignments a ON a.id=e.actor_stage AND a.kind='person' AND a.status='active'
-              JOIN persons p ON p.id=a.original_person AND p.enabled JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled
-              JOIN persons target ON target.id=lower(?2) AND target.enabled AND coalesce(target.current_root,target.id)=root.id
+              JOIN persons p ON p.id=a.original_person JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled
+              JOIN persons target ON target.id=lower(?2) AND coalesce(target.current_root,target.id)=root.id
               WHERE e.id=?1 AND e.scope='private' AND e.closed_at IS NULL AND (?3 IS NULL OR a.id=?3))"
         } else {
             "SELECT EXISTS(SELECT 1 FROM entries e JOIN contact_spaces s ON s.space_key=e.space OR s.id=lower(e.space)
@@ -199,8 +199,8 @@ pub(crate) async fn select(
     }
     let rows=sqlx::query("SELECT d.id,d.actor_stage,a.native,coalesce(w.generation,1) AS generation,max(e.id) AS observation
         FROM entries d JOIN assignments p ON p.id=d.actor_stage AND p.status='active' JOIN accounts a ON a.id=p.account_id AND a.platform='qq'
-        JOIN persons person ON person.id=p.original_person AND person.enabled JOIN persons root ON root.id=coalesce(person.current_root,person.id) AND root.enabled
-        JOIN persons target ON target.id=lower(?5) AND target.enabled AND coalesce(target.current_root,target.id)=root.id
+        JOIN persons person ON person.id=p.original_person JOIN persons root ON root.id=coalesce(person.current_root,person.id) AND root.enabled
+        JOIN persons target ON target.id=lower(?5) AND coalesce(target.current_root,target.id)=root.id
         JOIN events e ON e.entry_id=d.id AND e.actor_stage=p.id AND e.bot_stage=d.bot_stage AND json_extract(e.envelope,'$.kind')='message'
         LEFT JOIN main_windows w ON w.conversation=d.id
         WHERE d.scope='private' AND d.closed_at IS NULL AND d.bot_stage=?1 AND d.id IN(SELECT value FROM json_each(?2))

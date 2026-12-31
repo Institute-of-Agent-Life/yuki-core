@@ -131,6 +131,8 @@ pub enum Mutation {
         Box<crate::model::profile_store::Request>,
     ),
     ParticipationQq(Vec<String>, Vec<(String, String, String, bool)>),
+    /// The QQ accounts of Yuki's that are connected now.
+    QqConnections(Vec<String>),
     ToolBudget(String, String, String),
     Personal(Box<crate::host::personal::Request>),
     Host(Box<crate::host::Change>),
@@ -287,6 +289,18 @@ impl Driver for SqliteDriver {
                         .bind(group)
                         .bind(stage)
                         .bind(enabled)
+                        .execute(self.connection())
+                        .await?;
+                }
+                return Ok(Value::Null);
+            }
+            Mutation::QqConnections(stages) => {
+                sqlx::query("DELETE FROM qq_connections")
+                    .execute(self.connection())
+                    .await?;
+                for stage in stages {
+                    sqlx::query("INSERT INTO qq_connections(stage) VALUES(?)")
+                        .bind(stage)
                         .execute(self.connection())
                         .await?;
                 }

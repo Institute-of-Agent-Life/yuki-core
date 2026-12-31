@@ -174,6 +174,8 @@ struct Inner {
     bots: HashMap<String, Bot>,
     /// The assignment each Bot speaks as now.
     stages: Mutex<HashMap<String, String>>,
+    /// Held while the connections are written down, so the last to write says how things are.
+    publishing: tokio::sync::Mutex<()>,
     credentials: Credentials,
     shared: Option<Shared>,
     /// The Bot came from the database, not from `[qq]`.
@@ -251,6 +253,9 @@ impl Hub {
         } else {
             store
                 .write(crate::store::Mutation::ParticipationQq(vec![], vec![]))
+                .await?;
+            store
+                .write(crate::store::Mutation::QqConnections(vec![]))
                 .await?;
         }
         Ok(Self(Arc::new(Gateway { inner, adoption })))
@@ -379,6 +384,7 @@ impl Inner {
                     .map(|(id, bot)| (id.clone(), bot.stage.clone()))
                     .collect(),
             ),
+            publishing: tokio::sync::Mutex::new(()),
             bots,
             credentials,
             shared,
@@ -389,6 +395,7 @@ impl Inner {
             next: AtomicU64::new(first as u64),
         };
         inner.store.write(inner.participation()).await?;
+        inner.publish().await?;
         for (group, policy) in &inner.groups {
             if matches!(policy, GroupPolicy::Paused) {
                 inner
@@ -653,6 +660,7 @@ async fn connection(
             tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
         return;
     };
+    inner.published().await;
     // Receipts and writes stop on their own: a write the peer never takes does not keep the
     // reader from settling a receipt that has arrived. At the drain deadline both stop, whatever
     // they are waiting on.
@@ -674,14 +682,18 @@ async fn connection(
     };
     let _ = tokio::time::timeout_at(farewell, sink.send(Message::Close(None))).await;
     drop((sink, stream));
-    let _unregister = inner.topology.write().await;
-    let mut active = inner.active.lock().unwrap();
-    if active.get(&bot).is_some_and(|p| p.session == session)
-        && let Some(peer) = active.remove(&bot)
+    let unregister = inner.topology.write().await;
     {
-        inner.monitor.lost(&bot, &peer.health);
+        let mut active = inner.active.lock().unwrap();
+        if active.get(&bot).is_some_and(|p| p.session == session)
+            && let Some(peer) = active.remove(&bot)
+        {
+            inner.monitor.lost(&bot, &peer.health);
+        }
+        inner.retired.lock().unwrap().remove(&session);
     }
-    inner.retired.lock().unwrap().remove(&session);
+    drop(unregister);
+    inner.published().await;
 }
 
 /// What is queued goes out while the connection is live. Once replaced it writes nothing more: what

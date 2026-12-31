@@ -51,6 +51,7 @@ pub(super) async fn configure(
 
 /// Two people become one, and so do the places they are written to of Yuki's own accord. The person who stays keeps
 /// a place they paused or can still be reached at; otherwise they get the other one's, if that is open and works.
+/// A Bot of the QQ gateway that is not connected reaches nobody.
 pub(crate) async fn merge(db: &mut SqliteConnection, source: &str, target: &str) -> Result<()> {
     // Whose a route is, where it leads, whether it is on, and whether either of them is reached there now.
     type Kept = (String, String, bool, bool);
@@ -58,9 +59,10 @@ pub(crate) async fn merge(db: &mut SqliteConnection, source: &str, target: &str)
         "SELECT r.person,r.entry,r.enabled,EXISTS(SELECT 1 FROM entries e
            JOIN assignments a ON a.id=e.actor_stage AND a.kind='person' AND a.status='active'
            JOIN assignments b ON b.id=e.bot_stage AND b.kind='self' AND b.status='active'
-           JOIN persons p ON p.id=a.original_person AND p.enabled
+           JOIN persons p ON p.id=a.original_person
            JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled AND root.id IN(?1,?2)
-           WHERE e.id=r.entry AND e.scope='private' AND e.closed_at IS NULL)
+           WHERE e.id=r.entry AND e.scope='private' AND e.closed_at IS NULL
+             AND (b.id IN(SELECT stage FROM qq_connections) OR b.id NOT IN(SELECT stage FROM participation_qq_receivers)))
          FROM proactive_routes r WHERE r.person IN(?1,?2)",
     )
     .bind(source)

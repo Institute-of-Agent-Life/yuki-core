@@ -39,6 +39,24 @@ impl Inner {
         )
     }
 
+    /// Write down which Bots are connected. A merge keeps only a place that can be written to now.
+    pub(super) async fn publish(&self) -> Result<()> {
+        let _turn = self.publishing.lock().await;
+        let connected: Vec<String> = self.active.lock().unwrap().keys().cloned().collect();
+        let stages = connected.iter().map(|bot| self.stage(bot)).collect();
+        self.store.write(Mutation::QqConnections(stages)).await?;
+        Ok(())
+    }
+
+    pub(super) async fn published(&self) {
+        if let Err(error) = self.publish().await {
+            eprintln!(
+                "{}",
+                json!({"error":"QQ connection not written down","detail":error.to_string()})
+            );
+        }
+    }
+
     async fn repin(&self) -> Result<()> {
         let current: Vec<(String, String)> = sqlx::query_as(
             "SELECT a.native,s.id FROM assignments s JOIN accounts a ON a.id=s.account_id
@@ -61,6 +79,7 @@ impl Inner {
         }
         if changed {
             self.store.write(self.participation()).await?;
+            self.publish().await?;
         }
         Ok(())
     }

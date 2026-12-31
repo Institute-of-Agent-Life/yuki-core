@@ -49,7 +49,7 @@ pub(crate) async fn route(
          JOIN persons owner ON owner.id=n.principal AND owner.enabled
          JOIN persons root ON root.id=coalesce(owner.current_root,owner.id) AND root.enabled
          JOIN assignments a ON a.id=d.actor_stage AND a.status='active' AND a.kind='person'
-         JOIN persons recipient ON recipient.id=a.original_person AND recipient.enabled
+         JOIN persons recipient ON recipient.id=a.original_person
          JOIN assignments s ON s.id=d.bot_stage AND s.status='active' AND s.kind='self'
          JOIN accounts c ON c.id=a.account_id
          JOIN accounts b ON b.id=s.account_id AND b.platform=c.platform AND b.namespace=c.namespace
@@ -150,7 +150,7 @@ async fn chosen(db: &mut SqliteConnection, exec: &str, op: &str, home: Route) ->
          JOIN assignments s ON s.id=d.bot_stage AND s.status='active' AND s.kind='self'
          JOIN accounts b ON b.id=s.account_id AND b.platform=c.platform AND b.namespace=c.namespace
          LEFT JOIN main_windows w ON w.conversation=d.id
-         WHERE d.scope='private' AND d.closed_at IS NULL AND p.enabled
+         WHERE d.scope='private' AND d.closed_at IS NULL
            AND coalesce(p.current_root,p.id)=coalesce(t.current_root,t.id)
            AND (?2 IS NULL OR d.id=lower(?2)) AND (?3 IS NULL OR a.id=lower(?3)) ORDER BY d.id LIMIT 2",
     )
@@ -181,7 +181,7 @@ async fn known(db: &mut SqliteConnection, person: &str) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM persons t JOIN persons root ON root.id=coalesce(t.current_root,t.id) AND root.enabled
            JOIN persons p ON coalesce(p.current_root,p.id)=root.id JOIN events e ON e.raw_actor=p.id
-           WHERE t.id=lower(?) AND t.enabled AND json_extract(e.envelope,'$.kind')='message')",
+           WHERE t.id=lower(?) AND json_extract(e.envelope,'$.kind')='message')",
     )
     .bind(person)
     .fetch_one(db)
