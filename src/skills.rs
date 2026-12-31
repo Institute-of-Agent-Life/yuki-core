@@ -81,13 +81,15 @@ pub(crate) struct Skill {
     pub last_used: Option<i64>,
     pub uses: i64,
     pub created: i64,
+    /// Grows with every change, also when the version falls back.
+    pub changes: i64,
     pub purpose: String,
     pub body: String,
 }
 
 /// Every skill with its current text and its teacher's present identity.
 const CURRENT: &str = "SELECT s.id,s.name,s.status='retired' AS retired,s.common,s.pinned,s.version,
-  coalesce(t.current_root,t.id) AS teacher,s.source_url,s.last_used,s.uses,s.created,v.purpose,v.body
+  coalesce(t.current_root,t.id) AS teacher,s.source_url,s.last_used,s.uses,s.created,s.changes,v.purpose,v.body
  FROM skills s JOIN skill_versions v ON v.skill=s.id AND v.version=s.version
  LEFT JOIN persons t ON t.id=s.teacher";
 
@@ -104,6 +106,7 @@ fn skill(row: &SqliteRow) -> Result<Skill> {
         last_used: row.try_get("last_used")?,
         uses: row.try_get("uses")?,
         created: row.try_get("created")?,
+        changes: row.try_get("changes")?,
         purpose: row.try_get("purpose")?,
         body: row.try_get("body")?,
     })
@@ -155,7 +158,8 @@ pub(crate) struct Version {
 
 pub(crate) async fn versions(conn: &mut SqliteConnection, skill: i64) -> Result<Vec<Version>> {
     sqlx::query(
-        "SELECT version,purpose,body,author,source,created FROM skill_versions WHERE skill=? ORDER BY version",
+        "SELECT version,purpose,body,author,source,created FROM skill_versions
+         WHERE skill=? AND body IS NOT NULL ORDER BY version",
     )
     .bind(skill)
     .fetch_all(conn)
@@ -190,17 +194,29 @@ pub(crate) struct Author<'a> {
     pub source: i64,
 }
 
-/// Append a text and make it the current one; earlier versions stay as they are.
+/// Whose words a part of a text is.
+#[derive(Clone, Copy)]
+pub(crate) enum Origin {
+    Message(i64),
+    /// Taken over from this version, with whatever message it came from.
+    Version(i64),
+    /// A public file: no message here holds it.
+    File,
+}
+
+/// Append a text and make it the current one; earlier versions stay as they are, and a withdrawn one keeps
+/// its number. `origins` says whose words the purpose and the body are.
 pub(crate) async fn write(
     conn: &mut SqliteConnection,
     skill: i64,
-    purpose: &str,
-    body: &str,
+    (purpose, body): (&str, &str),
+    origins: [Origin; 2],
     author: &Author<'_>,
 ) -> Result<i64> {
     let at = now()?;
     let version: i64 = sqlx::query_scalar(
-        "UPDATE skills SET version=version+1,updated=? WHERE id=? RETURNING version",
+        "UPDATE skills SET version=1+coalesce((SELECT max(version) FROM skill_versions WHERE skill=id),0),updated=?
+         WHERE id=? RETURNING version",
     )
     .bind(at)
     .bind(skill)
@@ -214,8 +230,26 @@ pub(crate) async fn write(
         .bind(author.person)
         .bind(author.source)
         .bind(at)
-        .execute(conn)
+        .execute(&mut *conn)
         .await?;
+    for (part, origin) in ["purpose", "body"].into_iter().zip(origins) {
+        let (message, from) = match origin {
+            Origin::Message(event) => (Some(event), None),
+            Origin::Version(from) => (None, Some(from)),
+            Origin::File => continue,
+        };
+        sqlx::query(
+            "INSERT INTO skill_version_sources(skill,version,part,source) SELECT ?1,?2,?3,?4 WHERE ?4 IS NOT NULL
+             UNION SELECT skill,?2,part,source FROM skill_version_sources WHERE skill=?1 AND version=?5 AND part=?3",
+        )
+        .bind(skill)
+        .bind(version)
+        .bind(part)
+        .bind(message)
+        .bind(from)
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(version)
 }
 
@@ -226,6 +260,7 @@ pub(crate) async fn create(
     common: bool,
     source_url: Option<&str>,
     (purpose, body): (&str, &str),
+    origins: [Origin; 2],
     author: &Author<'_>,
 ) -> Result<Option<i64>> {
     let at = now()?;
@@ -242,7 +277,7 @@ pub(crate) async fn create(
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(id) = id {
-        write(conn, id, purpose, body, author).await?;
+        write(conn, id, (purpose, body), origins, author).await?;
     }
     Ok(id)
 }
@@ -257,6 +292,8 @@ pub(crate) struct Kept {
 }
 /// A whole skill from another deployment.
 pub(crate) struct Import {
+    /// Its number there, which people and other rows still name.
+    pub id: i64,
     pub name: String,
     pub retired: bool,
     pub common: bool,
@@ -297,9 +334,10 @@ pub(crate) async fn import(conn: &mut SqliteConnection, old: &Import) -> Result<
         };
     }
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO skills(name,status,common,pinned,version,teacher,source_url,last_used,uses,created,updated)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+        "INSERT INTO skills(id,name,status,common,pinned,version,teacher,source_url,last_used,uses,created,updated)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
     )
+    .bind(old.id)
     .bind(&old.name)
     .bind(if old.retired { "retired" } else { "active" })
     .bind(old.common)

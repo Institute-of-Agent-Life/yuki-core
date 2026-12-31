@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Result,
     identity::new_id,
-    memory::{evidence, metadata::normalize, scope},
+    memory::{evidence, layers, metadata::normalize, scope},
     refused,
 };
 use serde_json::{Value, json};
@@ -68,6 +68,8 @@ struct Journal {
     key: String,
     ordinal: i64,
     before: Value,
+    /// What a Dream had chosen of these facts, and how far it had looked.
+    choices: Value,
     /// The highest evidence row before the operation.
     mark: i64,
     facts: BTreeSet<i64>,
@@ -86,6 +88,7 @@ impl Journal {
             key: format!("{}:{ordinal}", item.id),
             ordinal: i64::try_from(ordinal)?,
             before: snapshot(db, &facts).await?,
+            choices: layers::choices(db, &item.zone, &numbers(&facts)).await?,
             mark: sqlx::query_scalar("SELECT coalesce(max(id),0) FROM memory_evidence")
                 .fetch_one(&mut *db)
                 .await?,
@@ -101,14 +104,18 @@ impl Journal {
         }
         let added: Vec<i64> = sqlx::query_scalar("SELECT e.id FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact WHERE e.id>? AND f.number IN(SELECT value FROM json_each(?))")
             .bind(self.mark).bind(serde_json::to_string(&facts)?).fetch_all(&mut *db).await?;
-        sqlx::query("INSERT INTO memory_upkeep_operations(item,ordinal,kind,before,after,evidence) VALUES(?,?,?,?,?,?)")
+        sqlx::query("INSERT INTO memory_upkeep_operations(item,ordinal,kind,before,after,evidence,choices,pins) VALUES(?,?,?,?,?,?,?,?)")
             .bind(&item.id).bind(self.ordinal).bind(self.kind).bind(self.before.to_string()).bind(after.to_string())
-            .bind(serde_json::to_string(&added)?).execute(&mut *db).await?;
+            .bind(serde_json::to_string(&added)?).bind(self.choices.to_string())
+            .bind(serde_json::to_string(&layers::pins(db, &numbers(&facts)).await?)?).execute(&mut *db).await?;
         for number in facts {
             receipt(db, &item.execution, &self.key, number, self.kind).await?;
         }
         Ok(true)
     }
+}
+fn numbers(facts: &BTreeSet<i64>) -> Vec<i64> {
+    facts.iter().copied().collect()
 }
 async fn receipt(
     db: &mut SqliteConnection,
@@ -224,7 +231,7 @@ async fn supersede(
 }
 pub(super) async fn copy_evidence(db: &mut SqliteConnection, from: &str, to: &str) -> Result<()> {
     sqlx::query("INSERT OR IGNORE INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote,attribution,relation)
-        SELECT ?1,kind,source_key,source_version,entry,author,origin_execution,event,quote,attribution,relation FROM memory_evidence WHERE fact=?2 AND quote IS NOT NULL ORDER BY id")
+        SELECT ?1,kind,source_key,source_version,entry,author,origin_execution,event,quote,attribution,relation FROM memory_evidence WHERE fact=?2 ORDER BY id")
         .bind(to).bind(from).execute(db).await?;
     Ok(())
 }
@@ -404,7 +411,7 @@ async fn act(
     let kept = anchor(action, sources, all);
     let mut touched: BTreeSet<i64> = sources.iter().map(|f| f.number).collect();
     if action.operation == Operation::Keep {
-        facts::checkpoint(db, sources.iter().copied()).await?;
+        facts::checkpoint(db, sources).await?;
         return Ok(false);
     }
     let journal = Journal::open(
@@ -481,7 +488,7 @@ async fn act(
     let changed = journal.close(db, item, &created).await?;
     touched.extend(&created);
     let now = facts::load(db, Some(&touched.into_iter().collect::<Vec<_>>())).await?;
-    facts::checkpoint(db, now.values()).await?;
+    facts::checkpoint(db, &now.values().collect::<Vec<_>>()).await?;
     Ok(changed)
 }
 
@@ -560,10 +567,6 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
     if !same {
         return Err(refused("episodes_changed"));
     }
-    let (_, episode, revision) = live
-        .last()
-        .ok_or_else(|| refused("episodes_changed"))?
-        .clone();
     let space = item.aliases["space"].as_str();
     let mut updated = BTreeSet::new();
     let mut dropped = 0usize;
@@ -586,17 +589,25 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
                 cited.push(source);
             }
         }
+        // The result is what was read of the newest episode it quotes, not of one that only came along.
+        let quoted: Option<i64> = cited
+            .iter()
+            .filter_map(|source| source["episodes"].as_array())
+            .flatten()
+            .filter_map(Value::as_i64)
+            .max();
+        let read = live.iter().find(|(number, _, _)| Some(*number) == quoted);
         let supported = if known && !cited.is_empty() {
             proofs(db, &cited).await?
         } else {
             None
         };
-        let Some(proofs) = supported else {
+        let (Some(proofs), Some((_, episode, revision))) = (supported, read) else {
             dropped += 1;
             continue;
         };
         let body = normalize(&result.content);
-        let here = group || result.this_group_only && space.is_some();
+        let here = space.is_some() && (group || result.here_only());
         let kind = if group {
             "group"
         } else if here {
@@ -688,7 +699,7 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
         };
         sqlx::query("INSERT INTO memory_distill_results VALUES(?,?,?,?,?)")
             .bind(format!("upkeep:{}:{number}", item.id))
-            .bind(&episode)
+            .bind(episode)
             .bind(revision)
             .bind(&fact)
             .bind(next)
@@ -731,12 +742,7 @@ async fn reflect(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
             "self_episode:{}",
             &scope::hash(&json!([entry, ends.0, ends.1, ordinal]))[..24]
         );
-        let content = episode
-            .passages
-            .iter()
-            .map(|p| normalize(&p.content))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let content = episode.content();
         let at: Option<String> = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%S+00:00',coalesce(occurred_at,observed_at)/1000,'unixepoch') FROM events WHERE id=?")
             .bind(ends.1.as_i64()).fetch_one(&mut *db).await?;
         let journal = Journal::open(db, item, ordinal, "create", []).await?;
@@ -783,10 +789,6 @@ async fn reflect(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
 
 /// A paid choice waits, apart from everybody's memory, until its run publishes. A run that fails publishes none.
 async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result<Done> {
-    let used = &item.aliases["used"];
-    if material::state(db, used).await? != fingerprint(db, &item.id).await? {
-        return Err(refused("facts_changed"));
-    }
     let outcome = if item.kind == "profile" {
         let mut responses = vec![];
         if !item.aliases["first"].is_null() {
@@ -794,18 +796,22 @@ async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result
         }
         responses.push(reply.clone());
         json!({"profiles":[{"person_id":item.aliases["person_id"],"audience":item.aliases["audience"],"base_version":item.aliases["base_version"],
-            "signature":item.aliases["signature"],"profile":null,"responses":responses}]})
+            "signature":item.aliases["signature"],"unshown":item.aliases["unshown"],"profile":null,"responses":responses}]})
     } else {
         let names = output::selected(reply)?;
         let distinct: BTreeSet<&String> = names.iter().collect();
         if distinct.len() != names.len() || names.len() > 10 {
             return Err(refused("duplicate_or_too_many"));
         }
-        let chosen: Vec<i64> = names
-            .iter()
-            .map(|name| item.aliases["facts"][name].as_i64())
-            .collect::<Option<_>>()
-            .ok_or_else(|| refused("unknown_alias"))?;
+        // Those nobody was asked about keep their places first.
+        let mut chosen: Vec<i64> = serde_json::from_value(item.aliases["stays"].clone())?;
+        for name in &names {
+            let number = item.aliases["facts"][name].as_i64();
+            chosen.push(number.ok_or_else(|| refused("unknown_alias"))?);
+        }
+        if let Some(room) = item.aliases["room"].as_u64() {
+            chosen.truncate(usize::try_from(room)?);
+        }
         if item.kind == "resident" {
             let space = item.aliases["space"].as_str().ok_or("group")?;
             json!({"resident":{space:{"offered":item.aliases["offered"],"selected":chosen}}})
@@ -823,25 +829,18 @@ async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result
         return Ok(("failed", Some(code)));
     }
     sqlx::query("UPDATE memory_upkeep_items SET held=? WHERE id=?")
-        .bind(json!({"used":used,"outcome":outcome}).to_string())
+        .bind(json!({"used":item.aliases["used"],"said":item.aliases["said"],"replies":item.aliases["replies"],"outcome":outcome}).to_string())
         .bind(&item.id)
         .execute(db)
         .await?;
     Ok(APPLIED)
 }
-async fn fingerprint(db: &mut SqliteConnection, item: &str) -> Result<String> {
-    Ok(
-        sqlx::query_scalar("SELECT fingerprint FROM memory_upkeep_items WHERE id=?")
-            .bind(item)
-            .fetch_one(db)
-            .await?,
-    )
-}
 
 // ------------------------------------------------------------------ rollback
 
-/// Undo one applied operation, unless a fact it touched has changed since. The facts it created are retracted, the ones
-/// it replaced come back with the text and the sources they had. An episode that was read stays read. `moved` holds, for
+/// Undo one applied operation, unless a fact it touched has changed since or somebody has pinned one since. The facts it
+/// created are retracted; the ones it replaced come back with the text and the sources they had, and to the place a Dream
+/// had given them. An episode that was read stays read. `moved` holds, for
 /// each fact this rollback itself has put back, the revision it had then and the one it has now.
 pub(super) async fn rollback(
     db: &mut SqliteConnection,
@@ -849,8 +848,8 @@ pub(super) async fn rollback(
     moved: &mut BTreeMap<i64, (i64, i64)>,
 ) -> Result<Value> {
     let row = sqlx::query(
-        "SELECT o.item,o.ordinal,o.kind,o.before,o.after,o.evidence,o.rolled_back_at,i.execution FROM memory_upkeep_operations o
-         JOIN memory_upkeep_items i ON i.id=o.item WHERE o.id=?",
+        "SELECT o.item,o.ordinal,o.kind,o.before,o.after,o.evidence,o.choices,o.pins,o.rolled_back_at,i.execution,r.zone FROM memory_upkeep_operations o
+         JOIN memory_upkeep_items i ON i.id=o.item JOIN memory_upkeep_runs r ON r.id=i.run WHERE o.id=?",
     )
     .bind(operation)
     .fetch_one(&mut *db)
@@ -879,6 +878,13 @@ pub(super) async fn rollback(
         }
     }
     if standing != json!(after) {
+        return Ok(answer(false, Some("changed_since")));
+    }
+    let pinned: BTreeSet<String> = serde_json::from_str(row.try_get("pins")?)?;
+    if !layers::pins(db, &numbers(&touched))
+        .await?
+        .is_subset(&pinned)
+    {
         return Ok(answer(false, Some("changed_since")));
     }
     for old in &before {
@@ -930,11 +936,10 @@ pub(super) async fn rollback(
             .await?;
             let body = body.ok_or_else(|| refused("earlier_text_unavailable"))?;
             let rests = basis(db, &item, &[], &[]).await?;
-            if rewrote {
-                // The text taken back goes with the messages it was made from, so that it rests on nothing here.
-                sqlx::query("UPDATE memory_versions SET body=NULL,execution=? WHERE fact=? AND revision IN(?,?)")
-                    .bind(&rests).bind(&id).bind(now["revision"].as_i64()).bind(revision).execute(&mut *db).await?;
-            }
+            // Every version since rests on the undo alone: a message only what is taken back was made of takes nothing of
+            // the fact with it any more. The text of a correction goes with those messages.
+            sqlx::query("UPDATE memory_versions SET body=CASE WHEN ?1 THEN NULL ELSE body END,execution=?2 WHERE fact=?3 AND revision>?4 AND revision<=?5")
+                .bind(rewrote).bind(&rests).bind(&id).bind(then).bind(revision).execute(&mut *db).await?;
             depend(db, &rests, &id).await?;
             revise(db, &rests, &id, revision, Some(&body), confidence).await?;
             moved.insert(number, (then, revision + 1));
@@ -952,12 +957,23 @@ pub(super) async fn rollback(
         }
         receipt(db, &execution, &format!("{key}:undo"), number, "rollback").await?;
     }
+    let restored: BTreeSet<i64> = before.iter().filter_map(|s| s["fact"].as_i64()).collect();
+    let created: Vec<i64> = touched.difference(&restored).copied().collect();
+    let choices: Value = serde_json::from_str(row.try_get("choices")?)?;
+    layers::put_back(
+        db,
+        row.try_get("zone")?,
+        &choices,
+        &numbers(&restored),
+        &created,
+    )
+    .await?;
     sqlx::query("UPDATE memory_upkeep_operations SET rolled_back_at=CURRENT_TIMESTAMP WHERE id=?")
         .bind(operation)
         .execute(&mut *db)
         .await?;
     // The next night looks at them again only when something else changes.
     let restored = facts::load(db, Some(&touched.into_iter().collect::<Vec<_>>())).await?;
-    facts::checkpoint(db, restored.values()).await?;
+    facts::checkpoint(db, &restored.values().collect::<Vec<_>>()).await?;
     Ok(answer(true, None))
 }

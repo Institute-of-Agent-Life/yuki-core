@@ -122,7 +122,7 @@ pub(super) async fn list(db: &mut SqliteConnection, c: &Change, policy: &Policy)
       WHERE e.entry_id=?1 AND e.id>?2 AND (?3 IS NULL OR e.observed_generation=?3)
       AND e.envelope IS NOT NULL AND p.enabled AND r.enabled AND a.status='active' AND b.status='active'
       AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
-      AND NOT EXISTS(SELECT 1 FROM participation_erased_mentions WHERE event=e.id) ORDER BY e.id LIMIT 8")
+      AND NOT EXISTS(SELECT 1 FROM participation_erased_mentions WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id) ORDER BY e.id LIMIT 8")
       .bind(target).bind(after).bind(generation).fetch_all(&mut *db).await?;
     let mut items = vec![];
     for id in &ids {

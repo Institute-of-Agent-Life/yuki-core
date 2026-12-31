@@ -454,6 +454,10 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             } else {
                 json!({"unavailable":true})
             };
+            // What came of a command is a fact of it, whether or not anybody may still be told, or in time.
+            if valid && method == "tool.call" {
+                super::terminal_work::observed(conn, handle, body).await?;
+            }
             if original_state == "unknown" {
                 let saved = if publish && valid {
                     Some(data.to_string())
@@ -499,9 +503,6 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 },
             )
             .await?;
-            if publish && valid && method == "tool.call" {
-                super::terminal_work::observed(conn, handle, body).await?;
-            }
             if method == "gateway.recall" {
                 super::recall::settled(conn, &exec, row.try_get("operation")?, state).await?;
             }

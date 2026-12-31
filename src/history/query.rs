@@ -118,7 +118,9 @@ pub(crate) async fn for_person(
       AND (NOT ? OR d.id=?) AND (
         (d.scope='private' AND EXISTS(SELECT 1 FROM assignments a JOIN persons p ON p.id=a.original_person WHERE a.id=d.actor_stage AND p.enabled AND coalesce(p.current_root,p.id)=root.id))
         OR (d.scope='group' AND EXISTS(SELECT 1 FROM events e JOIN persons p ON p.id=e.raw_actor WHERE e.entry_id=d.id AND p.enabled AND coalesce(p.current_root,p.id)=root.id
-           AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) AND json_extract(e.envelope,'$.kind')='message'))) ORDER BY d.id")
+           AND e.id>(SELECT coalesce(max(last_event),0) FROM upgrade_imports)
+           AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) AND json_extract(e.envelope,'$.kind')='message'))
+        OR (d.scope='group' AND EXISTS(SELECT 1 FROM upgrade_members m JOIN persons p ON p.id=m.person WHERE m.space=d.space AND p.enabled AND coalesce(p.current_root,p.id)=root.id))) ORDER BY d.id")
       .bind(subject).bind(delegated).bind(entry).fetch_all(conn).await?;
     Ok(Scope {
         home: entry.to_owned(),

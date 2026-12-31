@@ -124,14 +124,22 @@ pub(super) async fn apply(db: &mut SqliteConnection, c: &Change) -> Result<Value
     let here = c.upkeep.as_ref().ok_or("deployment required")?;
     let params = &c.params;
     let result = match c.method.as_str() {
-        "maintenance.upkeep.open" => open(db, c, text(params, "kind")?, &here.zone).await?,
+        "maintenance.upkeep.open" => {
+            // An answer that came after its run was cancelled is taken note of here: no run asks for it any more.
+            for item in upkeep::late(db, &c.plugin).await? {
+                settle(db, c, &revision, here, &item).await?;
+            }
+            open(db, c, text(params, "kind")?, &here.zone).await?
+        }
         "maintenance.upkeep.queue" => {
             let clusters: Vec<Vec<i64>> = serde_json::from_value(params["clusters"].clone())?;
             let reviewed: Vec<i64> = serde_json::from_value(params["reviewed"].clone())?;
             upkeep::queue(db, &c.plugin, text(params, "run")?, &clusters, &reviewed).await?
         }
         NEXT => next(db, c, &revision, here).await?,
-        "maintenance.upkeep.settle" => settle(db, c, &revision, here).await?,
+        "maintenance.upkeep.settle" => {
+            settle(db, c, &revision, here, text(params, "item")?).await?
+        }
         "maintenance.upkeep.finish" => {
             let (result, new) = upkeep::finish(db, &c.plugin, text(params, "run")?).await?;
             if new {
@@ -305,8 +313,6 @@ async fn repair(
     upkeep::repaired(db, item, &execution).await?;
     upkeep::item(db, &c.plugin, &item.id).await
 }
-/// Longer than any request may take. One that is still marked as out after this has nobody waiting for it.
-const LOST_AFTER: i64 = 3600;
 /// Whether a reflection only waits for people to stop talking, or for the next day.
 async fn waits(db: &mut SqliteConnection, c: &Change, here: &Here) -> Result<bool> {
     if super::check_reflection_foreground(db, c.foreground.as_ref())
@@ -322,34 +328,44 @@ async fn waits(db: &mut SqliteConnection, c: &Change, here: &Here) -> Result<boo
 }
 
 /// Read what became of the item's own paid call and settle the item with it. The plugin hands in no reply: the call is
-/// found by the item's key, so a lost answer is looked up and never bought again.
+/// found by the item's key, so a lost answer is looked up and never bought again. A call without an answer is judged only
+/// when its whole walk along the models is over: the walk said so, or the connection that owned it is gone.
 async fn settle(
     db: &mut SqliteConnection,
     c: &Change,
     revision: &str,
     here: &Here,
+    id: &str,
 ) -> Result<Value> {
-    let id = text(&c.params, "item")?;
     let item = upkeep::item(db, &c.plugin, id).await?;
-    if item.state != "open" {
-        return Ok(settled(&item, false));
-    }
-    /// The request, why it stopped, its last attempt's state and whether that one is overdue.
-    type Sent = (String, Option<String>, Option<String>, Option<bool>);
+    /// The request, whether it waits for the foreground, whether its walk is over, its last attempt's state and whether
+    /// every attempt was certainly refused.
+    type Sent = (String, bool, bool, Option<String>, bool);
     let row: Option<Sent> = sqlx::query_as(
-        "SELECT q.id,q.stopped,a.state,unixepoch('now')-unixepoch(a.dispatched_at)>? FROM host_aux_requests q
+        "SELECT q.id,q.stopped IS 'deferred',q.ended OR q.dispatched_generation IS NOT ?1,a.state,
+          NOT EXISTS(SELECT 1 FROM model_attempts t WHERE t.logical=q.logical AND NOT(t.state='rejected' AND t.not_accepted AND NOT t.ever_unknown))
+         FROM host_aux_requests q
          LEFT JOIN model_attempts a ON a.logical=q.logical AND a.ordinal=(SELECT max(ordinal) FROM model_attempts WHERE logical=q.logical)
-         WHERE q.plugin=? AND q.origin=? AND q.original_key=?",
+         WHERE q.plugin=?2 AND q.origin=?3 AND q.original_key=?4",
     )
-    .bind(LOST_AFTER)
+    .bind(&c.generation)
     .bind(&c.plugin)
     .bind(json!({"maintenance":item.execution}).to_string())
     .bind(item.call())
     .fetch_optional(&mut *db)
     .await?;
+    if let Some((_, waits, over, Some(_), true)) = &row
+        && (*waits || *over)
+    {
+        // Nobody read any of it, so it may be sent again, whatever becomes of the item.
+        upkeep::refused(db, id).await?;
+    }
+    if item.state != "open" {
+        return Ok(settled(&item, false));
+    }
     let sent = row
         .as_ref()
-        .filter(|(_, stopped, state, _)| state.is_some() && stopped.as_deref() != Some("deferred"));
+        .filter(|(_, waits, _, state, _)| state.is_some() && !waits);
     let reply = match sent {
         None if super::background::authorize(db, &item.execution)
             .await
@@ -365,17 +381,17 @@ async fn settle(
             Reply::Failed("not_sent")
         }
         None => return Ok(settled(&item, false)),
-        Some((request, _, state, lost)) => match state.as_deref() {
-            // Still out: only what the store says is unknown is.
-            Some("dispatched") if *lost != Some(true) => return Ok(settled(&item, false)),
+        Some((request, _, over, state, refused)) => match state.as_deref() {
             Some("response" | "paired") => {
                 match aux_model::structured_receipt(db, &c.plugin, &c.generation, request).await {
                     Ok(receipt) => Reply::Value(receipt["result"].clone()),
-                    Err(_) => Reply::Failed("changed"),
+                    Err(_) => Reply::Unusable("changed"),
                 }
             }
+            _ if !over => return Ok(settled(&item, false)),
             Some("response_held") => Reply::Invalid("unreadable"),
-            Some("rejected") => Reply::Failed("model_refused"),
+            _ if *refused => Reply::Failed("model_refused"),
+            // A refusal that may have been paid for is no refusal.
             _ => Reply::Failed("reply_unknown"),
         },
     };

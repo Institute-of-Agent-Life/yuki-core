@@ -7,7 +7,9 @@ use super::{Caller, Found, catalog::word};
 use crate::{
     Result,
     host::personal::credentials,
-    skills::{self, Author, MAX_NAME, MAX_PURPOSE, Reader, Skill, directory, lookup, package},
+    skills::{
+        self, Author, MAX_NAME, MAX_PURPOSE, Origin, Reader, Skill, directory, lookup, package,
+    },
     store::{Mutation, Store},
     tools::contract::Refusal,
 };
@@ -368,15 +370,17 @@ async fn new(conn: &mut SqliteConnection, who: &Asker, rest: &str) -> Result<Str
             "名称只能用文字、数字、- 和 _，最多 {MAX_NAME} 字。"
         ))
     })?;
-    create(conn, who, &name, &purpose(when)?, body, None).await
+    let words = Origin::Message(author(who)?.source);
+    let when = purpose(when)?;
+    create(conn, who, &name, (&when, body), [words; 2], None).await
 }
 
 async fn create(
     conn: &mut SqliteConnection,
     who: &Asker,
     name: &str,
-    purpose: &str,
-    body: &str,
+    (purpose, body): (&str, &str),
+    origins: [Origin; 2],
     source_url: Option<&str>,
 ) -> Result<String> {
     if name == directory::RESERVED {
@@ -386,7 +390,8 @@ async fn create(
         ));
     }
     let author = author(who)?;
-    if skills::create(conn, name, who.admin, source_url, (purpose, body), &author)
+    let text = (purpose, body);
+    if skills::create(conn, name, who.admin, source_url, text, origins, &author)
         .await?
         .is_none()
     {
@@ -496,8 +501,9 @@ async fn change(
     let (sql, done) = match name {
         "edit" | "rollback" => {
             let before = skill.version;
-            let (purpose, body) = match old {
-                Some(old) => (old.purpose, old.body),
+            // A part taken over stays the word of whoever wrote it, and is not this message's.
+            let (purpose, body, origins) = match old {
+                Some(old) => (old.purpose, old.body, [Origin::Version(old.version); 2]),
                 None => {
                     if whole != Some(before) {
                         return Err(refused(
@@ -509,10 +515,17 @@ async fn change(
                     }
                     let kept =
                         |new: &str, old: String| if new.is_empty() { old } else { new.into() };
-                    (kept(&when, skill.purpose), kept(body, skill.body))
+                    let origins = [when.as_str(), body].map(|new| {
+                        if new.is_empty() {
+                            Origin::Version(before)
+                        } else {
+                            Origin::Message(author.source)
+                        }
+                    });
+                    (kept(&when, skill.purpose), kept(body, skill.body), origins)
                 }
             };
-            let next = skills::write(conn, skill.id, &purpose, &body, &author).await?;
+            let next = skills::write(conn, skill.id, (&purpose, &body), origins, &author).await?;
             return Ok(said(
                 who,
                 title,
@@ -626,11 +639,14 @@ pub(crate) struct Review {
 enum What {
     Delete {
         skill: i64,
-        version: i64,
+        /// How often it had been changed when it was shown. A version can come back, this number cannot.
+        changes: i64,
     },
     Install {
         source: String,
         purpose: String,
+        /// The sender gave the purpose; otherwise it is the file's.
+        own: bool,
         body: String,
     },
 }
@@ -641,6 +657,20 @@ impl Review {
     /// The command line, without the door it came through.
     pub fn command(&self) -> &str {
         self.line.strip_prefix("admin ").unwrap_or(&self.line)
+    }
+    /// What goes with the file of an install. A cut result keeps the last line whole, so the purpose that
+    /// will be stored is in it: the file need not have the same one.
+    pub fn caption(&self, event: i64) -> String {
+        let What::Install {
+            source, purpose, ..
+        } = &self.what
+        else {
+            return self.affects.clone();
+        };
+        format!(
+            "来源：{source}\n仅安装正文，不安装脚本或附件。{NOTE}\n通用技能“{}”的用途为“{purpose}”。核对附件全文后，如同意请单独回复“确认 {event}”。",
+            self.name
+        )
     }
 }
 
@@ -664,7 +694,7 @@ pub(super) async fn review(store: &Store, who: &Asker, found: &Found) -> Result<
             name: skill.name,
             what: What::Delete {
                 skill: skill.id,
-                version: skill.version,
+                changes: skill.changes,
             },
             document: String::new(),
         });
@@ -695,6 +725,7 @@ pub(super) async fn review(store: &Store, who: &Asker, found: &Found) -> Result<
         what: What::Install {
             source: found.source,
             purpose,
+            own: !shorter.is_empty(),
             body: found.body,
         },
         document: found.text,
@@ -721,30 +752,36 @@ pub(super) async fn impact(store: &Store, who: &Caller, found: &Found) -> Result
 /// Keep what was shown until its sender confirms it. The same again is a retry; once a number was shown,
 /// anything else needs a message of its own.
 pub(super) async fn keep(conn: &mut SqliteConnection, review: &Review) -> Result<()> {
-    let (skill, version, source, purpose, body) = match &review.what {
-        What::Delete { skill, version } => (Some(skill), Some(version), None, None, None),
+    let (skill, changes, source, purpose, own, body) = match &review.what {
+        What::Delete { skill, changes } => (Some(skill), Some(changes), None, None, false, None),
         What::Install {
             source,
             purpose,
+            own,
             body,
-        } => (None, None, Some(source), Some(purpose), Some(body)),
+        } => (None, None, Some(source), Some(purpose), *own, Some(body)),
     };
-    let shown = crate::memory::scope::hash(&serde_json::json!([review.affects, review.document]));
+    let shown = crate::memory::scope::hash(&serde_json::json!([
+        review.affects,
+        review.document,
+        review.what
+    ]));
     let kept = sqlx::query(
-        "INSERT INTO skill_reviews(event,person,line,skill,version,source_url,name,purpose,body,shown)
-         VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event) DO UPDATE SET person=excluded.person,line=excluded.line,
-          skill=excluded.skill,version=excluded.version,source_url=excluded.source_url,name=excluded.name,
-          purpose=excluded.purpose,body=excluded.body,shown=excluded.shown
+        "INSERT INTO skill_reviews(event,person,line,skill,changes,source_url,name,purpose,own,body,shown)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event) DO UPDATE SET person=excluded.person,line=excluded.line,
+          skill=excluded.skill,changes=excluded.changes,source_url=excluded.source_url,name=excluded.name,
+          purpose=excluded.purpose,own=excluded.own,body=excluded.body,shown=excluded.shown
          WHERE shown=excluded.shown OR NOT EXISTS(SELECT 1 FROM chat_commands WHERE event=excluded.event AND state='asked')",
     )
     .bind(review.event)
     .bind(&review.person)
     .bind(&review.line)
     .bind(skill)
-    .bind(version)
+    .bind(changes)
     .bind(source)
     .bind(&review.name)
     .bind(purpose)
+    .bind(own)
     .bind(body)
     .bind(shown)
     .execute(conn)
@@ -778,7 +815,7 @@ async fn taken(
 ) -> Result<Option<sqlx::sqlite::SqliteRow>> {
     Ok(sqlx::query(
         "DELETE FROM skill_reviews WHERE event=?1 AND person IN(SELECT id FROM persons WHERE coalesce(current_root,id)=?2)
-         RETURNING skill,version,source_url,name,purpose,body",
+         RETURNING skill,changes,source_url,name,purpose,own,body",
     )
     .bind(who.confirms)
     .bind(&who.root)
@@ -793,12 +830,17 @@ async fn install(conn: &mut SqliteConnection, who: &Asker) -> Result<String> {
     let row = taken(conn, who)
         .await?
         .ok_or_else(|| refused("not_found", "没有这份待安装的技能。"))?;
+    // The confirmation holds none of the words; it stands as the version's source and no more.
+    let purpose = match who.confirms {
+        Some(request) if row.try_get("own")? => Origin::Message(request),
+        _ => Origin::File,
+    };
     create(
         conn,
         who,
         row.try_get("name")?,
-        row.try_get("purpose")?,
-        row.try_get("body")?,
+        (row.try_get("purpose")?, row.try_get("body")?),
+        [purpose, Origin::File],
         Some(row.try_get("source_url")?),
     )
     .await
@@ -811,15 +853,15 @@ async fn delete(conn: &mut SqliteConnection, who: &Asker) -> Result<String> {
     let changed = || refused("version_conflict", "技能已变更，请重新查看和确认。");
     let row = taken(conn, who).await?.ok_or_else(changed)?;
     let name: String = row.try_get("name")?;
-    let (skill, version): (Option<i64>, Option<i64>) =
-        (row.try_get("skill")?, row.try_get("version")?);
-    let deleted = sqlx::query("DELETE FROM skills WHERE id=? AND version=?")
-        .bind(skill)
-        .bind(version)
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
-    if deleted == 0 {
+    let (skill, changes): (Option<i64>, Option<i64>) =
+        (row.try_get("skill")?, row.try_get("changes")?);
+    let deleted: Option<i64> =
+        sqlx::query_scalar("DELETE FROM skills WHERE id=? AND changes=? RETURNING version")
+            .bind(skill)
+            .bind(changes)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some(version) = deleted else {
         let left: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM skills WHERE id=?)")
             .bind(skill)
             .fetch_one(conn)
@@ -829,12 +871,12 @@ async fn delete(conn: &mut SqliteConnection, who: &Asker) -> Result<String> {
         } else {
             refused("not_found", format!("“{name}”已经被删除。"))
         });
-    }
+    };
     Ok(said(
         who,
         &name,
         Done {
-            from: format!("第 {} 版", version.unwrap_or_default()),
+            from: format!("第 {version} 版"),
             to: "已彻底删除".into(),
             effective: format!("已立即生效。{LATER}"),
             undo: None,
@@ -878,7 +920,7 @@ pub(super) async fn screen(store: &Store, found: &Found, confirms: Option<i64>) 
         async move {
             sqlx::query_scalar::<_, String>(
                 "SELECT s.name||char(10)||v.purpose||char(10)||v.body FROM skills s JOIN skill_versions v ON v.skill=s.id
-                 WHERE s.name=? AND v.version=coalesce(?,s.version)",
+                 WHERE s.name=? AND v.version=coalesce(?,s.version) AND v.body IS NOT NULL",
             )
             .bind(name)
             .bind(number)

@@ -30,7 +30,6 @@ CREATE TABLE memory_upkeep_items(
  preview TEXT CHECK(preview IN('asked','ready')), asked_at INTEGER, reason TEXT,
  UNIQUE(run,ordinal), UNIQUE(run,kind,work), CHECK((state='open')=(input IS NOT NULL)));
 CREATE INDEX memory_upkeep_open ON memory_upkeep_items(run,state,ordinal);
-CREATE INDEX memory_upkeep_unknown ON memory_upkeep_items(kind,work) WHERE reason='reply_unknown';
 CREATE TRIGGER forget_upkeep_item AFTER INSERT ON invalidated_sources BEGIN
  UPDATE memory_upkeep_items SET state='failed',reason='source_erased',input=NULL,aliases=NULL
   WHERE state='open' AND execution IN(SELECT execution FROM main_dependencies WHERE event=NEW.source);
@@ -45,17 +44,24 @@ CREATE TRIGGER forget_upkeep_held AFTER INSERT ON participation_mention_redactio
  UPDATE memory_upkeep_items SET state='failed',reason='source_erased',input=NULL,aliases=NULL,held=NULL
   WHERE held IS NOT NULL AND execution=NEW.execution;
 END;
--- The unread episodes a request carried, at their revision, from the moment it leaves. None is sent twice in one run, and
--- none again while nobody knows what became of the request that carried it.
-CREATE TABLE memory_upkeep_sent(item TEXT NOT NULL REFERENCES memory_upkeep_items(id), fact TEXT NOT NULL REFERENCES memory_facts(id),
- revision INTEGER NOT NULL, PRIMARY KEY(item,fact));
-CREATE INDEX memory_upkeep_sent_fact ON memory_upkeep_sent(fact,revision);
--- before/after: each touched fact's number, status, revision and signature. No text.
+-- What each request really held, by number and without any text: a fact at its revision, a message, or a reply of Yuki's
+-- (both version 0). Written as the request leaves, and kept when its sources are forgotten. For one purpose, what is out or
+-- unknown is never sent again, in any place of a request; what was certainly refused may be; what was answered follows the
+-- marks of what has been read.
+CREATE TABLE memory_upkeep_sent(item TEXT NOT NULL REFERENCES memory_upkeep_items(id), purpose TEXT NOT NULL,
+ what TEXT NOT NULL CHECK(what IN('fact','event','reply')), number INTEGER NOT NULL, version INTEGER NOT NULL,
+ state TEXT NOT NULL CHECK(state IN('out','refused','unknown','answered')), PRIMARY KEY(item,what,number,version)) WITHOUT ROWID;
+CREATE INDEX memory_upkeep_unsettled ON memory_upkeep_sent(purpose) WHERE state IN('out','unknown');
+-- Whether the walk along a call's models is over. One whose Host stopped never says so; its generation does.
+ALTER TABLE host_aux_requests ADD COLUMN ended INTEGER NOT NULL DEFAULT 0 CHECK(ended IN(0,1));
+-- before/after: each touched fact's number, status, revision and signature. choices: where a Dream had listed them before,
+-- and how far it had looked. pins: what people had pinned or locked them in by then. No text.
 CREATE TABLE memory_upkeep_operations(
  id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL REFERENCES memory_upkeep_items(id), ordinal INTEGER NOT NULL,
  kind TEXT NOT NULL CHECK(kind IN('merge','synthesize','recompose','contest','resolve','create','correct')),
  before TEXT NOT NULL CHECK(json_valid(before)), after TEXT NOT NULL CHECK(json_valid(after)),
- evidence TEXT NOT NULL CHECK(json_valid(evidence)), rolled_back_at TEXT, UNIQUE(item,ordinal));
+ evidence TEXT NOT NULL CHECK(json_valid(evidence)), choices TEXT NOT NULL CHECK(json_valid(choices)),
+ pins TEXT NOT NULL CHECK(json_valid(pins)), rolled_back_at TEXT, UNIQUE(item,ordinal));
 -- The signature a fact had when a Dream last looked at it, and when its group was last asked about.
 CREATE TABLE memory_upkeep_checkpoints(fact TEXT PRIMARY KEY NOT NULL REFERENCES memory_facts(id), signature TEXT NOT NULL,
  tried_at TEXT);
@@ -67,6 +73,24 @@ CREATE TABLE memory_upkeep_cursors(entry TEXT PRIMARY KEY NOT NULL REFERENCES en
 -- brought. They say nothing of what was read of the messages around them.
 CREATE TABLE memory_upkeep_taken(after INTEGER PRIMARY KEY, through INTEGER NOT NULL CHECK(through>=after));
 INSERT INTO memory_upkeep_taken SELECT 0,coalesce(max(id),0) FROM events;
+-- The facts an import brought, at the revision they came with: as long as they stand like that, no selection asks about
+-- them as new.
+CREATE TABLE memory_upkeep_brought(fact TEXT PRIMARY KEY NOT NULL REFERENCES memory_facts(id), revision INTEGER NOT NULL);
+
+-- Which text of each fact a profile version was written from: the first revision that said it. A line whose fact says
+-- something else since is not shown. An older version has none and is judged as before.
+CREATE TABLE memory_profile_cites(person TEXT NOT NULL, audience TEXT NOT NULL, version INTEGER NOT NULL, fact INTEGER NOT NULL,
+ wording INTEGER NOT NULL, PRIMARY KEY(person,audience,version,fact)) WITHOUT ROWID;
+CREATE TRIGGER forget_profile_cites AFTER DELETE ON memory_profile_versions BEGIN
+ DELETE FROM memory_profile_cites WHERE person=OLD.person AND audience=OLD.audience AND version=OLD.version;
+END;
+-- A profile as a Dream found it before that run first wrote to it. A failed run puts it back.
+CREATE TABLE memory_dream_profiles(run TEXT NOT NULL REFERENCES memory_dream_runs(id), person TEXT NOT NULL, audience TEXT NOT NULL,
+ version INTEGER NOT NULL, signature TEXT, prompt_before_version INTEGER, cites TEXT NOT NULL CHECK(json_valid(cites)),
+ PRIMARY KEY(run,person,audience)) WITHOUT ROWID;
+CREATE TRIGGER forget_dream_profile AFTER DELETE ON memory_profiles BEGIN
+ DELETE FROM memory_dream_profiles WHERE person=OLD.person AND audience=OLD.audience;
+END;
 
 -- The marks of unread episodes, as migration 0091 makes them where it is present.
 CREATE TABLE IF NOT EXISTS memory_distill_unread(fact TEXT PRIMARY KEY NOT NULL REFERENCES memory_facts(id));

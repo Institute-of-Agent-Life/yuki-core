@@ -95,10 +95,12 @@ async fn select(db: &mut SqliteConnection, spec: &tables::Table, live: bool) -> 
 
 pub async fn run(data: &Path, options: Options) -> Result<Value> {
     let owner = Owner::acquire(data)?;
+    crate::upgrade::whole(&owner.data).await?;
     import_locked(
         &owner.data.join("handoff.sqlite"),
         options,
         Origin::Snapshot,
+        None,
     )
     .await
 }
@@ -141,7 +143,13 @@ pub(crate) async fn import_cutover(
         watermark,
         forgotten,
     };
-    import_locked(&owner.data.join("handoff.sqlite"), options, Origin::Cutover).await
+    import_locked(
+        &owner.data.join("handoff.sqlite"),
+        options,
+        Origin::Cutover,
+        None,
+    )
+    .await
 }
 
 /// Import the settled copy an upgrade reads into a new history file.
@@ -149,7 +157,7 @@ pub(crate) async fn import_upgrade(
     destination: &Path,
     snapshot: PathBuf,
     watermark: i64,
-    live: bool,
+    mark: &crate::upgrade::Mark<'_>,
 ) -> Result<Value> {
     let options = Options {
         sha256: digest(&snapshot)?,
@@ -157,26 +165,58 @@ pub(crate) async fn import_upgrade(
         watermark,
         forgotten: Vec::new(),
     };
-    let origin = if live { Origin::Live } else { Origin::Upgrade };
-    import_locked(destination, options, origin).await
+    let origin = if mark.carried {
+        Origin::Live
+    } else {
+        Origin::Upgrade
+    };
+    import_locked(destination, options, origin, Some(mark)).await
 }
 
-/// The digest and the watermark of the last import into a history file; None in any other file.
-pub(crate) async fn imported(history: &Path) -> Option<(String, i64)> {
+/// The upgrade that made a history file, what it read, and whether the Host's own store took the people. It
+/// outlives every later import.
+pub(crate) struct Takeover {
+    pub operation: String,
+    pub source_sha256: String,
+    pub live: bool,
+}
+
+/// None in any other file.
+pub(crate) async fn takeover(history: &Path) -> Option<Takeover> {
     let options = SqliteConnectOptions::new()
         .filename(history)
         .pragma("trusted_schema", "OFF");
     let mut db = SqliteConnection::connect_with(&options).await.ok()?;
-    let found = sqlx::query_as("SELECT digest,watermark FROM source_import WHERE id=1")
-        .fetch_optional(&mut db)
-        .await
-        .ok()
-        .flatten();
+    let found: Option<(String, String, bool)> =
+        sqlx::query_as("SELECT operation,source_sha256,live FROM takeover WHERE id=1")
+            .fetch_optional(&mut db)
+            .await
+            .ok()
+            .flatten();
     db.close().await.ok()?;
-    found
+    found.map(|(operation, source_sha256, live)| Takeover {
+        operation,
+        source_sha256,
+        live,
+    })
 }
 
-async fn import_locked(destination: &Path, options: Options, origin: Origin) -> Result<Value> {
+async fn import_locked(
+    destination: &Path,
+    options: Options,
+    origin: Origin,
+    mark: Option<&crate::upgrade::Mark<'_>>,
+) -> Result<Value> {
+    // From then on the Host's own store has the people and what they said, and forgets them there only.
+    if mark.is_none()
+        && takeover(destination)
+            .await
+            .is_some_and(|takeover| takeover.live)
+    {
+        return Err(crate::refused(
+            "this directory was taken over from a Python Yuki with its people, chats and memories; no older history can be imported beside them",
+        ));
+    }
     let source = options.snapshot.canonicalize()?;
     let directory = destination.parent().ok_or("history without a directory")?;
     if (origin == Origin::Snapshot && source.starts_with(directory))
@@ -255,6 +295,7 @@ async fn import_locked(destination: &Path, options: Options, origin: Origin) -> 
     .await?;
     let mut tx = out.begin().await?;
     sqlx::raw_sql("CREATE TABLE IF NOT EXISTS source_import(id INTEGER PRIMARY KEY CHECK(id=1),digest TEXT NOT NULL,watermark INTEGER NOT NULL,revision TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS takeover(id INTEGER PRIMARY KEY CHECK(id=1),operation TEXT NOT NULL,source_sha256 TEXT NOT NULL,live INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS redactions(person TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS history(domain TEXT NOT NULL,namespace TEXT NOT NULL,source_key TEXT NOT NULL,disposition TEXT NOT NULL,payload TEXT,PRIMARY KEY(domain,namespace,source_key));")
         .execute(&mut *tx).await?;
@@ -287,7 +328,25 @@ async fn import_locked(destination: &Path, options: Options, origin: Origin) -> 
             .into_iter()
             .collect();
         sqlx::query("DELETE FROM history").execute(&mut *tx).await?;
-        let mut state = classify::State::new(redacted);
+        let back = if origin == Origin::Live {
+            BTreeSet::new()
+        } else {
+            let newest: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM chat_events")
+                .fetch_one(&mut src)
+                .await?;
+            let last = if origin == Origin::Upgrade {
+                newest.max(options.watermark)
+            } else {
+                newest
+            };
+            crate::upgrade::taken_back(&mut src, last)
+                .await?
+                .events
+                .into_iter()
+                .map(|event| event.to_string())
+                .collect()
+        };
+        let mut state = classify::State::new(redacted, back);
         for (table, sql) in projections {
             let mut rows = sqlx::query(&sql).fetch(&mut src);
             while let Some(row) = rows.try_next().await? {
@@ -308,6 +367,14 @@ async fn import_locked(destination: &Path, options: Options, origin: Origin) -> 
             }
         }
         state.finish(&mut tx).await?;
+        if let Some(mark) = mark {
+            sqlx::query("INSERT INTO takeover VALUES(1,?,?,?)")
+                .bind(mark.operation)
+                .bind(mark.source_sha256)
+                .bind(mark.carried)
+                .execute(&mut *tx)
+                .await?;
+        }
         sqlx::query("INSERT OR REPLACE INTO source_import VALUES(1,?,?,?)")
             .bind(&options.sha256)
             .bind(options.watermark)

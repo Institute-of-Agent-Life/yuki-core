@@ -68,39 +68,8 @@ pub(crate) async fn find_quote(
     quote: &str,
 ) -> Result<Option<Proof>> {
     let row=sqlx::query("SELECT e.entry_id,e.raw_actor,e.envelope FROM events e WHERE e.id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(id).fetch_one(&mut *conn).await?;
-    let raw: Value = serde_json::from_str(row.try_get("envelope")?)?;
-    let texts: Vec<&str> = raw["segments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|s| s["type"] == "text")
-        .filter_map(|s| s["text"].as_str())
-        .collect();
-    let text = texts.join("");
-    let source = if raw["text"].as_str().is_some_and(|s| s.contains(quote))
-        || text.contains(quote)
-        || (raw["text"].is_string()
-            && crate::context::event::shown_text(conn, id, row.try_get("envelope")?)
-                .await?
-                .contains(quote))
-    {
-        raw
-    } else {
-        let speech: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT segment,text FROM history_transcripts WHERE source=? ORDER BY segment",
-        )
-        .bind(id)
-        .fetch_all(&mut *conn)
-        .await?;
-        let combined = std::iter::once(text.as_str())
-            .chain(speech.iter().map(|(_, s)| s.as_str()))
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if speech.is_empty() || !combined.contains(quote) {
-            return Ok(None);
-        }
-        json!([raw, speech])
+    let Some(source) = holding(conn, id, row.try_get("envelope")?, quote).await? else {
+        return Ok(None);
     };
     Ok(Some(Proof {
         kind: "event",
@@ -112,6 +81,165 @@ pub(crate) async fn find_quote(
         execution: None,
         quote: quote.into(),
     }))
+}
+async fn speech(conn: &mut SqliteConnection, id: i64) -> Result<Vec<(i64, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT segment,text FROM history_transcripts WHERE source=? ORDER BY segment",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?)
+}
+/// A message's text with what was heard in it, one below the other.
+fn with_speech(text: &str, speech: &[(i64, String)]) -> String {
+    std::iter::once(text)
+        .chain(speech.iter().map(|(_, s)| s.as_str()))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+/// What of an event the version of a quote binds; None when the event does not hold those words.
+async fn holding(
+    conn: &mut SqliteConnection,
+    id: i64,
+    envelope: &str,
+    quote: &str,
+) -> Result<Option<Value>> {
+    let raw: Value = serde_json::from_str(envelope)?;
+    let texts: Vec<&str> = raw["segments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["type"] == "text")
+        .filter_map(|s| s["text"].as_str())
+        .collect();
+    let text = texts.join("");
+    let source = if raw["text"].as_str().is_some_and(|s| s.contains(quote))
+        || text.contains(quote)
+        || (raw["text"].is_string()
+            && crate::context::event::shown_text(conn, id, envelope)
+                .await?
+                .contains(quote))
+    {
+        raw
+    } else {
+        let speech = speech(conn, id).await?;
+        let whole = raw["text"].as_str().unwrap_or(&text);
+        if speech.is_empty()
+            || !(with_speech(&text, &speech).contains(quote)
+                || with_speech(whole, &speech).contains(quote))
+        {
+            return Ok(None);
+        }
+        json!([raw, speech])
+    };
+    Ok(Some(source))
+}
+/// A character of a message as a Python Yuki read it, and the bytes it stands for in the message as it is
+/// stored here; none for what only upstream wrote there.
+type Shown = (char, Option<(usize, usize)>);
+
+/// The words of a message that a Python Yuki quoted, as they are stored here, or None when the message does not
+/// hold them. Upstream took a quotation from the text with what was heard in it under a heading, or from the
+/// same with Yuki's own mention under her character's name, and mostly kept it on one line. What this answers
+/// is a quote `find_quote` finds.
+pub(crate) async fn quoted_before(
+    conn: &mut SqliteConnection,
+    id: i64,
+    quote: &str,
+    character: Option<&str>,
+) -> Result<Option<String>> {
+    if quote.trim().is_empty() {
+        return Ok(None);
+    }
+    let envelope: String = sqlx::query_scalar("SELECT envelope FROM events WHERE id=?")
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if holding(conn, id, &envelope, quote).await?.is_some() {
+        return Ok(Some(quote.into()));
+    }
+    let raw: Value = serde_json::from_str(&envelope)?;
+    let text = raw["text"].as_str().unwrap_or_default();
+    let speech = speech(conn, id).await?;
+    let stored = with_speech(text, &speech);
+    let mut found = located(&upstream_form(text, &speech, &[], ""), quote);
+    if let (None, Some(name)) = (found, character) {
+        let own = crate::context::event::own_spans(conn, id, &envelope).await?;
+        found = located(&upstream_form(text, &speech, &own, name), quote);
+    }
+    let Some(words) = found.and_then(|(start, end)| stored.get(start..end)) else {
+        return Ok(None);
+    };
+    Ok(holding(conn, id, &envelope, words)
+        .await?
+        .map(|_| words.to_owned()))
+}
+/// Upstream's evidence_content, or its self_mention_evidence when `own` has the character spans of Yuki's own
+/// mentions.
+fn upstream_form(
+    text: &str,
+    speech: &[(i64, String)],
+    own: &[(usize, usize)],
+    name: &str,
+) -> Vec<Shown> {
+    const HEADING: &str = "\n[当前消息的语音转写（自动识别，可能有误）]\n";
+    let chars: Vec<Shown> = text
+        .char_indices()
+        .map(|(at, c)| (c, Some((at, at + c.len_utf8()))))
+        .collect();
+    let mut shown = Vec::with_capacity(chars.len());
+    let mut last = 0;
+    for &(start, end) in own {
+        if start < last || start >= end || end > chars.len() {
+            continue;
+        }
+        shown.extend_from_slice(&chars[last..start]);
+        let whole = chars[start].1.zip(chars[end - 1].1);
+        let whole = whole.map(|((from, _), (_, to))| (from, to));
+        shown.extend(std::iter::once('@').chain(name.chars()).map(|c| (c, whole)));
+        last = end;
+    }
+    shown.extend_from_slice(&chars[last..]);
+    let mut at = text.len();
+    for (_, heard) in speech.iter().filter(|(_, heard)| !heard.is_empty()) {
+        shown.extend(HEADING.chars().map(|c| (c, None)));
+        // `with_speech` puts a line break before it, unless it is the first.
+        at += usize::from(at > 0);
+        shown.extend(
+            heard
+                .char_indices()
+                .map(|(n, c)| (c, Some((at + n, at + n + c.len_utf8())))),
+        );
+        at += heard.len();
+    }
+    shown
+}
+/// Where a quotation is in the stored text, whatever the blanks between its words.
+fn located(shown: &[Shown], quote: &str) -> Option<(usize, usize)> {
+    let blank = |c: char| c.is_whitespace() || c.is_control();
+    let wanted: Vec<&str> = quote.split(blank).filter(|word| !word.is_empty()).collect();
+    let wanted = wanted.join(" ");
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut line = String::new();
+    let mut origins = Vec::new();
+    for &(c, origin) in shown {
+        let c = if blank(c) { ' ' } else { c };
+        if c == ' ' && (line.is_empty() || line.ends_with(' ')) {
+            continue;
+        }
+        origins.push((line.len(), origin.filter(|_| c != ' ')));
+        line.push(c);
+    }
+    let from = line.find(&wanted)?;
+    let through = from + wanted.len();
+    origins
+        .into_iter()
+        .filter(|(at, _)| (from..through).contains(at))
+        .filter_map(|(_, origin)| origin)
+        .reduce(|(start, _), (_, end)| (start, end))
 }
 /// Read retained receipts under a separately installed maintenance scope. Action dispatch
 /// continues to use effects::authorize and the live original route.
@@ -283,4 +411,40 @@ pub async fn readable(
         allowed.push(item);
     }
     Ok(allowed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quotation_is_found_in_every_form_upstream_read() {
+        let text = "[提及Agent] 记住我\n喜欢  橘子";
+        let speech = [(0, "也喜欢 柚子".to_owned()), (1, "还有茶".to_owned())];
+        let stored = with_speech(text, &speech);
+        let found = |own: &[(usize, usize)], quote: &str| {
+            located(&upstream_form(text, &speech, own, "Mio"), quote)
+                .map(|(start, end)| &stored[start..end])
+        };
+        assert_eq!(found(&[], "记住我 喜欢 橘子"), Some("记住我\n喜欢  橘子"));
+        assert_eq!(found(&[(0, 9)], "@Mio 记住我"), Some("[提及Agent] 记住我"));
+        assert_eq!(found(&[], "@Mio 记住我"), None);
+        let heading = "[当前消息的语音转写（自动识别，可能有误）]";
+        assert_eq!(
+            found(&[], &format!("橘子 {heading} 也喜欢 柚子 {heading} 还有茶")),
+            Some("橘子\n也喜欢 柚子\n还有茶")
+        );
+        assert_eq!(found(&[], heading), None);
+        assert_eq!(found(&[], "不喜欢橘子"), None);
+        assert_eq!(found(&[], " \n"), None);
+    }
+
+    #[test]
+    fn a_message_that_is_only_heard_is_quoted_from_its_first_word() {
+        let speech = [(0, "柚子".to_owned())];
+        let shown = upstream_form("", &speech, &[], "");
+        let quote = "[当前消息的语音转写（自动识别，可能有误）] 柚子";
+        assert_eq!(located(&shown, quote), Some((0, "柚子".len())));
+        assert_eq!(with_speech("", &speech), "柚子");
+    }
 }

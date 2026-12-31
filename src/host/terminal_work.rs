@@ -6,6 +6,31 @@ use super::{calls::Request, domain, personal::devices_api};
 use crate::{Result, privacy::source, runtime::effects, tools::contract::Refusal};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
+use std::{
+    collections::HashSet,
+    sync::{LazyLock, Mutex},
+};
+
+/// The commands this process itself is handing over now. Nothing outlives the process that could still
+/// send one, so this is no part of the record: after a restart none is being handed over.
+static CARRIED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+/// Held from before a call may leave until its answer is stored, or until the turn drops it.
+pub(crate) struct Carrying(String);
+impl Carrying {
+    pub(crate) fn begin(handle: &str) -> Self {
+        CARRIED.lock().unwrap().insert(handle.into());
+        Self(handle.into())
+    }
+}
+impl Drop for Carrying {
+    fn drop(&mut self) {
+        CARRIED.lock().unwrap().remove(&self.0);
+    }
+}
+/// Whether this process may still send the command: looking for it in vain says nothing yet.
+pub(super) fn carried(handle: &str) -> bool {
+    CARRIED.lock().unwrap().contains(handle)
+}
 
 fn terminal(tool: &str) -> bool {
     matches!(tool, "terminal_exec" | "terminal_read" | "terminal_control")
@@ -130,6 +155,8 @@ pub(super) async fn open(
         Some(device) => Some(device.as_str().ok_or("device_id must be a string")?),
         None => None,
     };
+    // The plugin carries it over a connection of its own, where the Host can neither follow nor stop it.
+    let mut relayed = false;
     if let Some(device) = device {
         // The device's owner is checked at dispatch.
         if !crate::host::personal::device_link::linked(db, device).await? {
@@ -138,14 +165,21 @@ pub(super) async fn open(
             {
                 return Err("no open connection to this computer".into());
             }
-            // The plugin carries it over a connection of its own, and the Host has no way to follow it.
-            return Ok(());
+            if r.args.get("on_finish").is_some_and(|v| !v.is_null()) {
+                return Err(Refusal::new(
+                    "on_finish_not_supported",
+                    "这台电脑由插件自己连接，这里不能随任务等待、保留或关闭它的命令，本次没有执行；省略 on_finish",
+                )
+                .into());
+            }
+            relayed = true;
         }
     } else {
         domain::active(db, &r.plugin, generation, "terminal.work").await?;
     }
     let w = place(db, &r.execution).await?;
-    let finish = (r.name == "terminal_exec").then(|| finish(&r.args));
+    let finish =
+        (r.name == "terminal_exec").then(|| if relayed { "keep" } else { finish(&r.args) });
     if finish == Some("close") && w.is_none() {
         return Err(Refusal::new(
             "close_on_finish_requires_work",
@@ -208,7 +242,7 @@ pub(super) async fn open(
         Some(handle)
     };
     // A proven unsent call can return only on the exact frozen scope.
-    sqlx::query_scalar::<_,String>("INSERT INTO terminal_work_calls(handle,work,plugin,deployment,tool,launch,finish,device,stage) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,CASE WHEN ?5='terminal_exec' THEN 'sent' END) ON CONFLICT(handle) DO UPDATE SET handle=excluded.handle WHERE work IS excluded.work AND plugin=excluded.plugin AND deployment=excluded.deployment AND tool=excluded.tool AND launch IS excluded.launch AND finish IS excluded.finish AND device IS excluded.device RETURNING handle").bind(h).bind(w).bind(&r.plugin).bind(deployment).bind(&r.name).bind(launch).bind(finish).bind(device).fetch_one(&mut *db).await?;
+    sqlx::query_scalar::<_,String>("INSERT INTO terminal_work_calls(handle,work,plugin,deployment,tool,launch,finish,device,stage,settled) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,CASE WHEN ?5='terminal_exec' THEN 'sent' END,?9) ON CONFLICT(handle) DO UPDATE SET handle=excluded.handle WHERE work IS excluded.work AND plugin=excluded.plugin AND deployment=excluded.deployment AND tool=excluded.tool AND launch IS excluded.launch AND finish IS excluded.finish AND device IS excluded.device RETURNING handle").bind(h).bind(w).bind(&r.plugin).bind(deployment).bind(&r.name).bind(launch).bind(finish).bind(device).bind(relayed).fetch_one(&mut *db).await?;
     if device.is_some() {
         // The plugin is given nothing of it.
         return Ok(());
@@ -353,7 +387,7 @@ pub(super) async fn callback(
 /// Bind a command to its run. False when the record has another run, or another command has this one.
 async fn bind(db: &mut SqliteConnection, h: &str, run: &str) -> Result<bool> {
     // An ended or a bound record stays as it is; a lost one goes on.
-    let bound = sqlx::query("UPDATE OR IGNORE terminal_work_calls SET run=?2,settled=CASE WHEN stage IN('sent','unknown') THEN 0 ELSE settled END,
+    let bound = sqlx::query("UPDATE OR IGNORE terminal_work_calls SET run=?2,settled=CASE WHEN stage='unknown' THEN 0 ELSE settled END,doubt=NULL,doubted=NULL,
         stage=CASE WHEN stage IN('sent','unknown') THEN 'bound' ELSE stage END
         WHERE handle=?1 AND stage IN('sent','bound','ended','unknown') AND (run IS NULL OR run=?2)")
         .bind(h)
@@ -363,28 +397,6 @@ async fn bind(db: &mut SqliteConnection, h: &str, run: &str) -> Result<bool> {
     Ok(bound.rows_affected() == 1)
 }
 
-/// Whether this error of an answer without a run was given before the Manager took the command. Any other
-/// leaves open whether it runs, and the original request is looked up.
-pub(super) fn unsent(error: &str) -> bool {
-    matches!(
-        error,
-        "secrets_unavailable"
-            | "secret_owner_required"
-            | "permission_denied"
-            | "not_supported"
-            | "device_offline"
-            | "environment_unavailable"
-            | "sandbox_unavailable"
-            | "request_too_large"
-            | "unknown_method"
-            | "invalid_request_id"
-            | "invalid_command"
-            | "invalid_tty"
-            | "invalid_cwd"
-            | "invalid_timeout"
-            | "invalid_arguments"
-    )
-}
 /// The exit of a run as the place it ran in reported it.
 pub struct Exit {
     pub handle: String,
@@ -393,6 +405,8 @@ pub struct Exit {
     pub code: Option<i64>,
     /// Why it ended, when it did not end by itself.
     pub reason: Option<String>,
+    /// The Manager that said so.
+    pub manager: Option<String>,
 }
 impl Exit {
     /// The exit in an answer about a run, or None while the run goes on.
@@ -411,22 +425,33 @@ impl Exit {
             status: status.into(),
             code: result["exit_code"].as_i64(),
             reason: result["error"].as_str().or(timed_out).map(str::to_owned),
+            manager: None,
         })
     }
 }
 
 /// What a look at a command that is not settled found out.
 pub enum Found {
+    /// It is about to be handed to this Manager.
+    Towards { handle: String, manager: String },
     /// Its run goes on.
-    Runs { handle: String, run: String },
+    Runs {
+        handle: String,
+        run: String,
+        manager: Option<String>,
+    },
+    /// Nobody can say for now how it stands: `untold` by whoever answers, or `away` when none does.
+    Doubted { handle: String, doubt: &'static str },
     /// It ended.
     Ended(Exit),
     /// It never started.
     Refused { handle: String },
-    /// Nothing that could tell its outcome is left.
+    /// It cannot be found any more. `settled` when the one that would know said so; else a late report of
+    /// it still counts.
     Lost {
         handle: String,
         reason: &'static str,
+        settled: bool,
     },
     /// Its exit is acknowledged where it ran.
     Settled { handle: String },
@@ -444,7 +469,29 @@ pub(super) async fn found(db: &mut SqliteConnection, found: &Found) -> Result<bo
             .await?;
             Ok(settled.rows_affected() == 1)
         }
-        Found::Runs { handle, run } => {
+        Found::Towards { handle, manager } => {
+            let towards = sqlx::query(
+                "UPDATE terminal_work_calls SET manager=? WHERE handle=? AND stage='sent' AND device IS NULL",
+            )
+            .bind(manager)
+            .bind(handle)
+            .execute(db)
+            .await?;
+            Ok(towards.rows_affected() == 1)
+        }
+        Found::Doubted { handle, doubt } => {
+            let doubted = sqlx::query("UPDATE terminal_work_calls SET doubt=?1,doubted=unixepoch() WHERE handle=?2 AND stage IN('sent','bound') AND doubt IS NOT ?1")
+                .bind(doubt)
+                .bind(handle)
+                .execute(db)
+                .await?;
+            Ok(doubted.rows_affected() == 1)
+        }
+        Found::Runs {
+            handle,
+            run,
+            manager,
+        } => {
             let Some(record) = record(db, handle).await? else {
                 return Ok(false);
             };
@@ -452,17 +499,33 @@ pub(super) async fn found(db: &mut SqliteConnection, found: &Found) -> Result<bo
             if !record.erased && !bind(db, handle, run).await? {
                 return Err("receipt is not for the original launch".into());
             }
+            held_by(db, handle, manager.as_deref()).await?;
             Ok(true)
         }
         Found::Refused { handle } => {
             let detail = "这条命令没有开始执行。";
-            close(db, handle, "refused", "refused", detail).await
+            close(db, handle, "refused", "refused", detail, true).await
         }
-        Found::Lost { handle, reason } => {
+        Found::Lost {
+            handle,
+            reason,
+            settled,
+        } => {
             let detail = "这条命令的结果已经查不到，可能执行过；先核对它的产物，不要直接重跑。";
-            close(db, handle, "unknown", reason, detail).await
+            close(db, handle, "unknown", reason, detail, *settled).await
         }
     }
+}
+/// The Manager that has the run is the one to ask from now on.
+async fn held_by(db: &mut SqliteConnection, h: &str, manager: Option<&str>) -> Result<()> {
+    if let Some(manager) = manager {
+        sqlx::query("UPDATE terminal_work_calls SET manager=? WHERE handle=?")
+            .bind(manager)
+            .bind(h)
+            .execute(db)
+            .await?;
+    }
+    Ok(())
 }
 /// End a record without an exit, and tell its Work.
 async fn close(
@@ -471,29 +534,34 @@ async fn close(
     stage: &str,
     reason: &str,
     detail: &str,
+    settled: bool,
 ) -> Result<bool> {
     let Some(record) = record(db, h).await? else {
         return Ok(false);
     };
-    let open: Option<Option<String>> = sqlx::query_scalar("UPDATE terminal_work_calls SET stage=?2,settled=1 WHERE handle=?1 AND stage IN('sent','bound') RETURNING run")
+    let open: Option<Option<String>> = sqlx::query_scalar("UPDATE terminal_work_calls SET stage=?2,settled=?3 WHERE handle=?1 AND stage IN('sent','bound') RETURNING run")
         .bind(h)
         .bind(stage)
+        .bind(settled)
         .fetch_optional(&mut *db)
         .await?;
     let Some(run) = open else {
         // Forgotten or already closed: there is only nothing more to expect.
-        sqlx::query("UPDATE terminal_work_calls SET settled=1 WHERE handle=? AND stage='unknown'")
+        sqlx::query("UPDATE terminal_work_calls SET settled=max(settled,?) WHERE handle=? AND stage='unknown'")
+            .bind(settled)
             .bind(h)
             .execute(db)
             .await?;
         return Ok(true);
     };
     if let Some(work) = record.work.filter(|_| !record.gone) {
-        // The call itself already failed for its caller.
-        let told: bool = sqlx::query_scalar("SELECT state='failed' FROM host_calls WHERE handle=?")
-            .bind(h)
-            .fetch_one(&mut *db)
-            .await?;
+        // The call itself fails, or failed, for its caller.
+        let told: bool = sqlx::query_scalar(
+            "SELECT state IN('dispatched','failed') FROM host_calls WHERE handle=?",
+        )
+        .bind(h)
+        .fetch_one(&mut *db)
+        .await?;
         let status = if stage == "refused" { "failed" } else { stage };
         let notice = json!({"request_id":h,"run_id":run,"status":status,"pending":false,
             "error":reason,"detail":detail})
@@ -565,6 +633,7 @@ pub(crate) async fn ended(
     }
     // The Manager keeps an exit until it is acknowledged. A computer has its acknowledgement with the
     // answer to its report.
+    held_by(db, &exit.handle, exit.manager.as_deref()).await?;
     sqlx::query("UPDATE terminal_work_calls SET run=?,stage='ended',ended=?,exit_code=?,settled=device IS NOT NULL WHERE handle=?")
         .bind(&exit.run)
         .bind(&exit.status)
@@ -584,45 +653,34 @@ pub(crate) async fn ended(
     }
     Ok(true)
 }
-/// What a settled call says of the run it is about, whether the call itself reads as done or as failed: an
-/// answer that names a run is never a refusal of it, and one with an error may be of a run that goes on.
+/// What the answer to a call says of the run it is about, in time or late, whether the call itself reads as
+/// done or as failed: an answer that names a run is never a refusal of it, and one with an error may be of a
+/// run that goes on. Only the word of whoever did not admit it says that it never ran.
 pub(super) async fn observed(db: &mut SqliteConnection, h: &str, body: &Value) -> Result<()> {
-    let known: Option<(Option<String>, String, Option<String>, bool)> = sqlx::query_as("SELECT t.work,l.handle,l.run,t.device IS NOT NULL FROM terminal_work_calls t JOIN terminal_work_calls l ON l.handle=coalesce(t.launch,t.handle) WHERE t.handle=?")
+    let known: Option<(Option<String>, String, Option<String>)> = sqlx::query_as("SELECT t.work,l.handle,l.run FROM terminal_work_calls t JOIN terminal_work_calls l ON l.handle=coalesce(t.launch,t.handle) WHERE t.handle=?")
         .bind(h)
         .fetch_optional(&mut *db)
         .await?;
-    let Some((work, launch, run, remote)) = known else {
+    let Some((work, launch, run)) = known else {
         return Ok(());
     };
+    // A forgotten command keeps no run, but its Work still learns that it ended.
+    let erased = record(db, &launch)
+        .await?
+        .is_some_and(|record| record.erased);
     let data = &body["data"];
     let named = data["run_id"].as_str();
     let run = match (run, named) {
         (Some(run), _) => run,
         (None, Some(named)) if launch == h => {
-            if !bind(db, h, named).await? {
+            if !erased && !bind(db, h, named).await? {
                 return Ok(());
             }
             named.to_owned()
         }
-        // What is said of a computer was judged by the Host itself.
-        (None, None)
-            if launch == h
-                && body["ok"] == false
-                && (remote || body["error"].as_str().is_some_and(unsent)) =>
-        {
-            // Refused before it was sent on: this answer already says so.
-            sqlx::query("UPDATE terminal_work_calls SET stage='refused',settled=1 WHERE handle=? AND stage='sent'")
-                .bind(h)
-                .execute(&mut *db)
-                .await?;
-            if let Some(work) = work {
-                let exec: String =
-                    sqlx::query_scalar("SELECT execution FROM host_calls WHERE handle=?")
-                        .bind(h)
-                        .fetch_one(&mut *db)
-                        .await?;
-                crate::work::command_ended(db, &work, &exec, h, None).await?;
-            }
+        (None, None) if launch == h && body["ok"] == false && data["admitted"] == false => {
+            let detail = "这条命令没有开始执行。";
+            close(db, h, "refused", "refused", detail, true).await?;
             return Ok(());
         }
         _ => return Ok(()),
@@ -639,7 +697,7 @@ pub(super) async fn observed(db: &mut SqliteConnection, h: &str, body: &Value) -
 pub(crate) async fn holds(db: &mut SqliteConnection, work: &str) -> Result<bool> {
     Ok(sqlx::query_scalar("WITH RECURSIVE tree(id) AS(SELECT ?1 UNION SELECT w.id FROM work_nodes w JOIN tree t ON w.parent=t.id)
         SELECT EXISTS(SELECT 1 FROM tree JOIN terminal_work_calls t ON t.work=tree.id JOIN host_calls c USING(handle)
-        WHERE t.stage IN('sent','bound') AND t.finish='wait' AND c.state NOT IN('queued','not_dispatched') AND (t.device IS NOT NULL OR ?2))")
+        WHERE t.stage IN('sent','bound') AND t.finish='wait' AND t.settled=0 AND c.state NOT IN('queued','not_dispatched') AND (t.device IS NOT NULL OR ?2))")
         .bind(work)
         .bind(devices_api::managed())
         .fetch_one(db)
@@ -667,7 +725,7 @@ pub(crate) async fn outcome(
         return Ok(None);
     }
     Ok(
-        sqlx::query_scalar("SELECT coalesce(ended,CASE stage WHEN 'unknown' THEN stage END) FROM terminal_work_calls WHERE run=?")
+        sqlx::query_scalar("SELECT coalesce(ended,CASE WHEN stage='unknown' OR stage='bound' AND settled THEN 'unknown' END) FROM terminal_work_calls WHERE run=?")
             .bind(run)
             .fetch_one(db)
             .await?,
@@ -683,12 +741,12 @@ pub(crate) async fn device(db: &mut SqliteConnection, run: &str) -> Result<Optio
     .await?)
 }
 /// How the command under this request stands now, for a view of it: its status, whether it goes on, and
-/// its exit code. None without a record.
+/// its exit code. None without a record, or with one nobody follows.
 pub(crate) async fn standing(
     db: &mut SqliteConnection,
     h: &str,
 ) -> Result<Option<(String, bool, Option<i64>)>> {
-    Ok(sqlx::query_as("SELECT coalesce(ended,CASE stage WHEN 'bound' THEN 'running' WHEN 'refused' THEN 'failed' ELSE 'unknown' END),stage IN('sent','bound'),exit_code FROM terminal_work_calls WHERE handle=? AND stage IS NOT NULL")
+    Ok(sqlx::query_as("SELECT coalesce(ended,CASE stage WHEN 'bound' THEN 'running' WHEN 'refused' THEN 'failed' ELSE 'unknown' END),stage IN('sent','bound'),exit_code FROM terminal_work_calls WHERE handle=? AND stage IS NOT NULL AND NOT(stage IN('sent','bound') AND settled)")
         .bind(h)
         .fetch_optional(db)
         .await?)

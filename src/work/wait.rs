@@ -213,7 +213,9 @@ async fn first_event(
     // A command speaks to the Host, and never to the Work that waits, whichever part runs it.
     let mut first = None;
     for (event, envelope) in observed {
-        if plugin.is_some() || !crate::commands::typed(&serde_json::from_str(&envelope)?) {
+        if plugin.is_some()
+            || !crate::commands::typed(conn, &serde_json::from_str(&envelope)?).await?
+        {
             first = Some(event);
             break;
         }

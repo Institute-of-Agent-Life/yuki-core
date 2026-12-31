@@ -10,6 +10,9 @@ pub struct Config {
     pub format_version: u32,
     #[serde(default)]
     pub model_profiles_file: Option<PathBuf>,
+    /// The one the file itself names, whatever the environment put in its place.
+    #[serde(skip)]
+    pub(crate) written_profiles_file: Option<PathBuf>,
     #[serde(default)]
     pub operator_registry_file: Option<PathBuf>,
     #[serde(default)]
@@ -58,6 +61,9 @@ impl Config {
         if config.format_version != 1 {
             return Err("unsupported configuration format".into());
         }
+        config
+            .written_profiles_file
+            .clone_from(&config.model_profiles_file);
         crate::settings::stored::of_start()?.apply(&mut config, data)?;
         if crate::host::grants::stable_base() {
             let methods = crate::host::grants::methods()["methods"]
@@ -157,24 +163,20 @@ fn create_file(path: &Path, bytes: &[u8]) -> Result<()> {
 pub struct Owner {
     _file: std::sync::Arc<File>,
     _legacy: Option<std::sync::Arc<File>>,
-    /// The lock of a Python Yuki whose database is still here.
+    /// The lock of a Python Yuki whose database is here, or was.
     _python: Option<std::sync::Arc<File>>,
     pub data: PathBuf,
 }
 
 impl Owner {
     pub fn acquire(data: &Path) -> Result<Self> {
-        let mut owner = Self::upgrading(data)?;
+        let mut owner = Self::lock_directory(data)?;
+        owner._legacy = crate::cutover::writer_guard(&owner.data)?.map(std::sync::Arc::new);
         owner._python = crate::upgrade::host_guard(&owner.data)?.map(std::sync::Arc::new);
         Ok(owner)
     }
-    /// For `upgrade`, which holds the Python Bot's lock itself.
-    pub(crate) fn upgrading(data: &Path) -> Result<Self> {
-        let mut owner = Self::lock_directory(data)?;
-        owner._legacy = crate::cutover::writer_guard(&owner.data)?.map(std::sync::Arc::new);
-        Ok(owner)
-    }
-    /// The directory's lock, or None while another process writes there.
+    /// The directory's lock, or None while another process writes there. For `upgrade`, which holds the Python
+    /// Bot's lock itself.
     pub(crate) fn vacant(data: &Path) -> Result<Option<Self>> {
         let data = data.canonicalize()?;
         let file = Self::lock_file(&data)?;

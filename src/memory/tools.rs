@@ -504,10 +504,12 @@ async fn shown_evidence(
     id: &str,
 ) -> Result<(Vec<Value>, i64)> {
     let readable = super::evidence::readable(conn, r, &r.actor, id, false).await?;
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_evidence WHERE fact=?")
-        .bind(id)
-        .fetch_one(&mut *conn)
-        .await?;
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memory_evidence WHERE fact=? AND quote IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_one(&mut *conn)
+    .await?;
     // A private chat's counterpart as recorded: a row is judged by whom it belonged to when written, so a
     // merge since shows no one the chat another person had then.
     const PLACE: &str = "SELECT n.scope,n.space,s.original_person FROM entries n LEFT JOIN assignments s ON s.id=n.actor_stage WHERE n.id=?";

@@ -306,6 +306,10 @@ pub fn model_payload(tool: &str, receipt: &Value) -> Value {
     let mut data = payload(receipt);
     if receipt["state"] == "confirmed" {
         present(tool, &mut data);
+    } else if commands(Builtin::from_name(tool))
+        && let Some(detail) = data.get_mut("data").and_then(Value::as_object_mut)
+    {
+        detail.remove("admitted");
     }
     data
 }

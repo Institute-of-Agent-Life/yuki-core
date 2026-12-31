@@ -803,6 +803,15 @@ pub(in crate::host) async fn apply(db: &mut SqliteConnection, change: &Change) -
             )
             .await
         }
+        Change::Ended { request } => {
+            sqlx::query(
+                "UPDATE host_aux_requests SET ended=1 WHERE id=? AND stopped IS NOT 'deferred'",
+            )
+            .bind(request)
+            .execute(db)
+            .await?;
+            Ok(Value::Null)
+        }
         Change::Result {
             plugin,
             generation,

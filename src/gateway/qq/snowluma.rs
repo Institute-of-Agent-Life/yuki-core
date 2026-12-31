@@ -1,4 +1,4 @@
-use super::{Admission, Hub, Inner, Join, credentials, frame};
+use super::{Admission, Hub, Inner, Join, credentials, early::Missed, frame};
 use crate::Result;
 use axum::{
     Json, Router,
@@ -135,9 +135,19 @@ pub(super) struct Health {
     good: bool,
     last: Instant,
     stale_after: Duration,
+    /// Its peer sends heartbeats, so their absence says something.
+    beats: bool,
 }
 
 impl Health {
+    /// Nothing came for longer than its heartbeats allow. SnowLuma sends them.
+    pub(super) fn silent(&self) -> bool {
+        (self.snow || self.beats) && self.last.elapsed() >= self.stale_after
+    }
+    #[cfg(test)]
+    pub(super) fn late_for_test(&mut self, snow: bool, beats: bool) {
+        (self.snow, self.beats, self.stale_after) = (snow, beats, Duration::ZERO);
+    }
     pub(super) fn new(snow: bool) -> Self {
         Self {
             snow,
@@ -145,6 +155,7 @@ impl Health {
             good: true,
             last: Instant::now(),
             stale_after: Duration::from_secs(75),
+            beats: false,
         }
     }
 }
@@ -158,6 +169,7 @@ struct Activity {
 
 pub(super) struct Monitor {
     activity: Arc<Mutex<Activity>>,
+    pub(super) missed: Arc<Missed>,
     max_age: i64,
     started: i64,
 }
@@ -166,18 +178,29 @@ impl Monitor {
     pub(super) fn new() -> Self {
         Self {
             activity: Arc::default(),
+            missed: Arc::default(),
             max_age: crate::settings::get().qq.catchup_seconds,
             started: now_millis(),
         }
     }
 
-    pub(super) fn disconnected(&self, bot: &str) {
+    fn disconnected(&self, bot: &str) {
+        self.disconnected_at(bot, now());
+    }
+
+    /// A connection that is gone was gone since the last thing it said.
+    pub(super) fn lost(&self, bot: &str, health: &Health) {
+        let quiet = i64::try_from(health.last.elapsed().as_secs()).unwrap_or(i64::MAX);
+        self.disconnected_at(bot, now().saturating_sub(quiet));
+    }
+
+    fn disconnected_at(&self, bot: &str, at: i64) {
         self.activity
             .lock()
             .unwrap()
             .disconnected
             .entry(bot.to_owned())
-            .or_insert_with(now);
+            .or_insert(at);
     }
 
     fn state(&self, inner: &Inner) -> Value {
@@ -216,6 +239,35 @@ impl Drop for Handling {
     }
 }
 
+const MOMENT: Duration = Duration::from_secs(1);
+
+/// Something came from this connection, whatever it is.
+pub(super) fn heard(inner: &Inner, bot: &str, session: u64) {
+    let mut active = inner.active.lock().unwrap();
+    if let Some(peer) = active.get_mut(bot).filter(|p| p.session == session) {
+        peer.health.last = Instant::now();
+    }
+}
+
+/// Resolves when a connection that sent heartbeats is past the deadline of the next one. Its caller then takes
+/// its place away under the topology lock.
+pub(super) async fn expired(inner: &Inner, bot: &str, session: u64) {
+    loop {
+        let wait = {
+            let active = inner.active.lock().unwrap();
+            active
+                .get(bot)
+                .filter(|p| p.session == session && p.health.beats)
+                .map(|p| p.health.stale_after.saturating_sub(p.health.last.elapsed()))
+        };
+        match wait {
+            Some(Duration::ZERO) => return,
+            // A deadline that is shortened later is seen within a second.
+            wait => tokio::time::sleep(wait.map_or(MOMENT, |w| w.min(MOMENT))).await,
+        }
+    }
+}
+
 pub(super) fn observe(inner: &Inner, bot: &str, session: u64, packet: &Value) -> Option<Handling> {
     let mut active = inner.active.lock().unwrap();
     let peer = active.get_mut(bot).filter(|p| p.session == session)?;
@@ -223,6 +275,7 @@ pub(super) fn observe(inner: &Inner, bot: &str, session: u64, packet: &Value) ->
     h.last = Instant::now();
     if packet["post_type"] == "meta_event" {
         if let Some(interval) = packet["interval"].as_u64().filter(|v| *v > 0) {
+            h.beats = true;
             h.stale_after =
                 Duration::from_millis(interval.saturating_mul(5) / 2).max(Duration::from_secs(75));
         }
@@ -239,7 +292,7 @@ pub(super) fn observe(inner: &Inner, bot: &str, session: u64, packet: &Value) ->
     Some(Handling(inner.monitor.activity.clone()))
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     now_millis() / 1000
 }
 
@@ -253,7 +306,10 @@ pub(super) fn now_millis() -> i64 {
 }
 
 struct Target {
-    entry: String,
+    /// None for a conversation that is only known from what an unproven connection missed.
+    entry: Option<String>,
+    /// How many of its last messages are asked for.
+    count: usize,
     id: i64,
     group: bool,
     generation: i64,
@@ -373,7 +429,8 @@ async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
         }
         let reset: Option<i64> = row.try_get("reset_time")?;
         result.push(Target {
-            entry: row.try_get("id")?,
+            entry: Some(row.try_get("id")?),
+            count: 20,
             generation: row.try_get("generation")?,
             id,
             group,
@@ -397,9 +454,9 @@ async fn history(
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     let request = if target.group {
-        json!({"action":"get_group_msg_history","params":{"group_id":target.id,"count":20},"echo":echo})
+        json!({"action":"get_group_msg_history","params":{"group_id":target.id,"count":target.count},"echo":echo})
     } else {
-        json!({"action":"get_friend_msg_history","params":{"user_id":target.id,"count":20},"echo":echo})
+        json!({"action":"get_friend_msg_history","params":{"user_id":target.id,"count":target.count},"echo":echo})
     };
     let (sender, rx) = tokio::sync::oneshot::channel();
     {
@@ -426,6 +483,15 @@ async fn history(
         .ok_or("invalid history")?
         .clone();
     items.sort_by_key(|v| v["time"].as_i64());
+    if target.entry.is_none()
+        && items.len() >= target.count
+        && items[0]["time"].as_i64().is_some_and(|t| t > target.since)
+    {
+        eprintln!(
+            "{}",
+            json!({"warning":"QQ kept more messages than one catch-up asks for","asked":target.count})
+        );
+    }
     for mut item in items {
         if !target.accepts(&item, bot, until) {
             continue;
@@ -447,10 +513,10 @@ async fn history(
             return Err("lost connection".into());
         }
         let eligible: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM entries d LEFT JOIN main_windows w ON w.conversation=d.id
-             WHERE d.id=? AND d.closed_at IS NULL AND coalesce(w.generation,1)=?
-             AND NOT EXISTS(SELECT 1 FROM event_locators WHERE receiver=? AND native_id=?)
-             AND NOT EXISTS(SELECT 1 FROM recovered_groups WHERE namespace=? AND native_group=?))",
+            "SELECT NOT EXISTS(SELECT 1 FROM event_locators WHERE receiver=?3 AND native_id=?4)
+              AND (?1 IS NULL OR EXISTS(SELECT 1 FROM entries d LEFT JOIN main_windows w ON w.conversation=d.id
+               WHERE d.id=?1 AND d.closed_at IS NULL AND coalesce(w.generation,1)=?2
+               AND NOT EXISTS(SELECT 1 FROM recovered_groups WHERE namespace=?5 AND native_group=?6)))",
         )
         .bind(&target.entry)
         .bind(target.generation)
@@ -471,10 +537,15 @@ async fn history(
 /// Polled alongside both halves of this socket. Cancellation drops the pending
 /// probe and never completes a later connection's catch-up.
 pub(super) async fn catchup(inner: &Inner, bot: &str, session: u64, snow: bool) {
-    if snow && inner.monitor.max_age > 0 {
+    let usual = snow && inner.monitor.max_age > 0;
+    let gap = inner.monitor.missed.of(bot);
+    if usual || gap.is_some() {
         let until = now();
         tokio::time::sleep(Duration::from_secs(2)).await;
-        if let Ok(plan) = targets(inner, bot, until).await {
+        if let Some(gap) = gap {
+            missed(inner, bot, session, gap, until).await;
+        }
+        if usual && let Ok(plan) = targets(inner, bot, until).await {
             let mut complete = true;
             for target in plan {
                 if history(inner, bot, session, &target, until).await.is_err() {
@@ -502,6 +573,28 @@ pub(super) async fn catchup(inner: &Inner, bot: &str, session: u64, snow: bool) 
     std::future::pending().await
 }
 
+/// Ask for what came while no connection had proven its account. It was sent to this deployment, so neither the
+/// catch-up setting nor an unknown conversation leaves it out; admission still decides what each one is.
+async fn missed(inner: &Inner, bot: &str, session: u64, gap: super::early::Gap, until: i64) {
+    for (place, count) in gap.places {
+        let target = Target {
+            entry: None,
+            count: (count + 20).min(200),
+            id: place.1,
+            group: place.0,
+            generation: 1,
+            since: gap.since,
+        };
+        match history(inner, bot, session, &target, until).await {
+            Ok(()) => inner.monitor.missed.fetched(bot, place),
+            Err(error) => eprintln!(
+                "{}",
+                json!({"warning":"missed QQ messages are asked for again by the next connection","detail":error.to_string()})
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,7 +602,8 @@ mod tests {
     #[test]
     fn age_and_destination_are_both_checked_before_replay() {
         let target = Target {
-            entry: "conversation".into(),
+            entry: Some("conversation".into()),
+            count: 20,
             id: 200,
             group: false,
             generation: 1,

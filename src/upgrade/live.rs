@@ -12,6 +12,9 @@ mod schedules;
 mod skills;
 mod tables;
 
+pub(crate) use recalls::taken_back;
+pub(super) use schedules::overdue;
+
 use crate::Result;
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use futures_util::TryStreamExt;
@@ -109,7 +112,7 @@ impl Row {
 }
 
 /// SQLAlchemy keeps UTC without saying so.
-fn milliseconds(raw: &str) -> Option<i64> {
+pub(crate) fn milliseconds(raw: &str) -> Option<i64> {
     if let Ok(time) = DateTime::parse_from_rfc3339(&raw.replacen(' ', "T", 1)) {
         return Some(time.timestamp_millis());
     }
@@ -122,7 +125,7 @@ fn stamp(milliseconds: i64) -> Option<String> {
     DateTime::<Utc>::from_timestamp_millis(milliseconds)
         .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     DateTime::<Utc>::from(std::time::SystemTime::now()).timestamp_millis()
 }
 
@@ -164,8 +167,9 @@ struct Said {
     place: u32,
     /// Who said it; none for Yuki.
     person: Option<u32>,
-    /// The message it was an answer to.
+    /// The message that made Yuki say it, and the one she answered.
     cause: Option<i64>,
+    answered: Option<i64>,
 }
 struct Fact {
     id: String,
@@ -195,9 +199,17 @@ struct Import {
     places: Vec<Place>,
     conversations: HashMap<String, u32>,
     said: HashMap<i64, Said>,
-    /// Messages that were recalled or whose origin is not proven. Their answers stay behind too.
+    /// Messages Yuki took back.
     barred: HashSet<i64>,
+    /// The numbers of messages that stayed behind, by conversation.
+    barred_numbers: HashSet<(u32, String)>,
+    /// Messages somebody was taken out of, here or before, and the names that were still in them.
+    withheld: HashMap<i64, Vec<String>>,
+    /// Numbers of accounts that belong to nobody any more.
+    abandoned: HashSet<(String, String)>,
     facts: HashMap<i64, Fact>,
+    /// What Yuki was called, and so what a quotation of her own mention says.
+    character: Option<String>,
 }
 
 /// Whether rows of a table are followed from one to the next.
@@ -267,11 +279,18 @@ pub(crate) async fn import(
     .bind(now())
     .execute(&mut *db)
     .await?;
-    if !mark.carried {
-        return Ok(Value::Null);
-    }
     let mut run = Import::new(open(copy).await?, mark.accepted);
-    let result = run.all(db, found).await;
+    run.character.clone_from(&found.character);
+    let result = async {
+        run.columns = columns(&mut run.source).await?;
+        if mark.carried {
+            return run.all(db, found).await;
+        }
+        // Nothing came, but the numbers were given out all the same.
+        run.numbers_given_out(db, found).await?;
+        Ok(Value::Null)
+    }
+    .await;
     run.source.close().await?;
     result
 }
@@ -300,12 +319,15 @@ impl Import {
             conversations: HashMap::new(),
             said: HashMap::new(),
             barred: HashSet::new(),
+            barred_numbers: HashSet::new(),
+            withheld: HashMap::new(),
+            abandoned: HashSet::new(),
             facts: HashMap::new(),
+            character: None,
         }
     }
 
     async fn all(&mut self, db: &mut SqliteConnection, found: &super::Contents) -> Result<Value> {
-        self.columns = columns(&mut self.source).await?;
         // A message that is only taken over must not be queued to have memories extracted from it.
         let extraction: Option<bool> =
             sqlx::query_scalar("SELECT enabled FROM extraction_policy WHERE id=1")
@@ -332,7 +354,8 @@ impl Import {
         crate::privacy::scrub_imported(db).await?;
         // What the previous image read, reflected on or dreamt about is not paid for again.
         let reflections = self.reflections().await?;
-        crate::memory::upkeep::taken_over(db, 0, &dreams, &reflections).await?;
+        crate::memory::upkeep::taken_over(db, 0, &dreams, &reflections, crate::skills::now()?)
+            .await?;
         if let Some(enabled) = extraction {
             sqlx::query("UPDATE extraction_policy SET enabled=? WHERE id=1")
                 .bind(enabled)
@@ -361,23 +384,31 @@ impl Import {
         db: &mut SqliteConnection,
         found: &super::Contents,
     ) -> Result<()> {
-        // Upstream counts memories by the rows it has, so whatever still names one counts too.
+        // Upstream counts memories by the rows it has, so every column that names one counts too: a number,
+        // a mark up to which something was read, or a list.
         let mut memory = found.marks.get("memory_facts").copied().unwrap_or(0);
-        for (table, column) in [
-            ("memory_facts", "id"),
-            ("memory_facts", "supersedes_id"),
-            ("memory_evidence", "fact_id"),
-            ("memory_fact_state_events", "fact_id"),
-            ("memory_dream_runs", "snapshot_max_fact_id"),
-            ("memory_resident_sets", "considered_through_fact_id"),
-            ("memory_episode_indexes", "through_fact_id"),
-        ] {
-            if self.has(table, column) {
-                let highest: i64 = sqlx::query_scalar(&format!(
-                    "SELECT coalesce(max(\"{column}\"),0) FROM \"{table}\""
-                ))
-                .fetch_one(&mut self.source)
-                .await?;
+        let mut statements = vec!["SELECT coalesce(max(id),0) FROM memory_facts".to_owned()];
+        for (table, columns) in &self.columns {
+            for column in columns {
+                if (column == "fact_id" || column.ends_with("_fact_id"))
+                    || (table == "memory_facts" && column == "supersedes_id")
+                {
+                    statements.push(format!(
+                        "SELECT coalesce(max(CAST(\"{column}\" AS INTEGER)),0) FROM \"{table}\""
+                    ));
+                } else if column == "fact_ids_json" || column.ends_with("_fact_ids_json") {
+                    statements.push(format!(
+                        "SELECT coalesce(max(CAST(j.value AS INTEGER)),0) FROM \"{table}\" t
+                         JOIN json_each(CASE WHEN json_valid(t.\"{column}\") THEN t.\"{column}\" ELSE '[]' END) j WHERE j.type='integer'"
+                    ));
+                }
+            }
+        }
+        if self.has("memory_facts", "id") {
+            for statement in statements {
+                let highest: i64 = sqlx::query_scalar(&statement)
+                    .fetch_one(&mut self.source)
+                    .await?;
                 memory = memory.max(highest);
             }
         }

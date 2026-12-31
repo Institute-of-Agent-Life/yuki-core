@@ -3,6 +3,7 @@ pub use actions::NotEnqueued;
 mod activity;
 mod adopt;
 mod credentials;
+mod early;
 mod frame;
 pub(crate) fn native_id(v: &serde_json::Value) -> Option<String> {
     frame::id(v)
@@ -24,6 +25,7 @@ use axum::{
 };
 use clap::Subcommand;
 use credentials::{Admission, Credentials};
+use early::{Early, Missed};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -439,16 +441,13 @@ fn claimed(headers: &HeaderMap) -> Option<String> {
     frame::user(&Value::String(name.to_owned()))
 }
 
-/// Events a connection sends while it is asked who it is, at most. Catching up asks for later ones.
-const HELD: usize = 64;
-
 /// Ask the account a connection is signed in to, which must be the Bot. The events that come
 /// before the answer are kept in `held`; they count only once the answer is right.
 async fn identity(
     bot: &str,
     session: u64,
     socket: &mut WebSocket,
-    held: &mut Vec<Message>,
+    held: &mut Early,
 ) -> Result<bool> {
     let echo = format!("identity-{session}");
     let ask = json!({"action":"get_login_info","params":{},"echo":echo});
@@ -456,12 +455,7 @@ async fn identity(
     login(bot, &echo, socket, held).await
 }
 
-async fn login(
-    bot: &str,
-    echo: &str,
-    socket: &mut WebSocket,
-    held: &mut Vec<Message>,
-) -> Result<bool> {
+async fn login(bot: &str, echo: &str, socket: &mut WebSocket, held: &mut Early) -> Result<bool> {
     loop {
         match socket.recv().await {
             Some(Ok(Message::Text(raw))) => {
@@ -471,8 +465,8 @@ async fn login(
                         && packet["retcode"] == 0
                         && frame::user(&packet["data"]["user_id"]).as_deref() == Some(bot));
                 }
-                if held.len() < HELD {
-                    held.push(Message::Text(raw));
+                if !held.keep(raw) {
+                    return Err("too much came before the account was proven".into());
                 }
             }
             Some(Ok(Message::Ping(bytes))) => socket.send(Message::Pong(bytes)).await?,
@@ -483,18 +477,27 @@ async fn login(
 }
 
 /// Whether the account a connection is signed in to is the Bot, or the reason it is refused.
+/// What came before an answer that never came is fetched later.
 async fn proved(
+    missed: &Missed,
     bot: &str,
     session: u64,
     socket: &mut WebSocket,
-    held: &mut Vec<Message>,
+    held: &mut Early,
     deadline: tokio::time::Instant,
 ) -> std::result::Result<(), &'static str> {
     // The deadline bounds the question's write as much as the answer's read.
     match tokio::time::timeout_at(deadline, identity(bot, session, socket, held)).await {
         Ok(Ok(true)) => Ok(()),
         Ok(Ok(false)) => Err("identity_mismatch"),
-        _ => Err("identity_unverified"),
+        _ => {
+            missed.note(bot, &held.messages, snowluma::now());
+            Err(if held.full {
+                "identity_backlog"
+            } else {
+                "identity_unverified"
+            })
+        }
     }
 }
 
@@ -513,30 +516,34 @@ async fn admitted(
     deadline: tokio::time::Instant,
 ) {
     let session = inner.next.fetch_add(1, Ordering::Relaxed);
-    let mut held = Vec::new();
+    let mut held = Early::new();
+    let missed = &inner.monitor.missed;
     let join = match admission {
         Admission::Current(generation) => {
             // Nobody named this Bot: only its own word says which account it is.
             if inner.adopted
-                && let Err(reason) = proved(&bot, session, &mut socket, &mut held, deadline).await
+                && let Err(reason) =
+                    proved(missed, &bot, session, &mut socket, &mut held, deadline).await
             {
                 return snowluma::refuse(socket, reason).await;
             }
             Join::Current(generation)
         }
         Admission::Candidate(rotate) => {
-            if let Err(reason) = proved(&bot, session, &mut socket, &mut held, deadline).await {
+            // The Bot is still served by its other connection, so what comes early is dropped.
+            held = Early::unkept();
+            if let Err(reason) =
+                proved(missed, &bot, session, &mut socket, &mut held, deadline).await
+            {
                 inner.credentials.refuse(&bot, rotate, reason);
                 let _ = tokio::time::timeout_at(deadline, socket.send(Message::Close(None))).await;
                 return;
             }
-            // The Bot is still served by its other connection, so what came early is dropped.
-            held.clear();
             Join::Switch(rotate)
         }
         Admission::Refused => return,
     };
-    connection(inner, bot, socket, held, (session, join)).await
+    connection(inner, bot, socket, held.messages, (session, join)).await
 }
 
 /// Answer the waiter of a response on its own connection, live or draining.
@@ -583,6 +590,15 @@ async fn connection(
     let snow = matches!(join, Join::Snow(_));
     let registered = {
         let mut active = inner.active.lock().unwrap();
+        // One that is silent past its heartbeat's deadline has no place left to defend.
+        if matches!(&join, Join::Snow(generation) | Join::Current(generation)
+            if *generation == inner.credentials.generation(&bot))
+            && active.get(&bot).is_some_and(|p| p.health.silent())
+            && let Some(old) = active.remove(&bot)
+        {
+            inner.monitor.lost(&bot, &old.health);
+            let _ = old.cancel.send(Phase::Closed);
+        }
         let generation = match join {
             // A connection admitted under a key the Bot has since left never displaces a newer one.
             Join::Snow(generation) => (generation == inner.credentials.generation(&bot)
@@ -626,6 +642,8 @@ async fn connection(
     drop(registering);
     let Some(generation) = registered else {
         if snow {
+            // The connection in place may have been gone when these came.
+            inner.monitor.missed.note(&bot, &held, snowluma::now());
             snowluma::refuse(socket, "provider_conflict").await;
             return;
         }
@@ -642,6 +660,7 @@ async fn connection(
         biased;
         _ = drained(cancelled.clone()) => {}
         _ = snowluma::catchup(&inner, &bot, session, snow) => {}
+        _ = snowluma::expired(&inner, &bot, session) => {}
         _ = inbound(&inner, &bot, &mut stream, session, generation, cancelled.clone()) => {}
         _ = outbound(&mut sink, cancelled.clone(), outgoing) => {}
     }
@@ -655,9 +674,10 @@ async fn connection(
     drop((sink, stream));
     let _unregister = inner.topology.write().await;
     let mut active = inner.active.lock().unwrap();
-    if active.get(&bot).is_some_and(|p| p.session == session) {
-        inner.monitor.disconnected(&bot);
-        active.remove(&bot);
+    if active.get(&bot).is_some_and(|p| p.session == session)
+        && let Some(peer) = active.remove(&bot)
+    {
+        inner.monitor.lost(&bot, &peer.health);
     }
     inner.retired.lock().unwrap().remove(&session);
 }
@@ -713,7 +733,11 @@ async fn inbound(
                     _ => break,
                 }
             },
-            message=stream.next()=>match message{
+            message=stream.next()=>{
+                if matches!(message, Some(Ok(_))) {
+                    snowluma::heard(inner, bot, session);
+                }
+                match message{
                 Some(Ok(Message::Text(raw)))=>{
                     let Ok(packet)=serde_json::from_str::<Value>(&raw)else{break};
                     if packet.get("post_type").is_some(){
@@ -753,7 +777,7 @@ async fn inbound(
                 // The socket answers a ping itself, from either half.
                 Some(Ok(Message::Ping(_) | Message::Pong(_)))=>{},
                 _=>break,
-            },
+            }},
             _=controls.join_next(), if !controls.is_empty()=>{},
             _=refresh.tick()=>activity::refresh(inner,bot,session).await,
         }
@@ -1207,6 +1231,40 @@ mod switch_tests {
             refused.is_err_and(|e| e.is::<NotEnqueued>()),
             "a request for a replaced connection was not told apart as never enqueued"
         );
+    }
+
+    /// A connection whose peer is gone without a word holds its place until its heartbeat's deadline and no
+    /// longer: by itself, and before that for the next connection of the same Bot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_silent_past_its_heartbeat_loses_its_place() {
+        let f = fixture().await;
+        let (mut first, before) = online(&f, FIRST).await;
+        let late = |snow: bool, beats: bool| {
+            let mut active = f.inner.active.lock().unwrap();
+            active
+                .get_mut("100")
+                .unwrap()
+                .health
+                .late_for_test(snow, beats);
+        };
+        // As SnowLuma's, which no other connection replaces while it is alive.
+        late(true, false);
+        let _second = Client::connect(f.address, FIRST).await.expect("admitted");
+        until(
+            "the next connection registers",
+            Duration::from_secs(5),
+            || f.hub.session(STAGE).is_some_and(|s| s != before),
+        )
+        .await;
+        assert!(first.receive().await.is_none(), "the lost connection stays");
+        // One that sent a heartbeat and then none leaves by itself.
+        late(true, true);
+        until(
+            "a silent connection keeps its place",
+            Duration::from_secs(5),
+            || f.hub.session(STAGE).is_none(),
+        )
+        .await;
     }
 
     /// B2: a candidate that never says who it is is refused by the deadline counted from its

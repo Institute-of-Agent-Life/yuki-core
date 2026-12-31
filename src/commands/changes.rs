@@ -196,13 +196,15 @@ pub(super) async fn list(conn: &mut SqliteConnection, who: &Caller, rest: &str) 
 /// The command that takes one change back, and what the change left, which it is written against.
 pub(super) struct Reverse {
     pub line: String,
-    pub left: Vec<Seen>,
+    /// What the write compares.
+    pub still: Still,
 }
+type Still = Vec<Seen>;
 impl Reverse {
     fn line(line: String) -> Self {
         Self {
             line,
-            left: Vec::new(),
+            still: Still::new(),
         }
     }
     fn after(line: String, method: &str, args: Value, left: Value) -> Self {
@@ -213,7 +215,7 @@ impl Reverse {
             .collect();
         Self {
             line,
-            left: vec![Seen::of(method, args, &left, &fields)],
+            still: vec![Seen::of(method, args, &left, &fields)],
         }
     }
 }
