@@ -263,12 +263,18 @@ class Container:
                             "REAL_CORE": self.binary, "PYTHONPATH": str(modules.parent)}
 
     def start(self, **settings):
-        """The exit code, the commands called with this root written as ROOT, and standard error."""
+        """The exit code, the commands called with this root written as ROOT, and standard error. What the start
+        gives away inside data/ is kept in `given`, and its call reads as if it had named data/*."""
         self.trace.write_text("")
         self.inherited.write_text("")
         done = subprocess.run(["sh", str(self.script)], env={**self.environment, **settings}, capture_output=True,
                               text=True, timeout=60)
         calls = self.trace.read_text(encoding="utf-8").replace(str(self.root), "ROOT").splitlines()
+        self.given, inside = [], re.compile(r"(chown -R \S+)((?: ROOT/app/data/\S+)+)")
+        for index, line in enumerate(calls):
+            if found := inside.fullmatch(line):
+                self.given = [name.removeprefix("ROOT/app/data/") for name in found.group(2).split()]
+                calls[index] = found.group(1) + " ROOT/app/data/*"
         return done.returncode, calls, done.stderr
 
     def files(self):
@@ -285,7 +291,8 @@ def host(uid, gid, *command):
 def start_script(ctx):
     plain = Container(ctx, "start-plain")
     owned = ["chown -R 10001:10001 ROOT/app/character", "chown -R 10001:10001 ROOT/app/webui-config",
-             "chown 10001:10001 ROOT/app/workspace ROOT/app/social-transfer", "chown -R 10001:10001 ROOT/app/data"]
+             "chown 10001:10001 ROOT/app/workspace ROOT/app/social-transfer", "chown 10001:10001 ROOT/app/data",
+             "chown -R 10001:10001 ROOT/app/data/*"]
     expected = [*owned, *host(10001, 10001, "migrate"), *host(10001, 10001, "run")]
     code, calls, errors = plain.start()
     ctx.equal("an empty deployment gets its owners, its database, then its Host", (code, calls, errors),

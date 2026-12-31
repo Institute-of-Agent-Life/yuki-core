@@ -102,13 +102,34 @@ elif [ ! -e "$data/SOUL.md" ]; then
     cp "$soul" "$data/.SOUL.md.new"
     mv "$data/.SOUL.md.new" "$data/SOUL.md"
 fi
+# What the Host writes becomes its own. What only the previous image reads keeps its owner: the files an
+# upgrade left as they were, and upstream's databases.
 chown -R "$yuki_uid:$yuki_gid" "$app/character"
 # The admin API writes model settings here; the installer created them as its own user.
-chown -R "$yuki_uid:$yuki_gid" "$app/webui-config"
+if [ -d "$app/webui-config/yuki-core" ]; then
+    chown -R "$yuki_uid:$yuki_gid" "$app/webui-config/yuki-core"
+else
+    chown -R "$yuki_uid:$yuki_gid" "$app/webui-config"
+fi
 chmod 750 "$app/character"
 chown "$yuki_uid:$yuki_gid" "$app/workspace" "$app/social-transfer"
 chmod 755 "$app/social-transfer"
-chown -R "$yuki_uid:$yuki_gid" "$data"
+chown "$yuki_uid:$yuki_gid" "$data"
+own_data() {
+    set --
+    for item in "$data"/* "$data"/.[!.]*; do
+        case "${item##*/}" in
+            yuki.db|yuki.db[-.]*|web-search-bridge.sqlite3*|participation.sqlite3*) continue ;;
+        esac
+        if [ -e "$item" ]; then
+            set -- "$@" "$item"
+        fi
+    done
+    if [ "$#" -gt 0 ]; then
+        chown -R "$yuki_uid:$yuki_gid" "$@"
+    fi
+}
+own_data
 
 if [ -d "$gateway_scripts" ]; then
     yuki-core render-snowluma-runtime --output "$gateway_scripts"
