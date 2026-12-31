@@ -375,6 +375,19 @@ pub async fn append_image(
     }
     request_media::append(cfg.protocol, body, &title, images)
 }
+/// The operations of this Work whose pictures a tool made though their titles do not say so: a file of a device, and
+/// a drawing (`append_image`).
+pub(crate) async fn made(conn: &mut SqliteConnection, exec: &str) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "WITH runs(id) AS(SELECT ?1 UNION SELECT b.execution FROM work_runs a JOIN work_runs b ON b.work=a.work WHERE a.execution=?1)
+         SELECT o.operation_id FROM media_version_reads r JOIN operations o ON o.namespace=r.execution AND o.operation_id=r.operation
+          WHERE r.execution IN(SELECT id FROM runs) AND json_valid(o.payload) AND json_type(o.payload,'$.device') IS 'text'
+         UNION SELECT operation FROM drawing_views WHERE execution IN(SELECT id FROM runs)",
+    )
+    .bind(exec)
+    .fetch_all(conn)
+    .await?)
+}
 /// Whether an edit has replaced what this operation looked at.
 async fn replaced(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<bool> {
     Ok(sqlx::query_scalar(

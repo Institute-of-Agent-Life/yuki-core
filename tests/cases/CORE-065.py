@@ -613,7 +613,7 @@ def extraction_chain(ctx, evidence):
             ctx.equal("a head that does not declare the Task's schema mode is a local error, and nothing is sent",
                       (batch, sent is None, paid), ([("held", "model_capability_unavailable")], True, [(0,)]))
     # text_json: a hop that does not declare structured output is asked for JSON in the prompt alone, as the oracle
-    # asks every hop (structured.py L132-153); Messages has no plain JSON format and is skipped unsent.
+    # asks every hop (structured.py L132-155), Messages among them, which has no plain JSON format.
     with Recorder() as head, Recorder("/v1/messages") as messages, Recorder() as plain:
         owner = extraction_owner(ctx, "fallback-extraction-text-json", head, {
             "head": (base(head), "head-model", {"capabilities": schema}),
@@ -625,18 +625,21 @@ def extraction_chain(ctx, evidence):
             events.event(owner, "extract-text-json", "Text JSON fact")
             hraw, q = head.receive()
             q.put((QUOTA, 0, 429))
-            skipped = arrival(messages, 2)
-            if skipped:
-                skipped[1].put((QUOTA, 0, 429))
+            second = arrival(messages, 8)
+            mbody = json.loads(second[0]) if second else {}
+            if second:
+                second[1].put((QUOTA, 0, 429))
             got = arrival(plain, 8)
             tbody = json.loads(got[0]) if got else {}
             ctx.write("extraction-text-json.json", {
-                "head_format": json.loads(hraw).get("response_format"), "messages_sent": skipped is not None,
+                "head_format": json.loads(hraw).get("response_format"), "messages_sent": second is not None,
                 "plain_format": tbody.get("response_format", "absent"),
                 "plain_prompt": "Return one JSON object" in json.dumps(tbody.get("messages"))})
             ctx.equal("a head that declares structured output keeps its native JSON format",
                       json.loads(hraw).get("response_format"), {"type": "json_object"})
-            ctx.check("a Messages fallback, which has no plain JSON format, is skipped unsent", skipped is None)
+            ctx.equal("a Messages fallback, which has no plain JSON format, is asked for JSON in the prompt alone",
+                      ("Return one JSON object" in json.dumps(mbody.get("system")),
+                       mbody.get("output_config", {}).get("format"), mbody.get("tools")), (True, None, None))
             ctx.check("a fallback that does not declare structured output is asked for JSON in the prompt alone",
                       got is not None and "response_format" not in tbody
                       and "Return one JSON object" in json.dumps(tbody.get("messages")))
