@@ -111,10 +111,10 @@ async fn device_principal(pool: &SqlitePool, device: &str) -> Result<Value> {
 }
 
 /// Whether an account is somebody's, or was still when this was said. After the last known end of what it was,
-/// whoever speaks from it is somebody new and never the person it belonged to.
+/// whoever speaks from it is somebody new and never the person it belonged to. An end nobody knows leaves it open.
 pub(crate) async fn held(conn: &mut SqliteConnection, account: &str, at: i64) -> Result<bool> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM assignments WHERE account_id=? AND (status<>'ended' OR ended_at>?))",
+        "SELECT EXISTS(SELECT 1 FROM assignments WHERE account_id=? AND (status<>'ended' OR end_unproven OR ended_at>?))",
     )
     .bind(account)
     .bind(at)

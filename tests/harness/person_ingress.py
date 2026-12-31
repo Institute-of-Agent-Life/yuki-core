@@ -1,6 +1,7 @@
 """Who a message is from, through the QQ gateway of a deployment that meets its people by itself: names, accounts that
 change hands, are paused, end or are forgotten, and messages that come late or twice."""
 import json
+import sqlite3
 import time
 import uuid
 from contextlib import closing
@@ -176,22 +177,39 @@ def hands(ctx, i):
     ctx.equal(once, i.heard(late), event)
     ctx.witness(HISTORY + "test_first_late_event_uses_original_person_and_stage_without_new_owner_entry", theirs, apart, once)
 
-    source, target, old, new = i.twice("92002")
-    early = i.packet("92002", "original account fact", at=i.began - MINUTE)
-    event = i.heard(early)
-    account = i.rows("SELECT id FROM accounts WHERE native='92002'")[0][0]
-    fact = "a message from before anybody is known to have had the account is the account's and in no conversation"
-    ctx.equal(fact, event[1:], (None, None, None, account))
-    stored = i.rows("SELECT envelope FROM events WHERE id=?", event[0])[0][0]
-    other = "different payload under the old native ID"
-    forged = {**json.loads(stored), "text": other, "segments": [dict(type="text", text=other)]}
-    i.d.svc.command("operator", "ingress", "record", json.dumps(forged), accepted=False, name="another text under its ID is refused")
-    stays = "the same message again is the same event, and another text under its ID changes nothing"
-    ctx.equal(stays, (i.heard(early), i.rows("SELECT envelope FROM events WHERE id=?", event[0])), (event, [(stored,)]))
-    none = "neither of the two people got a conversation from it"
-    ctx.equal(none, (i.rows("SELECT count(*) FROM entries WHERE actor_stage IN(?,?)", old, new), i.stages("92002")[1][1]), ([(0,)], target))
-    ctx.witness(HISTORY + "test_unproved_private_author_is_one_account_fact_and_payload_conflict_stays_conflict[before_first_seen]",
-                fact, stays, none)
+
+def unproven(ctx, i):
+    """What nobody is proven to have said is the account's own: before anybody is known to have had it, or in a time
+    whose end or whose successor's beginning was never written down."""
+    unknown_end = "UPDATE assignments SET end_unproven=1 WHERE id=?"
+    for native, case, at, unknown in (
+            ("92002", "before_first_seen", i.began - MINUTE, ()),
+            ("92006", "unknown_end", i.began + 5 * MINUTE, ((unknown_end, 0),)),
+            ("92007", "unknown_current_start", i.began + 5 * MINUTE,
+             ((unknown_end, 0), ("UPDATE assignments SET started_at=NULL WHERE id=?", 1)))):
+        also = "" if case == "before_first_seen" else ": " + case
+        source, target, old, new = i.twice(native)
+        with closing(sqlite3.connect(i.d.svc.data / "core.sqlite", timeout=10)) as db:
+            for sql, stage in unknown:
+                db.execute(sql, ((old, new)[stage],))
+            db.commit()
+        early = i.packet(native, "original account fact", at=at)
+        event = i.heard(early)
+        account = i.rows("SELECT id FROM accounts WHERE native=?", native)[0][0]
+        fact = "a message from before anybody is known to have had the account is the account's and in no conversation" + also
+        ctx.equal(fact, event[1:], (None, None, None, account))
+        stored = i.rows("SELECT envelope FROM events WHERE id=?", event[0])[0][0]
+        other = "different payload under the old native ID"
+        forged = {**json.loads(stored), "text": other, "segments": [dict(type="text", text=other)]}
+        i.d.svc.command("operator", "ingress", "record", json.dumps(forged), accepted=False,
+                        name="another text under its ID is refused" + also)
+        stays = "the same message again is the same event, and another text under its ID changes nothing" + also
+        ctx.equal(stays, (i.heard(early), i.rows("SELECT envelope FROM events WHERE id=?", event[0])), (event, [(stored,)]))
+        none = "neither of the two people got a conversation from it" + also
+        ctx.equal(none, (i.rows("SELECT count(*) FROM entries WHERE actor_stage IN(?,?)", old, new), i.stages(native)[1][1]),
+                  ([(0,)], target))
+        ctx.witness(HISTORY + "test_unproved_private_author_is_one_account_fact_and_payload_conflict_stays_conflict[%s]" % case,
+                    fact, stays, none)
 
 
 def ends(ctx, i):
@@ -356,7 +374,7 @@ def run(ctx):
             prove(i.peer, "100")
             d.until(lambda: d.state()[1]["online"])
             i.heard(i.packet("555", "somebody is here"))
-            for scene in (names, renamed, hands, ends):
+            for scene in (names, renamed, hands, unproven, ends):
                 scene(ctx, i)
         sent, event, back = bot_again(ctx, i)
     with d.running():
