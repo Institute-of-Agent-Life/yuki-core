@@ -1,5 +1,5 @@
 //! Memories with their evidence, and what Dream and the owner made of them.
-use super::{Import, Row, Step, stamp};
+use super::{Fact, Import, Row, stamp};
 use crate::{
     Result,
     memory::{evidence, scope::hash},
@@ -9,19 +9,22 @@ use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// What a memory rests on, as far as this store can say.
+/// How many memories are read at a time, each with its evidence.
+const PAGE: i64 = 500;
+
+/// What a memory rests on: a message here, or what a tool made of some.
 struct Ground {
-    /// The Host's message, or the conversation alone when the message was not taken over.
+    /// The message a person said it in; none when Yuki or a tool did.
     event: Option<i64>,
-    entry: String,
+    place: u32,
     author: Option<String>,
     quote: String,
     explicit: Option<&'static str>,
     group: bool,
     key: String,
 }
-/// Each conversation here with its group or its person.
-type Homes = HashMap<String, (Option<String>, Option<String>)>;
+/// The messages each tool result was made from; none when that cannot be read.
+type Receipts = HashMap<i64, Option<Vec<i64>>>;
 struct Subject {
     kind: String,
     person: Option<String>,
@@ -53,86 +56,53 @@ fn authority(row: &Row) -> Option<&'static str> {
 
 impl Import {
     pub(super) async fn memories(&mut self, db: &mut SqliteConnection) -> Result<()> {
-        let mut receipts = HashMap::new();
-        for row in self.rows("memory_tool_receipts", "").await? {
-            if let (Some(id), Some(event)) = (row.number("id"), row.number("trigger_event_id")) {
-                receipts.insert(id, event);
-            }
-        }
-        let mut grounds = BTreeMap::<i64, Vec<Row>>::new();
-        for row in self.rows("memory_evidence", "ORDER BY id").await? {
-            grounds
-                .entry(row.number("fact_id").unwrap_or(0))
-                .or_default()
-                .push(row);
-        }
-        let facts = self.rows("memory_facts", "ORDER BY id").await?;
-        let homes: Homes = self
-            .places
-            .values()
-            .map(|place| {
-                (
-                    place.entry.clone(),
-                    (place.group.clone(), place.person.clone()),
-                )
-            })
-            .collect();
+        let receipts = self.receipts().await?;
         let mut successors = Vec::new();
-        for row in &facts {
-            let number = row
-                .number("id")
-                .ok_or_else(|| crate::refused("memory_facts.id cannot be read"))?;
-            let rows = grounds.remove(&number).unwrap_or_default();
-            if self.fact_withheld(row, &rows, &receipts) {
-                for _ in &rows {
-                    self.count("memory_evidence", "withheld_forgotten_here");
-                }
-                self.count("memory_facts", "withheld_forgotten_here");
-                continue;
-            }
-            let given = json!([
-                row.string("content"),
-                row.text("title"),
-                row.string("status"),
-                row.string("conflict_state"),
-                row.string("memory_key"),
-                row.number("importance"),
-                row.string("category"),
-                row.text("valid_from"),
-                row.text("valid_until")
-            ]);
-            let step = self
-                .step(db, "memory_facts", &number.to_string(), &given, || {
-                    format!("memory {number}")
-                })
+        let mut after = 0;
+        loop {
+            let facts = self
+                .rows(
+                    "memory_facts",
+                    &format!("WHERE id>{after} ORDER BY id LIMIT {PAGE}"),
+                )
                 .await?;
-            match step {
-                Step::Insert => {
-                    if self
-                        .add_fact(db, row, number, (&rows, &receipts, &homes), &given)
-                        .await?
-                        && let Some(old) = row.number("supersedes_id")
-                    {
-                        successors.push((number, old, authority(row)));
+            let Some(last) = facts.last().and_then(|row| row.number("id")) else {
+                break;
+            };
+            let mut evidence = BTreeMap::<i64, Vec<Row>>::new();
+            for row in self
+                .rows(
+                    "memory_evidence",
+                    &format!("WHERE fact_id>{after} AND fact_id<={last} ORDER BY id"),
+                )
+                .await?
+            {
+                evidence
+                    .entry(row.number("fact_id").unwrap_or(0))
+                    .or_default()
+                    .push(row);
+            }
+            after = last;
+            for row in &facts {
+                let number = row
+                    .number("id")
+                    .ok_or_else(|| crate::refused("memory_facts.id cannot be read"))?;
+                let rows = evidence.remove(&number).unwrap_or_default();
+                match self.admit_fact(row, &rows, &receipts) {
+                    Ok((grounds, subject, from)) => {
+                        self.add_fact(db, row, number, &grounds, subject, &from)
+                            .await?;
+                        if let Some(old) = row.number("supersedes_id") {
+                            successors.push((number, old, authority(row)));
+                        }
+                    }
+                    Err(why) => {
+                        self.leave("memory_facts", why, number);
+                        for _ in &rows {
+                            self.count("memory_evidence", "left_out_with_their_memory");
+                        }
                     }
                 }
-                Step::Follow(target) => {
-                    self.revise(db, row, number, &target).await?;
-                    self.more_evidence(db, number, &target, &rows, &receipts)
-                        .await?;
-                    self.remember("memory_facts", &number.to_string(), &target, &given);
-                    self.count("memory_facts", "updated");
-                    if let Some(old) = row.number("supersedes_id") {
-                        successors.push((number, old, authority(row)));
-                    }
-                }
-                Step::Keep(target) => {
-                    self.known_fact(db, number, &target).await?;
-                    self.more_evidence(db, number, &target, &rows, &receipts)
-                        .await?;
-                    self.count("memory_facts", "unchanged");
-                }
-                Step::Gone => self.count("memory_facts", "erased_here"),
             }
         }
         for (new, old, authority) in successors {
@@ -141,158 +111,104 @@ impl Import {
         Ok(())
     }
 
-    async fn known_fact(
-        &mut self,
-        db: &mut SqliteConnection,
-        number: i64,
-        target: &str,
-    ) -> Result<()> {
-        let here: Option<i64> =
-            sqlx::query_scalar("SELECT number FROM memory_facts WHERE id=? AND status<>'erased'")
-                .bind(target)
-                .fetch_optional(db)
-                .await?;
-        if let Some(here) = here {
-            self.facts.insert(number, (target.to_owned(), here));
+    async fn receipts(&mut self) -> Result<Receipts> {
+        let mut found = HashMap::new();
+        if !self.has("memory_tool_receipts", "id") {
+            return Ok(found);
         }
-        Ok(())
-    }
-
-    /// Evidence the previous image added since. It can only narrow who may see the memory.
-    async fn more_evidence(
-        &mut self,
-        db: &mut SqliteConnection,
-        number: i64,
-        fact: &str,
-        rows: &[Row],
-        receipts: &HashMap<i64, i64>,
-    ) -> Result<()> {
-        if !self.facts.contains_key(&number) {
-            return Ok(());
-        }
-        let Some(grounds) = self.grounds(rows, receipts).await? else {
-            self.leave(
-                "memory_facts",
-                "also_has_evidence_without_a_conversation_here",
-                number,
-            );
-            return Ok(());
+        let listed = if self.has("memory_tool_receipts", "source_event_ids_json") {
+            "source_event_ids_json"
+        } else {
+            "'[]'"
         };
-        let execution: String =
-            sqlx::query_scalar("SELECT created_execution FROM memory_facts WHERE id=?")
-                .bind(fact)
-                .fetch_one(&mut *db)
-                .await?;
-        for ground in &grounds {
-            let here: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM memory_evidence WHERE fact=?1 AND (event=?2 OR (?2 IS NULL AND source_key=?3)))",
-            )
-            .bind(fact)
-            .bind(ground.event)
-            .bind(place_key(&execution, &ground.key))
-            .fetch_one(&mut *db)
-            .await?;
-            if here {
-                self.count("memory_evidence", "unchanged");
-                continue;
-            }
-            self.depend(db, &execution, ground).await?;
-            self.evidence(db, fact, &execution, ground).await?;
-            self.changed = true;
+        let rows: Vec<(i64, Option<i64>, Option<String>)> = sqlx::query_as(&format!(
+            "SELECT id,trigger_event_id,{listed} FROM memory_tool_receipts"
+        ))
+        .fetch_all(&mut self.source)
+        .await?;
+        for (id, trigger, listed) in rows {
+            let events = serde_json::from_str::<Vec<i64>>(listed.as_deref().unwrap_or("[]"))
+                .ok()
+                .map(|mut events| {
+                    events.extend(trigger);
+                    events.sort_unstable();
+                    events.dedup();
+                    events
+                });
+            found.insert(id, events);
         }
-        Ok(())
+        Ok(found)
     }
 
-    /// Forgetting the author of a message erases what rests on it.
-    async fn depend(
-        &mut self,
-        db: &mut SqliteConnection,
-        execution: &str,
-        ground: &Ground,
-    ) -> Result<()> {
-        if let Some(event) = ground.event {
-            sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
-                .bind(execution)
-                .bind(event)
-                .execute(db)
-                .await?;
-        }
-        Ok(())
-    }
-
-    /// Whether forgetting somebody here would have erased this memory.
-    fn fact_withheld(&self, row: &Row, rows: &[Row], receipts: &HashMap<i64, i64>) -> bool {
-        [
-            "canonical_subject_person_id",
-            "canonical_visibility_person_id",
-        ]
-        .iter()
-        .any(|name| {
-            row.text(name)
-                .is_some_and(|person| self.withheld.contains(person))
-        }) || rows.iter().any(|row| {
-            source_event(row, receipts).is_some_and(|event| self.erased.contains(&event))
-        })
-    }
-
-    async fn grounds(
-        &mut self,
+    /// Whether a memory may come: it was not under review, and every message it was made from is here.
+    /// One that lost a source stays behind whole, because its words may be that source's.
+    fn admit_fact(
+        &self,
+        row: &Row,
         rows: &[Row],
-        receipts: &HashMap<i64, i64>,
-    ) -> Result<Option<Vec<Ground>>> {
-        let mut found = Vec::new();
+        receipts: &Receipts,
+    ) -> std::result::Result<(Vec<Ground>, Subject, Vec<i64>), &'static str> {
+        if row.string("review_state") == "quarantined" {
+            return Err("left_out_under_review_there");
+        }
+        // A memory rests on something said here. One without any evidence is not shown by the Host.
+        if rows.is_empty() {
+            return Err("left_out_no_evidence");
+        }
+        let mut grounds = Vec::new();
+        let mut from = Vec::new();
         for row in rows {
-            let event = source_event(row, receipts);
-            let said = event.and_then(|event| self.said.get(&event)).cloned();
-            let explicit = match row.string("authority").as_str() {
-                "explicit" => Some("explicit"),
-                "third_party" => Some("third_party"),
-                _ => None,
-            };
-            let direct = row.number("event_id").is_some();
-            let (event, entry, author) = match said {
-                Some(said) => (
-                    Some(said.id).filter(|_| direct && said.message && said.person.is_some()),
-                    said.entry,
-                    said.person,
-                ),
-                // The message stayed behind. Its conversation still limits who may see the memory.
-                None => {
-                    let conversation: Option<String> = match event {
-                        Some(event) => sqlx::query_scalar(
-                            "SELECT canonical_conversation_id FROM chat_events WHERE id=?",
-                        )
-                        .bind(event)
-                        .fetch_optional(&mut self.source)
-                        .await?
-                        .flatten(),
-                        None => None,
-                    };
-                    match conversation.and_then(|id| self.places.get(&id)) {
-                        Some(place) => (None, place.entry.clone(), None),
-                        // Unknown, so nothing says who may see it.
-                        None => return Ok(None),
-                    }
+            let direct = row.number("event_id");
+            let events = match (direct, row.number("tool_receipt_id")) {
+                (Some(event), None) => Some(vec![event]),
+                (direct, Some(receipt)) => {
+                    receipts
+                        .get(&receipt)
+                        .and_then(Option::as_ref)
+                        .map(|events| {
+                            let mut events = events.clone();
+                            events.extend(direct);
+                            events
+                        })
                 }
-            };
-            found.push(Ground {
-                event,
-                entry,
-                author,
+                (None, None) => None,
+            }
+            .filter(|events| self.sources(events))
+            .ok_or("left_out_a_source_is_not_here")?;
+            // The newest is where it was learnt: a tool's result came after what it read.
+            let newest = events.iter().copied().max().unwrap_or(0);
+            let said = self.said[&direct.unwrap_or(newest)];
+            grounds.push(Ground {
+                event: direct.filter(|_| said.person.is_some()),
+                place: said.place,
+                author: self.speaker(said).map(str::to_owned),
                 quote: row.string("excerpt"),
-                explicit,
+                explicit: match row.string("authority").as_str() {
+                    "explicit" => Some("explicit"),
+                    "third_party" => Some("third_party"),
+                    _ => None,
+                },
                 group: row.string("relation") == "group_statement",
                 key: row.key("id"),
             });
+            for event in events {
+                from.push(event);
+                from.extend(self.said[&event].cause);
+            }
         }
-        Ok(Some(found))
+        from.sort_unstable();
+        from.dedup();
+        let subject = self
+            .subject(row, &grounds)
+            .ok_or("left_out_its_person_or_group_is_not_here")?;
+        Ok((grounds, subject, from))
     }
 
     /// Who a memory is about and who may see it. None when this store has no such place.
-    fn subject(&self, row: &Row, grounds: &[Ground], homes: &Homes) -> Option<Subject> {
+    fn subject(&self, row: &Row, grounds: &[Ground]) -> Option<Subject> {
         let kind = row.string("scope_type");
         let person = match row.text("canonical_subject_person_id") {
-            Some(person) => Some(self.persons.get(person)?.clone()),
+            Some(person) => Some(self.roots.get_key_value(person)?.0.clone()),
             None => None,
         };
         // A space reached over several groups is several groups here; the evidence says which.
@@ -301,15 +217,14 @@ impl Import {
             if let [only] = keys.as_slice() {
                 return Some(only.clone());
             }
-            let mut seen: Vec<_> = grounds
+            let seen: HashSet<_> = grounds
                 .iter()
-                .filter_map(|ground| homes.get(&ground.entry)?.0.clone())
+                .filter_map(|ground| self.places[ground.place as usize].group.as_ref())
                 .filter(|key| keys.contains(key))
                 .collect();
-            seen.sort();
-            seen.dedup();
-            match seen.as_slice() {
-                [only] => Some(only.clone()),
+            let mut seen = seen.into_iter();
+            match (seen.next(), seen.next()) {
+                (Some(only), None) => Some(only.clone()),
                 _ => None,
             }
         };
@@ -317,43 +232,37 @@ impl Import {
             Some(space) => Some(group(space)?),
             None => None,
         };
+        // A conversation of that audience: the one it was learnt in, or any other.
+        let entry = |fits: &dyn Fn(&super::Place) -> bool| {
+            grounds
+                .iter()
+                .map(|ground| &self.places[ground.place as usize])
+                .find(|place| fits(place))
+                .or_else(|| self.places.iter().find(|place| fits(place)))
+                .map(|place| place.entry.clone())
+        };
         let (visibility, visible_in) = match row.text("visibility_type") {
             _ if kind != "self" => ("subject", None),
             Some("global") => ("global", None),
             Some("private") => {
-                let person = self
-                    .persons
-                    .get(row.text("canonical_visibility_person_id")?)?;
-                let own = |entry: &String| {
-                    homes
-                        .get(entry)
-                        .is_some_and(|(_, owner)| owner.as_ref() == Some(person))
-                };
-                let entry = grounds
-                    .iter()
-                    .map(|ground| &ground.entry)
-                    .find(|entry| own(entry))
-                    .or_else(|| {
-                        let mut entries: Vec<_> = homes.keys().filter(|entry| own(entry)).collect();
-                        entries.sort();
-                        entries.first().copied()
-                    })?;
-                ("private", Some(entry.clone()))
+                let person = row.text("canonical_visibility_person_id")?;
+                (
+                    "private",
+                    Some(entry(&|place| {
+                        place.group.is_none()
+                            && place
+                                .person
+                                .as_deref()
+                                .is_some_and(|owner| self.same(owner, person))
+                    })?),
+                )
             }
             Some("group") => {
                 let key = group(row.text("canonical_visibility_space_id")?)?;
-                let mut entries: Vec<_> = homes
-                    .iter()
-                    .filter(|(_, (group, _))| group.as_ref() == Some(&key))
-                    .map(|(entry, _)| entry)
-                    .collect();
-                entries.sort();
-                let entry = grounds
-                    .iter()
-                    .map(|ground| &ground.entry)
-                    .find(|entry| entries.contains(entry))
-                    .or(entries.first().copied())?;
-                ("group", Some(entry.clone()))
+                (
+                    "group",
+                    Some(entry(&|place| place.group.as_ref() == Some(&key))?),
+                )
             }
             _ => return None,
         };
@@ -371,43 +280,23 @@ impl Import {
         db: &mut SqliteConnection,
         row: &Row,
         number: i64,
-        (rows, receipts, homes): (&[Row], &HashMap<i64, i64>, &Homes),
-        given: &Value,
-    ) -> Result<bool> {
-        let Some(grounds) = self.grounds(rows, receipts).await? else {
-            self.leave(
-                "memory_facts",
-                "left_out_its_source_has_no_conversation_here",
-                number,
-            );
-            return Ok(false);
-        };
-        let Some(subject) = self.subject(row, &grounds, homes) else {
-            self.leave(
-                "memory_facts",
-                "left_out_its_person_or_group_is_not_here",
-                number,
-            );
-            return Ok(false);
-        };
-        // A memory rests on something said here. One without any evidence is not shown by the Host.
-        let Some(home) = grounds.first().map(|ground| ground.entry.clone()) else {
-            self.leave("memory_facts", "left_out_no_evidence", number);
-            return Ok(false);
-        };
+        grounds: &[Ground],
+        subject: Subject,
+        from: &[i64],
+    ) -> Result<()> {
         let status = row.string("status");
-        let live = status == "active";
-        let revision = if status == "invalidated" { 2 } else { 1 };
+        // Withdrawn there, by its owner or because its words were wrong. The Host keeps a retraction, so
+        // this stays as one that has no words in any version.
+        let words = status != "invalidated";
+        let revision = if words { 1 } else { 2 };
         let origin = format!("python-upgrade:memory:{number}");
-        let execution = self.execution(db, &origin, &home).await?;
-        for ground in &grounds {
-            self.depend(db, &execution, ground).await?;
-        }
+        let home = self.places[grounds[0].place as usize].entry.clone();
+        // Forgetting the author of any of these messages erases what rests on it.
+        let execution = self.execution(db, &origin, &home, from).await?;
         let id = crate::identity::new_id(db).await?;
-        // The number stays unless the Host has given it to a memory of its own since.
-        let here: i64 = sqlx::query_scalar(
+        sqlx::query(
             "INSERT INTO memory_facts(number,id,kind,person,space,visibility,visibility_entry,fact_key,created_execution,revision,status,title,prompt_before_title)
-             VALUES(CASE WHEN EXISTS(SELECT 1 FROM memory_facts WHERE number=?1) THEN NULL ELSE ?1 END,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) RETURNING number",
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(number)
         .bind(&id)
@@ -416,37 +305,44 @@ impl Import {
         .bind(&subject.space)
         .bind(subject.visibility)
         .bind(&subject.visible_in)
-        .bind(row.string("memory_key"))
+        .bind(if words {
+            row.string("memory_key")
+        } else {
+            format!("withdrawn-{number}")
+        })
         .bind(&execution)
         .bind(revision)
-        .bind(if live { "active" } else { "retracted" })
-        .bind(row.text("title"))
-        .bind(row.0.get("prompt_before_title").and_then(Value::as_str))
-        .fetch_one(&mut *db)
+        .bind(if status == "active" { "active" } else { "retracted" })
+        .bind(row.text("title").filter(|_| words))
+        .bind(row.text("prompt_before_title").filter(|_| words))
+        .execute(&mut *db)
         .await?;
-        if here != number {
-            self.leave(
-                "memory_facts",
-                "also_got_a_new_number",
-                format!("{number}->{here}"),
-            );
-        }
-        self.details(db, row, &id).await?;
-        let created = row.time("created_at").and_then(stamp);
+        self.details(db, row, &id, words).await?;
         for at in 1..=revision {
-            // A retraction is a revision without words.
+            let time = if at == 1 { "created_at" } else { "updated_at" };
             sqlx::query("INSERT INTO memory_versions(fact,revision,body,confidence,execution,created_at) VALUES(?,?,?,?,?,coalesce(?,CURRENT_TIMESTAMP))")
                 .bind(&id)
                 .bind(at)
-                .bind((at == 1).then(|| row.string("content")))
+                .bind(words.then(|| row.string("content")))
                 .bind(row.0.get("confidence").and_then(Value::as_f64))
                 .bind(&execution)
-                .bind(if at == 1 { created.clone() } else { row.time("updated_at").and_then(stamp) })
+                .bind(row.time(time).and_then(stamp))
+                .execute(&mut *db)
+                .await?;
+            // Nothing starts because a memory was taken over: no vector is bought for any version,
+            // whatever becomes active later.
+            sqlx::query("INSERT INTO upgrade_vector_holds(fact,revision) VALUES(?,?)")
+                .bind(&id)
+                .bind(at)
                 .execute(&mut *db)
                 .await?;
         }
-        for ground in &grounds {
-            self.evidence(db, &id, &execution, ground).await?;
+        for ground in grounds {
+            if words {
+                self.evidence(db, &id, &execution, ground).await?;
+            } else {
+                self.count("memory_evidence", "left_out_with_a_withdrawn_memory");
+            }
         }
         if let Some(authority) = authority(row) {
             sqlx::query("INSERT INTO memory_attributions(fact,authority) VALUES(?,?)")
@@ -456,23 +352,39 @@ impl Import {
                 .await?;
         }
         self.contest(db, row, &id).await?;
-        if live {
-            self.quiet(db, row, &id, revision).await?;
+        if words && row.string("kind") == "episode" {
+            // One that Python Yuki had or had not read yet is not read again.
+            sqlx::query("INSERT INTO memory_distill_results(review,episode,episode_revision,fact,revision) VALUES('python-upgrade:'||?1||':1',?1,1,?1,1)")
+                .bind(&id)
+                .execute(&mut *db)
+                .await?;
         }
-        self.facts.insert(number, (id.clone(), here));
-        self.remember("memory_facts", &number.to_string(), &id, given);
-        self.count("memory_facts", "added");
-        Ok(true)
+        self.facts.insert(number, Fact { id, words });
+        self.count(
+            "memory_facts",
+            if words {
+                "added"
+            } else {
+                "added_without_its_withdrawn_words"
+            },
+        );
+        Ok(())
     }
 
-    async fn details(&mut self, db: &mut SqliteConnection, row: &Row, id: &str) -> Result<()> {
+    async fn details(
+        &mut self,
+        db: &mut SqliteConnection,
+        row: &Row,
+        id: &str,
+        words: bool,
+    ) -> Result<()> {
         sqlx::query(
             "INSERT INTO extract_fact_details(fact,category,kind,importance,temporal_mode,valid_from,valid_until) VALUES(?,?,?,?,?,?,?)
              ON CONFLICT(fact) DO UPDATE SET category=excluded.category,kind=excluded.kind,importance=excluded.importance,
              temporal_mode=excluded.temporal_mode,valid_from=excluded.valid_from,valid_until=excluded.valid_until",
         )
         .bind(id)
-        .bind(row.text("category"))
+        .bind(row.text("category").filter(|_| words))
         .bind(row.text("kind"))
         .bind(row.number("importance"))
         .bind(if row.text("valid_until").is_some() { "temporary" } else { "persistent" })
@@ -480,30 +392,6 @@ impl Import {
         .bind(row.time("valid_until").and_then(moment))
         .execute(db)
         .await?;
-        Ok(())
-    }
-
-    /// Nothing starts because a memory was taken over: no vector is bought for it, and an episode that
-    /// Python Yuki had or had not read yet is not read again.
-    async fn quiet(
-        &mut self,
-        db: &mut SqliteConnection,
-        row: &Row,
-        id: &str,
-        revision: i64,
-    ) -> Result<()> {
-        sqlx::query("INSERT INTO upgrade_vector_holds(fact,revision) VALUES(?1,?2) ON CONFLICT(fact) DO UPDATE SET revision=?2")
-            .bind(id)
-            .bind(revision)
-            .execute(&mut *db)
-            .await?;
-        if row.string("kind") == "episode" {
-            sqlx::query("INSERT INTO memory_distill_results(review,episode,episode_revision,fact,revision) VALUES('python-upgrade:'||?1||':'||?2,?1,?2,?1,?2)")
-                .bind(id)
-                .bind(revision)
-                .execute(&mut *db)
-                .await?;
-        }
         Ok(())
     }
 
@@ -552,9 +440,10 @@ impl Import {
                 hash(&json!(["python-upgrade", ground.key])),
                 Some(event),
             ),
+            // No operation has this name, so nothing can be quoted from it.
             (None, _) => (
                 "tool",
-                place_key(execution, &ground.key),
+                json!([execution, format!("python-evidence:{}", ground.key)]).to_string(),
                 hash(&json!(["python-upgrade", ground.key])),
                 None,
             ),
@@ -572,7 +461,7 @@ impl Import {
         .bind(kind)
         .bind(key)
         .bind(version)
-        .bind(&ground.entry)
+        .bind(&self.places[ground.place as usize].entry)
         .bind(&ground.author)
         .bind(event)
         .bind(event.map(|_| &ground.quote))
@@ -584,60 +473,6 @@ impl Import {
         Ok(())
     }
 
-    /// A memory only the previous image changed becomes a new revision here.
-    async fn revise(
-        &mut self,
-        db: &mut SqliteConnection,
-        row: &Row,
-        number: i64,
-        target: &str,
-    ) -> Result<()> {
-        let (here, revision, execution, body): (i64, i64, String, Option<String>) = sqlx::query_as(
-            "SELECT f.number,f.revision,f.created_execution,(SELECT body FROM memory_versions v WHERE v.fact=f.id AND v.revision=f.revision) FROM memory_facts f WHERE f.id=?",
-        )
-        .bind(target)
-        .fetch_one(&mut *db)
-        .await?;
-        let status = row.string("status");
-        let live = status == "active";
-        let content = (status != "invalidated").then(|| row.string("content"));
-        let next = if content == body {
-            revision
-        } else {
-            revision + 1
-        };
-        self.details(db, row, target).await?;
-        sqlx::query("DELETE FROM memory_conflict_flags WHERE fact=?")
-            .bind(target)
-            .execute(&mut *db)
-            .await?;
-        sqlx::query("UPDATE memory_facts SET revision=?,status=?,title=?,fact_key=? WHERE id=?")
-            .bind(next)
-            .bind(if live { "active" } else { "retracted" })
-            .bind(row.text("title"))
-            .bind(row.string("memory_key"))
-            .bind(target)
-            .execute(&mut *db)
-            .await?;
-        if next != revision {
-            sqlx::query("INSERT INTO memory_versions(fact,revision,body,confidence,execution,created_at) VALUES(?,?,?,?,?,coalesce(?,CURRENT_TIMESTAMP))")
-                .bind(target)
-                .bind(next)
-                .bind(content)
-                .bind(row.0.get("confidence").and_then(Value::as_f64))
-                .bind(execution)
-                .bind(row.time("updated_at").and_then(stamp))
-                .execute(&mut *db)
-                .await?;
-        }
-        self.contest(db, row, target).await?;
-        if live && next != revision {
-            self.quiet(db, row, target, next).await?;
-        }
-        self.facts.insert(number, (target.to_owned(), here));
-        Ok(())
-    }
-
     /// A correction points at what it replaced.
     async fn successor(
         &mut self,
@@ -646,9 +481,10 @@ impl Import {
         old: i64,
         authority: Option<&'static str>,
     ) -> Result<()> {
-        let (Some((new_id, _)), Some((old_id, _))) =
-            (self.facts.get(&new).cloned(), self.facts.get(&old).cloned())
-        else {
+        let (Some(new_id), Some(old_id)) = (
+            self.facts.get(&new).map(|fact| fact.id.clone()),
+            self.facts.get(&old).map(|fact| fact.id.clone()),
+        ) else {
             self.leave(
                 "memory_facts",
                 "also_replaces_one_that_is_not_there",
@@ -689,11 +525,16 @@ impl Import {
         Ok(())
     }
 
-    /// The numbers of a list as they are here. None when one of them was not taken over.
+    /// Whether a memory is here with its words.
+    fn told(&self, number: &Value) -> Option<i64> {
+        let number = number.as_i64()?;
+        self.facts.get(&number)?.words.then_some(number)
+    }
+    /// The numbers of a list. None when the words of one of them did not come.
     fn numbers(&self, list: &Value) -> Option<Vec<i64>> {
         list.as_array()?
             .iter()
-            .map(|number| self.facts.get(&number.as_i64()?).map(|fact| fact.1))
+            .map(|number| self.told(number))
             .collect()
     }
     /// The same, without the ones that are not here.
@@ -701,105 +542,48 @@ impl Import {
         list.as_array()
             .into_iter()
             .flatten()
-            .filter_map(|number| self.facts.get(&number.as_i64()?).map(|fact| fact.1))
+            .filter_map(|number| self.told(number))
             .collect()
     }
-    /// A sentence written from memories stays only when all of them are here: it may repeat their words.
-    fn sentences(&self, raw: Option<Value>, topics: bool) -> Value {
-        json!(
-            raw.as_ref()
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|item| {
-                    let numbers = self.numbers(&item["fact_ids"])?;
-                    if numbers.is_empty() || !item["text"].is_string() {
-                        return None;
-                    }
-                    let mut kept = json!({"text":item["text"],"fact_ids":numbers});
-                    if !topics {
-                        kept["section"] = item["section"].clone();
-                    }
-                    Some(kept)
-                })
-                .collect::<Vec<_>>()
-        )
+    /// A sentence written from memories stays only when the words of all of them are here: it may repeat
+    /// them. Says too whether one did not stay.
+    fn sentences(&self, raw: Option<Value>, topics: bool) -> (Value, bool) {
+        let all = match raw {
+            Some(Value::Array(all)) => all,
+            _ => Vec::new(),
+        };
+        let kept: Vec<_> = all
+            .iter()
+            .filter_map(|item| {
+                let numbers = self.numbers(&item["fact_ids"])?;
+                if numbers.is_empty() || !item["text"].is_string() {
+                    return None;
+                }
+                let mut kept = json!({"text":item["text"],"fact_ids":numbers});
+                if !topics {
+                    kept["section"] = item["section"].clone();
+                }
+                Some(kept)
+            })
+            .collect();
+        let lost = kept.len() < all.len();
+        (json!(kept), lost)
     }
     fn impressions(&self, raw: &Value) -> Vec<Value> {
         raw.as_array()
             .into_iter()
             .flatten()
             .filter_map(|item| {
-                let mut item = item.clone();
-                item["fact_id"] = json!(self.facts.get(&item["fact_id"].as_i64()?)?.1);
-                Some(item)
+                self.told(&item["fact_id"])?;
+                Some(item.clone())
             })
             .collect()
     }
-    fn through(&self, number: Option<i64>) -> i64 {
-        let number = number.unwrap_or(0);
-        if self.fresh {
-            return number;
-        }
-        self.facts
-            .iter()
-            .filter(|(source, _)| **source <= number)
-            .map(|(_, (_, here))| *here)
-            .max()
-            .unwrap_or(0)
-    }
 
-    /// Whether to write a row Dream or the owner keeps. Dream's own later choice here stands; two
-    /// different choices by an owner stop the upgrade.
-    async fn layer(
-        &mut self,
-        db: &mut SqliteConnection,
-        table: &'static str,
-        source: &str,
-        target: &str,
-        given: &Value,
-        owner: bool,
-    ) -> Result<bool> {
-        let before = self.conflicts.len();
-        let step = self
-            .step(db, table, source, given, || format!("{table} of {target}"))
-            .await?;
-        if self.conflicts.len() > before && !owner {
-            self.conflicts.truncate(before);
-            self.count(table, "kept_what_this_store_chose_since");
-            return Ok(false);
-        }
-        Ok(match step {
-            Step::Insert => {
-                let here = super::held(db, table, target).await?.is_some();
-                self.count(
-                    table,
-                    if here {
-                        "kept_what_this_store_chose_since"
-                    } else {
-                        "added"
-                    },
-                );
-                !here
-            }
-            Step::Follow(_) => {
-                self.count(table, "updated");
-                true
-            }
-            Step::Keep(_) => {
-                self.count(table, "unchanged");
-                false
-            }
-            Step::Gone => {
-                self.count(table, "erased_here");
-                false
-            }
-        })
-    }
-
-    pub(super) async fn layers(&mut self, db: &mut SqliteConnection) -> Result<()> {
+    /// Answers with the nights Python Yuki dreamt in, or began to.
+    pub(super) async fn layers(&mut self, db: &mut SqliteConnection) -> Result<Vec<String>> {
         let at = stamp(super::now()).ok_or_else(|| crate::refused("the clock cannot be read"))?;
-        self.published(db).await?;
+        let nights = self.published(db).await?;
         for row in self.rows("memory_resident_sets", "ORDER BY id").await? {
             let space = match row.string("owner_kind").as_str() {
                 "self" => None,
@@ -816,34 +600,13 @@ impl Import {
                 },
             };
             let kind = if space.is_some() { "space" } else { "self" };
-            let target = format!("{kind}:{}", space.as_deref().unwrap_or_default());
             let list = row.json("fact_ids_json").unwrap_or(json!([]));
-            let source = row.string("source");
-            let given = json!([list, source]);
-            if !self
-                .layer(
-                    db,
-                    "memory_resident_sets",
-                    &target,
-                    &target,
-                    &given,
-                    source == "owner",
-                )
-                .await?
-            {
-                continue;
-            }
-            sqlx::query("DELETE FROM memory_resident_sets WHERE owner_kind=? AND owner_space IS ?")
-                .bind(kind)
-                .bind(&space)
-                .execute(&mut *db)
-                .await?;
             sqlx::query("INSERT INTO memory_resident_sets(owner_kind,owner_space,fact_numbers,source,considered_through,revision,selected_at,created_at,updated_at,prompt_before) VALUES(?,?,?,?,?,?,?,?,?,?)")
                 .bind(kind)
                 .bind(&space)
                 .bind(json!(self.present(&list)).to_string())
-                .bind(&source)
-                .bind(self.through(row.number("considered_through_fact_id")))
+                .bind(row.string("source"))
+                .bind(row.number("considered_through_fact_id").unwrap_or(0))
                 .bind(row.number("revision").unwrap_or(1))
                 .bind(row.time("selected_at").and_then(stamp))
                 .bind(row.time("created_at").and_then(stamp).unwrap_or_else(|| at.clone()))
@@ -851,14 +614,15 @@ impl Import {
                 .bind(row.json("prompt_before_json").map(|list| json!(self.present(&list)).to_string()))
                 .execute(&mut *db)
                 .await?;
-            self.remember("memory_resident_sets", &target, &target, &given);
+            self.count("memory_resident_sets", "added");
         }
         self.episodes(db, &at).await?;
         self.profiles(db, &at).await?;
-        self.members(db, &at).await
+        self.members(db, &at).await?;
+        Ok(nights)
     }
 
-    fn only_group(&self, row: &Row, name: &str) -> Option<String> {
+    pub(super) fn only_group(&self, row: &Row, name: &str) -> Option<String> {
         match self.spaces.get(row.text(name)?).map(Vec::as_slice) {
             Some([only]) => Some(only.clone()),
             _ => None,
@@ -869,12 +633,9 @@ impl Import {
         for row in self.rows("memory_episode_indexes", "ORDER BY id").await? {
             let kind = row.string("owner_kind");
             let owner = if kind == "private" {
-                let person = row.string("owner_person_id");
-                if self.withheld.contains(&person) {
-                    self.count("memory_episode_indexes", "withheld_forgotten_here");
-                    continue;
-                }
-                self.persons.get(&person).cloned()
+                row.text("owner_person_id")
+                    .filter(|person| self.roots.contains_key(*person))
+                    .map(str::to_owned)
             } else {
                 self.only_group(&row, "owner_space_id")
             };
@@ -886,43 +647,23 @@ impl Import {
                 );
                 continue;
             };
-            let target = format!("{kind}:{owner}");
             let recent = row.json("recent_fact_ids_json").unwrap_or(json!([]));
             let memorable = row.json("memorable_json").unwrap_or(json!([]));
-            let given = json!([recent, memorable, row.is("locked")]);
-            if !self
-                .layer(
-                    db,
-                    "memory_episode_indexes",
-                    &target,
-                    &target,
-                    &given,
-                    row.is("locked"),
-                )
-                .await?
-            {
-                continue;
-            }
             // "null": the row was made after the last publication, so no prompt shows it yet.
             let before = row.json("prompt_before_json").map(|saved| {
                 if saved.is_null() {
                     return saved;
                 }
                 json!({"window":self.present(&saved["window"]),"memorable":self.impressions(&saved["memorable"]),
-                    "months":saved["months"],"through":self.through(saved["through_fact_id"].as_i64()),"as_of":saved["as_of"]})
+                    "months":saved["months"],"through":saved["through_fact_id"].as_i64().unwrap_or(0),"as_of":saved["as_of"]})
             });
-            sqlx::query("DELETE FROM memory_episode_indexes WHERE owner_kind=? AND owner_id=?")
-                .bind(&kind)
-                .bind(&owner)
-                .execute(&mut *db)
-                .await?;
             sqlx::query("INSERT INTO memory_episode_indexes(owner_kind,owner_id,recent,memorable,months,through,locked,revision,as_of,created_at,updated_at,prompt_before) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
                 .bind(&kind)
                 .bind(&owner)
                 .bind(json!(self.present(&recent)).to_string())
                 .bind(json!(self.impressions(&memorable)).to_string())
                 .bind(row.json("month_counts_json").unwrap_or(json!({})).to_string())
-                .bind(self.through(row.number("through_fact_id")))
+                .bind(row.number("through_fact_id").unwrap_or(0))
                 .bind(row.is("locked"))
                 .bind(row.number("revision").unwrap_or(1))
                 .bind(row.time("as_of").and_then(stamp))
@@ -931,67 +672,19 @@ impl Import {
                 .bind(before.map(|saved| saved.to_string()))
                 .execute(&mut *db)
                 .await?;
-            self.remember("memory_episode_indexes", &target, &target, &given);
+            self.count("memory_episode_indexes", "added");
         }
         Ok(())
     }
 
     async fn profiles(&mut self, db: &mut SqliteConnection, at: &str) -> Result<()> {
-        let mut versions = HashMap::<i64, Vec<Row>>::new();
-        for row in self
-            .rows("memory_profile_versions", "ORDER BY profile_id,version")
-            .await?
-        {
-            versions
-                .entry(row.number("profile_id").unwrap_or(0))
-                .or_default()
-                .push(row);
-        }
         for row in self.rows("memory_profiles", "ORDER BY id").await? {
-            let written = versions
-                .remove(&row.number("id").unwrap_or(0))
-                .unwrap_or_default();
             let person = row.string("person_id");
-            let count = |run: &mut Self, what: &'static str| {
-                for _ in &written {
-                    run.count("memory_profile_versions", what);
-                }
-            };
-            if self.withheld.contains(&person) {
-                self.count("memory_profiles", "withheld_forgotten_here");
-                count(self, "withheld_forgotten_here");
+            if !self.roots.contains_key(&person) {
+                self.leave("memory_profiles", "left_out_owner_unknown", row.key("id"));
                 continue;
             }
-            let Some(person) = self.persons.get(&person).cloned() else {
-                continue;
-            };
             let audience = row.string("audience");
-            let target = format!("{person}:{audience}");
-            let given = json!([row.number("current_version"), row.is("locked")]);
-            if !self
-                .layer(
-                    db,
-                    "memory_profiles",
-                    &target,
-                    &target,
-                    &given,
-                    row.is("locked"),
-                )
-                .await?
-            {
-                count(self, "with_their_profile");
-                continue;
-            }
-            for statement in [
-                "DELETE FROM memory_profile_versions WHERE person=? AND audience=?",
-                "DELETE FROM memory_profiles WHERE person=? AND audience=?",
-            ] {
-                sqlx::query(statement)
-                    .bind(&person)
-                    .bind(&audience)
-                    .execute(&mut *db)
-                    .await?;
-            }
             sqlx::query("INSERT INTO memory_profiles(person,audience,version,prompt_before_version,signature,attempted_at,locked,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)")
                 .bind(&person)
                 .bind(&audience)
@@ -1004,9 +697,22 @@ impl Import {
                 .bind(row.time("updated_at").and_then(stamp).unwrap_or_else(|| at.into()))
                 .execute(&mut *db)
                 .await?;
+            let written = self
+                .rows(
+                    "memory_profile_versions",
+                    &format!(
+                        "WHERE profile_id={} ORDER BY version",
+                        row.number("id").unwrap_or(0)
+                    ),
+                )
+                .await?;
+            // Why a version was written can repeat the line it removed, so from the first line that did
+            // not come on, no reason does.
+            let mut lost = false;
             for version in &written {
-                let entries = self.sentences(version.json("entries_json"), false);
-                let topics = self.sentences(version.json("topics_json"), true);
+                let (entries, some) = self.sentences(version.json("entries_json"), false);
+                let (topics, more) = self.sentences(version.json("topics_json"), true);
+                lost |= some || more;
                 sqlx::query("INSERT INTO memory_profile_versions(person,audience,version,entries,topics,source,reason,created_at) VALUES(?,?,?,?,?,?,?,?)")
                     .bind(&person)
                     .bind(&audience)
@@ -1014,39 +720,33 @@ impl Import {
                     .bind(entries.to_string())
                     .bind(topics.to_string())
                     .bind(version.string("source"))
-                    .bind(version.text("reason").unwrap_or("python-upgrade"))
+                    .bind(
+                        version
+                            .text("reason")
+                            .filter(|_| !lost)
+                            .unwrap_or("python-upgrade"),
+                    )
                     .bind(version.time("created_at").and_then(stamp).unwrap_or_else(|| at.into()))
                     .execute(&mut *db)
                     .await?;
                 self.count("memory_profile_versions", "taken_over");
             }
-            self.remember("memory_profiles", &target, &target, &given);
+            self.count("memory_profiles", "added");
         }
         Ok(())
     }
 
-    /// The people a group's prompt introduces. Only where the Host has not chosen yet.
+    /// The people a group's prompt introduces.
     async fn members(&mut self, db: &mut SqliteConnection, at: &str) -> Result<()> {
-        let taken: HashSet<String> = sqlx::query_scalar(
-            "SELECT space FROM memory_space_members UNION SELECT space FROM memory_prompt_members",
-        )
-        .fetch_all(&mut *db)
-        .await?
-        .into_iter()
-        .collect();
         for row in self
             .rows("memory_space_members", "ORDER BY space_id,position")
             .await?
         {
             let person = row.string("person_id");
-            if self.withheld.contains(&person) {
-                self.count("memory_space_members", "withheld_forgotten_here");
-                continue;
-            }
-            let (Some(space), Some(person)) = (
-                self.only_group(&row, "space_id"),
-                self.persons.get(&person).cloned(),
-            ) else {
+            let Some(space) = self
+                .only_group(&row, "space_id")
+                .filter(|_| self.roots.contains_key(&person))
+            else {
                 self.leave(
                     "memory_space_members",
                     "left_out_group_unknown",
@@ -1054,10 +754,6 @@ impl Import {
                 );
                 continue;
             };
-            if taken.contains(&space) {
-                self.count("memory_space_members", "kept_what_this_store_chose_since");
-                continue;
-            }
             sqlx::query("INSERT OR IGNORE INTO memory_space_members(space,position,person,source,updated_at) VALUES(?,?,?,?,?)")
                 .bind(space)
                 .bind(row.number("position"))
@@ -1072,11 +768,8 @@ impl Import {
             .rows("memory_prompt_members", "ORDER BY space_id")
             .await?
         {
-            let Some(space) = self
-                .only_group(&row, "space_id")
-                .filter(|space| !taken.contains(space))
-            else {
-                self.count("memory_prompt_members", "kept_what_this_store_chose_since");
+            let Some(space) = self.only_group(&row, "space_id") else {
+                self.count("memory_prompt_members", "left_out_group_unknown");
                 continue;
             };
             let people: Vec<String> = row
@@ -1085,9 +778,9 @@ impl Import {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|id| id.as_str())
-                .filter(|id| !self.withheld.contains(*id))
-                .filter_map(|id| self.persons.get(id).cloned())
+                .filter_map(Value::as_str)
+                .filter(|person| self.roots.contains_key(*person))
+                .map(str::to_owned)
                 .collect();
             sqlx::query("INSERT INTO memory_prompt_members(space,person_ids) VALUES(?,?)")
                 .bind(space)
@@ -1101,24 +794,11 @@ impl Import {
 
     /// Prompts show what the last Dream published. That one ran in the previous image: what it had
     /// published counts as published here, and what changed after it waits for the next one.
-    async fn published(&mut self, db: &mut SqliteConnection) -> Result<()> {
-        for run in self.rows("memory_dream_runs", "").await? {
+    async fn published(&mut self, db: &mut SqliteConnection) -> Result<Vec<String>> {
+        let mut nights = Vec::new();
+        for run in self.rows("memory_dream_runs", "ORDER BY id").await? {
             self.count("memory_dream_runs", "the_last_published_one_is_taken_over");
-            // A night the previous image ran, or began, is not run and paid for again.
-            if let Some(slot) = run.text("scheduled_slot") {
-                let id = crate::identity::new_id(db).await?;
-                sqlx::query("INSERT INTO memory_upkeep_runs(id,plugin,kind,slot,state,phase,completed_at) VALUES(?,'python-upgrade','dream',?,'completed','finish',CURRENT_TIMESTAMP) ON CONFLICT DO NOTHING")
-                    .bind(id)
-                    .bind(slot)
-                    .execute(&mut *db)
-                    .await?;
-            }
-        }
-        let any: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memory_dream_runs)")
-            .fetch_one(&mut *db)
-            .await?;
-        if any {
-            return Ok(());
+            nights.extend(run.text("scheduled_slot").map(str::to_owned));
         }
         let marks = self.has("memory_dream_runs", "published_state_event_id");
         let rows = self
@@ -1133,9 +813,9 @@ impl Import {
             )
             .await?;
         let Some(run) = rows.first() else {
-            return Ok(());
+            return Ok(nights);
         };
-        let snapshot = self.through(run.number("snapshot_max_fact_id"));
+        let snapshot = run.number("snapshot_max_fact_id").unwrap_or(0);
         let done = run
             .time("published_at")
             .or(run.time("completed_at"))
@@ -1155,7 +835,7 @@ impl Import {
             .execute(&mut *db)
             .await?;
         let Some(mark) = run.number("published_state_event_id") else {
-            return Ok(());
+            return Ok(nights);
         };
         let mut seen = HashSet::new();
         for row in self
@@ -1168,28 +848,17 @@ impl Import {
             let Some(number) = row.number("fact_id").filter(|number| seen.insert(*number)) else {
                 continue;
             };
-            let Some((fact, _)) = self.facts.get(&number) else {
+            let Some(fact) = self.facts.get(&number) else {
                 continue;
             };
             let active = row.string("from_status") == "active"
                 && row.string("from_conflict_state") != "contested";
             sqlx::query("INSERT INTO memory_fact_state_events(fact,revision,was_active) SELECT id,revision,? FROM memory_facts WHERE id=?")
                 .bind(active)
-                .bind(fact)
+                .bind(&fact.id)
                 .execute(&mut *db)
                 .await?;
         }
-        Ok(())
+        Ok(nights)
     }
-}
-
-/// The key of evidence that is only a place: no operation has this name, so nothing can be quoted from it.
-fn place_key(execution: &str, evidence: &str) -> String {
-    json!([execution, format!("python-evidence:{evidence}")]).to_string()
-}
-
-/// The message an evidence row goes back to: its own, or the one that led to a tool's result.
-fn source_event(row: &Row, receipts: &HashMap<i64, i64>) -> Option<i64> {
-    row.number("event_id")
-        .or_else(|| receipts.get(&row.number("tool_receipt_id")?).copied())
 }

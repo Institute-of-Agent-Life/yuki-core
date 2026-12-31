@@ -153,18 +153,54 @@ fn create_file(path: &Path, bytes: &[u8]) -> Result<()> {
 pub struct Owner {
     _file: std::sync::Arc<File>,
     _legacy: Option<std::sync::Arc<File>>,
+    /// The lock of a Python Yuki whose database is still here.
+    _python: Option<std::sync::Arc<File>>,
     pub data: PathBuf,
 }
 
 impl Owner {
     pub fn acquire(data: &Path) -> Result<Self> {
+        let mut owner = Self::upgrading(data)?;
+        owner._python = crate::upgrade::host_guard(&owner.data)?.map(std::sync::Arc::new);
+        Ok(owner)
+    }
+    /// For `upgrade`, which holds the Python Bot's lock itself.
+    pub(crate) fn upgrading(data: &Path) -> Result<Self> {
         let mut owner = Self::lock_directory(data)?;
         owner._legacy = crate::cutover::writer_guard(&owner.data)?.map(std::sync::Arc::new);
         Ok(owner)
     }
+    /// The directory's lock, or None while another process writes there.
+    pub(crate) fn vacant(data: &Path) -> Result<Option<Self>> {
+        let data = data.canonicalize()?;
+        let file = Self::lock_file(&data)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self {
+                _file: std::sync::Arc::new(file),
+                _legacy: None,
+                _python: None,
+                data,
+            })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
 
     pub(crate) fn lock_directory(data: &Path) -> Result<Self> {
         let data = data.canonicalize()?;
+        let file = Self::lock_file(&data)?;
+        file.try_lock().map_err(|error| {
+            crate::refused(format!("data directory writer unavailable: {error}"))
+        })?;
+        Ok(Self {
+            _file: std::sync::Arc::new(file),
+            _legacy: None,
+            _python: None,
+            data,
+        })
+    }
+
+    fn lock_file(data: &Path) -> Result<File> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -172,14 +208,6 @@ impl Owner {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options.open(data.join(".owner.lock"))?;
-        file.try_lock().map_err(|error| {
-            crate::refused(format!("data directory writer unavailable: {error}"))
-        })?;
-        Ok(Self {
-            _file: std::sync::Arc::new(file),
-            _legacy: None,
-            data,
-        })
+        Ok(options.open(data.join(".owner.lock"))?)
     }
 }

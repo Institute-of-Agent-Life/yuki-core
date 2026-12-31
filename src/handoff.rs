@@ -67,7 +67,7 @@ async fn ordinary(db: &mut SqliteConnection, name: &str) -> Result<bool> {
     }
 }
 
-async fn select(db: &mut SqliteConnection, spec: &tables::Table) -> Result<String> {
+async fn select(db: &mut SqliteConnection, spec: &tables::Table, live: bool) -> Result<String> {
     let fields: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
         .bind(spec.name)
         .fetch_all(db)
@@ -76,6 +76,7 @@ async fn select(db: &mut SqliteConnection, spec: &tables::Table) -> Result<Strin
         .fields
         .split_whitespace()
         .filter(|f| fields.iter().any(|n| n.as_str() == *f))
+        .filter(|f| !(live && tables::WORDS.contains(f)))
         .map(|f| format!("'{f}',\"{f}\""))
         .collect::<Vec<_>>();
     for name in std::iter::once(spec.key).chain(spec.identities().split_whitespace()) {
@@ -94,7 +95,12 @@ async fn select(db: &mut SqliteConnection, spec: &tables::Table) -> Result<Strin
 
 pub async fn run(data: &Path, options: Options) -> Result<Value> {
     let owner = Owner::acquire(data)?;
-    import_locked(&owner, options, Origin::Snapshot, &|| Ok(())).await
+    import_locked(
+        &owner.data.join("handoff.sqlite"),
+        options,
+        Origin::Snapshot,
+    )
+    .await
 }
 
 /// Which snapshot an import reads, and what may follow an earlier one.
@@ -104,10 +110,11 @@ enum Origin {
     Snapshot,
     /// The same rule, for the copy a cutover keeps in the data directory.
     Cutover,
-    /// The Python database in this data directory, as it is now. It replaces the last import of
-    /// it: the previous image may have written it again without a new message. An older one, or
-    /// one that holds other messages under the same numbers, is refused.
+    /// The settled copy of the Python database an upgrade reads, whole.
     Upgrade,
+    /// The same, when the Host's own store took its people, chats and memories. Only work, payments and
+    /// deliveries stay here, and without a word anybody wrote: a later forget has nothing to find.
+    Live,
 }
 
 /// Whether an imported table's rows are read, so that a report can name the others.
@@ -134,35 +141,45 @@ pub(crate) async fn import_cutover(
         watermark,
         forgotten,
     };
-    import_locked(owner, options, Origin::Cutover, &|| Ok(())).await
+    import_locked(&owner.data.join("handoff.sqlite"), options, Origin::Cutover).await
 }
 
-/// Import a settled copy of the data directory's own Python database.
+/// Import the settled copy an upgrade reads into a new history file.
 pub(crate) async fn import_upgrade(
-    owner: &Owner,
+    destination: &Path,
     snapshot: PathBuf,
     watermark: i64,
-    forgotten: Vec<String>,
-    unchanged: &(dyn Fn() -> Result<()> + Sync),
+    live: bool,
 ) -> Result<Value> {
     let options = Options {
         sha256: digest(&snapshot)?,
         snapshot,
         watermark,
-        forgotten,
+        forgotten: Vec::new(),
     };
-    import_locked(owner, options, Origin::Upgrade, unchanged).await
+    let origin = if live { Origin::Live } else { Origin::Upgrade };
+    import_locked(destination, options, origin).await
 }
 
-async fn import_locked(
-    owner: &Owner,
-    options: Options,
-    origin: Origin,
-    unchanged: &(dyn Fn() -> Result<()> + Sync),
-) -> Result<Value> {
+/// The digest and the watermark of the last import into a history file; None in any other file.
+pub(crate) async fn imported(history: &Path) -> Option<(String, i64)> {
+    let options = SqliteConnectOptions::new()
+        .filename(history)
+        .pragma("trusted_schema", "OFF");
+    let mut db = SqliteConnection::connect_with(&options).await.ok()?;
+    let found = sqlx::query_as("SELECT digest,watermark FROM source_import WHERE id=1")
+        .fetch_optional(&mut db)
+        .await
+        .ok()
+        .flatten();
+    db.close().await.ok()?;
+    found
+}
+
+async fn import_locked(destination: &Path, options: Options, origin: Origin) -> Result<Value> {
     let source = options.snapshot.canonicalize()?;
-    let destination = owner.data.join("handoff.sqlite");
-    if (origin == Origin::Snapshot && source.starts_with(&owner.data))
+    let directory = destination.parent().ok_or("history without a directory")?;
+    if (origin == Origin::Snapshot && source.starts_with(directory))
         || !source.is_file()
         || options.watermark < 0
         || options.sha256 != digest(&source)?
@@ -196,12 +213,15 @@ async fn import_locked(
             if number < table.since {
                 return Err("table newer than the declared revision".into());
             }
-            projections.push((table, select(&mut src, table).await?));
+            projections.push((
+                table,
+                select(&mut src, table, origin == Origin::Live).await?,
+            ));
         } else if table.required {
             return Err(format!("missing identity or evidence table {}", table.name).into());
         }
     }
-    match fs::symlink_metadata(&destination) {
+    match fs::symlink_metadata(destination) {
         Ok(m) => {
             if !m.is_file() {
                 return Err("unexpected destination type".into());
@@ -222,7 +242,7 @@ async fn import_locked(
                 use std::os::unix::fs::OpenOptionsExt;
                 file.mode(0o600);
             }
-            file.open(&destination)?;
+            file.open(destination)?;
         }
         Err(e) => return Err(e.into()),
     }
@@ -243,8 +263,7 @@ async fn import_locked(
             .fetch_optional(&mut *tx)
             .await?;
     if previous.as_ref().is_some_and(|(hash, mark)| {
-        options.watermark < *mark
-            || origin != Origin::Upgrade && options.watermark == *mark && options.sha256 != *hash
+        options.watermark < *mark || options.watermark == *mark && options.sha256 != *hash
     }) {
         return Err("stale or conflicting snapshot barrier".into());
     }
@@ -267,19 +286,17 @@ async fn import_locked(
             .await?
             .into_iter()
             .collect();
-        sqlx::raw_sql(
-            "CREATE TEMP TABLE earlier AS SELECT namespace,source_key,json_extract(payload,'$.occurred_at') AS at
-              FROM history WHERE domain='chat_events' AND payload IS NOT NULL;
-             DELETE FROM history;",
-        )
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("DELETE FROM history").execute(&mut *tx).await?;
         let mut state = classify::State::new(redacted);
         for (table, sql) in projections {
             let mut rows = sqlx::query(&sql).fetch(&mut src);
             while let Some(row) = rows.try_next().await? {
                 let raw: Value = serde_json::from_str(row.try_get("projection")?)?;
+                // Every row is read either way: whose a work was takes the people and chats to say.
                 let item = state.project(table, raw)?;
+                if origin == Origin::Live && !tables::WORK.contains(&table.name) {
+                    continue;
+                }
                 sqlx::query("INSERT INTO history VALUES(?,?,?,?,?)")
                     .bind(table.name)
                     .bind(item.namespace)
@@ -291,15 +308,6 @@ async fn import_locked(
             }
         }
         state.finish(&mut tx).await?;
-        let conflicting: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM earlier e JOIN history h ON h.domain='chat_events' AND h.namespace=e.namespace
-              AND h.source_key=e.source_key WHERE h.payload IS NOT NULL AND json_extract(h.payload,'$.occurred_at') IS NOT e.at)",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        if origin == Origin::Upgrade && conflicting {
-            return Err("stale or conflicting snapshot barrier".into());
-        }
         sqlx::query("INSERT OR REPLACE INTO source_import VALUES(1,?,?,?)")
             .bind(&options.sha256)
             .bind(options.watermark)
@@ -322,7 +330,6 @@ async fn import_locked(
     if options.sha256 != digest(&source)? {
         return Err("snapshot changed during import".into());
     }
-    unchanged()?;
     tx.commit().await?;
     out.close().await?;
     src.close().await?;

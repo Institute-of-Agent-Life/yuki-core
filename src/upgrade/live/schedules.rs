@@ -1,32 +1,105 @@
 //! Reminders and recurring tasks people set.
-use super::{Import, Step};
+use super::{Import, Row};
 use crate::{Result, work::schedule::Trigger};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::SqliteConnection;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+
+/// What the previous image had begun of one task.
+#[derive(Default)]
+struct Begun {
+    /// Runs whose outcome nobody knows. They count against the task's limit.
+    open: i64,
+    /// Its next occurrence is among those that began, or were settled.
+    next: bool,
+}
+
+/// Where a task stands once whatever began is taken as done.
+struct Standing {
+    status: &'static str,
+    due: Option<i64>,
+    runs: i64,
+    note: Option<&'static str>,
+}
+
+fn standing(row: &Row, trigger: &Trigger, begun: &Begun, zone: &str, clock: i64) -> Standing {
+    let planned = row.time("next_run_at");
+    let limit = row.number("max_runs");
+    // Claimed for a run that was not written down yet.
+    let claimed = row.text("claimed_by").is_some() && planned.is_some() && !begun.next;
+    let begun_next = begun.next || claimed;
+    let mut now = Standing {
+        status: match row.string("status").as_str() {
+            "active" => "active",
+            "paused" => "paused",
+            "completed" => "completed",
+            "cancelled" => "cancelled",
+            "failed" => "failed",
+            _ => "blocked",
+        },
+        due: planned,
+        runs: row.number("run_count").unwrap_or(0) + begun.open + i64::from(claimed),
+        note: begun_next.then_some("also_had_begun_its_next_run_which_is_not_repeated"),
+    };
+    if !matches!(now.status, "active" | "paused") {
+        now.due = None;
+        return now;
+    }
+    if matches!(trigger, Trigger::Once { .. } | Trigger::After { .. }) {
+        if begun_next || begun.open > 0 || planned.is_none_or(|planned| planned <= clock) {
+            // It ran, may have run, or its time has passed. Nobody is reminded late or twice.
+            now.status = "failed";
+            now.due = None;
+            now.note = Some(if begun_next || begun.open > 0 {
+                "also_had_begun_its_only_run_which_is_not_repeated"
+            } else {
+                "also_was_due_while_nothing_ran_and_is_over"
+            });
+        }
+        return now;
+    }
+    // A recurring run nobody made while Yuki was stopped is missed, as it was before.
+    if let Some(planned) = planned.filter(|planned| begun_next || *planned <= clock) {
+        now.due = trigger
+            .after_completion(planned, clock, zone)
+            .ok()
+            .flatten();
+    }
+    if limit.is_some_and(|limit| now.runs >= limit) {
+        now.status = "completed";
+        now.due = None;
+    } else if now.due.is_none() && now.status == "active" {
+        now.status = "blocked";
+    }
+    now
+}
 
 impl Import {
     pub(super) async fn schedules(&mut self, db: &mut SqliteConnection) -> Result<()> {
-        let mut versions = HashMap::new();
+        let mut begun = HashMap::<i64, Begun>::new();
         for row in self
-            .rows("automation_versions", "ORDER BY automation_id,version")
+            .rows(
+                "automation_runs",
+                "WHERE status='running' OR scheduled_for=(SELECT next_run_at FROM automations a WHERE a.id=automation_id)",
+            )
             .await?
         {
-            // The last one is what runs.
-            versions.insert(row.number("automation_id").unwrap_or(0), row);
+            let task = begun
+                .entry(row.number("automation_id").unwrap_or(0))
+                .or_default();
+            task.open += i64::from(row.string("status") == "running");
+            let next: Option<String> =
+                sqlx::query_scalar("SELECT next_run_at||'' FROM automations WHERE id=?")
+                    .bind(row.number("automation_id"))
+                    .fetch_optional(&mut self.source)
+                    .await?
+                    .flatten();
+            task.next |= next.as_deref().and_then(super::milliseconds) == row.time("scheduled_for")
+                && next.is_some();
         }
-        let started: HashSet<(i64, Option<i64>)> = self
-            .rows("automation_runs", "")
-            .await?
-            .iter()
-            .map(|row| {
-                (
-                    row.number("automation_id").unwrap_or(0),
-                    row.time("scheduled_for"),
-                )
-            })
-            .collect();
         let clock = super::now();
+        // The message that asked for a task, and the ended execution of its answer.
+        let mut asked = HashMap::<i64, String>::new();
         for row in self.rows("automations", "ORDER BY id").await? {
             let id = row
                 .number("id")
@@ -37,19 +110,46 @@ impl Import {
                 continue;
             }
             let owner = row.string("canonical_creator_person_id");
-            let asked = row.number("source_event_id");
-            if self.withheld.contains(&owner)
-                || asked.is_some_and(|event| self.erased.contains(&event))
-            {
-                self.count("automations", "withheld_forgotten_here");
-                continue;
-            }
-            let Some(owner) = self.persons.get(&owner).cloned() else {
+            if !self.roots.contains_key(&owner) {
                 self.leave("automations", "left_out_owner_unknown", id);
                 continue;
+            }
+            // The Host runs a task with the authority of the message that asked for it.
+            let Some((event, said, person)) = row.number("source_event_id").and_then(|event| {
+                let said = *self.said.get(&event)?;
+                Some((event, said, self.speaker(said)?.to_owned()))
+            }) else {
+                self.leave(
+                    "automations",
+                    "left_out_the_message_that_asked_is_not_here",
+                    id,
+                );
+                continue;
             };
-            let script = versions
-                .get(&id)
+            // Where it answers. The same conversation, or nowhere: another one could be a wider audience.
+            if let Some(place) = row.text("canonical_conversation_id")
+                && self.conversations.get(place) != Some(&said.place)
+            {
+                self.leave(
+                    "automations",
+                    "left_out_it_answers_in_another_conversation",
+                    id,
+                );
+                continue;
+            }
+            if !self.same(&person, &owner) {
+                self.leave("automations", "left_out_somebody_else_asked", id);
+                continue;
+            }
+            // The last version is what runs.
+            let version = self
+                .rows(
+                    "automation_versions",
+                    &format!("WHERE automation_id={id} ORDER BY version DESC LIMIT 1"),
+                )
+                .await?;
+            let script = version
+                .first()
                 .and_then(|version| version.json("script_json"))
                 .unwrap_or(Value::Null);
             let trigger = if script["trigger"].is_object() {
@@ -71,200 +171,134 @@ impl Import {
                 .filter(|zone| zone.parse::<chrono_tz::Tz>().is_ok())
                 .unwrap_or(&self.zone)
                 .to_owned();
-            let mut status = row.string("status");
-            let mut due = row.time("next_run_at");
-            // An occurrence that began in the previous image may have run, been paid for and been
-            // answered. Its outcome is not known here, so it is not run again.
-            let begun =
-                due.is_some() && (row.text("claimed_by").is_some() || started.contains(&(id, due)));
-            if let Some(planned) = due.filter(|_| begun) {
-                due = trigger.after_completion(planned, clock, &zone)?;
-                if due.is_none() && status == "active" {
-                    status = "blocked".into();
-                }
-                self.leave(
-                    "automations",
-                    "also_had_begun_its_next_run_which_is_not_repeated",
-                    id,
-                );
+            let now = standing(
+                &row,
+                &trigger,
+                begun.get(&id).unwrap_or(&Begun::default()),
+                &zone,
+                clock,
+            );
+            if let Some(note) = now.note {
+                self.leave("automations", note, id);
             }
-            // A recurring run nobody made while Yuki was stopped is missed, as it was before. A single
-            // reminder is still owed.
-            if let Some(planned) = due.filter(|planned| *planned <= clock)
-                && let Some(next) = trigger.after_completion(planned, clock, &zone)?
-            {
-                due = Some(next);
-            }
-            if !matches!(status.as_str(), "active" | "paused") {
-                due = None;
-            } else if due.is_none() && status == "active" {
-                status = "blocked".into();
-            }
-            let definition = json!([goal, script["name"], serde_json::to_string(&trigger)?, zone]);
-            let given = json!([row.string("status"), definition, row.number("max_runs")]);
-            let before = self.conflicts.len();
-            let step = self
-                .step(db, "automations", &id.to_string(), &given, || {
-                    format!("scheduled task {id}")
-                })
-                .await?;
-            let (target, write) = match step {
-                Step::Insert => {
-                    let Some(target) = self
-                        .add_schedule(db, id, &owner, asked, (&status, due), &row)
-                        .await?
-                    else {
-                        continue;
-                    };
-                    self.count("automations", "added");
-                    (target, true)
-                }
-                Step::Follow(target) => {
-                    self.count("automations", "updated");
-                    sqlx::query("UPDATE schedules SET version=version+1,status=?,next_due=?,max_runs=?,run_count=max(run_count,?) WHERE id=?")
-                        .bind(&status)
-                        .bind(due)
-                        .bind(row.number("max_runs"))
-                        .bind(row.number("run_count").unwrap_or(0))
-                        .bind(target.parse::<i64>()?)
+            let execution = match asked.get(&event) {
+                Some(execution) => execution.clone(),
+                None => {
+                    let execution = crate::identity::new_id(db).await?;
+                    sqlx::query("INSERT INTO executions(id,source,original_actor,state) VALUES(?,?,?,'completed')")
+                        .bind(&execution)
+                        .bind(event)
+                        .bind(&person)
                         .execute(&mut *db)
                         .await?;
-                    (target.parse()?, true)
-                }
-                Step::Keep(target) => {
-                    let target: i64 = target.parse()?;
-                    let here: Option<String> =
-                        sqlx::query_scalar("SELECT status FROM schedules WHERE id=?")
-                            .bind(target)
-                            .fetch_optional(&mut *db)
-                            .await?;
-                    if self.conflicts.len() > before && here.as_deref() == Some(status.as_str()) {
-                        // Both came to the same end.
-                        self.conflicts.truncate(before);
-                    }
-                    // What the previous image ran in the meantime is not run a second time.
-                    sqlx::query("UPDATE schedules SET next_due=max(next_due,?1),run_count=max(run_count,?2) WHERE id=?3 AND status='active' AND ?1 IS NOT NULL AND next_due IS NOT NULL")
-                        .bind(due)
-                        .bind(row.number("run_count").unwrap_or(0))
-                        .bind(target)
-                        .execute(&mut *db)
-                        .await?;
-                    self.count("automations", "unchanged");
-                    (target, false)
-                }
-                Step::Gone => {
-                    self.count("automations", "erased_here");
-                    continue;
+                    super::untraced(db, &execution).await?;
+                    asked.insert(event, execution.clone());
+                    execution
                 }
             };
-            if !write {
-                continue;
-            }
+            sqlx::query(
+                "INSERT INTO schedules(id,owner,creator_execution,entry,status,next_due,run_count,max_runs) VALUES(?,?,?,?,?,?,?,?)",
+            )
+            .bind(id)
+            .bind(&owner)
+            .bind(&execution)
+            .bind(&self.place(said).entry)
+            .bind(now.status)
+            .bind(now.due)
+            .bind(now.runs)
+            .bind(row.number("max_runs"))
+            .execute(&mut *db)
+            .await?;
             sqlx::query("INSERT INTO schedule_versions(schedule,version,goal,name,trigger_json,zone) SELECT id,version,?2,?3,?4,?5 FROM schedules WHERE id=?1")
-                .bind(target)
+                .bind(id)
                 .bind(goal)
                 .bind(script["name"].as_str().filter(|name| !name.trim().is_empty()))
                 .bind(serde_json::to_string(&trigger)?)
                 .bind(&zone)
                 .execute(&mut *db)
                 .await?;
-            sqlx::query("INSERT OR IGNORE INTO schedule_sources(schedule,version,event) SELECT s.id,s.version,x.source FROM schedules s JOIN executions x ON x.id=s.creator_execution WHERE s.id=? AND x.source IS NOT NULL")
-                .bind(target)
+            sqlx::query("INSERT OR IGNORE INTO schedule_sources(schedule,version,event) SELECT id,version,?2 FROM schedules WHERE id=?1")
+                .bind(id)
+                .bind(event)
                 .execute(&mut *db)
                 .await?;
-            self.remember("automations", &id.to_string(), &target.to_string(), &given);
+            self.count("automations", "added");
         }
         Ok(())
     }
+}
 
-    /// The Host runs a task with the authority of the message that asked for it.
-    async fn add_schedule(
-        &mut self,
-        db: &mut SqliteConnection,
-        id: i64,
-        owner: &str,
-        asked: Option<i64>,
-        (status, due): (&str, Option<i64>),
-        row: &super::Row,
-    ) -> Result<Option<i64>> {
-        let said = asked
-            .and_then(|event| self.said.get(&event))
-            .filter(|said| said.message && said.person.is_some())
-            .cloned();
-        let Some(said) = said else {
-            self.leave(
-                "automations",
-                "left_out_the_message_that_asked_is_not_here",
-                id,
-            );
-            return Ok(None);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn stands(trigger: Value, row: Value, begun: Begun) -> (&'static str, bool, i64) {
+        let Value::Object(row) = row else {
+            unreachable!()
         };
-        // Where it answers. The same conversation, or nowhere: another one could be a wider audience.
-        if let Some(place) = row.text("canonical_conversation_id")
-            && self.places.get(place).map(|place| &place.entry) != Some(&said.entry)
-        {
-            self.leave(
-                "automations",
-                "left_out_it_answers_in_another_conversation",
-                id,
-            );
-            return Ok(None);
-        }
-        let person = said.person.unwrap_or_default();
-        let same: bool = sqlx::query_scalar(
-            "SELECT (SELECT coalesce(current_root,id) FROM persons WHERE id=?)=(SELECT coalesce(current_root,id) FROM persons WHERE id=?)",
-        )
-        .bind(&person)
-        .bind(owner)
-        .fetch_one(&mut *db)
-        .await?;
-        if !same {
-            self.leave("automations", "left_out_somebody_else_asked", id);
-            return Ok(None);
-        }
-        let execution: Option<String> =
-            sqlx::query_scalar("SELECT id FROM executions WHERE source=?")
-                .bind(said.id)
-                .fetch_optional(&mut *db)
-                .await?;
-        let execution = match execution {
-            Some(execution) => execution,
-            None => {
-                let execution = crate::identity::new_id(db).await?;
-                sqlx::query("INSERT INTO executions(id,source,original_actor,state) VALUES(?,?,?,'completed')")
-                    .bind(&execution)
-                    .bind(said.id)
-                    .bind(&person)
-                    .execute(&mut *db)
-                    .await?;
-                sqlx::query("DELETE FROM control_trace_entries WHERE execution=?")
-                    .bind(&execution)
-                    .execute(&mut *db)
-                    .await?;
-                execution
-            }
+        let trigger = serde_json::from_value(trigger).unwrap();
+        let clock = super::super::milliseconds("2026-05-02 00:00:00.000000").unwrap();
+        let now = standing(&Row(row), &trigger, &begun, "Asia/Shanghai", clock);
+        (now.status, now.due.is_some(), now.runs)
+    }
+
+    #[test]
+    fn nothing_that_began_or_is_past_runs_again() {
+        let once = json!({"type":"once","local_datetime":"2026-05-03T09:00:00+08:00"});
+        let daily = json!({"type":"daily","hour":9,"minute":0});
+        let task = |due: &str, limit: Value| json!({"status":"active","next_run_at":due,"run_count":1,"max_runs":limit});
+        let (past, future) = ("2026-05-01 01:00:00.000000", "2026-05-03 01:00:00.000000");
+        let quiet = Begun::default;
+        let open = || Begun {
+            open: 1,
+            next: true,
         };
-        let target: i64 = sqlx::query_scalar(
-            "INSERT INTO schedules(id,owner,creator_execution,entry,status,next_due,run_count,max_runs)
-             VALUES(CASE WHEN EXISTS(SELECT 1 FROM schedules WHERE id=?1) THEN NULL ELSE ?1 END,?2,?3,?4,?5,?6,?7,?8) RETURNING id",
-        )
-        .bind(id)
-        .bind(owner)
-        .bind(&execution)
-        .bind(&said.entry)
-        .bind(status)
-        .bind(due)
-        .bind(row.number("run_count").unwrap_or(0))
-        .bind(row.number("max_runs"))
-        .fetch_one(&mut *db)
-        .await?;
-        if target != id {
-            self.leave(
-                "automations",
-                "also_got_a_new_number",
-                format!("{id}->{target}"),
-            );
+        for (name, trigger, row, begun, wanted) in [
+            (
+                "a reminder to come",
+                &once,
+                task(future, Value::Null),
+                quiet(),
+                ("active", true, 1),
+            ),
+            (
+                "a reminder that is past",
+                &once,
+                task(past, Value::Null),
+                quiet(),
+                ("failed", false, 1),
+            ),
+            (
+                "a reminder that began",
+                &once,
+                task(future, Value::Null),
+                open(),
+                ("failed", false, 2),
+            ),
+            (
+                "a daily task",
+                &daily,
+                task(past, json!(3)),
+                quiet(),
+                ("active", true, 1),
+            ),
+            (
+                "a daily task in its last run",
+                &daily,
+                task(future, json!(2)),
+                open(),
+                ("completed", false, 2),
+            ),
+            (
+                "a daily task that began",
+                &daily,
+                task(future, json!(3)),
+                open(),
+                ("active", true, 2),
+            ),
+        ] {
+            assert_eq!(stands(trigger.clone(), row, begun), wanted, "{name}");
         }
-        Ok(Some(target))
     }
 }

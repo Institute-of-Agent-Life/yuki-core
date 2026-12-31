@@ -1,9 +1,8 @@
 //! People, their accounts and devices.
-use super::{Import, Stage, Step, milliseconds};
+use super::{Import, Row, Stage, milliseconds};
 use crate::Result;
-use serde_json::json;
 use sqlx::SqliteConnection;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 /// Where the Host keeps a platform's accounts. A QQ Bot adopted without `[qq]` is `qq`, the paired
 /// apps are `personal`; any other platform is named by the plugin that serves it.
@@ -15,131 +14,81 @@ pub(super) fn namespace(platform: &str) -> &str {
 }
 
 struct Account {
+    id: String,
     platform: String,
     native: String,
+    display_name: String,
+}
+
+/// Each person's one root. Merges that lead nowhere or in a circle name nobody, so they stop the import.
+fn roots(rows: &[Row]) -> Result<HashMap<String, String>> {
+    let parents: HashMap<String, Option<String>> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.string("id"),
+                row.text("merged_into_person_id").map(str::to_owned),
+            )
+        })
+        .collect();
+    let mut found = HashMap::new();
+    for id in parents.keys() {
+        let mut at = id;
+        let mut steps = 0;
+        while let Some(parent) = parents.get(at).ok_or_else(|| {
+            crate::refused(format!(
+                "person {id} was merged into {at}, who is not in data/yuki.db"
+            ))
+        })? {
+            at = parent;
+            steps += 1;
+            if steps > parents.len() {
+                return Err(crate::refused(format!(
+                    "person {id} was merged into people who were merged into each other"
+                )));
+            }
+        }
+        found.insert(id.clone(), at.clone());
+    }
+    Ok(found)
 }
 
 impl Import {
     pub(super) async fn people(&mut self, db: &mut SqliteConnection) -> Result<()> {
         let rows = self.rows("persons", "ORDER BY created_at,id").await?;
-        let parent: HashMap<String, String> = rows
-            .iter()
-            .filter_map(|row| Some((row.string("id"), row.text("merged_into_person_id")?.into())))
-            .collect();
-        let root = |id: &str| {
-            let mut at = id;
-            for _ in 0..=parent.len() {
-                match parent.get(at) {
-                    Some(next) => at = next,
-                    None => break,
-                }
-            }
-            at.to_owned()
-        };
-        let mut families = BTreeMap::<String, Vec<String>>::new();
+        self.roots = roots(&rows)?;
         for row in &rows {
             let id = row.string("id");
-            families.entry(root(&id)).or_default().push(id);
-        }
-        let forgotten: BTreeSet<String> = sqlx::query_scalar("SELECT person FROM forgotten_people")
-            .fetch_all(&mut *db)
-            .await?
-            .into_iter()
-            .collect();
-        let aliases = self.met_twice(db, &families).await?;
-        for row in &rows {
-            let id = row.string("id");
-            let target = match self.known.get(&("persons", id.clone())) {
-                Some(known) => known.target.clone(),
-                None => aliases.get(&id).cloned().unwrap_or_else(|| id.clone()),
-            };
-            self.persons.insert(id, target);
-        }
-        for family in families.values() {
-            if family
-                .iter()
-                .any(|id| forgotten.contains(&self.persons[id]))
-            {
-                self.withheld.extend(family.iter().cloned());
-            }
-        }
-        let mut merged = Vec::new();
-        for row in &rows {
-            let id = row.string("id");
-            if self.withheld.contains(&id) {
-                // Not named in the report: that would be a trace.
-                self.count("persons", "withheld_forgotten_here");
-                continue;
-            }
-            let target = self.persons[&id].clone();
-            let top = Some(self.persons[&root(&id)].clone()).filter(|top| *top != target);
-            let name = row.string("display_name");
-            let admin = top.is_none() && row.is("is_superuser");
-            let given = json!([name, row.is("enabled"), admin, top]);
-            let step = self
-                .step(db, "persons", &id, &given, || format!("person {target}"))
+            let root = self.roots[&id] == id;
+            sqlx::query("INSERT INTO persons(id,name,enabled,admin) VALUES(?,?,?,?)")
+                .bind(&id)
+                .bind(row.string("display_name"))
+                .bind(row.is("enabled"))
+                .bind(root && row.is("is_superuser"))
+                .execute(&mut *db)
                 .await?;
-            match step {
-                Step::Insert if aliases.contains_key(&id) => {
-                    self.count("persons", "already_here_through_their_account");
-                }
-                Step::Insert => {
-                    sqlx::query("INSERT INTO persons(id,name,enabled,admin) VALUES(?,?,?,?)")
-                        .bind(&target)
-                        .bind(&name)
-                        .bind(row.is("enabled"))
-                        .bind(admin)
-                        .execute(&mut *db)
-                        .await?;
-                    self.count("persons", "added");
-                }
-                Step::Follow(_) => {
-                    sqlx::query("UPDATE persons SET name=?1,enabled=?2,admin=?3,revision=revision+1 WHERE id=?4")
-                        .bind(&name)
-                        .bind(row.is("enabled"))
-                        .bind(admin)
-                        .bind(&target)
-                        .execute(&mut *db)
-                        .await?;
-                    self.count("persons", "updated");
-                }
-                Step::Keep(_) => {
-                    self.count("persons", "unchanged");
-                    continue;
-                }
-                Step::Gone => {
-                    self.count("persons", "erased_here");
-                    continue;
-                }
-            }
-            merged.push((target.clone(), top));
-            self.remember("persons", &id, &target, &given);
+            self.count("persons", "added");
         }
-        for (person, top) in merged {
-            sqlx::query(
-                "UPDATE persons SET current_root=?1 WHERE id=?2 AND current_root IS NOT ?1",
-            )
-            .bind(&top)
-            .bind(&person)
-            .execute(&mut *db)
-            .await?;
+        for (person, root) in &self.roots {
+            if person != root {
+                sqlx::query("UPDATE persons SET current_root=? WHERE id=?")
+                    .bind(root)
+                    .bind(person)
+                    .execute(&mut *db)
+                    .await?;
+            }
         }
         for row in self.rows("person_aliases", "ORDER BY id").await? {
-            let person = row.string("canonical_person_id");
-            if self.withheld.contains(&person) {
-                self.count("person_aliases", "withheld_forgotten_here");
-                continue;
-            }
             // The Host's earlier names are read everywhere, so a group's own name for somebody is not one.
             if row.text("canonical_space_id").is_some() {
                 self.count("person_aliases", "left_out_belongs_to_one_group");
                 continue;
             }
-            let (Some(person), Some(name)) = (self.persons.get(&person), row.text("alias")) else {
+            let Some(name) = row.text("alias") else {
                 continue;
             };
             sqlx::query("INSERT OR IGNORE INTO person_names SELECT id,?2 FROM persons WHERE id=?1 AND name<>?2")
-                .bind(person)
+                .bind(row.string("canonical_person_id"))
                 .bind(name)
                 .execute(&mut *db)
                 .await?;
@@ -148,85 +97,8 @@ impl Import {
         Ok(())
     }
 
-    /// People both images met on their own: a new source person whose only account already belongs to
-    /// somebody here who has no other. The account says it is the same one.
-    async fn met_twice(
-        &mut self,
-        db: &mut SqliteConnection,
-        families: &BTreeMap<String, Vec<String>>,
-    ) -> Result<HashMap<String, String>> {
-        let mut aliases = HashMap::new();
-        if self.fresh {
-            return Ok(aliases);
-        }
-        let mut accounts = HashMap::new();
-        for row in self.rows("accounts", "").await? {
-            accounts.insert(
-                row.string("id"),
-                (row.string("platform"), row.string("external_account_id")),
-            );
-        }
-        let mut owned = BTreeMap::<String, BTreeSet<String>>::new();
-        for row in self
-            .rows("account_assignments", "WHERE kind='person'")
-            .await?
-        {
-            owned
-                .entry(row.string("person_id"))
-                .or_default()
-                .insert(row.string("account_id"));
-        }
-        let taken: BTreeSet<String> = self
-            .known
-            .iter()
-            .filter(|((domain, _), _)| *domain == "persons")
-            .map(|(_, known)| known.target.clone())
-            .collect();
-        for (person, held) in &owned {
-            if self.known.contains_key(&("persons", person.clone())) {
-                continue;
-            }
-            let mut here = BTreeSet::new();
-            for account in held {
-                let Some((platform, native)) = accounts.get(account) else {
-                    continue;
-                };
-                let owners: Vec<String> = sqlx::query_scalar(
-                    "SELECT DISTINCT s.original_person FROM assignments s JOIN accounts a ON a.id=s.account_id
-                     WHERE a.platform=? AND a.namespace=? AND a.native=? AND s.status<>'ended' AND s.original_person IS NOT NULL
-                     AND s.id NOT IN(SELECT target FROM upgrade_rows WHERE domain='account_assignments')",
-                )
-                .bind(platform)
-                .bind(namespace(platform))
-                .bind(native)
-                .fetch_all(&mut *db)
-                .await?;
-                here.extend(owners);
-            }
-            let Some(owner) = here.iter().next() else {
-                continue;
-            };
-            let single: bool = sqlx::query_scalar(
-                "SELECT (SELECT count(*) FROM persons WHERE coalesce(current_root,id)=(SELECT coalesce(current_root,id) FROM persons WHERE id=?1))=1
-                 AND (SELECT count(DISTINCT account_id) FROM assignments WHERE original_person=?1)=1",
-            )
-            .bind(owner)
-            .fetch_one(&mut *db)
-            .await?;
-            let alone = families.get(person).is_some_and(|family| family.len() == 1);
-            if here.len() == 1 && held.len() == 1 && single && alone && !taken.contains(owner) {
-                aliases.insert(person.clone(), owner.clone());
-            } else {
-                self.conflicts.push(format!(
-                    "an account of person {person} belongs to somebody else here ({owner})"
-                ));
-            }
-        }
-        Ok(aliases)
-    }
-
     pub(super) async fn accounts(&mut self, db: &mut SqliteConnection) -> Result<()> {
-        let mut history = BTreeMap::<String, Vec<super::Row>>::new();
+        let mut history = BTreeMap::<String, Vec<Row>>::new();
         for row in self
             .rows(
                 "account_assignments",
@@ -261,105 +133,69 @@ impl Import {
                 self.count("accounts", "left_out_belongs_to_nobody");
                 continue;
             };
-            let open: Vec<_> = stages
-                .into_iter()
-                .filter(|stage| {
-                    let withheld = stage
-                        .text("person_id")
-                        .is_some_and(|p| self.withheld.contains(p));
-                    if withheld {
-                        self.count("account_assignments", "withheld_forgotten_here");
-                    }
-                    !withheld
-                })
-                .collect();
-            if open.is_empty() {
-                self.count("accounts", "withheld_forgotten_here");
-                continue;
-            }
             let platform = row.string("platform");
-            let one = open[0]
+            let one = stages[0]
                 .text("person_id")
                 .filter(|person| app.get(*person) == Some(&id));
             let account = Account {
-                native: one
-                    .and_then(|person| self.persons.get(person).cloned())
-                    .unwrap_or_else(|| {
+                native: one.map_or_else(
+                    || {
                         crate::identity::native(&platform, &row.string("external_account_id"))
                             .to_owned()
-                    }),
+                    },
+                    str::to_owned,
+                ),
+                display_name: row.string("display_name"),
                 platform,
+                id,
             };
-            let target = self.account(db, &id, &account).await?;
-            self.accounts.insert(id, target.clone());
-            for stage in open {
-                self.stage(db, &target, &account, &row.string("display_name"), &stage)
-                    .await?;
+            let taken: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM accounts WHERE platform=? AND namespace=? AND native=?)",
+            )
+            .bind(&account.platform)
+            .bind(namespace(&account.platform))
+            .bind(&account.native)
+            .fetch_one(&mut *db)
+            .await?;
+            if taken {
+                // One number spelt in two ways. Nothing says that both belong to the same person.
+                self.leave(
+                    "accounts",
+                    "left_out_its_number_is_another_accounts",
+                    &account.id,
+                );
+                continue;
+            }
+            sqlx::query("INSERT INTO accounts(id,platform,namespace,native) VALUES(?,?,?,?)")
+                .bind(&account.id)
+                .bind(&account.platform)
+                .bind(namespace(&account.platform))
+                .bind(&account.native)
+                .execute(&mut *db)
+                .await?;
+            self.count("accounts", "added");
+            let mut previous = None;
+            for stage in &stages {
+                previous = self.stage(db, &account, stage, previous).await?;
             }
         }
         Ok(())
     }
 
-    async fn account(
-        &mut self,
-        db: &mut SqliteConnection,
-        id: &str,
-        account: &Account,
-    ) -> Result<String> {
-        if let Some(known) = self.known.get(&("accounts", id.to_owned())) {
-            let target = known.target.clone();
-            self.count("accounts", "unchanged");
-            return Ok(target);
-        }
-        let here: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM accounts WHERE platform=? AND namespace=? AND native=?",
-        )
-        .bind(&account.platform)
-        .bind(namespace(&account.platform))
-        .bind(&account.native)
-        .fetch_optional(&mut *db)
-        .await?;
-        let target = match here {
-            Some(target) => {
-                self.count("accounts", "already_here");
-                target
-            }
-            None => {
-                sqlx::query("INSERT INTO accounts(id,platform,namespace,native) VALUES(?,?,?,?)")
-                    .bind(id)
-                    .bind(&account.platform)
-                    .bind(namespace(&account.platform))
-                    .bind(&account.native)
-                    .execute(&mut *db)
-                    .await?;
-                self.count("accounts", "added");
-                id.to_owned()
-            }
-        };
-        self.remember("accounts", id, &target, &json!(target));
-        Ok(target)
-    }
-
-    /// One period in which an account belonged to somebody.
+    /// One period in which an account belonged to somebody. Answers with the last one that ended.
     async fn stage(
         &mut self,
         db: &mut SqliteConnection,
-        account: &str,
-        native: &Account,
-        display_name: &str,
-        row: &super::Row,
-    ) -> Result<()> {
+        account: &Account,
+        row: &Row,
+        previous: Option<String>,
+    ) -> Result<Option<String>> {
         let id = row.string("id");
-        let person = match row.text("person_id") {
-            Some(person) => {
-                let Some(person) = self.persons.get(person).cloned() else {
-                    self.leave("account_assignments", "left_out_owner_unknown", &id);
-                    return Ok(());
-                };
-                Some(person)
-            }
-            None => None,
-        };
+        let person = row.text("person_id").map(str::to_owned);
+        if person.is_none() && row.string("kind") == "person" {
+            self.leave("account_assignments", "left_out_owner_unknown", &id);
+            return Ok(previous);
+        }
         let seen = row
             .time("first_seen_at")
             .or(row.time("created_at"))
@@ -367,7 +203,7 @@ impl Import {
         // The Host opens an app's account without a proven start, and finds it again only that way.
         let started = row
             .time("started_at")
-            .filter(|_| native.platform != "app")
+            .filter(|_| account.platform != "app")
             .map(|at| at.min(seen));
         let begun = started.unwrap_or(seen);
         let status = row.string("status");
@@ -377,140 +213,21 @@ impl Import {
                 .unwrap_or(begun)
                 .max(begun + 1)
         });
-        let given = json!([status, person, row.is("ingest_eligible")]);
-        let label = format!("the {} account {}", native.platform, native.native);
-        let step = self
-            .step(db, "account_assignments", &id, &given, || label.clone())
-            .await?;
-        let target = match step {
-            Step::Gone => {
-                self.count("account_assignments", "erased_here");
-                return Ok(());
-            }
-            Step::Keep(target) => {
-                self.count("account_assignments", "unchanged");
-                target
-            }
-            Step::Follow(target) => {
-                let latest: i64 = sqlx::query_scalar(
-                    "SELECT coalesce(max(at),0) FROM assignment_states WHERE stage=?",
-                )
-                .bind(&target)
-                .fetch_one(&mut *db)
-                .await?;
-                let at = ended.unwrap_or_else(super::now).max(latest + 1);
-                sqlx::query("UPDATE assignments SET status=?1,ended_at=CASE WHEN ?1='ended' THEN ?2 END,ingest_eligible=?3,original_person=?4,revision=revision+1 WHERE id=?5 AND status<>'ended'")
-                    .bind(&status)
-                    .bind(at)
-                    .bind(row.is("ingest_eligible"))
-                    .bind(&person)
-                    .bind(&target)
-                    .execute(&mut *db)
-                    .await?;
-                sqlx::query("INSERT INTO assignment_states(stage,at,status) VALUES(?,?,?)")
-                    .bind(&target)
-                    .bind(at)
-                    .bind(&status)
-                    .execute(&mut *db)
-                    .await?;
-                if status == "ended" {
-                    sqlx::query("UPDATE entries SET closed_at=?1 WHERE closed_at IS NULL AND (actor_stage=?2 OR bot_stage=?2)")
-                        .bind(at)
-                        .bind(&target)
-                        .execute(&mut *db)
-                        .await?;
-                }
-                self.count("account_assignments", "updated");
-                self.remember("account_assignments", &id, &target, &given);
-                target
-            }
-            Step::Insert => {
-                let current: Option<(String, Option<String>)> = sqlx::query_as(
-                    "SELECT id,original_person FROM assignments WHERE account_id=? AND status<>'ended'",
-                )
-                .bind(account)
-                .fetch_optional(&mut *db)
-                .await?;
-                let target = match current {
-                    // Both images opened it for the same person, or for Yuki.
-                    Some((here, owner)) if status != "ended" && owner == person => {
-                        self.count("account_assignments", "already_here");
-                        here
-                    }
-                    Some(_) if status != "ended" => {
-                        self.conflicts.push(format!(
-                            "{label} was given to different people by the previous image and here"
-                        ));
-                        return Ok(());
-                    }
-                    _ => {
-                        self.open(
-                            db,
-                            &id,
-                            account,
-                            &person,
-                            row,
-                            (begun, started, seen, ended),
-                        )
-                        .await?;
-                        sqlx::query("UPDATE assignments SET display_name=? WHERE id=?")
-                            .bind(display_name)
-                            .bind(&id)
-                            .execute(&mut *db)
-                            .await?;
-                        self.count("account_assignments", "added");
-                        id.clone()
-                    }
-                };
-                self.remember("account_assignments", &id, &target, &given);
-                target
-            }
-        };
-        self.stages.insert(
-            id,
-            Stage {
-                id: target,
-                account: account.to_owned(),
-                person,
-                platform: native.platform.clone(),
-                native: native.native.clone(),
-            },
-        );
-        Ok(())
-    }
-
-    async fn open(
-        &mut self,
-        db: &mut SqliteConnection,
-        id: &str,
-        account: &str,
-        person: &Option<String>,
-        row: &super::Row,
-        (begun, started, seen, ended): (i64, Option<i64>, i64, Option<i64>),
-    ) -> Result<()> {
-        let status = row.string("status");
-        let previous: Option<String> = sqlx::query_scalar(
-            "SELECT s.id FROM assignments s WHERE s.account_id=? AND s.status='ended'
-             AND NOT EXISTS(SELECT 1 FROM assignments n WHERE n.previous=s.id)
-             ORDER BY s.ended_at DESC,s.id DESC LIMIT 1",
-        )
-        .bind(account)
-        .fetch_optional(&mut *db)
-        .await?;
         sqlx::query(
-            "INSERT INTO assignments(id,account_id,original_person,kind,status,first_observed,started_at,ended_at,previous,ingest_eligible)
-             VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO assignments(id,account_id,original_person,kind,status,first_observed,started_at,ended_at,previous,ingest_eligible,display_name)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         )
-        .bind(id)
-        .bind(account)
-        .bind(person)
+        .bind(&id)
+        .bind(&account.id)
+        .bind(&person)
         .bind(if person.is_some() { "person" } else { "self" })
         .bind(&status)
         .bind(seen)
         .bind(started)
         .bind(ended)
-        .bind(previous)
+        .bind(&previous)
         .bind(row.is("ingest_eligible") || !self.has("account_assignments", "ingest_eligible"))
+        .bind(&account.display_name)
         .execute(&mut *db)
         .await?;
         let mut states = vec![(begun, "active")];
@@ -524,13 +241,59 @@ impl Import {
         }
         for (at, state) in states {
             sqlx::query("INSERT INTO assignment_states(stage,at,status) VALUES(?,?,?)")
-                .bind(id)
+                .bind(&id)
                 .bind(at)
                 .bind(state)
                 .execute(&mut *db)
                 .await?;
         }
-        Ok(())
+        self.count("account_assignments", "added");
+        self.numbers
+            .entry((account.platform.clone(), account.native.clone()))
+            .or_default()
+            .push(id.clone());
+        self.periods
+            .entry(account.id.clone())
+            .or_default()
+            .push(id.clone());
+        self.stages.insert(
+            id.clone(),
+            Stage {
+                id: id.clone(),
+                account: account.id.clone(),
+                person,
+                platform: account.platform.clone(),
+                native: account.native.clone(),
+                begun,
+                ended,
+            },
+        );
+        Ok(if ended.is_some() { Some(id) } else { previous })
+    }
+
+    /// The one of these periods a moment lies in. The first sight of an account can be written down after
+    /// the message that showed it, so a moment before the only candidate is that one's too. Anything
+    /// else that is not in exactly one stays open.
+    pub(super) fn period(
+        &self,
+        candidates: &[String],
+        at: i64,
+        fits: impl Fn(&Stage) -> bool,
+    ) -> Option<&Stage> {
+        let candidates: Vec<_> = candidates
+            .iter()
+            .filter_map(|id| self.stages.get(id))
+            .filter(|stage| fits(stage))
+            .collect();
+        let mut then = candidates
+            .iter()
+            .copied()
+            .filter(|stage| stage.begun <= at && stage.ended.is_none_or(|ended| at < ended));
+        match (then.next(), then.next(), candidates.as_slice()) {
+            (Some(one), None, _) => Some(one),
+            (None, _, [only]) if at < only.begun => Some(*only),
+            _ => None,
+        }
     }
 
     /// Paired devices. Their tokens are the same digests, so an app stays signed in.
@@ -540,47 +303,12 @@ impl Import {
             .await?
         {
             let id = row.string("id");
-            let owner = row.string("person_id");
-            if self.withheld.contains(&owner) {
-                self.count("client_devices", "withheld_forgotten_here");
-                continue;
-            }
-            let Some(person) = self.persons.get(&owner).cloned() else {
+            let person = row.string("person_id");
+            if !self.roots.contains_key(&person) {
                 self.leave("client_devices", "left_out_owner_unknown", &id);
                 continue;
-            };
-            let purpose = row.text("purpose").unwrap_or("chat").to_owned();
-            let revoked = row
-                .text("revoked_at")
-                .and_then(milliseconds)
-                .map(|at| at / 1000);
-            let given = json!([revoked.is_some()]);
-            match self
-                .step(db, "client_devices", &id, &given, || format!("device {id}"))
-                .await?
-            {
-                Step::Insert => {}
-                Step::Follow(target) => {
-                    sqlx::query(
-                        "UPDATE personal_devices SET revoked=coalesce(revoked,?) WHERE id=?",
-                    )
-                    .bind(revoked)
-                    .bind(&target)
-                    .execute(&mut *db)
-                    .await?;
-                    self.count("client_devices", "updated");
-                    self.remember("client_devices", &id, &target, &given);
-                    continue;
-                }
-                Step::Keep(_) => {
-                    self.count("client_devices", "unchanged");
-                    continue;
-                }
-                Step::Gone => {
-                    self.count("client_devices", "erased_here");
-                    continue;
-                }
             }
+            let purpose = row.text("purpose").unwrap_or("chat").to_owned();
             let entry: Option<String> = match purpose.as_str() {
                 "chat" => {
                     let entry = sqlx::query_scalar(
@@ -614,41 +342,42 @@ impl Import {
                 .bind(&purpose)
                 .bind(row.string("label"))
                 .bind(row.time("created_at").unwrap_or_else(super::now) / 1000)
-                .bind(revoked)
+                .bind(
+                    row.text("revoked_at")
+                        .and_then(milliseconds)
+                        .map(|at| at / 1000),
+                )
                 .bind(entry)
                 .execute(&mut *db)
                 .await?;
             self.count("client_devices", "added");
-            self.remember("client_devices", &id, &id, &given);
         }
         Ok(())
     }
+}
 
-    /// Somebody taken over earlier and gone from the Python database was forgotten there. An older
-    /// database was refused before this, so absence means nothing else.
-    pub(super) async fn forgotten_there(&mut self, db: &mut SqliteConnection) -> Result<()> {
-        let mut gone: Vec<(String, String)> = self
-            .known
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn people(merged: &[(&str, Option<&str>)]) -> Vec<Row> {
+        merged
             .iter()
-            .filter(|((domain, source), known)| {
-                *domain == "persons" && known.given.is_some() && !self.persons.contains_key(source)
-            })
-            .map(|((_, source), known)| (source.clone(), known.target.clone()))
-            .collect();
-        gone.sort();
-        for (_, person) in gone {
-            let live: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM persons WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM forgotten_people WHERE person=?1)",
+            .map(
+                |(id, into)| match json!({"id":id,"merged_into_person_id":into}) {
+                    serde_json::Value::Object(row) => Row(row),
+                    _ => unreachable!(),
+                },
             )
-            .bind(&person)
-            .fetch_one(&mut *db)
-            .await?;
-            if live {
-                crate::privacy::forget::apply(db, &format!("python-upgrade:{person}"), &person)
-                    .await?;
-                self.changed = true;
-            }
-        }
-        Ok(())
+            .collect()
+    }
+
+    #[test]
+    fn merges_have_one_root_or_are_refused() {
+        let found = roots(&people(&[("a", Some("b")), ("b", Some("c")), ("c", None)])).unwrap();
+        assert!(found.values().all(|root| root == "c"));
+        assert!(roots(&people(&[("a", Some("b")), ("b", Some("a"))])).is_err());
+        assert!(roots(&people(&[("a", Some("gone"))])).is_err());
     }
 }
