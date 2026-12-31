@@ -177,6 +177,9 @@ def run(ctx, wire):
         # A disabled alias and disabled root are independently restored by the original enable route.
         owner.op('person','set-enabled',person,'false')
         merge=request(to_person=target)
+        api('persons/'+person+'/merge',merge,422)
+        ctx.equal('a superuser is not merged into a person who is none',api('persons/'+person)['id'],person)
+        api('persons/'+target+'/superuser/grant',request(expected_revision=api('persons/'+target)['revision']))
         api('persons/'+person+'/merge',merge)
         before=api('persons/'+person)
         ctx.equal('merge retains disabled original alias',before['source_enabled'],False)

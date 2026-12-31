@@ -255,36 +255,35 @@ pub(crate) async fn reply(
     Ok(())
 }
 
-/// Whether a typed stop bounds this message of the conversation: one that came after it, or an earlier one that
-/// has not been carried out yet.
-pub(crate) async fn stopped(
-    conn: &mut SqliteConnection,
-    entry: &str,
-    event: i64,
-    since: bool,
-) -> Result<bool> {
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT e.id,e.envelope FROM chat_commands c JOIN events e ON e.id=c.event
-         WHERE e.entry_id=?1 AND c.confirms IS NULL AND CASE WHEN ?3 THEN c.event>?2 ELSE c.event<?2 AND c.state='pending' END
-          AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)",
+/// Whether an earlier stop of the conversation has not been carried out yet. What came after it waits, session
+/// commands too, and goes on when the stop is done, refused or failed.
+pub(crate) async fn stopping(conn: &mut SqliteConnection, entry: &str, event: i64) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stops_waiting WHERE entry=? AND event<?)")
+            .bind(entry)
+            .bind(event)
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+/// Whether a later stop has been carried out, or a later session begun: the message starts nothing any more.
+pub(crate) async fn over(conn: &mut SqliteConnection, entry: &str, event: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_commands c JOIN events e ON e.id=c.event
+          WHERE e.entry_id=?1 AND c.event>?2 AND c.stop='done')
+         OR EXISTS(SELECT 1 FROM session_starts s JOIN events e ON e.id=s.event WHERE e.entry_id=?1 AND s.event>?2)",
     )
     .bind(entry)
     .bind(event)
-    .bind(since)
-    .fetch_all(&mut *conn)
-    .await?;
-    for (id, envelope) in rows {
-        let frame: Frame = serde_json::from_str(&envelope)?;
-        let words = crate::ingress::reading::text(conn, id, &frame).await?;
-        if command(&words).is_some_and(|line| {
-            starts(line, &["stop"])
-                || starts(line, &["admin", "session", "stop"])
-                    && line.split_whitespace().count() == 3
-        }) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// Whether the line is a stop of the conversation.
+fn stop(line: &str) -> bool {
+    starts(line, &["stop"])
+        || starts(line, &["admin", "session", "stop"]) && line.split_whitespace().count() == 3
 }
 
 async fn claim(conn: &mut SqliteConnection, event: i64, confirms: Option<i64>) -> Result<()> {
@@ -351,6 +350,12 @@ pub(crate) async fn confirm(conn: &mut SqliteConnection, event: i64, number: i64
 pub(crate) async fn route(conn: &mut SqliteConnection, event: i64, text: &str) -> Result<()> {
     let line = command(text).ok_or("state_mismatch")?;
     claim(conn, event, None).await?;
+    if stop(line) {
+        sqlx::query("UPDATE chat_commands SET stop='asked' WHERE event=?")
+            .bind(event)
+            .execute(&mut *conn)
+            .await?;
+    }
     if line.is_empty() || line.eq_ignore_ascii_case("help") {
         // History and window reads leave a control out by this row.
         let entry: String = sqlx::query_scalar("SELECT entry_id FROM events WHERE id=?")
@@ -843,8 +848,7 @@ fn reversal(line: &str, who: &Caller, prefix: &'static str) -> Result<Found> {
 /// Settings changed in this store are read again once the change is committed.
 async fn reread(store: &Store, found: &'static str) -> Result<()> {
     if matches!(found, "config" | "undo") {
-        let mut reader = store.readers().acquire().await?;
-        crate::settings::stored::refresh(&mut reader).await?;
+        crate::settings::stored::reread(store).await?;
     }
     Ok(())
 }

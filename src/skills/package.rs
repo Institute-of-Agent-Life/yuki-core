@@ -94,7 +94,7 @@ fn address(link: &str) -> std::result::Result<(String, String), Refusal> {
 pub(crate) async fn download(store: &Store, link: &str) -> Result<Package> {
     let (source, raw) = address(link)?;
     let missing = || refused("没有取得公开的 UTF-8 文本，请核对 SKILL.md 链接。");
-    let bytes = crate::media::drawings::fetch(store, &raw)
+    let bytes = crate::media::drawings::fetch(store, &raw, |_| true)
         .await
         .map_err(|_| missing())?;
     if bytes.len() > MAX_BYTES {

@@ -65,6 +65,8 @@ pub struct Principal {
     pub root: String,
     pub admin: bool,
     pub entry: Option<String>,
+    /// Whether the entry still takes something new. What it took before stays readable.
+    pub live: bool,
 }
 impl Principal {
     pub(super) fn request_scope(&self) -> &str {
@@ -94,6 +96,7 @@ pub(super) async fn subject(
         root: row.get("root"),
         admin: row.get("admin"),
         entry: row.get("entry"),
+        live: true,
     })
 }
 pub async fn authenticate(

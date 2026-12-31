@@ -136,7 +136,11 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Request) -> Result<Value> {
             purpose,
             command,
         } => {
-            let who = selection::authenticate(conn, token_hash, *purpose, selection, true).await?;
+            // A message or Work input this entry took before it was paused is answered again as it
+            // was, and a Work can still be cancelled there; both refuse a new input themselves.
+            let answered = matches!(command, Command::Message(_) | Command::Work(..));
+            let who =
+                selection::authenticate(conn, token_hash, *purpose, selection, !answered).await?;
             match command {
                 Command::ConnectionProof(plugin) if *purpose == Purpose::Connector => {
                     connector::proof(conn, &who, plugin).await

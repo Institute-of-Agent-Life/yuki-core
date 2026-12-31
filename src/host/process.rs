@@ -49,6 +49,18 @@ impl std::fmt::Display for Unanswered {
     }
 }
 impl std::error::Error for Unanswered {}
+/// How long a received message waits for its gateway's forgetting, which is asked for every two seconds.
+const INBOUND_PATIENCE: Duration = Duration::from_secs(8);
+
+async fn owes(store: &Store, plugin: &str) -> bool {
+    match store.readers().acquire().await {
+        Ok(mut conn) => super::domain::owes(&mut conn, plugin)
+            .await
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
 /// The code of a plugin's error that says it has no room and did nothing.
 const BUSY: i64 = -32005;
 
@@ -412,17 +424,20 @@ pub async fn launch(
                 }
             }
             if let Some((request, gate)) = &msg.fetch
-                && write(
+                && let Err(error) = write(
                     &store_writer,
                     Change::FetchDispatch(Box::new(gate.clone()), id.clone(), instance.clone()),
                 )
                 .await
-                .is_err()
             {
                 if let Some(p) = waiters.lock().await.remove(request) {
-                    let _ = p
-                        .reply
-                        .send(Err("original gateway media dispatch denied".into()));
+                    // One that may be asked again soon says so.
+                    let denied = if error.is::<super::gateway_media::Away>() {
+                        error
+                    } else {
+                        "original gateway media dispatch denied".into()
+                    };
+                    let _ = p.reply.send(Err(denied));
                 }
                 continue;
             }
@@ -569,7 +584,14 @@ pub async fn launch(
                             } else {
                                 None
                             };
-                            write(&s,Change::Callback(l.plugin.clone(),l.generation.clone(),method,msg["params"].clone(),digest)).await
+                            let since=std::time::Instant::now();
+                            loop{
+                                let said=write(&s,Change::Callback(l.plugin.clone(),l.generation.clone(),method.clone(),msg["params"].clone(),digest.clone())).await;
+                                // A message that comes while its gateway owes a forgetting waits for that, which the
+                                // gateway answers meanwhile: a refusal would end the gateway.
+                                if said.is_ok()||method!="gateway.inbound"||since.elapsed()>=INBOUND_PATIENCE||!owes(&s,&l.plugin).await{break said;}
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
                         };
                         let out=match r{
                             Ok(v)=>json!({"result":v}),

@@ -650,7 +650,45 @@ pub(crate) fn plain_refusal(answer: &Value) -> bool {
             "statusCode",
         ];
         TEXT.contains(&key) && !value.is_object() && !value.is_array()
-            || matches!(key, "detail" | "details" | "metadata" | "innererror")
+            || matches!(key, "detail" | "details" | "metadata" | "innererror") && !holds(value)
+    }
+    /// Whether what stands beside an error's words holds output, a success or a job under way.
+    fn holds(value: &Value) -> bool {
+        const OUTPUT: [&str; 6] = [
+            "images",
+            "output",
+            "choices",
+            "candidates",
+            "content",
+            "b64_json",
+        ];
+        const TAKEN: [&str; 14] = [
+            "success",
+            "succeeded",
+            "complete",
+            "completed",
+            "done",
+            "ok",
+            "accepted",
+            "created",
+            "submitted",
+            "queued",
+            "pending",
+            "running",
+            "processing",
+            "in_progress",
+        ];
+        match value {
+            Value::Array(items) => items.iter().any(holds),
+            Value::Object(fields) => fields.iter().any(|(key, value)| match key.as_str() {
+                "status" | "state" => value
+                    .as_str()
+                    .is_some_and(|said| TAKEN.contains(&said.to_lowercase().as_str())),
+                "success" | "succeeded" => *value == true,
+                key => OUTPUT.contains(&key) && truthy(value),
+            }),
+            _ => false,
+        }
     }
     fn explains(error: &Value) -> bool {
         match error {
@@ -1357,7 +1395,28 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
 
 #[cfg(test)]
 mod tests {
-    use super::{refusal, usage_source};
+    use super::{plain_refusal, refusal, usage_source};
+
+    #[test]
+    fn what_an_error_tells_beside_its_words_is_no_refusal_once_it_holds_output_or_a_job() {
+        for (told, plain) in [
+            (
+                r#"{"provider_name":"x","raw":"busy","status":"RESOURCE_EXHAUSTED"}"#,
+                true,
+            ),
+            (r#"[{"reason":"quota","images":[]}]"#, true),
+            (r#"{"images":[{"b64_json":"YQ=="}]}"#, false),
+            (r#"[{"content":"a cat"}]"#, false),
+            (r#"{"status":"Processing"}"#, false),
+            (r#"{"success":true}"#, false),
+        ] {
+            for key in ["metadata", "details", "innererror"] {
+                let raw = format!(r#"{{"error":{{"message":"m","{key}":{told}}}}}"#);
+                let answer = serde_json::from_str(&raw).unwrap();
+                assert_eq!(plain_refusal(&answer), plain, "{raw}");
+            }
+        }
+    }
 
     #[test]
     fn refusals_follow_status_and_structured_identifiers_only() {

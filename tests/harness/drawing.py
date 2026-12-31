@@ -123,7 +123,7 @@ class Files:
     """Serves one picture address; clearing `files` makes it answer 404."""
 
     def __init__(self, files):
-        self.files = files
+        self.files, self.asked = files, []
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -131,6 +131,7 @@ class Files:
                 pass
 
             def do_GET(self):
+                owner.asked.append(self.path)
                 data = owner.files.get(self.path)
                 self.send_response(200 if data else 404)
                 self.send_header("Content-Type", "image/png")
@@ -593,6 +594,8 @@ def references(ctx, evidence):
                 told[case] = got.result.get("error"), "/files/a.png" in got.result["message"]
             ctx.equal("an address that repeats the deployment's key, or names a user, is not given",
                       told, dict.fromkeys(told, ("image_download_failed", False)))
+            ctx.equal("an address that carries the deployment's key is not asked for the picture either",
+                      [path for path in files.asked if "key=" in path], [])
             ctx.equal("no stored result holds the deployment's key",
                       studio.o.rows("SELECT (SELECT count(*) FROM drawings WHERE instr(lower(result),'draw-key')"
                                     " OR instr(lower(result),'draw%2d'))+(SELECT count(*) FROM model_attempts"

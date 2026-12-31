@@ -25,9 +25,13 @@ pub async fn put(
         .bind(target).bind(exec).bind(key).bind(kind).bind(body).bind(reply_to).fetch_one(conn).await?)
 }
 
-/// This runs in the writer transaction that reserves the next logical request. A refused
-/// budget, revoked source, or failed wire assembly rolls the cursor and its input back together.
-pub async fn consume(conn: &mut SqliteConnection, work: &str, exec: &str) -> Result<Vec<Value>> {
+/// What the Work has not been sent yet, and the last of it. Reading takes nothing away: a compaction or a hold
+/// can still come before the request that carries it, and `sent` marks it where that request is reserved.
+pub async fn unread(
+    conn: &mut SqliteConnection,
+    work: &str,
+    exec: &str,
+) -> Result<(Vec<Value>, Option<i64>)> {
     let rows=sqlx::query("SELECT m.* FROM work_mail m WHERE m.work=? AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=m.work),0) ORDER BY m.id")
         .bind(work).fetch_all(&mut *conn).await?;
     let mut items = Vec::new();
@@ -43,8 +47,15 @@ pub async fn consume(conn: &mut SqliteConnection, work: &str, exec: &str) -> Res
         sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,m.source_event FROM work_wait_mail m WHERE m.mail=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=m.source_event)").bind(exec).bind(id).execute(&mut *conn).await?;
         items.push(json!({"id":id,"kind":r.try_get::<String,_>("kind")?,"text":body,"reply_to":r.try_get::<Option<i64>,_>("reply_to")?}));
     }
-    if let Some(id) = watermark {
-        sqlx::query("INSERT INTO work_consumption VALUES(?,?) ON CONFLICT(work) DO UPDATE SET watermark=max(watermark,excluded.watermark)").bind(work).bind(id).execute(conn).await?;
-    }
-    Ok(items)
+    Ok((items, watermark))
+}
+
+/// The Main request that carries the turn's private input up to here is reserved in this transaction.
+pub async fn sent(conn: &mut SqliteConnection, exec: &str, last: i64) -> Result<()> {
+    sqlx::query("INSERT INTO work_consumption SELECT work,? FROM work_runs WHERE execution=? ON CONFLICT(work) DO UPDATE SET watermark=max(watermark,excluded.watermark)")
+        .bind(last)
+        .bind(exec)
+        .execute(conn)
+        .await?;
+    Ok(())
 }

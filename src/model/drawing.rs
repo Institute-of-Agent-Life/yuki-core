@@ -259,6 +259,22 @@ async fn finish(
     Ok(json!({"erased":erased}))
 }
 
+/// `exec` was told what `producer` drew: it depends on the same messages, and on the memories `producer` was shown, so
+/// that forgetting either takes what its requests and answers hold of the drawing.
+async fn follow(conn: &mut SqliteConnection, exec: &str, producer: &str) -> Result<()> {
+    for statement in [
+        "INSERT OR IGNORE INTO main_dependencies SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)",
+        "INSERT OR IGNORE INTO memory_reads(fact,revision,execution) SELECT fact,revision,?1 FROM memory_reads WHERE execution=?2",
+    ] {
+        sqlx::query(statement)
+            .bind(exec)
+            .bind(producer)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
 async fn show(
     conn: &mut SqliteConnection,
     exec: &str,
@@ -287,11 +303,7 @@ async fn show(
     // Whatever it says of the drawing goes with what asked for it, an address of a picture that was lost included.
     if state != "running" && !gone {
         if producer != exec {
-            sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)")
-                .bind(exec)
-                .bind(producer)
-                .execute(&mut *conn)
-                .await?;
+            follow(conn, exec, &producer).await?;
         }
         sqlx::query("INSERT OR IGNORE INTO drawing_views(execution,operation,run) VALUES(?,?,?)")
             .bind(exec)
@@ -592,6 +604,11 @@ fn repeatable(address: &str, secrets: &[String]) -> bool {
     {
         return false;
     }
+    !carries(address, secrets)
+}
+
+/// Whether an address holds a credential of this deployment, as it stands or encoded.
+fn carries(address: &str, secrets: &[String]) -> bool {
     // An address inside another one is escaped twice.
     let once = unescaped(address);
     let twice = unescaped(&once);
@@ -607,7 +624,7 @@ fn repeatable(address: &str, secrets: &[String]) -> bool {
                 .any(|part| part == secret)
         })
     };
-    !secrets.iter().any(|secret| {
+    secrets.iter().any(|secret| {
         told(secret)
             || [
                 STANDARD_NO_PAD.encode(secret),
@@ -655,8 +672,10 @@ async fn keep(
     let (data, address) = match drawn {
         Picture::Bytes(data) => (data, None),
         Picture::Url(address) => {
-            let data = drawings::fetch(store, &address).await;
-            let told = repeatable(&address, &secrets(store, job)).then_some(address);
+            let secrets = secrets(store, job);
+            let told = repeatable(&address, &secrets).then(|| address.clone());
+            // A key is not sent to whoever an answer names, the vendor itself included.
+            let data = drawings::fetch(store, &address, |next| !carries(next, &secrets)).await;
             match data {
                 Ok(data) => (data, told),
                 Err(_) => {
@@ -1043,6 +1062,38 @@ mod tests {
                     .unwrap();
             assert_eq!(told, r#"{"erased":true}"#, "{table}");
         }
+    }
+
+    #[tokio::test]
+    async fn who_was_told_of_a_drawing_depends_on_the_messages_and_memories_behind_it() {
+        use sqlx::Connection;
+        let data = std::env::temp_dir().join(format!("yuki-drawn-followed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        crate::store::bootstrap(&data).await.unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(data.join("core.sqlite"))
+            .foreign_keys(false);
+        let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO events(id,source_scope,source_key,account_id,bot_stage,observed_at,envelope,mentions)
+              VALUES(1,'s','1','a','b',0,'{}','[]'),(2,'s','2','a','b',0,'{}','[]');
+             INSERT INTO executions(id,source,original_actor,state) VALUES('a',1,'p','completed'),('b',3,'p','completed');
+             INSERT INTO main_dependencies VALUES('a',2);
+             INSERT INTO memory_reads VALUES('fact',4,'a');",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        follow(&mut conn, "b", "a").await.unwrap();
+        let behind: (String, String) = sqlx::query_as(
+            "SELECT (SELECT group_concat(event) FROM (SELECT event FROM main_dependencies WHERE execution='b' ORDER BY event)),
+              (SELECT group_concat(fact||revision) FROM memory_reads WHERE execution='b')",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        assert_eq!(behind, ("1,2".into(), "fact4".into()));
     }
 
     #[test]

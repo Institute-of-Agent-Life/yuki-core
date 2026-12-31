@@ -176,12 +176,17 @@ pub async fn context(conn: &mut SqliteConnection, exec: &str) -> Result<Value> {
     crate::context::compact_exec::restore_work(conn, exec, &id, &mut context).await?;
     Ok(context)
 }
-pub async fn private_input(conn: &mut SqliteConnection, exec: &str) -> Result<Vec<Value>> {
+/// The unread mail of the turn's Work, and what `private_sent` marks once a request carries it.
+pub async fn private_input(
+    conn: &mut SqliteConnection,
+    exec: &str,
+) -> Result<(Vec<Value>, Option<i64>)> {
     match bound(conn, exec).await? {
-        Some(work) => mailbox::consume(conn, &work, exec).await,
-        None => Ok(Vec::new()),
+        Some(work) => mailbox::unread(conn, &work, exec).await,
+        None => Ok((Vec::new(), None)),
     }
 }
+pub(crate) use mailbox::sent as private_sent;
 /// Mail that asks for another request. A command's exit does not: it is read with the next one. Nor does
 /// the end of a child that was stopped rather than returned (#924): of a record, one closed under the
 /// stopping call's own key; of another Work, one its own run did not decide.

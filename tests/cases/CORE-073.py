@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from tests.harness.compact import Owner, call, reply
+from tests.harness.person_nodes import run as person_nodes
 from tests.peers.chat.recorder import Recorder
 from tests.peers.personal.snowluma import verify as verify_qq_display
 
@@ -198,6 +199,7 @@ def run(ctx):
             ctx.equal("revocations survive restart",
                       sorted(item["state"] for item in http(grants, visitor["token"])["received"]), states)
         verify_qq_display(ctx, o, http, token, visitor["token"])
+    person_nodes(ctx)
     return {"client_revision": meta["api_revision"], "connector_revision": meta["connector_protocol"]}
 
 
