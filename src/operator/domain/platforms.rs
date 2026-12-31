@@ -185,14 +185,24 @@ impl Bundle {
     }
 }
 
+/// The same list with how each platform is now.
+pub(super) async fn connections(store: &Store, mut list: Value) -> Result<Value> {
+    let found = crate::gateway::health::platforms(store).await?;
+    for (name, entry) in list["platforms"].as_object_mut().into_iter().flatten() {
+        if let Some(platform) = found.get(name) {
+            entry["health"] = platform.detail()?;
+        }
+    }
+    Ok(list)
+}
+
 pub(super) async fn list(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
     if get(db, ACTIVE).await?.is_some() {
         return Err("configuration_unavailable".into());
     }
     let bundle = Bundle::read(&service.platforms)?;
     let mut entries = json!({});
-    // The Rust host has no hot factory for these four gateways. Saving credentials
-    // does not start a worker or establish an external connection.
+    // Saving credentials here starts no gateway; how each one is comes from `connections`.
     let absent = json!({"enabled":false,"running":false,"healthy":null,"connected":false,
         "last_error_category":null,"last_success_at":null,"accounts":[]});
     for name in NAMES {

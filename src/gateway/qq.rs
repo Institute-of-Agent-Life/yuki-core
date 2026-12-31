@@ -228,6 +228,25 @@ impl Hub {
     pub(crate) fn healthy(&self) -> Option<bool> {
         self.inner().map(|_| self.connected())
     }
+    /// The assignments of the connected Bots.
+    pub(crate) fn stages(&self) -> Vec<String> {
+        let Some(inner) = self.inner() else {
+            return Vec::new();
+        };
+        let bots: Vec<String> = inner.active.lock().unwrap().keys().cloned().collect();
+        bots.iter().map(|bot| inner.stage(bot)).collect()
+    }
+    /// How QQ is. None when nothing was connected yet and nothing here says that something will be.
+    pub(crate) fn health(&self) -> Option<super::health::Owner> {
+        self.inner()
+            .and_then(|inner| inner.monitor.health(inner))
+            .or_else(|| {
+                snowluma::configured().then(|| super::health::Owner {
+                    enabled: true,
+                    ..Default::default()
+                })
+            })
+    }
     pub(crate) fn connected(&self) -> bool {
         self.inner().is_some_and(|inner| {
             inner
@@ -747,8 +766,22 @@ async fn outbound(
     }
 }
 
+/// Whether a message was not taken in because its number is another message's, which is told without its text.
+fn conflicts(bot: &str, error: &crate::Error) -> bool {
+    let conflict = error.is::<crate::ingress::admit::Conflict>();
+    if conflict {
+        eprintln!(
+            "{}",
+            json!({"notice":"receipt_conflict: another message came under a known number, the first one stays","bot":bot})
+        );
+    }
+    conflict
+}
+
 /// Events while the connection is live, and the receipts of what it sent until it is closed or its
 /// drain deadline passes.
+///
+/// What arrives under another message's number is told of and dropped, and the connection stays.
 async fn inbound(
     inner: &Arc<Inner>,
     bot: &str,
@@ -812,6 +845,7 @@ async fn inbound(
                         }
                         let before=takeover::count(inner);
                         match frame::receive(inner,bot,&packet,true).await {
+                            Err(error) if conflicts(bot,&error) => {}
                             Err(_) => break,
                             Ok(Some(_)) => {}
                             Ok(None) if frame::ignored(&packet) => {}
