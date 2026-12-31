@@ -1197,6 +1197,11 @@ def external(ctx, sdk, aux):
                 partial,
             )
             ctx.check("cold unknown creates no model request", http.wires.empty())
+        with o.svc.running(environment={**os.environ, "CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED": "false"}):
+            o.until(lambda: o.rows("SELECT plugin FROM host_installations WHERE plugin='gateway' AND online"))
+            p.call("participation.self_propose", cut, False)
+            ctx.equal("a deployment without participation still reports what was already said",
+                      p.call("participation.feedback", {"key": cut["key"]}), partial)
         competing = ctx.working / "competing-participant"
         competing.mkdir()
         with (o.svc.data / "yuki.toml").open("a", encoding="utf-8") as config:

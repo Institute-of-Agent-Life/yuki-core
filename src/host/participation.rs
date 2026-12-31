@@ -88,14 +88,15 @@ pub(super) async fn apply(db: &mut SqliteConnection, change: &Change) -> Result<
     )
     .await?;
     let (revision, policy) = policy(db, &change.plugin).await?;
+    let admits = crate::settings::get().participation.admits;
     let chat = &crate::settings::get().conversation;
     let refused = match change.method.as_str() {
-        "participation.promote" => !chat.auto_reply,
+        "participation.promote" => !admits || !chat.auto_reply,
         "participation.self_propose" => {
             let sourced = change.params["sources"]
                 .as_array()
                 .is_some_and(|sources| !sources.is_empty());
-            !chat.begins(sourced)
+            !admits || !chat.begins(sourced)
         }
         _ => false,
     };
