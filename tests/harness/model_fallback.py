@@ -59,7 +59,7 @@ class Vendor(Recorder):
     def __init__(self, *script, reply=None):
         super().__init__()
         self.script, self.reply = list(script), reply
-        self.bodies, self.held, self.failed = [], queue.Queue(), []
+        self.bodies, self.paths, self.held, self.failed = [], [], queue.Queue(), []
         self.pump = threading.Thread(target=self.serve, daemon=True)
 
     def __enter__(self):
@@ -93,6 +93,7 @@ class Vendor(Recorder):
             path, raw, answer = wire
             body = json.loads(raw)
             self.bodies.append(body)
+            self.paths.append(path)
             try:
                 step = self.step(path, body)
             except Exception as error:  # the case reads it; the request still gets an answer
@@ -439,7 +440,8 @@ def invalid(ctx, chain, seen):
     names = []
     for case, (profiles, spares, task) in cases.items():
         chain.studio.profiles(profiles, extra=["[fallbacks]", f"{task} = {json.dumps(spares)}"])
-        run = subprocess.run([*chain.o.svc.checked_argv(), "run"], capture_output=True, text=True, timeout=30)
+        run = subprocess.run([*chain.o.svc.checked_argv(), "run"], capture_output=True, text=True, timeout=30,
+                             env={**os.environ, "FALLBACK_READER": READER})
         said = run.stderr.strip().splitlines()[-1:]
         seen[f"invalid-{case}"] = said
         names.append(f"a model file whose chain is wrong ({case}) is refused at the start")
