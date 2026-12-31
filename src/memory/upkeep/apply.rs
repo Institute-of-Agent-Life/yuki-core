@@ -560,10 +560,6 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
     if !same {
         return Err(refused("episodes_changed"));
     }
-    let (_, episode, revision) = live
-        .last()
-        .ok_or_else(|| refused("episodes_changed"))?
-        .clone();
     let space = item.aliases["space"].as_str();
     let mut updated = BTreeSet::new();
     let mut dropped = 0usize;
@@ -586,17 +582,25 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
                 cited.push(source);
             }
         }
+        // The result is what was read of the newest episode it quotes, not of one that only came along.
+        let quoted: Option<i64> = cited
+            .iter()
+            .filter_map(|source| source["episodes"].as_array())
+            .flatten()
+            .filter_map(Value::as_i64)
+            .max();
+        let read = live.iter().find(|(number, _, _)| Some(*number) == quoted);
         let supported = if known && !cited.is_empty() {
             proofs(db, &cited).await?
         } else {
             None
         };
-        let Some(proofs) = supported else {
+        let (Some(proofs), Some((_, episode, revision))) = (supported, read) else {
             dropped += 1;
             continue;
         };
         let body = normalize(&result.content);
-        let here = group || result.this_group_only && space.is_some();
+        let here = space.is_some() && (group || result.here_only());
         let kind = if group {
             "group"
         } else if here {
@@ -688,7 +692,7 @@ async fn distill(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
         };
         sqlx::query("INSERT INTO memory_distill_results VALUES(?,?,?,?,?)")
             .bind(format!("upkeep:{}:{number}", item.id))
-            .bind(&episode)
+            .bind(episode)
             .bind(revision)
             .bind(&fact)
             .bind(next)
@@ -731,12 +735,7 @@ async fn reflect(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Resul
             "self_episode:{}",
             &scope::hash(&json!([entry, ends.0, ends.1, ordinal]))[..24]
         );
-        let content = episode
-            .passages
-            .iter()
-            .map(|p| normalize(&p.content))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let content = episode.content();
         let at: Option<String> = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%S+00:00',coalesce(occurred_at,observed_at)/1000,'unixepoch') FROM events WHERE id=?")
             .bind(ends.1.as_i64()).fetch_one(&mut *db).await?;
         let journal = Journal::open(db, item, ordinal, "create", []).await?;

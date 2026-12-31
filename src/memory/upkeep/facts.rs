@@ -23,6 +23,7 @@ pub(super) struct Fact {
     pub from: Option<String>,
     pub until: Option<String>,
     pub title: Option<String>,
+    /// A person asked for it, or corrected it with their own hand since, in chat or in the client: it is theirs.
     pub explicit: bool,
     /// On a list an owner wrote by hand. Not part of the signature: a pin set while a call is out is read when it
     /// is applied.
@@ -88,7 +89,9 @@ async fn read(
         "SELECT f.id,f.number,f.kind,f.person,f.space,f.visibility,f.fact_key,f.revision,s.conflict_state,
           v.body,v.confidence,d.category,coalesce(d.kind,'fact') AS sort,coalesce(d.importance,3) AS importance,d.valid_from,d.valid_until,f.title,
           coalesce(a.authority,'') AS authority,
-          coalesce(a.authority='explicit',0) OR f.created_execution IN(SELECT execution FROM memory_command_events) AS explicit,
+          coalesce(a.authority='explicit',0) OR f.created_execution IN(SELECT execution FROM memory_command_events)
+           OR EXISTS(SELECT 1 FROM memory_versions h LEFT JOIN executions hx ON hx.id=h.execution LEFT JOIN events he ON he.id=hx.source
+            WHERE h.fact=f.id AND (h.execution IN(SELECT execution FROM memory_command_events) OR json_extract(he.envelope,'$.kind')='personal_action')) AS explicit,
           EXISTS(SELECT 1 FROM memory_resident_sets o JOIN json_each(o.fact_numbers) pin ON pin.value=f.number WHERE o.source='owner') AS pinned,
           f.visibility_entry AS place,
           (SELECT group_concat(id) FROM (SELECT id FROM memory_evidence WHERE fact=f.id AND quote IS NOT NULL ORDER BY id)) AS proofs,

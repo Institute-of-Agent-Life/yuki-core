@@ -18,6 +18,7 @@ use chrono::{DateTime, Timelike, Utc};
 use facts::Fact;
 pub(crate) use material::Prepared;
 use output::Invalid;
+pub(super) use output::NAME;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::collections::{BTreeMap, BTreeSet, HashMap};

@@ -1403,6 +1403,7 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
             .as_deref()
             .map(super::metadata::normalize)
             .filter(|t| !t.is_empty())
+            .map(|title| title.chars().take(super::upkeep::NAME).collect::<String>())
             .unwrap_or_else(|| UNTITLED.into());
         let day = if year.is_none_or(|y| y == chrono::Datelike::year(&f.day)) {
             f.day.format("%m-%d").to_string()
