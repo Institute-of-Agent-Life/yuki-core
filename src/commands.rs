@@ -18,6 +18,8 @@ pub(crate) mod secrets;
 mod settings;
 mod skills;
 mod sticker;
+#[cfg(test)]
+pub(crate) mod tests;
 
 use crate::{
     Result,

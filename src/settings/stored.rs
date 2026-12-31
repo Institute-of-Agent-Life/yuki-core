@@ -725,6 +725,21 @@ mod tests {
         assert_eq!(shown("reply.delay_min_seconds"), None);
     }
 
+    #[tokio::test]
+    async fn a_schedule_and_a_work_run_with_their_owners_settings() {
+        use crate::commands::tests::{ALICE, opened};
+        opened("owner-settings", async |db| {
+            let due = scope(db, "due").await?;
+            assert_eq!(due.group.as_deref(), Some(r#"["qq","qq","700"]"#));
+            assert_eq!(due.persons.last().map(String::as_str), Some(ALICE));
+            let worker = scope(db, "worker").await?;
+            assert_eq!(worker.group, None);
+            assert_eq!(worker.persons.last().map(String::as_str), Some(ALICE));
+            Ok(())
+        })
+        .await;
+    }
+
     #[test]
     fn a_file_that_cannot_be_read_is_named_by_its_line_alone() {
         let error = Config::parse("format_version=1\nkey = private-value\n")

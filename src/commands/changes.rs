@@ -423,7 +423,7 @@ pub(super) async fn reverse(
 
 /// A grant is taken back by its revocation, and a revocation by the same grant again, unless the same was
 /// granted once more since, whatever became of that.
-async fn grant(
+pub(super) async fn grant(
     conn: &mut SqliteConnection,
     family: &str,
     granted: bool,

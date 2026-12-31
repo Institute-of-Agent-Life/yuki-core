@@ -706,6 +706,22 @@ pub(crate) async fn original(
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_address_is_the_one_in_effect_and_a_missing_variable_is_no_address() {
+        let shown = "https://shown.example/v1";
+        let plain = json!({"base_url":shown});
+        assert_eq!(address(&plain).unwrap().as_deref(), Some(shown));
+        // Any variable every process has stands for the address the file does not show.
+        let named = json!({"base_url":shown,"base_url_env":"PATH"});
+        assert_eq!(address(&named).unwrap(), std::env::var("PATH").ok());
+        assert_eq!(
+            resolve(&named).unwrap()["base_url"].as_str(),
+            address(&named).unwrap().as_deref()
+        );
+        let missing = json!({"base_url":shown,"base_url_env":"YUKI_NO_SUCH_ADDRESS"});
+        assert!(address(&missing).is_err());
+    }
+
     fn profile(id: &str, model: &str, port: u16, temperature: f64) -> Config {
         serde_json::from_value(json!({"model":model,"endpoint":format!("http://127.0.0.1:{port}/v1/chat/completions"),
             "name":"Yuki","merge_ms":0,"max_input_units":200000,"max_output":128,"root_slots":5,

@@ -3,7 +3,7 @@
 //! A save is prepared, then its files are replaced one after the other. An Admin client that lost its answer
 //! sends the same request again and finishes it. A chat message is not sent again: its edit is finished when a
 //! file was already replaced, and dropped when none was.
-use super::{Kind, Record, Service, files, finish, key, read_record, store_record};
+use super::{Kind, Record, Service, files, finish, read_record, store_record};
 use crate::{Result, operator::config::Actor};
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection};
@@ -112,8 +112,8 @@ pub(super) async fn left(db: &mut SqliteConnection, service: &Service, id: &str)
 /// Version 1 kept the bytes of an open save, the secret file among them, in its record.
 async fn scrub(db: &mut SqliteConnection, service: &Service) -> Result<bool> {
     let old: Vec<(String, String)> = sqlx::query_as(
-        "SELECT key,value FROM core_meta WHERE key LIKE 'model-profile-operation:%'
-         AND json_type(value,'$.plan.configuration')='array'",
+        "SELECT key,value FROM core_meta WHERE CASE WHEN key LIKE 'model-profile-operation:%'
+         THEN json_type(value,'$.plan.configuration')='array' ELSE 0 END",
     )
     .fetch_all(&mut *db)
     .await?;
@@ -199,4 +199,178 @@ pub(super) async fn truncate(data: &Path) -> Result<()> {
         return Err("the model configuration record could not be cleared from the log".into());
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::super::{Request, invoke, recover, resume};
+    use super::*;
+    use crate::{operator::config::Authority, store::Store};
+    use std::os::unix::fs::PermissionsExt;
+
+    const FILE: &str = "model_profiles.toml";
+    const ID: &str = "00000000-0000-4000-8000-000000000031";
+
+    fn write_private(path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// The staged files of a save, by name.
+    fn waiting(data: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(data)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with(".profile-"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Whether the database or its log holds a key, as text or as the list of bytes version 1 wrote.
+    fn stored(data: &Path, key: &str) -> bool {
+        let list = serde_json::to_string(key.as_bytes()).unwrap();
+        let list = list.trim_matches(['[', ']']);
+        ["core.sqlite", "core.sqlite-wal"].iter().any(|name| {
+            let bytes = std::fs::read(data.join(name)).unwrap_or_default();
+            [key, list]
+                .iter()
+                .any(|part| bytes.windows(part.len()).any(|w| w == part.as_bytes()))
+        })
+    }
+
+    async fn open_saves(store: &Store) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM core_meta WHERE key='model-profile-active-operation'",
+        )
+        .fetch_one(store.readers())
+        .await
+        .unwrap()
+    }
+
+    /// Put a new key for the one profile, and stop before any file is replaced.
+    async fn interrupted(store: &Store, key: &str) {
+        let service = store.profile_files.as_ref().unwrap();
+        let revision = files::Bundle::read(&service.root, FILE).unwrap().revision;
+        let body = json!({"request_id":ID,"expected_revision":revision,"edits":[],
+            "api_keys":{"MODEL_TEST_KEY":key},"answer":{"change":"fixture"}});
+        invoke(store, Request::Edit(Authority::Os, body))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_save_ends_at_the_next_start_and_leaves_no_key_in_the_database() {
+        let data = std::env::temp_dir().join(format!("yuki-save-recovery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        crate::store::bootstrap(&data).await.unwrap();
+        std::fs::write(data.join(FILE), super::super::catalog::ORIGINAL).unwrap();
+        let secret = data.join(files::SECRET_FILE);
+        write_private(
+            &secret,
+            r#"{"version":1,"keys":{"MODEL_TEST_KEY":"canary-first"}}"#,
+        );
+        let baseline = serde_json::from_value(json!({
+            "endpoint":"http://127.0.0.1:12001/v1/chat/completions","model":"before","name":"Yuki",
+            "merge_ms":0,"root_slots":8,"max_input_units":4000000,"max_output":128
+        }))
+        .unwrap();
+        let owner = crate::config::Owner::acquire(&data).unwrap();
+        let mut store = Store::open(&owner).await.unwrap();
+        store.profile_files = Some(Service::open(&data, Path::new(FILE), None, baseline).unwrap());
+        invoke(&store, Request::Start).await.unwrap();
+
+        // Stopped before a file changed: nothing of it is left.
+        interrupted(&store, "canary-second").await;
+        let names = waiting(&data);
+        assert_eq!(names.len(), 1);
+        let mode = std::fs::metadata(data.join(&names[0]))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!stored(&data, "canary-second"));
+        recover(&store, &data).await.unwrap();
+        assert!(waiting(&data).is_empty());
+        assert_eq!(open_saves(&store).await, 0);
+        assert!(
+            std::fs::read_to_string(&secret)
+                .unwrap()
+                .contains("canary-first")
+        );
+        let earlier = resume(&store, Authority::Os, ID.into()).await.unwrap();
+        assert!(earlier.is_null());
+
+        // Stopped after one was replaced: it is finished, and a repeat has its answer.
+        interrupted(&store, "canary-third").await;
+        std::fs::rename(data.join(&waiting(&data)[0]), &secret).unwrap();
+        recover(&store, &data).await.unwrap();
+        assert_eq!(open_saves(&store).await, 0);
+        let earlier = resume(&store, Authority::Os, ID.into()).await.unwrap();
+        assert_eq!(earlier["answer"], json!({"change":"fixture"}));
+        assert_eq!(earlier["receipt"]["success"], true);
+        assert!(!stored(&data, "canary-third"));
+        drop(store);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_old_record_loses_its_key_and_its_save_can_still_be_finished() {
+        let data = std::env::temp_dir().join(format!("yuki-save-scrub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        crate::store::bootstrap(&data).await.unwrap();
+        let text = super::super::catalog::ORIGINAL;
+        std::fs::write(data.join(FILE), text).unwrap();
+        let old = r#"{"version":1,"keys":{"MODEL_TEST_KEY":"canary-old"}}"#;
+        let new = r#"{"version":1,"keys":{"MODEL_TEST_KEY":"canary-new"}}"#;
+        write_private(&data.join(files::SECRET_FILE), old);
+        let baseline = serde_json::from_value(json!({
+            "endpoint":"http://127.0.0.1:12001/v1/chat/completions","model":"before","name":"Yuki",
+            "merge_ms":0,"root_slots":8,"max_input_units":4000000,"max_output":128
+        }))
+        .unwrap();
+        let service = Service::open(&data, Path::new(FILE), None, baseline).unwrap();
+        let actor = Actor {
+            namespace: "os-operator".into(),
+            source_person: None,
+        };
+        let name = super::super::key(&actor, ID);
+        // As version 1 wrote it, with its files' bytes.
+        let record = json!({"version":1,"target":service.target,"digest":"fixture",
+            "actor":actor.namespace,"source_person":null,"configurations":{},"connections":"","receipt":{},
+            "plan":{"before_configuration":super::super::digest(text.as_bytes()),
+                "before_secrets":super::super::digest(old.as_bytes()),
+                "configuration":text.as_bytes(),"secrets":new.as_bytes(),"revision":7}});
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(data.join("core.sqlite"));
+        let mut db = SqliteConnection::connect_with(&options).await.unwrap();
+        for (key, value) in [
+            (name.as_str(), record.to_string()),
+            ("model-profile-active-operation", name.clone()),
+        ] {
+            sqlx::query("INSERT INTO core_meta(key,value) VALUES(?,?)")
+                .bind(key)
+                .bind(value)
+                .execute(&mut db)
+                .await
+                .unwrap();
+        }
+        db.close().await.unwrap();
+        assert!(stored(&data, new));
+
+        let owner = crate::config::Owner::acquire(&data).unwrap();
+        let mut store = Store::open(&owner).await.unwrap();
+        store.profile_files = Some(service);
+        recover(&store, &data).await.unwrap();
+        assert!(!stored(&data, new));
+        assert!(!stored(&data, "canary-new"));
+        // An Admin client sends its own request again, so the save waits for it with its bytes beside the file.
+        assert_eq!(open_saves(&store).await, 1);
+        let names = waiting(&data);
+        assert_eq!(names.len(), 1);
+        assert_eq!(std::fs::read_to_string(data.join(&names[0])).unwrap(), new);
+        drop(store);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
 }

@@ -533,3 +533,24 @@ pub async fn route_event(conn: &mut SqliteConnection, event: i64) -> Result<bool
     }
     Ok(routed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waiting_work_takes_the_next_message_and_never_a_command() {
+        crate::commands::tests::opened("wait-command", async |db| {
+            sqlx::query(
+                "INSERT INTO work_waits(id,work,execution,logical,operation,mode,generation,since_event,created,state)
+                 VALUES('wait','work-1','turn-1','l','o','any',1,1,1,'armed')",
+            )
+            .execute(&mut *db)
+            .await?;
+            // Message 2 is `/ai admin session stop`, which another part answers.
+            assert_eq!(first_event(db, "wait", None, None).await?, Some(3));
+            Ok(())
+        })
+        .await;
+    }
+}
