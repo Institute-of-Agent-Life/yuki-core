@@ -69,9 +69,9 @@ class People:
             body.setdefault("request_id", key())
         return self.o.op("control", kind, method, json.dumps(body), name="control " + method)
 
-    def hears(self, account, bot, text, at=100, accept=True):
+    def hears(self, account, bot, text, at=100, accept=True, **more):
         frame = dict(source="N-" + key(), account=account["account"], bot_stage=bot["assignment"], occurred=at, observed=at,
-                     kind="message", segments=[dict(type="text", text=text)])
+                     kind="message", segments=[dict(type="text", text=text)], **more)
         return self.o.op("ingress", "record", json.dumps(frame), *(["--accept"] if accept else []), name="a message is recorded")
 
 

@@ -134,7 +134,7 @@ async fn chosen(db: &mut SqliteConnection, exec: &str, op: &str, home: Route) ->
         return Err(Refused("reply_event_unavailable").into());
     }
     if target.kind == "space" {
-        return group(db, exec, &home, &target).await;
+        return group(db, &target).await;
     }
     if target.conversation_id.is_none() && target.binding_id.is_none() {
         return Err(bindings(db, &target.target_id).await);
@@ -219,44 +219,51 @@ async fn bindings(db: &mut SqliteConnection, person: &str) -> crate::Error {
     }
 }
 
-/// The one QQ group a send names, by the route it has now. The person whose turn it is was heard there.
-async fn group(
-    db: &mut SqliteConnection,
-    exec: &str,
-    home: &Route,
-    target: &Canonical,
-) -> Result<Route> {
-    let actor: String = sqlx::query_scalar(
-        "SELECT e.raw_actor FROM executions x JOIN events e ON e.id=x.source WHERE x.id=?",
+/// The one group a send names, by the route it has now, on whichever platform it is. As upstream's
+/// `SocialService.check_target` and `route` have it, any group Yuki stands in may be written to: the
+/// person whose turn it is need not have been heard there.
+async fn group(db: &mut SqliteConnection, target: &Canonical) -> Result<Route> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT d.id,d.space,coalesce(w.generation,1) FROM contact_spaces s
+         JOIN entries d ON d.scope='group' AND d.closed_at IS NULL AND (s.space_key=d.space OR s.id=lower(d.space))
+         LEFT JOIN main_windows w ON w.conversation=d.id
+         WHERE s.id=lower(?1) AND (?2 IS NOT NULL OR d.topic IS NULL) ORDER BY d.id",
     )
-    .bind(exec)
-    .fetch_one(&mut *db)
+    .bind(&target.target_id)
+    .bind(&target.conversation_id)
+    .fetch_all(&mut *db)
     .await?;
-    let scope = crate::history::query::for_person(db, &actor, &home.entry, false).await?;
+    let mut refused = "space_not_allowed";
     let mut found = None;
-    for entry in scope.entries {
+    for (entry, space, generation) in rows {
         if !target.matches(db, &entry).await? {
             continue;
         }
-        let (space, generation): (String, i64) = sqlx::query_as(
-            "SELECT d.space,coalesce(w.generation,1) FROM entries d LEFT JOIN main_windows w ON w.conversation=d.id WHERE d.id=?",
-        )
-        .bind(&entry)
-        .fetch_one(&mut *db)
-        .await?;
         let Ok((platform, namespace, native)) =
             serde_json::from_str::<(String, String, String)>(&space)
         else {
             continue;
         };
-        if platform != "qq" {
+        let (stage, revision, open) = if platform == "qq" {
+            match crate::host::participation::qq_route(db, &namespace, &native).await? {
+                Some((stage, revision, open)) => (stage, Some(revision), open),
+                None => {
+                    refused = "group_unavailable";
+                    continue;
+                }
+            }
+        } else {
+            let Some(stage) = receiver(db, &platform, &namespace, &entry).await? else {
+                refused = "group_unavailable";
+                continue;
+            };
+            let closed = crate::ingress::group_recovery::closed(db, Some(&space), &stage).await?;
+            (stage, None, !closed)
+        };
+        if !open {
+            refused = "route_paused";
             continue;
         }
-        let Some((stage, revision, true)) =
-            crate::host::participation::qq_route(db, &namespace, &native).await?
-        else {
-            continue;
-        };
         if found.is_some() {
             return Err(Refused("conversation_required").into());
         }
@@ -274,10 +281,34 @@ async fn group(
             native,
             bot,
             generation,
-            revision: Some(revision),
+            revision,
         });
     }
-    found.ok_or_else(|| Refused("target_entry_mismatch").into())
+    found.ok_or_else(|| Refused(refused).into())
+}
+
+/// The one Bot of a gateway plugin that has heard a group, while that gateway is on.
+async fn receiver(
+    db: &mut SqliteConnection,
+    platform: &str,
+    namespace: &str,
+    entry: &str,
+) -> Result<Option<String>> {
+    let stages: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT i.bot_stage FROM host_installations i
+         JOIN assignments s ON s.id=i.bot_stage AND s.status='active' AND s.kind='self'
+         WHERE i.platform=? AND i.namespace=? AND i.enabled
+           AND EXISTS(SELECT 1 FROM events e WHERE e.entry_id=? AND e.bot_stage=i.bot_stage) LIMIT 2",
+    )
+    .bind(platform)
+    .bind(namespace)
+    .bind(entry)
+    .fetch_all(db)
+    .await?;
+    Ok(match stages.as_slice() {
+        [stage] => Some(stage.clone()),
+        _ => None,
+    })
 }
 
 pub(crate) async fn gateway(
@@ -298,7 +329,12 @@ pub(crate) async fn gateway(
         "SELECT EXISTS(SELECT 1 FROM host_installations WHERE plugin=? AND platform=? AND bot_stage=? AND enabled)",
     ).bind(plugin).bind(&dest.platform).bind(&dest.stage).fetch_one(db).await?;
     if !bound
-        || address["scope"] != "private"
+        || address["scope"]
+            != if dest.binding.is_some() {
+                "private"
+            } else {
+                "group"
+            }
         || address["entry"] != dest.entry
         || address["bot"] != dest.bot
         || address["chat"] != dest.native

@@ -286,11 +286,10 @@ impl Dispatch {
                     let refusal =
                         if let Some(r) = err.downcast_ref::<crate::tools::contract::Refusal>() {
                             r.clone()
-                        } else if err.is::<crate::social::destination::Refused>() {
-                            crate::tools::contract::Refusal::new(
-                                &err.to_string(),
-                                "无法送达这个目标，未发送。",
-                            )
+                        } else if let Some(refused) =
+                            err.downcast_ref::<crate::social::destination::Refused>()
+                        {
+                            crate::tools::contract::Refusal::new(refused.0, refused.told())
                         } else {
                             return Err(err);
                         };

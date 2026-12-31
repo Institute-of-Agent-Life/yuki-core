@@ -148,15 +148,53 @@ def file(ctx, e):
     ctx.witness(ENTRIES + "test_cross_entry_file_caption_retains_selected_binding", wire, done, kept)
 
 
+def groups(ctx, e):
+    """A group the App's person was never heard in is written to all the same; one that is paused, not received or
+    unknown is not."""
+    o = e.o
+    spaces, entries = {}, {}
+    for native in ("801", "802", "803"):
+        event = e.app.hears(e.foreign, o.bot, "said in the group " + native, accept=False,
+                            space=json.dumps(["qq", "compact", native], separators=(",", ":")))["event"]
+        spaces[native] = outcome.space(o, event)
+        entries[native] = o.rows("SELECT entry_id FROM events WHERE id=?", event)[0][0]
+    for name, target in (("space", dict(space_id=spaces["801"])), ("group-conversation", dict(conversation_id=entries["801"]))):
+        event, execution = e.asks(name, dict(target=target, text="from the App to the group"))
+        sent = e.peer.receive()
+        ctx.equal("a send from the App reaches a group its person was never heard in: " + name,
+                  (sent["action"], sent["params"]["group_id"], sent["params"]["message"]),
+                  ("send_group_msg", 801, [dict(type="text", data=dict(text="from the App to the group"))]))
+        e.acknowledges(sent, {"message_id": "84" + str(len(name))})
+        value, answer = e.told(name)
+        ctx.equal("the model is told that it arrived in the group, and it stands there: " + name,
+                  (outcome.settled(o, name, value),
+                   o.rows("SELECT entry FROM personal_live_deliveries WHERE namespace=?", execution)),
+                  ("confirmed", [(entries["801"],)]))
+        e.app.answered(event, answer)
+    nowhere = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    for name, target, error in (("paused-group", dict(space_id=spaces["802"]), "route_paused"),
+                                ("unreceived-group", dict(space_id=spaces["803"]), "group_unavailable"),
+                                ("unknown-group", dict(space_id=nowhere), "space_not_allowed"),
+                                ("unknown-conversation", dict(conversation_id=nowhere), "target_not_found"),
+                                ("unknown-binding", dict(binding_id=nowhere), "binding_unavailable"),
+                                ("unknown-person", dict(person_id=nowhere), "contact_not_allowed")):
+        event, execution = e.asks(name, dict(target=target, text="not to be sent"))
+        value, answer = e.told(name)
+        ctx.equal("a send from the App to where Yuki cannot write is refused and nothing goes out: " + name,
+                  (value.get("error"), e.quiet(), e.where(execution, name)), (error, True, []))
+        e.app.answered(event, answer)
+
+
 def run(ctx, make):
     """`make` gives the App of an owner and a model."""
     o = Owner(ctx, "app-entries", 72)
     with Recorder() as model:
         o.config(model, '\n[media]\ngateway_transfer_directory=%s\n[qq]\nnamespace="compact"\ndesignated_ingress="100"\n'
+                 '[qq.groups]\n"801"="mention"\n"802"="paused"\n'
                  '[[qq.bots]]\nself_id="100"\nstage="%s"\ntoken_env="YUKI_APP_ENTRIES_QQ"\n'
                  % (json.dumps(str(o.svc.data / "media-transfer")), o.bot["assignment"]), binding=False)
         with o.svc.running(environment={**os.environ, "YUKI_APP_ENTRIES_QQ": SECRET}), \
                 closing(Peer(o.svc.address, "100", SECRET)) as peer:
             e = Entries(ctx, make(ctx, o, model), peer)
-            for scene in (explicit, unnamed, file):
+            for scene in (explicit, unnamed, file, groups):
                 scene(ctx, e)

@@ -14,6 +14,23 @@ impl std::fmt::Display for Refused {
     }
 }
 impl std::error::Error for Refused {}
+impl Refused {
+    /// What the model is told of it, in upstream's words (`social/agent_adapter.py`).
+    pub(crate) fn told(&self) -> &'static str {
+        match self.0 {
+            "target_not_found" => "target 指向的会话、入口或主体不存在；先用 find_contacts 查找",
+            "contact_not_allowed" => "该人物没有可联系的已知会话，未执行",
+            "space_not_allowed" => "该群不可用，未执行",
+            "group_unavailable" => "当前没有可访问该群的连接，未执行",
+            "route_paused" => {
+                "默认主动发送路由未配置或已暂停，本次未发送；不代表所有入口不可用，明确其他入口可用 find_contacts 查询后指定"
+            }
+            "binding_unavailable" => "指定入口无效或不属于目标，未执行",
+            "reply_event_unavailable" => "reply_to 必须是目标会话中的消息事件 ID",
+            _ => "无法送达这个目标，未发送。",
+        }
+    }
+}
 
 impl Canonical {
     pub(crate) fn validate(&self) -> Result<()> {
@@ -51,7 +68,7 @@ impl Canonical {
                 .fetch_optional(&mut *db)
                 .await?;
                 let Some((scope, Some(subject))) = row else {
-                    return Err(Refused("target_entry_mismatch").into());
+                    return Err(Refused("target_not_found").into());
                 };
                 let mut c = pinned(if scope == "group" { "space" } else { "person" }, subject);
                 c.conversation_id = Some(id);
@@ -66,7 +83,7 @@ impl Canonical {
                 .fetch_optional(&mut *db)
                 .await?;
                 let Some((kind, subject)) = row else {
-                    return Err(Refused("target_entry_mismatch").into());
+                    return Err(Refused("binding_unavailable").into());
                 };
                 let mut c = pinned(&kind, subject);
                 c.binding_id = Some(id);
