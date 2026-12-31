@@ -27,7 +27,7 @@ impl Binding {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Credentials {
     pub key: Option<String>,
     pub headers: BTreeMap<String, String>,
@@ -639,6 +639,20 @@ pub(crate) fn ready(store: &Store, cfg: &mut Config) -> Result<()> {
         return Err("original_profile_credentials_unavailable".into());
     }
     Ok(())
+}
+
+/// Whether chat has a model with what it needs to be asked; nobody is asked (oracle `ModelClientPool.configured`).
+pub(crate) async fn configured(store: &Store) -> bool {
+    match current(store).await {
+        Ok(Some(cfg)) => {
+            !cfg.credentials.as_ref().is_some_and(|held| held.missing)
+                && cfg
+                    .key_env
+                    .as_ref()
+                    .is_none_or(|name| std::env::var(name).is_ok_and(|key| !key.is_empty()))
+        }
+        _ => false,
+    }
 }
 
 pub(crate) async fn current(store: &Store) -> Result<Option<Arc<Config>>> {

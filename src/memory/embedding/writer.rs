@@ -454,6 +454,7 @@ pub async fn settle(
                     unbilled_before_model: false,
                     body: raw.clone(),
                     usage: usage(&value),
+                    retry_after: None,
                 },
             )
             .await?;

@@ -1,4 +1,4 @@
-use super::{Request, Result, date};
+use super::{Request, Result, boundary, date};
 use serde_json::{Value, json};
 use sqlx::{QueryBuilder, Row, Sqlite, SqliteConnection};
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ fn base<'a>(
     kind: &str,
 ) -> Result<QueryBuilder<'a, Sqlite>> {
     let mut sql = QueryBuilder::new(
-        "SELECT h.item,h.event,h.entry,h.source_event,h.outbound,e.envelope,e.raw_actor,e.actor_stage,e.account_id,e.bot_stage,e.occurred_at,e.observed_at,e.mentions,o.body,o.observed_at AS sent_at,p.name FROM history_public_events h JOIN events e ON e.id=h.event LEFT JOIN social_outbound o ON o.id=h.outbound LEFT JOIN persons p ON p.id=e.raw_actor WHERE h.event<=",
+        "SELECT h.item,h.event,h.entry,h.source_event,h.outbound,e.envelope,e.raw_actor,e.actor_stage,e.account_id,e.bot_stage,e.occurred_at,e.observed_at,e.mentions,o.body,o.observed_at AS sent_at,EXISTS(SELECT 1 FROM assignments own WHERE own.id=e.actor_stage AND own.kind='self') AS own FROM history_public_events h JOIN events e ON e.id=h.event LEFT JOIN social_outbound o ON o.id=h.outbound WHERE h.event<=",
     );
     sql.push_bind(cutoff)
         .push(" AND h.entry IN(SELECT value FROM json_each(")
@@ -70,15 +70,15 @@ pub(super) async fn page(
                 sql.push(" AND h.outbound IS NULL AND e.raw_actor IN(SELECT id FROM persons WHERE coalesce(current_root,id)=(SELECT coalesce(current_root,id) FROM persons WHERE id=").push_bind(author.clone()).push("))");
             }
             if let Some(kind) = &q.author_kind {
-                sql.push(" AND (CASE WHEN h.outbound IS NOT NULL THEN 'yuki' WHEN json_extract(e.envelope,'$.kind')='external_event' THEN 'system' WHEN e.raw_actor IS NOT NULL THEN 'person' ELSE 'external_bot' END)=").push_bind(kind.clone());
+                sql.push(" AND (CASE WHEN h.outbound IS NOT NULL THEN 'yuki' WHEN json_extract(e.envelope,'$.kind')='external_event' THEN 'system' WHEN e.raw_actor IS NOT NULL THEN 'person' WHEN EXISTS(SELECT 1 FROM assignments own WHERE own.id=e.actor_stage AND own.kind='self') THEN 'yuki' ELSE 'external_bot' END)=").push_bind(kind.clone());
             }
             if let Some(t) = date(q.start_at.as_deref())? {
                 sql.push(" AND coalesce(o.observed_at,e.occurred_at)>=")
-                    .push_bind(t.timestamp_millis());
+                    .push_bind(boundary(t));
             }
             if let Some(t) = date(q.end_at.as_deref())? {
                 sql.push(" AND coalesce(o.observed_at,e.occurred_at)<")
-                    .push_bind(t.timestamp_millis());
+                    .push_bind(boundary(t));
             }
         }
         sql.push(if options.desc {
@@ -226,6 +226,9 @@ async fn render(
         "system"
     } else if person.is_some() {
         "person"
+    } else if r.get::<bool, _>("own") {
+        // Another of her own accounts wrote it, whichever of them received it.
+        "yuki"
     } else {
         "external_bot"
     };
@@ -274,19 +277,34 @@ async fn render(
         &frame["segments"]
     };
     let mut attachments = vec![];
+    // The number view_file and copy_file take: every part that is not plain speech holds one, as
+    // `media_positions` counts them.
+    let mut number = 0;
     for (position, segment) in segments.as_array().into_iter().flatten().enumerate() {
         let kind = if segment["type"] == "media" {
             segment["kind"].as_str()
         } else {
             segment["type"].as_str()
         };
+        if matches!(
+            segment["type"].as_str(),
+            Some("text" | "at" | "mention" | "face" | "reply")
+        ) || segment["type"] == "opaque"
+            && matches!(
+                segment["kind"].as_str(),
+                Some("yuki_context" | "agent_target")
+            )
+        {
+            continue;
+        }
+        let index = number;
+        number += 1;
         let Some(kind) =
             kind.filter(|k| matches!(*k, "image" | "video" | "file" | "audio" | "record"))
         else {
             continue;
         };
-        let mut a =
-            json!({"attachment_index":attachments.len(),"segment_index":position,"kind":kind});
+        let mut a = json!({"attachment_index":index,"segment_index":position,"kind":kind});
         let metadata = if outbound { &segment["data"] } else { segment };
         for name in [
             "media_id",
@@ -335,7 +353,7 @@ async fn render(
         card.to_owned()
     } else if !nickname.trim().is_empty() {
         nickname.to_owned()
-    } else if outbound {
+    } else if author == "yuki" {
         "Agent".into()
     } else {
         match author {

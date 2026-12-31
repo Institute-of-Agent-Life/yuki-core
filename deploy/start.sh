@@ -42,10 +42,31 @@ for item in \
 done
 if [ -n "$asked" ]; then
     taken=$(yuki-core --data "$data" upgrade --deployment-root "$app")
-    printf '%s\n' "$taken"
     # Going on would give this directory a new, empty Host that every later upgrade leaves alone.
-    # The answer also holds names and settings of the deployment. Only its status says how it went.
-    state=$(printf '%s' "$taken" | python -P -c 'import json, sys; print(json.load(sys.stdin).get("status", ""))')
+    # The answer also holds names and settings of the deployment, so the log gets its status and how much there
+    # was. The names are in the file it gives as left_out_in, which only the Host's account reads.
+    state=$(printf '%s' "$taken" | python -P -c '
+import json, re, sys
+answer = json.load(sys.stdin)
+status = str(answer.get("status", ""))
+shown = {"status": status if re.fullmatch("[a-z_]+", status) else "", "left_out": len(answer.get("left_out") or [])}
+named = str(answer.get("left_out_in", ""))
+if re.fullmatch("data/[a-z.-]+", named):
+    shown["left_out_in"] = named
+if answer.get("replayed") is True:
+    shown["replayed"] = True
+live = answer.get("live")
+tables = list(((live if isinstance(live, dict) else {}).get("tables") or {}).values())
+if tables:
+    shown["tables"], shown["rows"] = len(tables), sum(table["rows"] for table in tables)
+    shown["taken_over"] = {}
+    for table in tables:
+        for what, count in (table.get("taken_over") or {}).items():
+            shown["taken_over"][what] = shown["taken_over"].get(what, 0) + count
+print(shown["status"], json.dumps(shown))
+')
+    printf '%s\n' "${state#* }"
+    state=${state%% *}
     case "$state" in
         waiting_for_the_python_bot_to_stop)
             printf '%s\n' "The Python Bot of this deployment still runs. Stop it, then start this one." >&2
@@ -57,6 +78,9 @@ if [ -n "$asked" ]; then
 fi
 # The upgrade's own model file. The one the previous image reads stays as it is.
 if [ -f "$app/webui-config/yuki-core/model_profiles.toml" ]; then
+    # The credentials of commands stay beside the operator's own model file, where the previous image saved them.
+    YUKI_COMMAND_SECRETS_BESIDE=$models
+    export YUKI_COMMAND_SECRETS_BESIDE
     MODEL_PROFILES_FILE="$app/webui-config/yuki-core/model_profiles.toml"
     export MODEL_PROFILES_FILE
 fi
@@ -226,8 +250,8 @@ if [ -n "$character" ]; then
 fi
 # The admin API writes platform settings here, and model settings too. After an upgrade the Host has its own model
 # file, and the one beside the platforms is the previous image's.
-# The credentials of commands are beside whichever model file the environment or yuki.toml names, and in both of
-# these; src/privacy/secrets.rs looks for them in the same places.
+# The credentials of commands are beside whichever model file the environment, yuki.toml or the operator before an
+# upgrade names, and in both of these; src/privacy/secrets.rs looks for them in the same places.
 configured=
 if [ -f "$data/yuki.toml" ]; then
     configured=$(sed -n '/^\[/q; s/^model_profiles_file *= *"\(.*\)" *$/\1/p' "$data/yuki.toml")
@@ -256,6 +280,10 @@ folder=$(folder_of "$models")
 if [ -n "$folder" ]; then
     share "$folder" "${models##*/}" model_profiles.secrets.json \
         command.secrets.json .command.secrets.lock .command.secrets.staged
+fi
+folder=$(folder_of "${YUKI_COMMAND_SECRETS_BESIDE:-}")
+if [ -n "$folder" ]; then
+    share "$folder" command.secrets.json .command.secrets.lock .command.secrets.staged
 fi
 folder=$(folder_of "$configured")
 if [ -n "$folder" ]; then

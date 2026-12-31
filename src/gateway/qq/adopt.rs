@@ -8,7 +8,12 @@
 use super::{
     Admission, Bot, Config, Early, Hub, IDENTITY, Inner, Join, Missed, connection, proved, snowluma,
 };
-use crate::{Result, identity::assignment, store::Mutation, store::Store};
+use crate::{
+    Result,
+    identity::{assignment, person},
+    store::Mutation,
+    store::Store,
+};
 use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     http::HeaderMap,
@@ -86,7 +91,8 @@ fn configuration(namespace: &str, native: &str, stage: &str) -> Config {
             stage: stage.into(),
             token_env: Some(TOKEN.into()),
             token_file: None,
-            typing_private: false,
+            // Upstream's SnowLuma gateway always has it (`typing_private`), and no setting turns it off.
+            typing_private: true,
         }],
         reply: settings.reply(Default::default()),
         groups: settings.groups(),
@@ -159,7 +165,11 @@ async fn serve(
     let session = inner
         .next
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    connection(inner, bot, socket, held, (session, Join::Snow(generation))).await;
+    let (follower, watched) = (inner.clone(), bot.clone());
+    tokio::select! {
+        () = connection(inner, bot, socket, held, (session, Join::Snow(generation))) => {}
+        () = super::activity::follow(&follower, &watched) => {}
+    }
 }
 
 /// The configured gateway, set up for this Bot if no other was first. The caller still admits the
@@ -207,27 +217,34 @@ async fn configure(hub: &Hub, adoption: &Adoption, bot: &str) -> Result<Arc<Inne
     Ok(inner)
 }
 
-/// Upstream meets a person on their first message. A deployment with `[qq]` names its people
-/// itself, and an account whose person was ended or forgotten is not met again.
+/// Upstream meets a person on their first message, and somebody new on the first one after an account's last
+/// person ended or was forgotten. A deployment with `[qq]` names its people itself.
 pub(super) async fn meet(inner: &Inner, account: &str, packet: &Value, at: i64) -> Result<()> {
     if packet["sender"]["is_bot"] == true {
         return Ok(());
     }
-    let met: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assignments WHERE account_id=?)")
-            .bind(account)
-            .fetch_one(inner.store.readers())
-            .await?;
-    if !met {
-        // Something this person said before may still have to be asked for: they were met then.
+    let (held, before) = {
+        let mut reader = inner.store.readers().acquire().await?;
+        let held = person::held(&mut reader, account, at).await?;
+        let before: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assignments WHERE account_id=?)")
+                .bind(account)
+                .fetch_one(&mut *reader)
+                .await?;
+        (held, before)
+    };
+    if !held {
+        // Something this person said before may still have to be asked for: they were met then. What was said
+        // while the account was somebody else's is not theirs.
         let first = super::frame::user(&packet["user_id"])
             .zip(super::frame::user(&packet["self_id"]))
+            .filter(|_| !before)
             .and_then(|(sender, bot)| inner.monitor.missed.first(&bot, &sender));
         let at = first.map_or(at, |first| at.min(first.saturating_mul(1000)));
         let name = packet["sender"]["nickname"].as_str().unwrap_or("").trim();
         inner
             .store
-            .write(Mutation::Person(crate::identity::person::Change::Meet {
+            .write(Mutation::Person(person::Change::Meet {
                 account: account.into(),
                 name: name.chars().take(128).collect(),
                 at,

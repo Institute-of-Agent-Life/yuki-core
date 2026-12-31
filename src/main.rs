@@ -230,7 +230,9 @@ async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
     let (automation, automation_running) = worker("automation");
     let (_, vector_running) = worker("memory_vectors");
     health["runtime_work"] = store.active_turns.runtime_status(work, work_running);
+    health["watchdog"] = store.active_turns.watchdog.status();
     health["plugin_system_enabled"] = json!(store.host.is_some());
+    health["llm_configured"] = json!(model::profile_store::runtime::configured(&store).await);
     health["web_configured"] = json!(
         store
             .main
@@ -520,6 +522,7 @@ async fn execute(args: Args) -> Result<()> {
             let memory = memory::start(store.clone(), qq.clone());
             let commands = commands::start(store.clone());
             let runner = runtime::main::start(store.clone(), owner.data.clone(), qq.clone())?;
+            let watchdog = runtime::main::watchdog::start(store.clone(), qq.clone());
             let history = history::start(store.clone());
             let secrets = privacy::secrets::start(store.clone());
             let exits = host::terminal_exits::start(store.clone());
@@ -528,6 +531,7 @@ async fn execute(args: Args) -> Result<()> {
                     let on = name != "automation" || settings::get().automation.enabled;
                     domain.worker(name, on && store.main.is_some(), runner.as_ref());
                 }
+                domain.worker("watchdog", watchdog.is_some(), watchdog.as_ref());
                 domain.worker("history", true, Some(&history));
                 domain.worker("media", true, Some(&media));
                 domain.worker("memory_delivery", true, Some(&memory));
@@ -572,6 +576,10 @@ async fn execute(args: Args) -> Result<()> {
             let _ = secrets.await;
             exits.abort();
             let _ = exits.await;
+            if let Some(watchdog) = watchdog {
+                watchdog.abort();
+                let _ = watchdog.await;
+            }
             if let Some(runner) = runner {
                 runner.abort();
                 let _ = runner.await;

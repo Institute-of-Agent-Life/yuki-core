@@ -117,8 +117,13 @@ fn key(plugin: &str, kind: &str, owner: &Option<String>) -> String {
     )
 }
 /// A merged person's values for a plugin go, whole and as they are, to the person they became, unless
-/// that person has values of their own for it.
-pub(crate) async fn merge(db: &mut SqliteConnection, source: &str, target: &str) -> Result<()> {
+/// that person has values of their own for it. Returns what was dropped, without its secrets.
+pub(crate) async fn merge(
+    db: &mut SqliteConnection,
+    source: &str,
+    target: &str,
+) -> Result<Vec<Value>> {
+    let mut dropped = Vec::new();
     let plugins: Vec<String> = sqlx::query_scalar(
         "SELECT plugin FROM host_installations
          UNION SELECT substr(key,length('plugin-config-definition:')+1) FROM core_meta WHERE key LIKE 'plugin-config-definition:%'",
@@ -136,7 +141,23 @@ pub(crate) async fn merge(db: &mut SqliteConnection, source: &str, target: &str)
                 .as_object()
                 .is_some_and(|values| !values.is_empty())
         });
-        if !own {
+        if own {
+            let secret = get(db, &definition_key(&plugin)).await?;
+            let mut kept = values["values"].clone();
+            for field in secret
+                .iter()
+                .flat_map(|v| v["definition"]["secret_fields"].as_array())
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if let Some(value) = kept.get_mut(field) {
+                    *value = json!("[REDACTED]");
+                }
+            }
+            redact(&mut kept);
+            dropped.push(json!({"plugin_id":plugin,"values":kept}));
+        } else {
+            // As it was, so that whoever has it open still saves over the revision they read.
             put(db, &into, &values).await?;
         }
         sqlx::query("DELETE FROM core_meta WHERE key=?")
@@ -144,7 +165,34 @@ pub(crate) async fn merge(db: &mut SqliteConnection, source: &str, target: &str)
             .execute(&mut *db)
             .await?;
     }
-    Ok(())
+    Ok(dropped)
+}
+/// Without the values of keys that by their names hold a credential.
+fn redact(value: &mut Value) {
+    const NAMES: [&str; 8] = [
+        "api_key",
+        "apikey",
+        "access_token",
+        "password",
+        "secret",
+        "credential",
+        "authorization",
+        "cookie",
+    ];
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                let key = key.to_lowercase();
+                if NAMES.iter().any(|name| key.contains(name)) {
+                    *value = json!("[REDACTED]");
+                } else {
+                    redact(value);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact),
+        _ => (),
+    }
 }
 pub(super) fn revision(manifest: &str, state: &Value) -> Result<u64> {
     Ok(u64::from_str_radix(

@@ -432,7 +432,7 @@ pub(crate) async fn prepare(
     let mut accounts = BTreeMap::new();
     if !requested_accounts.is_empty() {
         let rows = sqlx::query(
-            "SELECT a.id,a.native,s.id AS assignment,coalesce(x.source,(SELECT min(event) FROM main_dependencies WHERE execution=x.id)) AS source
+            "SELECT a.id,a.native,s.id AS assignment,coalesce(x.source,(SELECT event FROM notification_publications WHERE agent_execution=x.id),(SELECT min(event) FROM main_dependencies WHERE execution=x.id)) AS source
              FROM json_each(?1) requested JOIN accounts a ON a.id=requested.value
              JOIN host_installations i ON i.plugin=?2 AND i.platform=a.platform AND i.namespace=a.namespace
              JOIN executions x ON x.id=?3 LEFT JOIN assignments s ON s.account_id=a.id AND s.status='active'")

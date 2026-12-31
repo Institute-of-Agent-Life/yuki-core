@@ -188,6 +188,23 @@ async fn activation(conn: &mut SqliteConnection, occurrence: i64, now: i64) -> R
         "instruction":"本次安排已经到期，继续完成这次发生尚未完成的工作；原话中的相对时间属于原安排。"}),
     )
 }
+/// The same, for a later run of the Work that occurrence opened.
+pub(crate) async fn resumed(
+    conn: &mut SqliteConnection,
+    work: &str,
+    now: i64,
+) -> Result<Option<Value>> {
+    let occurrence: Option<i64> = sqlx::query_scalar(
+        "SELECT o.id FROM schedule_occurrences o JOIN executions x ON x.id=o.execution WHERE x.work_id=?",
+    )
+    .bind(work)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match occurrence {
+        Some(occurrence) => Ok(Some(activation(conn, occurrence, now).await?)),
+        None => Ok(None),
+    }
+}
 fn instant(millis: i64) -> Result<String> {
     Ok(DateTime::<Utc>::from_timestamp_millis(millis)
         .ok_or("invalid instant")?

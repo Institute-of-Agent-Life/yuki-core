@@ -49,6 +49,14 @@ pub(crate) async fn is(conn: &mut SqliteConnection, frame: &Frame) -> Result<boo
     ))
 }
 
+/// The same of a stored message.
+pub(crate) async fn stored(conn: &mut SqliteConnection, envelope: &str) -> Result<bool> {
+    match serde_json::from_str(envelope) {
+        Ok(frame) => is(conn, &frame).await,
+        Err(_) => Ok(false),
+    }
+}
+
 /// Whether the message this reply names is the Bot's: one it sent through this Host, or its account said
 /// elsewhere. A platform's message ID is only looked for in the conversation the reply is in, and names nobody
 /// when another person's message there has it too.

@@ -19,8 +19,8 @@ from contextlib import ExitStack, closing
 from itertools import count
 
 from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, group_recovery,
-                           message_views, outcome, route_takeover, separate_pictures, social_delivery, sticker_descriptions,
-                           sticker_platforms, sticker_recovery, tool_settings)
+                           message_views, outcome, plugin_vision, route_takeover, separate_pictures, social_delivery,
+                           sticker_descriptions, sticker_platforms, sticker_recovery, tool_settings)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -1751,7 +1751,8 @@ def run(ctx):
              ("drawing", lambda ctx: drawing.delivery(ctx, ack, expect), "drawing-delivery.json"),
              ("stickers", sticker_recovery.scenes, "sticker-delivery.json"),
              ("platform-stickers", sticker_platforms.scenes, "platform-stickers.json"),
-             ("described-stickers", sticker_descriptions.scenes, "described-stickers.json"))
+             ("described-stickers", sticker_descriptions.scenes, "described-stickers.json"),
+             ("plugin-vision", plugin_vision.scenes, "plugin-vision.json"))
 
     def ran(section, on):
         try:

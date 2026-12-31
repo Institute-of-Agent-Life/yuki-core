@@ -37,6 +37,8 @@ pub(crate) enum Exchange {
         complete: bool,
         /// The body stopped because the profile's own time was over.
         late: bool,
+        /// How long the provider asks its caller to wait, in seconds.
+        retry_after: Option<f64>,
     },
 }
 
@@ -106,6 +108,7 @@ pub(crate) async fn send_in(
         Err(error) => return Exchange::Unknown(error.into()),
     };
     let status = response.status().as_u16();
+    let retry_after = super::retry::asked(response.headers());
     let mut bytes = Vec::new();
     let mut late = false;
     let complete = loop {
@@ -129,6 +132,7 @@ pub(crate) async fn send_in(
         bytes,
         complete: complete && utf8,
         late,
+        retry_after,
     }
 }
 
@@ -175,6 +179,20 @@ pub(crate) fn client_for<'a>(
             .connect_timeout(connect)
             .build()?,
     ))
+}
+
+/// The profile as this one request is sent with: its own connection, and whose request it is told
+/// apart from the prompt (oracle JSONHTTPProvider._prepare).
+pub(crate) fn in_session(cfg: &Config, session: Option<&str>) -> Config {
+    let mut cfg = cfg.clone();
+    if let (Some(session), Some(held)) = (session, &cfg.credentials) {
+        let mut held = held.as_ref().clone();
+        held.headers
+            .retain(|name, _| !name.eq_ignore_ascii_case("x-session-id"));
+        held.headers.insert("x-session-id".into(), session.into());
+        cfg.credentials = Some(std::sync::Arc::new(held));
+    }
+    cfg
 }
 
 fn prepare(client: &reqwest::Client, cfg: &Config, raw: &str) -> Result<reqwest::RequestBuilder> {
@@ -535,7 +553,8 @@ where
             .to_owned();
         // Each send is handed the permit its own hop was granted (a foreground generation is
         // per grant).
-        let Some(exchange) = send(cfg.clone(), raw.clone(), permit.clone()).await else {
+        let addressed = in_session(&cfg, permit["session"].as_str());
+        let Some(exchange) = send(addressed, raw.clone(), permit.clone()).await else {
             let diagnostic = Some("interrupted".into());
             attempt::invoke(
                 store,
@@ -575,6 +594,7 @@ where
                 bytes,
                 complete,
                 late,
+                retry_after,
             } => {
                 let body = String::from_utf8_lossy(&bytes).into_owned();
                 let usage = usage(&cfg, &body).to_string();
@@ -611,6 +631,7 @@ where
                         unbilled_before_model: false,
                         body,
                         usage,
+                        retry_after,
                     },
                 )
                 .await?
@@ -883,6 +904,7 @@ mod tests {
                         bytes,
                         complete: true,
                         late: false,
+                        retry_after: None,
                     })
                 }
             },

@@ -38,6 +38,8 @@ const RECORD: &str = "operation.json";
 /// The first file of such a directory. One that holds anything without it was not made by a run.
 const BEGUN: &str = "begun.json";
 /// What a conversion of the model file is about to install, beside it until both files are there.
+/// The names of the model settings a conversion without a database left out. It has no receipt that says them.
+const LEFT_OUT: &str = "model-settings-left-out.json";
 const CONVERSION: &str = ".python-upgrade-models.json";
 /// What a run makes there, each SQLite file with whatever SQLite puts beside it.
 const DATABASES: [&str; 3] = ["source.sqlite", CORE, HISTORY];
@@ -953,12 +955,17 @@ impl Models {
         converted.fits(&self.source, &self.directory)?;
         Ok(Some(converted))
     }
-    /// Convert and install the file unless its new form is there; what that left out.
-    fn bring(&self) -> Result<Vec<String>> {
+    /// Convert and install the file unless its new form is there; what that left out. The names are written in
+    /// `data` first: once the new form is there, nobody can tell them any more.
+    fn bring(&self, data: &Path) -> Result<Vec<String>> {
         self.recover()?;
         let Some(converted) = self.converted()? else {
             return Ok(Vec::new());
         };
+        if !converted.left_out.is_empty() {
+            let names = serde_json::to_vec_pretty(&json!({"left_out":converted.left_out}))?;
+            publish(data, "new", &[(LEFT_OUT, names.as_slice())])?;
+        }
         self.install(
             &converted,
             &crate::host::personal::credentials::random::<24>()?,
@@ -1039,13 +1046,25 @@ pub(crate) struct Mark<'a> {
     pub accepted: bool,
 }
 
+/// Say which file of the data directory has the names of what was left out, if there are any.
+fn name_file(report: &mut Value, file: &str) {
+    if report["left_out"]
+        .as_array()
+        .is_some_and(|names| !names.is_empty())
+    {
+        report["left_out_in"] = json!(format!("data/{file}"));
+    }
+}
+
 /// No Python database is here. One that was set up and never started has only a model file for a new form.
-fn nothing_there(models: &Models) -> Result<Value> {
+fn nothing_there(data: &Path, models: &Models) -> Result<Value> {
     let mut left_out = Vec::new();
     if deployment::needed(&models.source) {
-        left_out = models.bring()?;
+        left_out = models.bring(data)?;
     }
-    Ok(json!({"status":"no_python_database","left_out":left_out}))
+    let mut report = json!({"status":"no_python_database","left_out":left_out});
+    name_file(&mut report, LEFT_OUT);
+    Ok(report)
 }
 
 /// One order for everything that writes here: the directory's lock, the Python Bot's lock, and only then what
@@ -1053,8 +1072,16 @@ fn nothing_there(models: &Models) -> Result<Value> {
 pub async fn run(data: &Path, options: Options) -> Result<Value> {
     let root = options.deployment_root.canonicalize()?;
     let models = Models::of(&root);
+    // The lock is in the data directory, so one that is to be set up is made first. Two runs that both saw none
+    // would otherwise convert the same model file.
     if !data.try_exists()? {
-        return nothing_there(&models);
+        if !deployment::needed(&models.source) {
+            return nothing_there(data, &models);
+        }
+        match fs::create_dir(data) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+            _ => {}
+        }
     }
     let Some(owner) = Owner::vacant(data)? else {
         return Ok(json!({"status":BUSY}));
@@ -1098,7 +1125,7 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
             // A Host already owned this directory, and did not get there by an upgrade.
             return Ok(json!({"status":"host_present"}));
         }
-        return nothing_there(&models);
+        return nothing_there(data, &models);
     }
     let accepted = env::var(ACCEPT).is_ok_and(|value| {
         ["yes", "true", "1"].contains(&value.trim().to_ascii_lowercase().as_str())
@@ -1166,6 +1193,7 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
     }
     let mut report = operation.place(&source, &models).await?;
     report["status"] = json!("complete");
+    name_file(&mut report, RECEIPT);
     Ok(report)
 }
 
@@ -1180,6 +1208,7 @@ async fn finished(
     models: &Models,
 ) -> Result<Value> {
     let mut left_out = json!([]);
+    let mut names = RECEIPT;
     let mut receipt = match (receipt, unfinished) {
         (Some(receipt), None) => receipt,
         (Some(receipt), Some(operation)) => {
@@ -1230,9 +1259,11 @@ async fn finished(
     }
     models.recover()?;
     if !models.target().try_exists()? {
-        left_out = json!(models.bring()?);
+        left_out = json!(models.bring(data)?);
+        names = LEFT_OUT;
     }
     let mut report = json!({"status":"complete","replayed":true,"left_out":left_out});
+    name_file(&mut report, names);
     if touched {
         report["the_previous_image_opened_its_database_again"] = json!(true);
     }
@@ -1360,5 +1391,55 @@ impl Taking<'_> {
         Ok(
             json!({"operation":operation.id,"source_sha256":digest,"models":models,"receipt":receipt}),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FOUR: &str = r#"schema_version = 3
+[profiles.only]
+provider = "openai_compatible"
+protocol = "chat_completions"
+base_url = "http://127.0.0.1:12001/v1"
+api_key_env = ""
+model = "main"
+timeout_seconds = 600.0
+max_retries = 2
+default_temperature = 0.7
+default_max_output_tokens = 32768
+capabilities = ["tools"]
+[routes]
+chat_agent = "only"
+memory_self_reflection = "only"
+memory_dream = "only"
+plugin_agent_session = "only"
+"#;
+
+    #[tokio::test]
+    async fn a_model_file_without_a_data_directory_is_converted_under_the_lock() {
+        let folder = format!("yuki-upgrade-lock-{}", std::process::id());
+        let root = env::temp_dir().join(folder);
+        fs::create_dir_all(root.join("webui-config")).unwrap();
+        let data = root.join("data");
+        let run = || {
+            let options = Options {
+                deployment_root: root.clone(),
+            };
+            super::run(&data, options)
+        };
+        // Nothing to convert: nothing is made.
+        assert_eq!(run().await.unwrap()["status"], "no_python_database");
+        assert!(!data.exists());
+        fs::write(root.join("webui-config").join(MODEL_FILE), FOUR).unwrap();
+        assert_eq!(run().await.unwrap()["status"], "no_python_database");
+        assert!(root.join(MODELS).join(MODEL_FILE).is_file());
+        // The second of two runs finds the lock of the first where that one had no data directory either.
+        assert!(data.join(".owner.lock").is_file());
+        let held = Owner::vacant(&data).unwrap().unwrap();
+        assert_eq!(run().await.unwrap()["status"], BUSY);
+        drop(held);
+        fs::remove_dir_all(root).unwrap();
     }
 }

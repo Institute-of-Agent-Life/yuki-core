@@ -23,6 +23,12 @@ fn name(text: &str) -> String {
         .trim_end()
         .to_string()
 }
+/// A stored time in the zone conversations are shown in.
+pub(crate) fn local(ms: i64, zone: &str) -> Result<DateTime<chrono_tz::Tz>> {
+    Ok(DateTime::<Utc>::from_timestamp_millis(ms)
+        .ok_or("event time outside supported range")?
+        .with_timezone(&zone.parse::<chrono_tz::Tz>()?))
+}
 pub async fn line(conn: &mut SqliteConnection, id: i64, zone: &str) -> Result<String> {
     line_with_audio(conn, id, zone, false, None).await
 }
@@ -34,7 +40,7 @@ async fn line_with_audio(
     pending: bool,
     execution: Option<&str>,
 ) -> Result<String> {
-    let row=sqlx::query("SELECT e.envelope,e.raw_actor,e.occurred_at,e.entry_id,e.bot_stage,a.native FROM events e JOIN accounts a ON a.id=e.account_id WHERE e.id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(id).fetch_one(&mut *conn).await?;
+    let row=sqlx::query("SELECT e.envelope,e.raw_actor,e.occurred_at,e.entry_id,e.bot_stage FROM events e WHERE e.id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(id).fetch_one(&mut *conn).await?;
     let frame: Frame = serde_json::from_str(row.try_get("envelope")?)?;
     let person: String = row.try_get("raw_actor")?;
     let display = frame
@@ -48,12 +54,7 @@ async fn line_with_audio(
         })
         .map(name)
         .filter(|s| !s.is_empty())
-        .unwrap_or_default();
-    let display = if display.is_empty() {
-        name(row.try_get("native")?)
-    } else {
-        display
-    };
+        .unwrap_or_else(|| "成员".into());
     let mut fields = vec![format!("#{id}")];
     // A native locator is a transport detail. Only the immutable link resolved
     // when this event arrived can contribute to the current conversation.
@@ -66,7 +67,7 @@ async fn line_with_audio(
         }
     }) {
         let target = sqlx::query(
-            "SELECT l.state,t.id,t.raw_actor,t.envelope FROM event_reply_links l
+            "SELECT l.state,t.id,t.envelope FROM event_reply_links l
             JOIN events source ON source.id=l.event
             LEFT JOIN events t ON t.id=l.target AND t.entry_id=source.entry_id
              AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=t.id)
@@ -80,15 +81,9 @@ async fn line_with_audio(
         {
             let envelope: &str = row.try_get("envelope")?;
             let raw: serde_json::Value = serde_json::from_str(envelope)?;
-            let display = raw["sender"]["card"]
-                .as_str()
-                .or_else(|| raw["sender"]["nickname"].as_str())
-                .map(name)
-                .unwrap_or_default();
-            let actor = row
-                .try_get::<Option<String>, _>("raw_actor")?
-                .unwrap_or_default();
-            fields.push(format!("回复:#{target_id}/{display}|person:{actor}"));
+            // Only the target's own ID, as upstream: who wrote it is read_chat's to say, and a name here
+            // would stay in frozen text after that person is gone.
+            fields.push(format!("回复:#{target_id}"));
             if let Some(exec) = execution {
                 sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
                     .bind(exec)
@@ -166,11 +161,7 @@ async fn line_with_audio(
         fields.push(format!("附件:{}", serde_json::to_string(&attachments)?));
     }
     let clock = match row.try_get::<Option<i64>, _>("occurred_at")? {
-        Some(ms) => DateTime::<Utc>::from_timestamp_millis(ms)
-            .ok_or("event time outside supported range")?
-            .with_timezone(&zone.parse::<chrono_tz::Tz>()?)
-            .format("%H:%M:%S｜")
-            .to_string(),
+        Some(ms) => local(ms, zone)?.format("%H:%M:%S｜").to_string(),
         None => String::new(),
     };
     let mut rendered = format!(
@@ -253,7 +244,7 @@ pub(crate) fn command(event: &str) -> String {
 }
 
 /// What Yuki is called now, which is how she reads every mention of herself.
-async fn current_name(conn: &mut SqliteConnection) -> Result<String> {
+pub(crate) async fn current_name(conn: &mut SqliteConnection) -> Result<String> {
     Ok(crate::operator::domain::character_name(conn)
         .await?
         .map(|character| name(&character))

@@ -57,7 +57,7 @@ async fn read(State(store): State<Store>, headers: HeaderMap) -> Response {
     reply(async { invoke(&store, Request::Read(authority(&headers)?)).await }.await)
 }
 
-/// The fallback chains, which the management document leaves out, for whoever may read that document.
+/// The fallback chains with what each hop last did, for whoever may read the management document.
 async fn fallbacks(State(store): State<Store>, headers: HeaderMap) -> Response {
     reply(
         async {

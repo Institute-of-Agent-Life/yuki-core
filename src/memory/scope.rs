@@ -89,7 +89,7 @@ pub async fn visible(
      peers AS MATERIALIZED(SELECT DISTINCT person FROM relations WHERE space IN(SELECT space FROM spaces))
      SELECT f.id FROM memory_facts f LEFT JOIN persons p ON p.id=f.person LEFT JOIN persons owner ON owner.id=coalesce(p.current_root,p.id)
      WHERE (?1 IS NULL OR f.id=?1) AND f.id>?2 AND f.status!='erased' AND (?1 IS NOT NULL OR f.status='active')
-     AND (f.person IS NULL OR (p.enabled AND owner.enabled)) AND (
+     AND (f.person IS NULL OR owner.enabled) AND (
        (f.kind='person' AND (owner.id=?3 OR owner.id IN(SELECT person FROM peers)))
        OR (f.kind='group' AND f.space IN(SELECT space FROM spaces))
        OR (f.kind='person_group' AND f.space IN(SELECT space FROM spaces) AND (owner.id,f.space) IN(SELECT person,space FROM relations))

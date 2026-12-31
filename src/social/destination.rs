@@ -129,10 +129,10 @@ pub(crate) async fn select(
                 entry: dest.entry,
                 stage: dest.stage,
                 target: dest.native.parse()?,
-                private_stage: Some(dest.binding),
-                group: false,
+                group: dest.binding.is_none(),
+                private_stage: dest.binding,
                 window: dest.generation,
-                revision: None,
+                revision: dest.revision,
             },
             None,
         ));

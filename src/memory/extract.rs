@@ -220,6 +220,7 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
                 unbilled_before_model: false,
                 body: text,
                 usage,
+                retry_after: None,
             },
         )
         .await?;

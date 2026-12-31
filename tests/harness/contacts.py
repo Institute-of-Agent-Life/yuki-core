@@ -204,13 +204,17 @@ def run(ctx):
                 ctx.equal(reason, result["items"], [])
                 ctx.check(reason + " explains an empty page", all(k in result["note"] for k in ("account", "name")))
             active = [("203", silent), ("204", b), ("202", c)]
+            private_chats = rows("SELECT d.id,a.original_person FROM entries d JOIN assignments a ON a.id=d.actor_stage"
+                                 " WHERE d.scope='private' ORDER BY d.id")
             pages = invoke_many("find_contacts", [{"account": number} for number, _ in active])
             for (number, owner), page in zip(active, pages, strict=True):
                 ctx.equal("only the active account owner is identified for " + number,
                           [(item["id"], item["type"]) for item in page["items"]], [(owner, "person")])
                 ctx.check("no empty-page advice on match " + number, "note" not in page)
-                ctx.equal("an exact identifier never grants private history " + number,
-                          page["items"][0].get("conversations", []), [])
+                # Upstream lists every original conversation of the owner (social/contacts.py, read_contacts).
+                ctx.equal("an exact identifier lists its owner's own private chat and no other " + number,
+                          [c["conversation_id"] for c in page["items"][0].get("conversations", []) if c["scope"] == "private"],
+                          [entry for entry, person in private_chats if person == owner])
             by_name, exact_group = invoke_many("find_contacts", [
                 {"name": "silent newcomer"},
                 {"account": "700", "platform": "qq"},
@@ -236,11 +240,20 @@ def run(ctx):
                     for x in history["items"]
                 ),
             )
-            unseen = invoke("find_contacts", {"target": {"person_id": c}})
+            unseen, stranger = invoke_many("find_contacts", [
+                {"name": "silent newcomer", "type": "person"},
+                {"target": {"person_id": c}},
+            ])
             ctx.equal(
                 "unknown private subject remains outside original metadata scope",
                 unseen["items"],
                 [],
+            )
+            ctx.equal(
+                "a person seen only in private is found by their ID, with that chat",
+                (stranger["target_id"],
+                 [x["conversation_id"] for x in stranger["conversations"] if x["scope"] == "private"]),
+                (c, [entry for entry, person in private_chats if person == c]),
             )
             root = rows("SELECT id FROM executions WHERE source=?", event)[0][0]
             ctx.check(

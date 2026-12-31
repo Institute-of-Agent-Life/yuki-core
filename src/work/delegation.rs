@@ -894,7 +894,8 @@ pub(crate) async fn close(
     let current: String = row.try_get("status")?;
     let release = status == "released" || relationship == "observe";
     let (intent, closing) = if release {
-        ("detach", "completed")
+        // Yuki's relationship ended, not the native work (upstream `manage_external`).
+        ("detach", "cancelled")
     } else {
         ("cancel", status)
     };
@@ -916,7 +917,7 @@ pub(crate) async fn close(
             .await?,
         )
     };
-    if CLOSED.contains(&current.as_str()) {
+    if CLOSED.contains(&current.as_str()) && (current != "failed" || closing != "cancelled") {
         return Ok(json!({"work_id":id,"status":current,"delegation":state,"control":control}));
     }
     tree::terminal(conn, id, exec, key, closing, reason).await?;
@@ -934,6 +935,30 @@ pub(crate) async fn close(
     Ok(json!({"work_id":id,"status":status,"delegation":state,"control":control}))
 }
 
+async fn suspended(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_suspensions WHERE work=?)")
+            .bind(id)
+            .fetch_one(conn)
+            .await?,
+    )
+}
+/// What pausing a record, or taking a paused one up, tells: only Yuki's reactions changed. The device's
+/// run and its outstanding turn are as they were (upstream `_manage_native_pause`).
+pub(super) async fn unchanged(
+    conn: &mut SqliteConnection,
+    id: &str,
+    status: &str,
+    remaining: Vec<Value>,
+) -> Result<Value> {
+    let state: String = sqlx::query_scalar("SELECT state FROM work_delegations WHERE work=?")
+        .bind(id)
+        .fetch_one(conn)
+        .await?;
+    Ok(json!({"id":id,"work_id":id,"status":status,
+        "native_pending":!LET_GO.contains(&state.as_str()),"native_action":"unchanged","remaining":remaining}))
+}
+
 /// A fresh round belongs to the resumer in the same conversation generation.
 /// Waiters on the previous round watch its result independently of parentage.
 pub async fn resume(
@@ -945,6 +970,26 @@ pub async fn resume(
     text: Option<&str>,
 ) -> Result<Value> {
     let r = record(conn, s, id).await?;
+    if !CLOSED.contains(&r.status.as_str()) && suspended(conn, id).await? {
+        // Its turn went on meanwhile: what it asked is told now, and nothing is prompted again.
+        sqlx::query("DELETE FROM work_suspensions WHERE work=?")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        let remaining = unanswered(conn, id).await?;
+        let status = if remaining.is_empty() {
+            "waiting_external"
+        } else {
+            "waiting_user"
+        };
+        let mut told = unchanged(conn, id, status, remaining).await?;
+        if let Some(text) = text.filter(|t| !t.trim().is_empty())
+            && r.relationship != "observe"
+        {
+            told["instruction"] = message(conn, s, exec, op, id, text, None, None, None).await?;
+        }
+        return Ok(told);
+    }
     if share_ended(conn, id).await? {
         return Err(Refused::new("device_not_authorized", "该实例的共享已结束").into());
     }
@@ -1352,8 +1397,10 @@ pub async fn event(
                 .bind(id)
                 .execute(&mut *conn)
                 .await?;
+            // A paused record keeps the question: its resume reads it out.
             if let Some(parent) = parent.as_deref()
                 && live(conn, parent).await?
+                && !suspended(conn, id).await?
             {
                 let from = origin(conn, id).await?;
                 let card = json!({"work_id":id,"request":{"permission_id":permission,"kind":payload["request"],
@@ -1428,7 +1475,7 @@ async fn turn_over(
     if relationship == "observe" {
         // #639: a failed observed turn always goes back to the conversation that watches it, a
         // finished one when asked. Nothing goes to the observed session.
-        if !closed && (outcome == "failed" || notify) {
+        if !closed && (outcome == "failed" || notify) && !suspended(conn, id).await? {
             notice(conn, id, &format!("turn:{id}:{source}"), text).await?;
         }
         return Ok(());
@@ -1477,7 +1524,7 @@ async fn answer(
     sync_questions(conn, id).await?;
     if state != "open" {
         recompute(conn, id).await?;
-    } else if changed.rows_affected() > 0 && live(conn, id).await? {
+    } else if changed.rows_affected() > 0 && live(conn, id).await? && !suspended(conn, id).await? {
         let parent: Option<String> = sqlx::query_scalar("SELECT parent FROM work_nodes WHERE id=?")
             .bind(id)
             .fetch_one(&mut *conn)
@@ -1540,11 +1587,13 @@ async fn finish(conn: &mut SqliteConnection, id: &str, end: &Value) -> Result<()
 }
 /// #924: the result of `id` came back under a parent whose accepted completion waits. That parent's
 /// model has not seen it, so the parent is asked once more and its completion is decided again; true
-/// is returned. A parent whose source was forgotten is not asked: what it accepted still commits.
+/// is returned. A parent whose source was forgotten is not asked: what it accepted still commits. Nor is a
+/// paused one: it reads the result once it is resumed.
 pub(super) async fn returned(conn: &mut SqliteConnection, id: &str, key: &str) -> Result<bool> {
     let waited: Option<(String, String)> = sqlx::query_as(
         "SELECT c.work,c.execution FROM work_deferred_completions c JOIN work_nodes w ON w.id=c.work
-         WHERE c.work=(SELECT parent FROM work_nodes WHERE id=?) AND w.goal IS NOT NULL",
+         WHERE c.work=(SELECT parent FROM work_nodes WHERE id=?) AND w.goal IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=w.id)",
     )
     .bind(id)
     .fetch_optional(&mut *conn)
@@ -1574,8 +1623,9 @@ async fn recompute(conn: &mut SqliteConnection, id: &str) -> Result<()> {
 }
 
 /// Whether a native run under `work`, at any depth, still holds its session, a delegation record the
-/// device has not let go, a command in its tree that a finish waits for still runs, or a Work under it
-/// is reading what its own accepted completion had not seen.
+/// device has not let go, a command in its tree that a finish waits for still runs, a worker under it is
+/// at a turn, or a Work under it is reading what its own accepted completion had not seen. A worker that
+/// waits, is paused or has not begun holds nothing (upstream `_owned_execution_clause`).
 async fn holds(conn: &mut SqliteConnection, work: &str) -> Result<bool> {
     if crate::host::terminal_work::holds(conn, work).await? {
         return Ok(true);
@@ -1585,7 +1635,9 @@ async fn holds(conn: &mut SqliteConnection, work: &str) -> Result<bool> {
         SELECT EXISTS(SELECT 1 FROM below b JOIN work_delegations d ON d.work=b.id
         WHERE d.relationship!='observe' AND d.state NOT IN('completed','failed','cancelled','released'))
         OR EXISTS(SELECT 1 FROM below b JOIN work_runs r ON r.work=b.id JOIN executions x ON x.id=r.execution
-        WHERE substr(r.occurrence,1,9)='resettle:' AND x.state IN('pending','running'))")
+        JOIN work_nodes w ON w.id=b.id
+        WHERE w.status='active' AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=b.id)
+        AND (x.state='running' OR (x.state='pending' AND substr(r.occurrence,1,9)='resettle:')))")
         .bind(work).fetch_one(conn).await?)
 }
 /// #712: `work` finished, and its finish was accepted. While a native run under it still holds its
@@ -1626,7 +1678,8 @@ async fn kept<'a>(
 pub(super) async fn releasable(conn: &mut SqliteConnection) -> Result<Vec<String>> {
     let waiting: Vec<String> = sqlx::query_scalar(
         "SELECT c.work FROM work_deferred_completions c JOIN work_nodes w ON w.id=c.work JOIN executions x ON x.id=c.execution
-         WHERE w.status IN('active','need_input','queued') AND x.state NOT IN('pending','running')",
+         WHERE w.status IN('active','need_input','queued') AND x.state NOT IN('pending','running')
+         AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=c.work)",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -1639,8 +1692,8 @@ pub(super) async fn releasable(conn: &mut SqliteConnection) -> Result<Vec<String
     Ok(free)
 }
 /// #712: the accepted completions above `id` commit, nearest first, once nothing under each still
-/// holds a native session. They commit as accepted: no model request is made.
-async fn release_above(conn: &mut SqliteConnection, id: &str) -> Result<()> {
+/// holds them. They commit as accepted: no model request is made for them.
+pub(super) async fn release_above(conn: &mut SqliteConnection, id: &str) -> Result<()> {
     let parent = sqlx::query_scalar("SELECT parent FROM work_nodes WHERE id=?")
         .bind(id)
         .fetch_one(&mut *conn)
@@ -1660,7 +1713,8 @@ async fn release_chain(conn: &mut SqliteConnection, mut next: Option<String>) ->
             return Ok(());
         }
         let waited: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT execution,operation,summary FROM work_deferred_completions WHERE work=?",
+            "SELECT execution,operation,summary FROM work_deferred_completions c WHERE work=?
+             AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=c.work)",
         )
         .bind(&work)
         .fetch_optional(&mut *conn)
@@ -1669,6 +1723,10 @@ async fn release_chain(conn: &mut SqliteConnection, mut next: Option<String>) ->
             // Looked at again here: the source may have been forgotten in a way that left the words.
             let summary = kept(conn, &exec, &work, &summary).await?;
             tree::terminal(conn, &work, &exec, &op, "completed", summary).await?;
+            // That finish is itself a result its own parent has not seen.
+            if returned(conn, &work, &format!("{exec}:{op}")).await? {
+                return Ok(());
+            }
         }
         next = sqlx::query_scalar("SELECT parent FROM work_nodes WHERE id=?")
             .bind(&work)
@@ -1681,7 +1739,7 @@ async fn release_chain(conn: &mut SqliteConnection, mut next: Option<String>) ->
 /// completion is decided again when it next finishes.
 async fn ask_deferred(conn: &mut SqliteConnection, work: &str, key: &str) -> Result<()> {
     let waited: Option<String> =
-        sqlx::query_scalar("SELECT execution FROM work_deferred_completions WHERE work=?")
+        sqlx::query_scalar("SELECT execution FROM work_deferred_completions c WHERE work=? AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=c.work)")
             .bind(work)
             .fetch_optional(&mut *conn)
             .await?;
@@ -2456,7 +2514,7 @@ pub(crate) mod tests {
         // Work that finished earlier.
         const BASE: &str = "INSERT INTO work_nodes VALUES('A','A',NULL,'completed',NULL),('B','B',NULL,'active',NULL),
             ('D','B','B','active',NULL);
-            INSERT INTO executions VALUES('xb','completed');
+            INSERT INTO executions(id,state) VALUES('xb','completed');
             INSERT INTO work_delegations(work,plugin,device,agent,session,relationship,scope,notify_turn_end,turn,state,created)
              VALUES('D','p','dev','claude','native-1','delegate','{}',1,'t','running',0);
             INSERT INTO work_native_controls(key,work,issuer,execution,turn,revision,intent,body,state,attempts,created)
@@ -2533,7 +2591,8 @@ pub(crate) mod tests {
                 CREATE TABLE events(id INTEGER PRIMARY KEY);
                 CREATE TABLE work_accept_sources(event INTEGER,work TEXT);
                 CREATE TABLE invalidated_sources(source INTEGER PRIMARY KEY);
-                CREATE TABLE executions(id TEXT PRIMARY KEY,state TEXT);
+                CREATE TABLE executions(id TEXT PRIMARY KEY,state TEXT,cancelled INTEGER DEFAULT 0);
+                CREATE TABLE work_suspensions(work TEXT PRIMARY KEY,reason TEXT);
                 CREATE TABLE work_runs(execution TEXT PRIMARY KEY,work TEXT,occurrence TEXT,kind TEXT);",
             )
             .execute(&mut db)

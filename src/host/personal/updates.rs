@@ -156,12 +156,41 @@ pub(super) async fn approve(
         return Ok(json!({"operation_id":id,"status":status,"detail":detail}));
     }
     let offers = inventory(db, person).await?;
-    let row = offers["targets"]
+    let own = offers["targets"]
         .as_array()
-        .and_then(|items| items.iter().find(|v| v["token"] == token))
-        .ok_or("not_found")?;
-    if row["available"].is_null() {
-        return Err("precondition_failed".into());
+        .and_then(|items| items.iter().find(|v| v["token"] == token));
+    let detail = match own {
+        Some(row) if !row["available"].is_null() => None,
+        Some(row) => Some(row["detail"].as_str().unwrap_or("")),
+        None => Some("offer_unavailable"),
+    };
+    if let Some(detail) = detail {
+        // Nothing to install, or an offer to somebody else: it failed, and the request answers so from now on.
+        // What somebody else was offered is not told.
+        let target = if own.is_some() { "target" } else { "'{}'" };
+        let id = new_id(db).await?;
+        let known = sqlx::query(&format!(
+            "INSERT INTO installation_operations SELECT ?,device,?,token,{target},'failed',?,unixepoch(),unixepoch()
+             FROM installation_offers WHERE token=?"
+        ))
+        .bind(&id)
+        .bind(person)
+        .bind(detail)
+        .bind(token)
+        .execute(&mut *db)
+        .await?
+        .rows_affected()
+            == 1;
+        if !known {
+            return Err("not_found".into());
+        }
+        sqlx::query("INSERT INTO installation_selections VALUES(?,?,?)")
+            .bind(person)
+            .bind(request)
+            .bind(&id)
+            .execute(db)
+            .await?;
+        return Ok(json!({"operation_id":id,"status":"failed","detail":detail}));
     }
     let existing: Option<(String,String)> = sqlx::query_as(
         "SELECT id,status FROM installation_operations WHERE token=? AND status IN ('pending','running')")
