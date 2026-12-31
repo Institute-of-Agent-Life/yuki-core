@@ -51,6 +51,10 @@ COPY sdk/plugin-api-10/yuki_plugin_sdk/ /usr/local/lib/python3.12/site-packages/
 COPY sdk/plugin-api-10/yuki/ /usr/local/lib/python3.12/site-packages/yuki/
 COPY --from=extensions plugins/env/python/src/yuki/ /usr/local/lib/python3.12/site-packages/yuki/
 COPY --from=extensions plugins/client/python/yuki/ /usr/local/lib/python3.12/site-packages/yuki/
+# The environment's tools: a plugin of the Host, on the plugin SDK this same source builds the Host with.
+COPY sdk/python/yuki_plugin_sdk/ /usr/local/lib/python3.12/site-packages/yuki_plugin_sdk/
+COPY --from=extensions plugins/env/python/deploy/yuki-plugins.toml /usr/local/share/yuki/plugins.toml
+ENV YUKI_BUNDLED_PLUGINS=/usr/local/share/yuki/plugins.toml
 # Files the Manager mounts into the environment, at their repository paths
 # (yuki.sandbox.persistent.ENVIRONMENT_FILES).
 ENV YUKI_ENVIRONMENT_SOURCE=/app/environment-source
@@ -72,6 +76,9 @@ RUN python -P -c 'from yuki.config import Settings; from yuki.services.client_li
 import yuki.http_environment, yuki.sandbox.manager, yuki.sandbox.persistent; \
 import yuki.plugin_host.loader, yuki_plugin_sdk.testing.contract; \
 assert Settings().client_public_url == ""; pairing_link("https://yuki.example", "code")' \
+    && python -P -c 'import os, tomllib, yuki.sandbox.host_bridge, yuki_plugin_sdk.connection, yuki_plugin_sdk.host; \
+env, = tomllib.load(open(os.environ["YUKI_BUNDLED_PLUGINS"], "rb"))["plugins"]; \
+assert os.access(env["program"], os.X_OK) and env["args"][-1] == "yuki.sandbox.host_bridge"' \
     && yuki --help > /dev/null && yuki setup provider-presets > /dev/null && yuki-core --version
 ARG YUKI_VERSION=dev
 ARG VCS_REF=unknown

@@ -15,6 +15,10 @@
 !sdk/rust/**
 !sdk/plugin-api-10/
 !sdk/plugin-api-10/**
+!sdk/python/
+!sdk/python/yuki_plugin_sdk/
+!sdk/python/yuki_plugin_sdk/**
+**/__pycache__
 !protocol/
 !protocol/plugin/
 !protocol/plugin/gateway/

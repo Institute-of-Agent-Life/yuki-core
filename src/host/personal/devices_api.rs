@@ -254,11 +254,15 @@ async fn admin(store: &Store, h: &HeaderMap) -> Result<Principal> {
     Ok(who)
 }
 
-type Call = (Value, oneshot::Sender<Value>);
+pub(super) type Call = (Value, oneshot::Sender<Value>);
 static LINKS: LazyLock<Mutex<BTreeMap<String, mpsc::Sender<Call>>>> =
     LazyLock::new(Default::default);
-fn online(connection: &str) -> bool {
+pub(super) fn online(connection: &str) -> bool {
     LINKS.lock().unwrap().contains_key(connection)
+}
+/// Where commands for an open connection go. The caller has proven whose computer it is.
+pub(super) fn sender(connection: &str) -> Option<mpsc::Sender<Call>> {
+    LINKS.lock().unwrap().get(connection).cloned()
 }
 
 async fn connect(State(store): State<Store>, h: HeaderMap, ws: WebSocketUpgrade) -> Response {
@@ -539,9 +543,19 @@ async fn record_event(db: &mut SqliteConnection, who: &Principal, v: &Value) -> 
     let event = text(&v["event_id"])?;
     let kind = v["kind"].as_str().unwrap_or("progress");
     if terminal {
-        let run = original_run(db, who, operation).await?;
-        if run["device_id"] != who.device || run["request_id"] != text(&v["request_id"])? {
-            return Err("not_found".into());
+        // A command this Host sent out names its run after its call. A short one ends before that
+        // call has settled, so the call itself vouches for the report.
+        let sent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM host_calls WHERE handle=?1 AND handle=?2 AND method='tool.call' AND state NOT IN('queued','not_dispatched') AND json_extract(args,'$.device_id')=?3)")
+            .bind(operation)
+            .bind(text(&v["request_id"])?)
+            .bind(&who.device)
+            .fetch_one(&mut *db)
+            .await?;
+        if !sent {
+            let run = original_run(db, who, operation).await?;
+            if run["device_id"] != who.device || run["request_id"] != text(&v["request_id"])? {
+                return Err("not_found".into());
+            }
         }
     } else {
         let work: String = sqlx::query_scalar(
@@ -849,13 +863,16 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 type Channel = BufReader<tokio::net::UnixStream>;
 #[cfg(not(unix))]
 type Channel = BufReader<tokio::io::DuplexStream>;
+fn manager_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("YUKI_ENV_MANAGER_SOCKET")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| crate::settings::get().directories.sandbox_socket.clone())
+}
 #[cfg(unix)]
 async fn socket() -> Result<Channel> {
     use std::os::unix::fs::FileTypeExt;
-    let path = std::env::var_os("YUKI_ENV_MANAGER_SOCKET")
-        .map(std::path::PathBuf::from)
-        .or_else(|| crate::settings::get().directories.sandbox_socket.clone())
-        .ok_or("plugin_grant_unavailable")?;
+    let path = manager_path().ok_or("plugin_grant_unavailable")?;
     if !path.is_absolute()
         || !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket())
     {
@@ -898,6 +915,61 @@ async fn open(method: &str, args: Value, key: Option<&str>) -> Result<(Value, Ch
     result
         .map_err(|_| "plugin_grant_unavailable")?
         .map_err(|_| "plugin_grant_unavailable".into())
+}
+/// One file of Yuki's own environment, as its Manager reads it. None where no Manager is configured.
+pub(crate) async fn environment_file(path: &str) -> Result<Option<Vec<u8>>> {
+    use crate::media::blob::MAX_BYTES;
+    if manager_path().is_none() {
+        return Ok(None);
+    }
+    let (header, mut stream) = open("files_read", json!({"path":path}), None)
+        .await
+        .map_err(|_| "sandbox_unavailable")?;
+    if header.get("error").is_some() {
+        return Err("source_file_unavailable".into());
+    }
+    let size = header["size"].as_u64().ok_or("sandbox_unavailable")?;
+    if size > MAX_BYTES as u64 {
+        return Err("workspace_media_too_large".into());
+    }
+    let mut bytes = vec![0; size as usize];
+    timeout(Duration::from_secs(60), stream.read_exact(&mut bytes))
+        .await
+        .map_err(|_| "sandbox_unavailable")?
+        .map_err(|_| "sandbox_unavailable")?;
+    if header["sha256"] != format!("{:x}", sha2::Sha256::digest(&bytes)).as_str() {
+        return Err("file_changed_during_read".into());
+    }
+    Ok(Some(bytes))
+}
+/// Write one whole file into the environment under its original request. None when the Manager took
+/// no byte of it; an answer lost after that is uncertain.
+pub(super) async fn environment_write(
+    args: Value,
+    data: &[u8],
+    request: &str,
+) -> Result<Option<Value>> {
+    let Ok((header, mut stream)) = open("workspace_write", args, Some(request)).await else {
+        return Ok(None);
+    };
+    if header["ready"] != true {
+        // The receipt of an earlier write under this request, or a refusal.
+        return Ok(Some(header));
+    }
+    let answer = timeout(Duration::from_secs(300), async {
+        stream.get_mut().write_all(data).await?;
+        let mut line = Vec::new();
+        (&mut stream)
+            .take(262145)
+            .read_until(b'\n', &mut line)
+            .await?;
+        Ok::<Value, Box<dyn std::error::Error + Send + Sync>>(serde_json::from_slice(&line)?)
+    })
+    .await;
+    Ok(Some(match answer {
+        Ok(Ok(value)) if value.is_object() => value,
+        _ => json!({"error":"sandbox_unavailable","uncertain":true}),
+    }))
 }
 async fn rpc(method: &str, args: Value, key: &str) -> Result<Value> {
     Ok(open(method, args, Some(key)).await?.0)

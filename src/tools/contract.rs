@@ -411,8 +411,10 @@ fn failure(result: &Value, unknown: bool) -> Value {
     } else {
         "tool_failed"
     };
+    // A plugin's failure envelope has no message of its own; its data may carry one.
     let message = result["message"]
         .as_str()
+        .or_else(|| result["data"]["message"].as_str())
         .map(str::to_owned)
         .or_else(|| (!coded && !raw.is_empty()).then(|| raw.to_owned()))
         .unwrap_or_else(|| {
