@@ -1,9 +1,9 @@
 //! SnowLuma deployment commands. Never serialize the environment or client credentials.
+use super::dotenv::Document;
 use crate::{Result, media::blob::Root};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     env, fs,
     io::Write,
     path::{Path, PathBuf},
@@ -64,21 +64,6 @@ fn exchange(
     result
 }
 
-fn assignment(line: &str) -> Option<(&str, &str)> {
-    let line = line.trim_start();
-    let (key, value) = line
-        .strip_prefix("export ")
-        .unwrap_or(line)
-        .split_once('=')?;
-    let value = value.trim();
-    let raw = value
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-        .unwrap_or_else(|| value.split_once(" #").map_or(value, |(v, _)| v.trim_end()));
-    Some((key.trim(), raw))
-}
-
 fn port(value: &str) -> Result<u16> {
     value
         .trim()
@@ -115,17 +100,18 @@ pub fn setup(command: &Setup) -> Result<()> {
     };
     let original = root.snapshot(".env")?;
     let text = std::str::from_utf8(&original.data)?;
-    let vars: BTreeMap<_, _> = text.lines().filter_map(assignment).collect();
-    let get = |key| vars.get(key).copied().unwrap_or_default().trim();
+    let document = Document::new(text);
+    let vars = document.values();
+    let get = |key| vars.get(key).trim();
     let mut profiles: Vec<&str> = get("COMPOSE_PROFILES")
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("snowluma"))
         .collect();
-    let mut updates = BTreeMap::new();
+    let mut updates = Vec::new();
     if *disable {
         if get("SNOWLUMA_VNC_HOST") == "snowluma" {
-            updates.insert("SNOWLUMA_VNC_HOST", String::new());
+            updates.push(("SNOWLUMA_VNC_HOST", String::new()));
         }
     } else {
         let image = image.as_deref().ok_or("image required")?;
@@ -138,37 +124,29 @@ pub fn setup(command: &Setup) -> Result<()> {
         {
             return Err("invalid SnowLuma image".into());
         }
-        if let Some(value) = vars.get("SNOWLUMA_WEBUI_HOST_PORT") {
+        if let Some(value) = vars.given("SNOWLUMA_WEBUI_HOST_PORT") {
             port(value)?;
         }
         for field in ["SNOWLUMA_UID", "SNOWLUMA_GID"] {
-            if let Some(value) = vars.get(field) {
+            if let Some(value) = vars.given(field) {
                 numeric(value)?;
             }
         }
         profiles.push("snowluma");
-        updates.insert("SNOWLUMA_IMAGE", image.to_owned());
-        updates.insert("SNOWLUMA_VNC_HOST", "snowluma".to_owned());
+        updates.push(("SNOWLUMA_IMAGE", image.to_owned()));
+        updates.push(("SNOWLUMA_VNC_HOST", "snowluma".to_owned()));
         for key in ["ONEBOT_ACCESS_TOKEN", "SNOWLUMA_VNC_PASSWORD"] {
             let value = get(key);
             if value.is_empty() || value.to_ascii_lowercase().starts_with("replace-with-") {
-                updates.insert(key, nonce()?);
+                updates.push((key, nonce()?));
             } else if key == "SNOWLUMA_VNC_PASSWORD" && value.chars().count() < 8 {
                 return Err("SnowLuma password is too short".into());
             }
         }
     }
-    updates.insert("COMPOSE_PROFILES", profiles.join(","));
-    let mut body = String::new();
-    for line in text.lines() {
-        if assignment(line).is_none_or(|(key, _)| !updates.contains_key(key)) {
-            body.push_str(line);
-            body.push('\n');
-        }
-    }
-    for (key, value) in updates {
-        body.push_str(&format!("{key}={value}\n"));
-    }
+    updates.push(("COMPOSE_PROFILES", profiles.join(",")));
+    // Read back as a whole before the exchange: every value given here, and every other setting as it was.
+    let body = document.with(&updates)?;
     #[cfg(unix)]
     let owner = Some(root.deployment_owner(".env")?);
     #[cfg(not(unix))]
@@ -390,6 +368,24 @@ mod tests {
         let read = || fs::read_to_string(&file).unwrap();
         assert_eq!(read(), "COMPOSE_PROFILES=snowluma\n");
         drop(held);
+
+        // Quotes, comments and values over several lines are what python-dotenv takes them for.
+        let written = "NOTE=\"first\nCOMPOSE_PROFILES=inside\n\" # why\nCOMPOSE_PROFILES=\"other\" # note\nONEBOT_ACCESS_TOKEN=\"\" # none\n";
+        fs::write(&file, written).unwrap();
+        let enable = Setup::Snowluma {
+            deployment_root: folder.clone(),
+            image: Some("repo/x:1".into()),
+            disable: false,
+        };
+        setup(&enable).unwrap();
+        let values = Document::new(&read()).values();
+        assert_eq!(values.get("COMPOSE_PROFILES"), "other,snowluma");
+        assert!(values.get("ONEBOT_ACCESS_TOKEN").len() > 20);
+        assert_eq!(values.get("NOTE"), "first\nCOMPOSE_PROFILES=inside\n");
+        assert!(
+            read()
+                .starts_with("NOTE=\"first\nCOMPOSE_PROFILES=inside\n\" # why\nCOMPOSE_PROFILES=")
+        );
 
         let root = Root::open(&folder).unwrap();
         let before = root.snapshot(".env").unwrap().digest;

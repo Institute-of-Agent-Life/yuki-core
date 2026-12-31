@@ -11,7 +11,7 @@ use crate::{
         config::Authority,
         domain::{self, Request},
     },
-    privacy::secrets,
+    privacy::secrets::{self, Saves},
     store::{Mutation, Store},
 };
 use serde_json::{Value, json};
@@ -28,25 +28,24 @@ const REMINDER: &str = "请撤回平台上的原消息。";
 const KEPT: Duration = Duration::from_secs(600);
 const MOST: usize = 64;
 
-type Key = (String, String);
-/// A received value until its command ran, by the receiving Bot and the message's own key.
+/// A received value until its command ran, by the event of its own message. Two conversations may hold messages
+/// with the same platform number.
 #[derive(Default)]
 struct Waiting {
-    held: HashMap<Key, (Instant, String)>,
+    held: HashMap<i64, (Instant, String)>,
     /// Those of the admission that has not committed.
-    fresh: Vec<Key>,
+    fresh: Vec<i64>,
 }
 impl Waiting {
-    fn hold(&mut self, key: Key, given: &str) {
-        self.held
-            .insert(key.clone(), (Instant::now(), given.to_owned()));
-        self.fresh.push(key);
+    fn hold(&mut self, event: i64, given: &str) {
+        self.held.insert(event, (Instant::now(), given.to_owned()));
+        self.fresh.push(event);
     }
     /// A committed admission keeps its place and the oldest value gives way; any other leaves nothing.
     fn admitted(&mut self, committed: bool) {
-        for key in std::mem::take(&mut self.fresh) {
+        for event in std::mem::take(&mut self.fresh) {
             if !committed {
-                self.held.remove(&key);
+                self.held.remove(&event);
             }
         }
         while self.held.len() > MOST
@@ -54,7 +53,7 @@ impl Waiting {
                 .held
                 .iter()
                 .min_by_key(|(_, (at, _))| *at)
-                .map(|(key, _)| key.clone())
+                .map(|(event, _)| *event)
         {
             self.held.remove(&oldest);
         }
@@ -162,8 +161,8 @@ pub(crate) fn mask(frame: &mut Frame) -> Option<String> {
 
 /// Keep the value of a message being admitted until its command runs. A message seen before has no place
 /// here: its event is never claimed again. The writer says next whether the admission committed.
-pub(crate) fn hold(stage: &str, source: &str, given: &str) {
-    waiting().hold((stage.to_owned(), source.to_owned()), given);
+pub(crate) fn hold(event: i64, given: &str) {
+    waiting().hold(event, given);
 }
 pub(crate) fn admitted(committed: bool) {
     let mut waiting = waiting();
@@ -208,22 +207,9 @@ async fn note(store: &Store, source: String, result: Option<Value>) -> Result<Va
         .await
 }
 
-async fn key(conn: &mut SqliteConnection, event: i64) -> Result<(String, String)> {
-    Ok(
-        sqlx::query_as("SELECT bot_stage,source_key FROM events WHERE id=?")
-            .bind(event)
-            .fetch_one(conn)
-            .await?,
-    )
-}
-
 /// Drop a value whose command has its answer.
-pub(super) async fn settled(store: &Store, event: i64) {
-    if let Ok(mut reader) = store.readers().acquire().await
-        && let Ok(key) = key(&mut reader, event).await
-    {
-        waiting().held.remove(&key);
-    }
+pub(super) fn settled(event: i64) {
+    waiting().held.remove(&event);
 }
 
 /// Whether what follows `/ai secret` can hold no value.
@@ -262,14 +248,14 @@ pub(super) async fn receive(store: &Store, who: &Caller, rest: &str) -> Result<S
 
 /// The answer to a value no answer is on record for. `new` when the request never began before.
 async fn first(store: &Store, who: &Caller, new: bool) -> Result<String> {
-    let (key, saved) = {
+    let saved = {
         let mut reader = store.readers().acquire().await?;
-        (
-            key(&mut reader, who.event).await?,
-            domain::settled(&mut reader, &who.actor, &who.request()).await?,
-        )
+        domain::settled(&mut reader, &who.actor, &who.request()).await?
     };
-    let given = waiting().held.get(&key).map(|(_, given)| given.clone());
+    let given = waiting()
+        .held
+        .get(&who.event)
+        .map(|(_, given)| given.clone());
     let result = match (given, saved) {
         (_, Some(saved)) => applied(&saved),
         (Some(given), None) => save(store, who, &given).await,
@@ -362,7 +348,7 @@ pub(super) async fn manage(
 }
 
 /// The saves a `secret delete` means, before the writer deletes them with the command's answer.
-pub(super) async fn chosen(store: &Store, owners: &[String], rest: &str) -> Result<Vec<String>> {
+pub(super) async fn chosen(store: &Store, owners: &[String], rest: &str) -> Result<Saves> {
     match rest.trim() {
         "" => Err(said("用法：secret delete <名称>")),
         name => secrets::saves(store, owners, name)
@@ -370,12 +356,19 @@ pub(super) async fn chosen(store: &Store, owners: &[String], rest: &str) -> Resu
             .map_err(|_| said("无法访问私有密钥文件。")),
     }
 }
-pub(super) async fn delete(conn: &mut SqliteConnection, saves: &[String]) -> Result<&'static str> {
-    Ok(if secrets::delete(conn, saves).await? {
-        "密钥已删除，后续命令不能再用。需要时请重新设置。"
+pub(super) async fn delete(conn: &mut SqliteConnection, saves: &Saves) -> Result<String> {
+    let (deleted, unread) = secrets::delete(conn, saves).await?;
+    let text = match (deleted, unread) {
+        (true, _) => "密钥已删除，后续命令不能再用。需要时请重新设置。",
+        (false, true) => "现在读得到的地方没有这个名称的密钥，以前存的也不能再用。",
+        (false, false) => "没有这个名称的密钥。",
+    };
+    let later = if unread {
+        "有存放密钥的文件暂时读不到，恢复后会自动清掉里面的旧值。"
     } else {
-        "没有这个名称的密钥。"
-    })
+        ""
+    };
+    Ok(format!("{text}{later}"))
 }
 /// Take deleted saves out of the files now. What cannot be reached is tried again until it can.
 pub(super) async fn clean(store: &Store) {
@@ -634,12 +627,6 @@ mod tests {
         )
         .unwrap()
     }
-    fn held(stage: &str, source: &str) -> Option<String> {
-        waiting()
-            .held
-            .get(&(stage.to_owned(), source.to_owned()))
-            .map(|(_, given)| given.clone())
-    }
 
     #[test]
     fn a_typed_value_leaves_the_message_before_anything_stores_it() {
@@ -658,7 +645,7 @@ mod tests {
             other.space = space.map(str::to_owned);
             let given = mask(&mut other);
             assert!(!serde_json::to_string(&other).unwrap().contains(canary));
-            assert_eq!((given, held("mask-test", source)), (None, None));
+            assert_eq!(given, None);
         }
         let mut admin = frame("admin", &format!("/ai admin secret set KEY {canary}"));
         let given = mask(&mut admin);
@@ -725,26 +712,27 @@ mod tests {
 
     #[test]
     fn a_full_place_gives_way_to_a_new_message_only() {
-        let key = |n: &str| ("hold-test".to_owned(), n.to_owned());
+        let most = i64::try_from(MOST).unwrap();
+        let (lost, new) = (most, most + 1);
         let mut place = Waiting::default();
-        for n in 0..MOST {
-            place.hold(key(&n.to_string()), "set KEY value");
+        for n in 0..most {
+            place.hold(n, "set KEY value");
             place.admitted(true);
             // The next one is later on every clock.
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(place.held.len(), MOST);
         // An admission that is rolled back takes nobody's place.
-        place.hold(key("lost"), "set KEY value");
-        assert!(place.held.contains_key(&key("0")));
+        place.hold(lost, "set KEY value");
+        assert!(place.held.contains_key(&0));
         place.admitted(false);
         assert_eq!(place.held.len(), MOST);
-        assert!(place.held.contains_key(&key("0")) && !place.held.contains_key(&key("lost")));
-        place.hold(key("new"), "set KEY other");
+        assert!(place.held.contains_key(&0) && !place.held.contains_key(&lost));
+        place.hold(new, "set KEY other");
         place.admitted(true);
         assert_eq!(place.held.len(), MOST);
-        assert_eq!(place.held[&key("new")].1, "set KEY other");
-        assert!(!place.held.contains_key(&key("0")) && place.held.contains_key(&key("1")));
+        assert_eq!(place.held[&new].1, "set KEY other");
+        assert!(!place.held.contains_key(&0) && place.held.contains_key(&1));
     }
 
     #[test]

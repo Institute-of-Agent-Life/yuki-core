@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 from tests.harness.compact import Owner
+from tests.harness.install_image import INSTALLED
 
 
 def store_through_the_host(ctx, owner, secrets):
@@ -38,6 +39,49 @@ def store_through_the_host(ctx, owner, secrets):
     ctx.check('a person forgotten while a store waited is refused','operator: "secret_owner_required"' in outcome)
     owner.until(lambda: owner.rows('SELECT count(*) FROM pending_secret_erasures')==[(0,)])
     ctx.equal('and has no entry',list(json.loads(secrets.read_text())),[first])
+
+
+def every_place(ctx, owner, env, forgotten, kept):
+    """Every place the settings ever named is cleared, also one the environment hides, one with only an unfinished
+    write, and the present one. A used place that is away keeps a forget open until an operator gives it up."""
+    base,name=owner.svc.data.parent,'command.secrets.json'
+    present,former=base/'place-present',base/'place-former'
+    present.mkdir(); former.mkdir()
+    (present/'model_profiles.toml').write_text(INSTALLED)
+    cfg=owner.svc.data/'yuki.toml'
+    cfg.write_text('model_profiles_file="../place-former/model_profiles.toml"\n'+cfg.read_text())
+    env={**env,'MODEL_PROFILES_FILE':str(present/'model_profiles.toml'),'LLM_BASE_URL':'http://127.0.0.1:9/v1',
+         'LLM_API_KEY':'synthetic-place-key','LLM_MODEL':'main'}
+    def write(path,value):
+        path.write_text(json.dumps(value)); path.chmod(0o600)
+    def settled(): return owner.rows('SELECT count(*) FROM pending_secret_erasures')==[(0,)]
+    left={forgotten:{'KEY':{'value':'left behind'}},'other':kept}
+    write(former/name,left)
+    write(present/'.command.secrets.staged',left)
+    with owner.svc.running(environment=env):
+        owner.until(lambda: json.loads((former/name).read_text())=={'other':kept} and settled())
+        ctx.equal('the place yuki.toml names is cleared although the environment names another',json.loads((former/name).read_text()),{'other':kept})
+        ctx.equal('an unfinished write goes although there is no finished file',(present/'.command.secrets.staged').exists(),False)
+        ctx.equal('and all is clear',owner.op('privacy','command-secrets')['cleared'],True)
+        write(present/name,{'other':kept})
+        person=owner.op('person','create','place-person')['root']
+        write(present/name,{person:{'KEY':{'value':'on another disk'}},'other':kept})
+        away=present.with_name('place-away'); present.rename(away); present.mkdir()
+        owner.op('privacy','forget','place-forget',person)
+        report=owner.op('privacy','command-secrets')
+        ctx.equal('the present place without its contents keeps the forget open and is named',
+                  [report['cleared'],report['pending'],report['not_cleared']],[False,1,[str((present/name).absolute())]])
+        for path in present.iterdir(): path.unlink()
+        present.rmdir(); away.rename(present)
+        owner.until(settled)
+        ctx.equal('and it is cleared when it is back',json.loads((present/name).read_text()),{'other':kept})
+        former.rename(former.with_name('place-lost'))
+        second=owner.op('person','create','place-second')['root']
+        owner.op('privacy','forget','place-second',second)
+        ctx.equal('a former place that is lost keeps a forget open',owner.op('privacy','command-secrets')['cleared'],False)
+        owner.op('privacy','secret-place-gone',str((former/name).absolute()))
+        owner.until(settled)
+        ctx.equal("an operator's word ends it",owner.op('privacy','command-secrets')['cleared'],True)
 
 
 def run(ctx, wire):
@@ -191,4 +235,5 @@ def run(ctx, wire):
         owner.until(lambda: owner.rows('SELECT count(*) FROM pending_secret_erasures')==[(0,)])
         ctx.equal('the forget is complete once every file is clear',
                   [api('operations/'+forget['request_id'])['status'],json.loads(earlier.read_text())],['succeeded',{'other':kept}])
+    every_place(ctx,owner,env,target,kept)
     return {'person':person,'transferred_stage':current,'original_receipt':receipts[0], 'surface':'actual Admin HTTP and shared local operator', 'private_device_token_saved':False}

@@ -176,7 +176,8 @@ def taken_over(ctx, database):
               ([name for name in python.given if name.startswith("yuki.db")],
                {"yuki.toml", "handoff.sqlite"} <= set(python.given),
                [line for line in calls if line.startswith("chown") and "webui-config" in line]),
-              ([], True, ["chown -R 10001:10001 ROOT/app/webui-config/yuki-core"]))
+              ([], True, ["chown 10001:10001 ROOT/app/webui-config",
+                          "chown -R 10001:10001 ROOT/app/webui-config/yuki-core"]))
     ctx.equal("the database, its WAL, the model file, its keys and the persona are byte for byte what they were",
               originals(), kept)
     ctx.equal("no copy of the database stays behind", (python.data / ".python-upgrade").exists(), False)

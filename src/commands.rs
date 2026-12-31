@@ -56,7 +56,7 @@ pub enum Change {
         result: Option<serde_json::Value>,
     },
     /// A deleted secret: the command's title and the ids of the saves it means. Their files are cleaned after.
-    DeleteSecret(i64, String, Vec<String>),
+    DeleteSecret(i64, String, crate::privacy::secrets::Saves),
     /// What an irreversible skill command showed, kept until its sender confirms it.
     Review(Box<skills::Review>),
     /// Its sender may no longer be answered.
@@ -583,7 +583,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
         Change::DeleteSecret(event, title, saves) => {
             let (who, _) = caller(conn, *event).await?;
             let text = secrets::delete(conn, saves).await?;
-            finish(conn, &who, "done", &worded(&who, title, Ok(text.into()))).await?;
+            finish(conn, &who, "done", &worded(&who, title, Ok(text))).await?;
         }
         Change::Trial {
             source,
@@ -821,7 +821,7 @@ async fn step(store: &Store, event: i64) -> Result<()> {
         secrets::clean(store).await;
     }
     if starts(&line, &["secret"]) {
-        secrets::settled(store, event).await;
+        secrets::settled(event);
     }
     reread(store, family).await
 }

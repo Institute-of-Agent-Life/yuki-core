@@ -423,7 +423,8 @@ async fn execute(args: Args) -> Result<()> {
                     .into(),
             );
             store.data = Some(owner.data.as_path().into());
-            privacy::secrets::find(&store, config.model_profiles_file.as_deref()).await?;
+            let named = [&config.written_profiles_file, &config.model_profiles_file];
+            privacy::secrets::find(&store, named.map(|file| file.as_deref())).await?;
             store.reflection_budget = config.reflection_budget.take();
             store.control = Some(operator::domain::Service::open(
                 &owner.data,
