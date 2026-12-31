@@ -159,7 +159,8 @@ pub(crate) async fn doctor(store: &Store) -> Result<Value> {
     let mut request = engine
         .client
         .post(p.endpoint())
-        .json(&p.wire(std::slice::from_ref(&text), true));
+        .header("content-type", "application/json")
+        .body(p.wire(std::slice::from_ref(&text), true).to_string());
     if let Some(key) = key {
         request = request.bearer_auth(key);
     }
