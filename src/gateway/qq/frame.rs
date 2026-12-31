@@ -107,6 +107,7 @@ async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
             Some("forward") => Segment::Media {
                 kind: "forward".into(),
                 onebot: None,
+                sticker: None,
                 reference: id(&data["id"]).ok_or("forward lacks reference")?,
             },
             Some("reply") => Segment::Reply {
@@ -142,6 +143,7 @@ async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
                     kind: kind.into(),
                     reference,
                     onebot,
+                    sticker: (kind == "image").then(|| sticker(data)).flatten(),
                 }
             }
             Some(kind) => Segment::Opaque { kind: kind.into() },
@@ -150,6 +152,36 @@ async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
         segments.push(segment);
     }
     Ok(segments)
+}
+
+/// An image the platform marked as a sticker: by its emoji or package, or by its sub_type.
+fn sticker(data: &Value) -> Option<admit::Sticker> {
+    let named = |key: &str| match &data[key] {
+        Value::String(value) => !value.is_empty(),
+        Value::Number(value) => value.as_f64() != Some(0.0),
+        _ => false,
+    };
+    let kind = match &data["sub_type"] {
+        Value::String(value) => value.to_lowercase(),
+        Value::Number(value) => value.to_string(),
+        _ => String::new(),
+    };
+    let marked = data["is_sticker"] == true
+        || named("emoji_id")
+        || named("emoji_package_id")
+        || matches!(
+            kind.as_str(),
+            "1" | "2" | "emoji" | "market_face" | "marketface" | "sticker" | "meme"
+        );
+    marked.then(|| admit::Sticker {
+        summary: data["summary"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(200)
+            .collect(),
+    })
 }
 
 /// A rename notice names a known group of this connection's namespace. It is no message: it opens no

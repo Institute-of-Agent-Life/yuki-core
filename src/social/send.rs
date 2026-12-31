@@ -109,7 +109,11 @@ async fn prepare(
     let mut msg = content::Message::delivered(conn, exec, id, op.try_get("payload")?).await?;
     msg.text = content::outbound_text(&msg.text);
     let mut parts = content::plan(conn, exec, r, &msg, limits).await?;
-    if let Some(source) = msg.reply_to {
+    // A sticker alone has no message to carry the quote yet; its own send takes it.
+    if let Some(source) = msg
+        .reply_to
+        .filter(|_| !parts.is_empty() || msg.sticker.is_none())
+    {
         let locator:String=sqlx::query_scalar("SELECT l.native_id FROM event_locators l JOIN events e ON e.id=l.event_id WHERE e.id=? AND l.receiver=? AND e.entry_id=?
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(source).bind(&r.stage).bind(&r.entry).fetch_one(&mut *conn).await?;
         let first = parts
@@ -144,8 +148,16 @@ async fn prepare(
         }
     }
     let selected:Option<(String,String)>=sqlx::query_as("SELECT s.owner,s.digest FROM social_image_selection s JOIN source_owners o ON o.id=s.owner AND o.enabled WHERE s.singleton=1").fetch_optional(&mut *conn).await?;
+    let selected = match selected {
+        Some(chosen) => Some(chosen),
+        None => crate::host::stickers::owner(conn).await?,
+    };
     if msg.sticker.is_some() && selected.is_none() && parts.is_empty() {
-        return Err("no selected image owner".into());
+        return Err(crate::tools::contract::Refusal::new(
+            NO_LIBRARY,
+            "这里没有可用的表情库，未发送。",
+        )
+        .into());
     }
     if let (Some(img), Some((owner, digest))) = (msg.sticker, selected) {
         let child = crate::identity::new_id(conn).await?;
@@ -170,9 +182,10 @@ pub async fn inspect(
     let rows=sqlx::query("SELECT ordinal,child,state,locator,error FROM social_parts WHERE namespace=? AND operation_id=? ORDER BY ordinal")
         .bind(exec).bind(id).fetch_all(&mut *conn).await?;
     let parts=rows.iter().map(|r|Ok(json!({"ordinal":r.try_get::<i64,_>("ordinal")?,"child":r.try_get::<String,_>("child")?,"state":r.try_get::<String,_>("state")?,"locator":r.try_get::<Option<String>,_>("locator")?,"error":r.try_get::<Option<String>,_>("error")?}))).collect::<Result<Vec<_>>>()?;
-    let image=sqlx::query("SELECT child,goal,actor,stage,entry,window,state,owner,digest FROM social_images WHERE namespace=? AND operation_id=?")
+    let image=sqlx::query("SELECT child,goal,actor,stage,entry,window,state,owner,digest,delivery,error FROM social_images WHERE namespace=? AND operation_id=?")
         .bind(exec).bind(id).fetch_optional(conn).await?.map(|row|->Result<Value>{Ok(json!({"child":row.try_get::<String,_>("child")?,"goal":row.try_get::<String,_>("goal")?,
-            "actor":row.try_get::<String,_>("actor")?,"stage":row.try_get::<String,_>("stage")?,"entry":row.try_get::<String,_>("entry")?,"window":row.try_get::<i64,_>("window")?,"owner":row.try_get::<String,_>("owner")?,"digest":row.try_get::<String,_>("digest")?,"state":row.try_get::<String,_>("state")?}))}).transpose()?;
+            "actor":row.try_get::<String,_>("actor")?,"stage":row.try_get::<String,_>("stage")?,"entry":row.try_get::<String,_>("entry")?,"window":row.try_get::<i64,_>("window")?,"owner":row.try_get::<String,_>("owner")?,"digest":row.try_get::<String,_>("digest")?,"state":row.try_get::<String,_>("state")?,
+            "delivery":row.try_get::<Option<String>,_>("delivery")?,"error":row.try_get::<Option<String>,_>("error")?}))}).transpose()?;
     Ok(
         json!({"operation":id,"execution":exec,"entry":plan.try_get::<String,_>("entry")?,"stage":plan.try_get::<String,_>("stage")?,"window":plan.try_get::<i64,_>("window")?,"state":plan.try_get::<String,_>("state")?,"parts":parts,"image":image}),
     )
@@ -244,6 +257,40 @@ pub async fn next(
     }
 }
 
+const NO_LIBRARY: &str = "sticker_library_unavailable";
+
+/// What became of the picture a send asked for, apart from its text: accepted until its own send
+/// has an outcome. None when the send asked for none, or was erased.
+async fn sticker(conn: &mut SqliteConnection, exec: &str, id: &str) -> Result<Option<Value>> {
+    let asked: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT i.state,i.delivery,i.error FROM operations o
+         LEFT JOIN social_images i ON i.namespace=o.namespace AND i.operation_id=o.operation_id
+         WHERE o.namespace=? AND o.operation_id=? AND json_valid(o.payload)
+           AND (json_type(o.payload,'$.sticker')='object' OR json_type(o.payload,'$.emoji')='object')",
+    )
+    .bind(exec)
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    let Some((state, delivery, error)) = asked else {
+        return Ok(None);
+    };
+    let mut view = match state.as_deref() {
+        None => json!({"status":"failed","error":NO_LIBRARY}),
+        Some("erased") => return Ok(None),
+        Some("confirmed") => json!({"status":"succeeded"}),
+        Some(done @ ("failed" | "unknown")) => json!({"status":done}),
+        Some(_) => json!({"status":"accepted"}),
+    };
+    if let Some(delivery) = delivery {
+        view["operation_id"] = json!(delivery);
+    }
+    if let Some(error) = error {
+        view["error"] = json!(error);
+    }
+    Ok(Some(view))
+}
+
 pub async fn aggregate(conn: &mut SqliteConnection, exec: &str, id: &str) -> Result<()> {
     let states: Vec<String> = sqlx::query_scalar(
         "SELECT state FROM social_parts WHERE namespace=? AND operation_id=? ORDER BY ordinal",
@@ -276,7 +323,10 @@ pub async fn aggregate(conn: &mut SqliteConnection, exec: &str, id: &str) -> Res
         .bind(exec).bind(id).fetch_all(&mut *conn).await?;
     let deliveries:Vec<_>=rows.iter().map(|r|json!({"ordinal":r.get::<i64,_>("ordinal"),"child":r.get::<String,_>("child"),"state":r.get::<String,_>("state"),
         "locator":r.get::<Option<String>,_>("locator"),"outbound_id":r.get::<Option<i64>,_>("outbound_id"),"echo_event":r.get::<Option<i64>,_>("echo_event"),"event_id":r.get::<Option<i64>,_>("event_id")})).collect();
-    let result = json!({"parts":states,"deliveries":deliveries,"public_delivery_confirmed":!states.is_empty() && states.iter().all(|s|s=="confirmed"),"image_intent_accepted":image,"image_delivered":false});
+    let mut result = json!({"parts":states,"deliveries":deliveries,"public_delivery_confirmed":!states.is_empty() && states.iter().all(|s|s=="confirmed"),"image_intent_accepted":image,"image_delivered":false});
+    if let Some(sticker) = sticker(conn, exec, id).await? {
+        result["sticker"] = sticker;
+    }
     sqlx::query("UPDATE operations SET state=?,result=? WHERE namespace=? AND operation_id=?")
         .bind(state)
         .bind(result.to_string())

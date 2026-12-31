@@ -24,6 +24,7 @@ mod process;
 mod recall;
 pub(crate) mod selected_processor;
 mod send;
+pub(crate) mod stickers;
 mod terminal_work;
 use crate::{
     Result,
@@ -63,6 +64,7 @@ pub enum Change {
     FetchDispatch(Box<gateway_media::Gate>, String, String),
     ActivityDispatch(activity::Gate, String, String),
     CommandDone(i64, String),
+    Sticker(stickers::Change),
     Reported(i64, String),
     /// The sender of a message the deployment's limits refused was told, with this outcome.
     LimitReported(i64, String),
@@ -96,6 +98,10 @@ pub enum Action {
     },
     Restart {
         id: String,
+    },
+    /// What `/ai admin sticker` answers: the sticker catalogs, or with `rebuild` their new index.
+    Stickers {
+        words: Vec<String>,
     },
     Enable {
         id: String,
@@ -356,6 +362,7 @@ impl Hub {
             qq.clone(),
             end.clone(),
         ));
+        stickers::serve(&hub, store, &qq, &end);
         tokio::spawn(commands::serve(hub.clone(), store.clone(), qq, end));
         let mut pending = hub.installed();
         if grants::stable_base() {
@@ -482,6 +489,14 @@ impl Hub {
                 Ok(json!({"plugins":items,"host_schema_revision":2}))
             }
             Action::Restart { id } => self.restart(store, &id).await,
+            Action::Stickers { words } => {
+                let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                let text = self
+                    .sticker_command(store, &words)
+                    .await?
+                    .ok_or("unknown sticker command")?;
+                Ok(json!({"text":text}))
+            }
             Action::Enable { id, enabled } => {
                 let result = write(store, Change::Enable(id.clone(), enabled)).await?;
                 if enabled {

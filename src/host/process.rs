@@ -221,7 +221,11 @@ impl Session {
 /// Seconds a call may take before its session counts as lost. A Manager method has its Manager's own
 /// bounded wait inside it: waking the desktop, a read that waits for output, a copy of a large file.
 fn patience(method: &str, params: &Value) -> f64 {
-    use crate::tools::contract::Method;
+    use crate::tools::contract::{Method, STICKER_CATALOG};
+    if method == "tool.call" && params["name"] == STICKER_CATALOG {
+        // An index of a large collection is built inside one call.
+        return 300.0;
+    }
     let tool = params["name"]
         .as_str()
         .filter(|_| method == "tool.call")

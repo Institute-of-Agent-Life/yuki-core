@@ -46,6 +46,22 @@ async fn receipt_scope(db: &mut SqliteConnection, exec: &str, actor: &str) -> Re
     ))
 }
 
+/// What the send's own receipt said of its picture. The picture's later outcome is its own
+/// receipt's; one the model has already read never changes.
+async fn sticker(db: &mut SqliteConnection, exec: &str, op: &str) -> Result<Option<Value>> {
+    let said: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT json_extract(result,'$.sticker') FROM operations WHERE namespace=? AND operation_id=?",
+    )
+    .bind(exec)
+    .bind(op)
+    .fetch_optional(db)
+    .await?;
+    Ok(said
+        .flatten()
+        .map(|view| serde_json::from_str(&view))
+        .transpose()?)
+}
+
 pub(crate) async fn confirmed_text(
     db: &mut SqliteConnection,
     exec: &str,
@@ -108,6 +124,9 @@ pub(crate) async fn confirmed_text(
             .execute(&mut *db)
             .await?;
         data["delivered_text"] = json!(text);
+    }
+    if let Some(sticker) = sticker(db, exec, op).await? {
+        data["sticker"] = sticker;
     }
     Ok(Some(json!({"ok":true,"data":data,"retryable":false,"mutation_committed":true,"provider_id":"core","tool_name":"send"}).to_string()))
 }
@@ -243,6 +262,9 @@ pub(crate) async fn confirmed_parts(
             .await?;
     }
     data["parts"] = json!(parts);
+    if let Some(sticker) = sticker(db, exec, op).await? {
+        data["sticker"] = sticker;
+    }
     Ok(Some(
         json!({"ok":true,"data":data,"retryable":false,"mutation_committed":true,
         "provider_id":"core","tool_name":"send"})

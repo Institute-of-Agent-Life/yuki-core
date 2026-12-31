@@ -73,6 +73,8 @@ pub enum Segment {
         reference: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         onebot: Option<Box<OneBotFile>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sticker: Option<Sticker>,
     },
     Opaque {
         kind: String,
@@ -86,6 +88,14 @@ pub enum Segment {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snapshot: Option<ReplySnapshot>,
     },
+}
+
+/// The platform said this image is a sticker, and what it calls it.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Sticker {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -137,6 +147,20 @@ pub struct ReplySnapshot {
 }
 
 impl Frame {
+    /// An event stored before stickers were told apart is still the same event when it arrives
+    /// again. Says whether anything was set aside.
+    fn unmark_stickers(&mut self, stored: &Self) -> bool {
+        let mut unmarked = false;
+        for (mine, theirs) in self.segments.iter_mut().zip(&stored.segments) {
+            if let (Segment::Media { sticker, .. }, Segment::Media { sticker: None, .. }) =
+                (mine, theirs)
+            {
+                unmarked |= sticker.take().is_some();
+            }
+        }
+        unmarked
+    }
+
     fn without_reply_snapshot(&self) -> Self {
         let mut f = self.clone();
         for segment in &mut f.segments {
@@ -509,7 +533,10 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
             group_recovery::canonical(conn, original.space.as_deref(), &original.bot_stage).await?;
         // A person it mentions may have been forgotten since; the stored copy no longer names them.
         let mut again = f.clone();
-        if original != again && mentions::replay(conn, row.try_get("id")?, &mut again).await? {
+        let unmarked = again.unmark_stickers(&original);
+        let replayed =
+            original != again && mentions::replay(conn, row.try_get("id")?, &mut again).await?;
+        if unmarked || replayed {
             cleaned = Some(again);
         }
         let f = cleaned.as_ref().unwrap_or(f);
