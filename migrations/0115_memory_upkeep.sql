@@ -73,6 +73,9 @@ CREATE TABLE memory_upkeep_cursors(entry TEXT PRIMARY KEY NOT NULL REFERENCES en
 -- brought. They say nothing of what was read of the messages around them.
 CREATE TABLE memory_upkeep_taken(after INTEGER PRIMARY KEY, through INTEGER NOT NULL CHECK(through>=after));
 INSERT INTO memory_upkeep_taken SELECT 0,coalesce(max(id),0) FROM events;
+-- The facts an import brought, at the revision they came with: as long as they stand like that, no selection asks about
+-- them as new.
+CREATE TABLE memory_upkeep_brought(fact TEXT PRIMARY KEY NOT NULL REFERENCES memory_facts(id), revision INTEGER NOT NULL);
 
 -- Which text of each fact a profile version was written from: the first revision that said it. A line whose fact says
 -- something else since is not shown. An older version has none and is judged as before.

@@ -307,6 +307,8 @@ fn signed(facts: &[(i64, i64)]) -> String {
         .collect();
     format!("{:x}", Sha256::digest(joined.join(",")))
 }
+/// How many people's facts are read at once.
+const PEOPLE: usize = 50;
 /// Facts by number, each with the version of its text.
 type Worded = Vec<(i64, i64)>;
 fn numbers(facts: &[(i64, i64)]) -> Vec<i64> {
@@ -1055,6 +1057,41 @@ pub(super) async fn begin(conn: &mut SqliteConnection, run: &str) -> Result<Valu
         json!({"window":{"after":w.after,"since":w.since,"through":w.through},"members":picks,
         "due":due.into_iter().map(|d| d.3).collect::<Vec<_>>()}),
     )
+}
+
+/// Count the profiles as made from the facts an import `brought`, for everybody who has no others the profile was not
+/// made from: only something new is a reason to ask.
+pub(super) async fn settled(conn: &mut SqliteConnection, brought: &HashSet<i64>) -> Result<()> {
+    let roots: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT coalesce(p.current_root,p.id) FROM memory_upkeep_brought b JOIN memory_facts f ON f.id=b.fact JOIN persons p ON p.id=f.person ORDER BY 1",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for some in roots.chunks(PEOPLE) {
+        let roots: BTreeSet<String> = some.iter().cloned().collect();
+        for ((person, aud), facts) in available(conn, &roots).await? {
+            if !facts.iter().any(|(n, _)| brought.contains(n)) {
+                continue;
+            }
+            let own: Vec<(i64, i64)> = facts
+                .iter()
+                .copied()
+                .filter(|(n, _)| !brought.contains(n))
+                .collect();
+            let row = profile(conn, &person, aud).await?;
+            let made = row.is_some_and(|r| r.signature.as_deref() == Some(signed(&own).as_str()));
+            if own.is_empty() || made {
+                ensure(conn, &person, aud).await?;
+                sqlx::query("UPDATE memory_profiles SET signature=? WHERE person=? AND audience=?")
+                    .bind(signed(&facts))
+                    .bind(&person)
+                    .bind(aud.as_str())
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A profile the Dream call wrote, against the version and the available-fact signature it read; `profile`

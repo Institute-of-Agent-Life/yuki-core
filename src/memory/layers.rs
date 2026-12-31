@@ -1152,6 +1152,16 @@ struct Review {
     kept: Vec<i64>,
     unseen: Vec<i64>,
 }
+/// The facts an import brought that stand as they came: whoever kept them before has judged them.
+async fn brought(conn: &mut SqliteConnection) -> Result<HashSet<i64>> {
+    Ok(sqlx::query_scalar::<_, i64>(
+        "SELECT f.number FROM memory_upkeep_brought b JOIN memory_facts f ON f.id=b.fact AND f.revision=b.revision",
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .collect())
+}
 async fn review(conn: &mut SqliteConnection, space: &str, candidates: &[i64]) -> Result<Review> {
     let set = load_set(conn, &Some(space.into())).await?;
     let through = set["considered_through"].as_i64().unwrap_or(0);
@@ -1161,10 +1171,18 @@ async fn review(conn: &mut SqliteConnection, space: &str, candidates: &[i64]) ->
         .copied()
         .filter(|n| candidates.contains(n))
         .collect();
+    let judged: HashSet<i64> = sqlx::query_scalar::<_, i64>(
+        "SELECT f.number FROM memory_upkeep_brought b JOIN memory_facts f ON f.id=b.fact AND f.revision=b.revision WHERE f.space=?",
+    )
+    .bind(space)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
     let unseen = candidates
         .iter()
         .copied()
-        .filter(|n| *n > through && !kept.contains(n))
+        .filter(|n| *n > through && !kept.contains(n) && !judged.contains(n))
         .collect();
     Ok(Review {
         held: set["source"] == "owner",
@@ -1726,7 +1744,9 @@ async fn prepare(
         })
         .collect();
     let current = current(conn, zone, &listed, &mut vis.facts).await?;
-    let is_new = |n: i64, through: i64| n <= snapshot && roots.of(n) > through;
+    let judged = brought(conn).await?;
+    let is_new =
+        |n: i64, through: i64| n <= snapshot && roots.of(n) > through && !judged.contains(&n);
     let mut owners: Vec<Audience> = rows.keys().cloned().collect();
     owners.extend(
         vis.kept

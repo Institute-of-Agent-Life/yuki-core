@@ -1447,7 +1447,11 @@ async fn an_import_is_taken_over_without_touching_what_was_here() {
     .await
     .unwrap();
     let slots = ["2026-01-01:04".to_owned()];
-    upkeep::taken_over(conn, 1, &slots, &slots).await.unwrap();
+    // At six in the morning of that day, so that the nights and hours since are still to come.
+    let now = 1_767_218_400_000;
+    upkeep::taken_over(conn, 1, &slots, &slots, now)
+        .await
+        .unwrap();
     let used: Vec<(String, String)> = sqlx::query_as(
         "SELECT kind,state FROM memory_upkeep_runs WHERE slot='2026-01-01:04' ORDER BY kind",
     )
