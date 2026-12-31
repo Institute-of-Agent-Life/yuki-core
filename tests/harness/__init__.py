@@ -14,6 +14,27 @@ class CaseFailure(AssertionError):
     pass
 
 
+def apart(actual, expected, place=""):
+    """Where two values first differ, with a little of both."""
+    if isinstance(actual, dict) and isinstance(expected, dict) and actual.keys() == expected.keys():
+        for key in actual:
+            if actual[key] != expected[key]:
+                return apart(actual[key], expected[key], f"{place}.{key}")
+    if isinstance(actual, (list, tuple)) and isinstance(expected, (list, tuple)) and len(actual) == len(expected):
+        for number, (one, other) in enumerate(zip(actual, expected)):
+            if one != other:
+                return apart(one, other, f"{place}[{number}]")
+    start = 0
+    if isinstance(actual, str) and isinstance(expected, str):
+        shorter = min(len(actual), len(expected))
+        start = next((n for n in range(shorter) if actual[n] != expected[n]), shorter)
+        place += f"@{start}"
+    else:
+        actual, expected = repr(actual), repr(expected)
+    begin = max(0, start - 100)
+    return {"place": place, "actual": actual[begin:start + 600], "expected": expected[begin:start + 600]}
+
+
 class Context:
     def __init__(self, root, output, lock, fault=None):
         self.root = root
@@ -47,6 +68,8 @@ class Context:
         return held
 
     def equal(self, name, actual, expected):
+        if actual != expected:
+            self.write("difference.json", {"name": name, **apart(actual, expected)})
         self.check(name, actual == expected)
 
     def witness(self, node, *names):
