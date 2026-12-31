@@ -13,10 +13,12 @@ const PAGE: i64 = 20;
 pub(super) fn holds(found: &Found) -> bool {
     match found.family.name.as_str() {
         "automation" | "share" | "computer" | "device" | "route" | "agent" | "delegation"
-        | "trace" | "changes" | "config" | "skill" | "preference" => true,
+        | "trace" | "changes" | "config" | "skill" | "preference" | "group" => true,
+        "session" => found.command.name == "stop",
         "update" => !found.command.name.is_empty(),
         "memory" => {
             crate::memory::commands::MORE.contains(&found.command.name.as_str())
+                || crate::memory::commands::FACTS.contains(&found.command.name.as_str())
                 || super::night::holds(found)
         }
         _ => false,
@@ -79,6 +81,26 @@ pub(super) async fn apply(
     }
     if super::night::holds(found) {
         return super::night::apply(conn, who, found, prefix).await;
+    }
+    if found.family.name == "session" {
+        return own(conn, who, &found.command.name, &found.rest).await;
+    }
+    let facts = &crate::memory::commands::FACTS;
+    if found.family.name == "memory" && facts.contains(&found.command.name.as_str()) {
+        let name = found.command.name.as_str();
+        if who.event == super::NO_MESSAGE
+            && matches!(name, "add" | "update" | "correct" | "restore")
+        {
+            // What they said is the evidence, and a schedule says nothing.
+            return Err(said("需本人当轮发消息要求，定时任务不能执行。"));
+        }
+        // The memory keeps its own history, so its text is not written into the list of changes.
+        let line = format!("{} {}", found.command.name, found.rest);
+        let key = format!("memory-command:{}", who.source());
+        let asked = (who.event, key.as_str());
+        let answer =
+            crate::memory::commands::asked(conn, asked, &who.execution, &who.actor, &line).await?;
+        return pretty(&answer);
     }
     let before = state(conn, who, found).await?;
     let text = perform(conn, who, found, prefix).await?;
@@ -184,6 +206,7 @@ async fn perform(
     match found.family.name.as_str() {
         "automation" => automation(conn, who, name, rest).await,
         "delegation" => delegations(conn, who, name, rest).await,
+        "group" => group(conn, who, name == "enable", rest).await,
         "trace" => trace(conn, who, name, rest).await,
         "changes" => changes::list(conn, who, rest).await,
         "skill" => super::skills::chat(conn, who, found).await,
@@ -306,6 +329,44 @@ async fn automation(
         _ => "任务状态没有改变。",
     }
     .into())
+}
+
+/// The one switch of a group, by the Space it is known by here.
+async fn group(
+    conn: &mut SqliteConnection,
+    who: &Caller,
+    enable: bool,
+    target: &str,
+) -> Result<String> {
+    let here = target.eq_ignore_ascii_case("current");
+    let entry: Option<(String, String)> = sqlx::query_as(
+        "SELECT d.space,e.bot_stage FROM entries d JOIN events e ON e.entry_id=d.id WHERE d.scope='group'
+          AND CASE WHEN ?1 THEN d.id=?2 ELSE d.space=?3 END ORDER BY e.id DESC LIMIT 1",
+    )
+    .bind(here)
+    .bind(&who.entry)
+    .bind(target)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((space, stage)) = entry else {
+        return Err(said(if here {
+            "当前消息不在群聊中。"
+        } else {
+            "没有收到过这个群的消息，核对 Space ID。"
+        }));
+    };
+    match crate::ingress::group_recovery::switch(conn, &space, &stage, enable).await? {
+        Some(true) => Ok(if enable {
+            "群已启用。"
+        } else {
+            "群已停用，之后不再回应。"
+        }
+        .into()),
+        Some(false) => Ok("群的状态没有改变。".into()),
+        None => Err(said(
+            "这个群还没有接收它的机器人账号，请由管理员在群里发 /ai on。",
+        )),
+    }
 }
 
 async fn delegations(

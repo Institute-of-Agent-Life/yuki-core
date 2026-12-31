@@ -20,9 +20,68 @@ fn words(text: &str) -> (&str, &str) {
         .map(|(a, b)| (a, b.trim()))
         .unwrap_or((text.trim(), ""))
 }
+/// The plain fact commands. A typed message goes straight to them; Yuki's own call comes by `asked`.
+pub(crate) const FACTS: [&str; 8] = [
+    "show",
+    "evidence",
+    "add",
+    "correct",
+    "update",
+    "delete",
+    "invalidate",
+    "restore",
+];
+
+/// The message a command is asked in.
+struct Asked<'a> {
+    event: i64,
+    /// Once for each command.
+    key: &'a str,
+    /// Its text when the command is not written in it: that is then the evidence, as it stands.
+    text: Option<&'a str>,
+}
+impl Asked<'_> {
+    fn evidence(&self, written: &str) -> Vec<Source> {
+        vec![Source::Event {
+            id: self.event,
+            quote: self.text.unwrap_or(written).into(),
+        }]
+    }
+}
+
+/// The same command when Yuki runs it for the person whose message she answers.
+pub(crate) async fn asked(
+    conn: &mut SqliteConnection,
+    (event, key): (i64, &str),
+    exec: &str,
+    actor: &str,
+    raw: &str,
+) -> Result<Value> {
+    let envelope: Option<String> = sqlx::query_scalar("SELECT envelope FROM events WHERE id=?")
+        .bind(event)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let text = envelope
+        .map(|envelope| crate::runtime::main::event_text(&envelope))
+        .transpose()?
+        .unwrap_or_default();
+    let asked = Asked {
+        event,
+        key,
+        text: Some(&text),
+    };
+    let found = command(conn, &asked, exec, actor, raw, true).await?;
+    for fact in found["items"].as_array().into_iter().flatten() {
+        if let Some(id) = fact["fact"].as_str() {
+            super::tools::bind_sources(conn, exec, id).await?;
+        }
+    }
+    Ok(found)
+}
+
 async fn command(
     conn: &mut SqliteConnection,
-    event: i64,
+    asked: &Asked<'_>,
     exec: &str,
     actor: &str,
     raw: &str,
@@ -82,7 +141,7 @@ async fn command(
     if matches!(op, "" | "list" | "show" | "evidence") {
         let id = if matches!(op, "show" | "evidence") {
             if args.is_empty() {
-                return Err("需要原事實 ID".into());
+                return Err(crate::refused("需要原事實 ID"));
             }
             Some(args)
         } else {
@@ -93,7 +152,7 @@ async fn command(
     let edit = match op {
         "add" => {
             if args.is_empty() {
-                return Err("需要事實內容".into());
+                return Err(crate::refused("需要事實內容"));
             }
             Edit::Add {
                 metadata: None,
@@ -107,10 +166,7 @@ async fn command(
                 fact_key: "explicit".into(),
                 body: args.into(),
                 confidence: None,
-                evidence: vec![Source::Event {
-                    id: event,
-                    quote: args.into(),
-                }],
+                evidence: asked.evidence(args),
             }
         }
         "update" | "correct" | "delete" | "invalidate" | "restore" => {
@@ -133,10 +189,7 @@ async fn command(
                     fact: id.into(),
                     revision,
                     proof,
-                    evidence: vec![Source::Event {
-                        id: event,
-                        quote: raw.into(),
-                    }],
+                    evidence: asked.evidence(raw),
                 }
             } else {
                 Edit::Correct {
@@ -146,30 +199,17 @@ async fn command(
                     proof,
                     body: body.into(),
                     confidence: None,
-                    evidence: vec![Source::Event {
-                        id: event,
-                        quote: body.into(),
-                    }],
+                    evidence: asked.evidence(body),
                 }
             }
         }
         _ => {
-            return Err(
-                "支援 list、show、evidence、add、correct、update、delete、invalidate、restore"
-                    .into(),
-            );
+            return Err(crate::refused(
+                "支援 list、show、evidence、add、correct、update、delete、invalidate、restore",
+            ));
         }
     };
-    facts::edit(
-        conn,
-        &reader,
-        exec,
-        actor,
-        &format!("memory-command:{event}"),
-        &edit,
-        true,
-    )
-    .await
+    facts::edit(conn, &reader, exec, actor, asked.key, &edit, true).await
 }
 /// Reads of the memory family beyond the plain fact commands.
 pub(crate) const MORE: [&str; 6] = [
@@ -403,7 +443,12 @@ pub async fn route(conn: &mut SqliteConnection, event: i64, frame: &admit::Frame
     sqlx::query("SAVEPOINT memory_command")
         .execute(&mut *conn)
         .await?;
-    let result = command(conn, event, exec, &actor, raw, admin).await;
+    let asked = Asked {
+        event,
+        key: &format!("memory-command:{event}"),
+        text: None,
+    };
+    let result = command(conn, &asked, exec, &actor, raw, admin).await;
     let text = match result {
         Ok(_) if entry == "group" => "記憶操作已處理，請在私聊查看本人可讀的內容。".to_owned(),
         Ok(v) => {

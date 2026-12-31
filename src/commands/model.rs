@@ -150,6 +150,12 @@ fn admit(who: &Asker, found: &Found) -> Result<()> {
         Who::Own => "本人（查看或修改别人的要超级管理员）",
         Who::Superuser => "超级管理员",
     };
+    if command.typed {
+        return Err(refused(
+            "own_message_required",
+            format!("“{name}”不能代为执行，请对方直接发 /ai {}。", command.name),
+        ));
+    }
     if (command.message_only || command.irreversible) && who.event.is_none() {
         return Err(refused(
             "own_message_required",

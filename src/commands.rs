@@ -530,6 +530,9 @@ fn refusal(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
     if let Some(refused) = error.downcast_ref::<crate::tools::contract::Refusal>() {
         return refused.message.clone();
     }
+    if error.is::<crate::Refused>() {
+        return format!("操作未完成：{}", crate::said(error));
+    }
     let code = error.to_string();
     let words = match code.as_str() {
         "unauthenticated" => "身份已经失效。",

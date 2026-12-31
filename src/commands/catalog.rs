@@ -41,6 +41,9 @@ pub(super) struct Command {
     pub message_only: bool,
     #[serde(default)]
     pub example_message: String,
+    /// Main runs it between two turns, so Yuki cannot run it inside one: only its sender's own line does.
+    #[serde(skip)]
+    pub typed: bool,
 }
 
 #[cfg_attr(test, derive(Debug))]
@@ -73,6 +76,11 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     for family in catalog.families.iter_mut().filter(|f| f.name == "memory") {
         for command in &mut family.commands {
             command.irreversible |= command.name == "embedding rebuild";
+        }
+    }
+    for family in catalog.families.iter_mut().filter(|f| f.name == "session") {
+        for command in &mut family.commands {
+            command.typed = matches!(command.name.as_str(), "new" | "compact");
         }
     }
     catalog
@@ -293,6 +301,12 @@ fn command_help(prefix: &str, family: &Family, command: &Command) -> String {
     }
     if command.irreversible {
         lines.push("不能撤回：第一次只说明影响，本人在下一条消息里确认后才执行。".into());
+    }
+    if command.typed {
+        lines.push(format!(
+            "只在本人直接发 /ai {} 时执行，Yuki 不能代发。",
+            command.name
+        ));
     }
     if command.message_only {
         lines.push("需本人当轮发消息要求，定时任务不能执行。".into());
