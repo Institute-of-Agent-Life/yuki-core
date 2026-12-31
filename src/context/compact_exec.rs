@@ -184,7 +184,10 @@ pub async fn consider(
         .unwrap_or(Value::Null);
     let instruction =
         format!("{INSTRUCTION}\n本轮程序持有的目标归属（null 表示没有当前业务 Work）：{focus}");
-    let public:Vec<String>=sqlx::query_scalar("SELECT message FROM exec_public_tails WHERE execution=? AND message IS NOT NULL ORDER BY first_event,last_event").bind(exec).fetch_all(&mut *conn).await?;
+    // What was said to this turn is source as any other once a request has carried it (upstream keeps `public_tail`,
+    // the talk around the turn, and inputs still staged).
+    let public:Vec<String>=sqlx::query_scalar("SELECT message FROM exec_public_tails o WHERE execution=?1 AND message IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM main_inputs i WHERE i.execution=?1 AND i.consumed AND i.event=o.last_event) ORDER BY first_event,last_event").bind(exec).fetch_all(&mut *conn).await?;
     let public: Vec<_> = public
         .iter()
         .map(|m| objects::text(target.protocol, "user", m))
