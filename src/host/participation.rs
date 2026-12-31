@@ -88,6 +88,20 @@ pub(super) async fn apply(db: &mut SqliteConnection, change: &Change) -> Result<
     )
     .await?;
     let (revision, policy) = policy(db, &change.plugin).await?;
+    let chat = &crate::settings::get().conversation;
+    let refused = match change.method.as_str() {
+        "participation.promote" => !chat.auto_reply,
+        "participation.self_propose" => {
+            let sourced = change.params["sources"]
+                .as_array()
+                .is_some_and(|sources| !sources.is_empty());
+            !chat.begins(sourced)
+        }
+        _ => false,
+    };
+    if refused {
+        return Err("participation is turned off by the deployment".into());
+    }
     let result = match change.method.as_str() {
         "participation.sources" => sources::list(db, change, &policy).await?,
         "participation.source" => sources::read(db, change, &policy).await?,

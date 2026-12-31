@@ -2,6 +2,7 @@ use super::{GroupPolicy, Inner};
 use crate::{
     Result,
     ingress::{
+        addressed,
         admit::{self, Frame, Kind, Segment, Sender},
         group_recovery::{Group, number},
         space_name,
@@ -179,6 +180,11 @@ async fn renamed(inner: &Inner, packet: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Whether IGNORED_BOT_USERS names the sender. Nothing of theirs is stored, and no command runs.
+pub(super) fn ignored(packet: &Value) -> bool {
+    id(&packet["user_id"]).is_some_and(|user| crate::settings::get().conversation.ignores(&user))
+}
+
 pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<()> {
     if packet["post_type"] == "notice"
         && packet["notice_type"] == "notify"
@@ -198,6 +204,9 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         (Some("notice"), _, Some("friend_recall")) => (Kind::Recall, false),
         _ => return Ok(()),
     };
+    if kind != Kind::Echo && ignored(packet) {
+        return Ok(());
+    }
     // The group is keyed by its number in one spelling from here on: route, policy and frame.
     let group_id = if group {
         Some(number(&packet["group_id"]).ok_or("missing native group")?)
@@ -267,11 +276,17 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         })
         .collect();
     // Ambiguous multi-target input has no implicit send route.
+    let chat = &crate::settings::get().conversation;
+    let called = !targets.is_empty() || (group && chat.calls(&text));
     let accept = match group_id.as_ref().and_then(|id| inner.groups.get(id)) {
-        None if group => !targets.is_empty(),
+        None if group => called,
+        Some(GroupPolicy::Open) if !chat.auto_reply => {
+            let mut reader = inner.store.readers().acquire().await?;
+            called || addressed::is(&mut reader, &inner.bots[bot].stage, &parts, &text).await?
+        }
         None | Some(GroupPolicy::Open) => true,
         Some(GroupPolicy::Observe) => false,
-        Some(GroupPolicy::Paused | GroupPolicy::Mention) => !targets.is_empty(),
+        Some(GroupPolicy::Paused | GroupPolicy::Mention) => called,
     };
     let route = if !group || targets.is_empty() {
         Some(bot.into())

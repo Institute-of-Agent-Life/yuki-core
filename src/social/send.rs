@@ -17,6 +17,9 @@ pub async fn route(conn: &mut SqliteConnection, exec: &str, actor: &str) -> Resu
     if actor.starts_with("proactive:") {
         return crate::runtime::main::watchdog::route(conn, exec).await;
     }
+    if let Some(route) = crate::runtime::main::wakeup::route(conn, exec).await? {
+        return Ok(route);
+    }
     if let Some(route) = crate::host::notification::qq_route(conn, exec).await? {
         return Ok(route);
     }
