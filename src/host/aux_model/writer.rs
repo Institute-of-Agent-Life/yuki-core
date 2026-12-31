@@ -101,6 +101,11 @@ async fn request(
         }
         return Ok(json!({"request":row.get::<&str,_>("id")}));
     }
+    if let Some(root) = params["origin"]["maintenance"].as_str()
+        && !crate::memory::upkeep::admits(db, root, text(params, "call_id")?, purpose).await?
+    {
+        return Err("another request than the item's own".into());
+    }
     let reflection = purpose == "reflect" && params["origin"]["maintenance"].is_string();
     let settings = &crate::settings::get().reflection;
     if reflection && !settings.enabled {
@@ -647,6 +652,11 @@ async fn dispatch(
             },
         )
         .await?;
+        if permit["dispatch_now"] == true
+            && let Some(root) = origin["maintenance"].as_str()
+        {
+            crate::memory::upkeep::leaving(db, root).await?;
+        }
         // Count the attempt using its recorded timestamp, including when this transaction
         // crosses midnight.
         if permit["dispatch_now"] == true

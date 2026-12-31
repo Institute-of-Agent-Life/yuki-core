@@ -124,6 +124,26 @@ impl ReflectionBudget {
         Ok(())
     }
 
+    /// Whether the day has no request left.
+    pub(crate) async fn spent(&self, db: &mut SqliteConnection) -> Result<bool> {
+        let now = DateTime::<Utc>::from(std::time::SystemTime::now());
+        Ok(self.sent(db, now.naive_utc()).await? >= i64::from(self.max_daily_calls))
+    }
+    /// Requests that left on the calendar day of this moment.
+    async fn sent(&self, db: &mut SqliteConnection, at: NaiveDateTime) -> Result<i64> {
+        let (start, end) = self.day_bounds(at)?;
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM host_aux_requests q
+             JOIN model_attempts a ON a.logical=q.logical
+             WHERE q.purpose='reflect' AND json_type(q.origin,'$.maintenance')='text'
+               AND a.dispatched_at>=? AND a.dispatched_at<?",
+        )
+        .bind(start)
+        .bind(end)
+        .fetch_one(db)
+        .await?)
+    }
+
     pub(crate) async fn admit(
         &self,
         db: &mut SqliteConnection,
@@ -139,20 +159,8 @@ impl ReflectionBudget {
                 .bind(attempt)
                 .fetch_one(&mut *db)
                 .await?;
-        let (start, end) = self.day_bounds(NaiveDateTime::parse_from_str(
-            &dispatched,
-            "%Y-%m-%d %H:%M:%S",
-        )?)?;
-        let attempts: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM host_aux_requests q
-             JOIN model_attempts a ON a.logical=q.logical
-             WHERE q.purpose='reflect' AND json_type(q.origin,'$.maintenance')='text'
-               AND a.dispatched_at>=? AND a.dispatched_at<?",
-        )
-        .bind(start)
-        .bind(end)
-        .fetch_one(db)
-        .await?;
+        let at = NaiveDateTime::parse_from_str(&dispatched, "%Y-%m-%d %H:%M:%S")?;
+        let attempts = self.sent(db, at).await?;
         if attempts > i64::from(self.max_daily_calls) {
             return Err(Box::new(crate::model::attempt::BudgetExhausted(
                 "reflection_daily_limit_reached",

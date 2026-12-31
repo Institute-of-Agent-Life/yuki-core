@@ -1,31 +1,55 @@
--- A normal install's own memory upkeep (upstream's scheduled Dream and self-reflection): one run per reached slot,
--- one item per model call, and what each applied item changed, so that it can be undone.
+-- A normal install's own memory upkeep (upstream's scheduled Dream and self-reflection): one run per reached slot, one item
+-- per model call, and what each applied item changed, so that it can be undone. A run a person asked for in chat is a run
+-- with that message in the slot's place; a planned one waits for them to start it.
 CREATE TABLE memory_upkeep_runs(
- id TEXT PRIMARY KEY NOT NULL, plugin TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN('dream','reflection')), slot TEXT NOT NULL,
- state TEXT NOT NULL CHECK(state IN('running','completed','partial_failed','failed')),
+ number INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, plugin TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN('dream','reflection')), slot TEXT, event INTEGER UNIQUE REFERENCES events(id),
+ -- The one zone its days are counted in, from the first call to publication.
+ zone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+ state TEXT NOT NULL CHECK(state IN('planned','running','completed','partial_failed','failed','cancelled','rolling_back','rolled_back')),
  phase TEXT NOT NULL CHECK(phase IN('batches','episodes','organize','clusters','select','finish')),
+ -- Requests sent, repairs and fallbacks included.
  calls INTEGER NOT NULL DEFAULT 0 CHECK(calls>=0), selections INTEGER NOT NULL DEFAULT 0 CHECK(selections>=0),
  dream TEXT REFERENCES memory_dream_runs(id), started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, completed_at TEXT,
- UNIQUE(kind,slot), CHECK((state='running')=(completed_at IS NULL)));
+ UNIQUE(kind,slot), CHECK((slot IS NULL)<>(event IS NULL)), CHECK((state IN('planned','running'))=(completed_at IS NULL)));
 CREATE UNIQUE INDEX memory_upkeep_running ON memory_upkeep_runs(kind) WHERE state='running';
+-- A kind that is switched off. The slot reached by the time it is on again is not made up for.
+CREATE TABLE memory_upkeep_off(kind TEXT PRIMARY KEY NOT NULL CHECK(kind IN('dream','reflection')));
 -- subject names rows by ID only. input and aliases are what the one paid call reads; they go when the item settles
--- and when any message it was made from is forgotten.
+-- and when any message it was made from is forgotten. held is a paid choice that waits for its run to publish, or a
+-- previewed reply that waits for its run to start; it goes the same way.
 CREATE TABLE memory_upkeep_items(
  id TEXT PRIMARY KEY NOT NULL, run TEXT NOT NULL REFERENCES memory_upkeep_runs(id), ordinal INTEGER NOT NULL,
  kind TEXT NOT NULL CHECK(kind IN('reflect','distill','cluster','resident','episodes','profile')),
  subject TEXT NOT NULL CHECK(json_valid(subject)), work TEXT NOT NULL, fingerprint TEXT NOT NULL DEFAULT '',
- execution TEXT UNIQUE REFERENCES executions(id), input TEXT, aliases TEXT,
+ execution TEXT UNIQUE REFERENCES executions(id), input TEXT, aliases TEXT, held TEXT,
  state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN('queued','open','applied','skipped','failed')),
- attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt BETWEEN 1 AND 2), reason TEXT,
+ -- One call and at most one repair of it; a person's retry begins the next round.
+ attempt INTEGER NOT NULL DEFAULT 1 CHECK(attempt BETWEEN 1 AND 2), round INTEGER NOT NULL DEFAULT 1 CHECK(round>=1),
+ sent INTEGER NOT NULL DEFAULT 0 CHECK(sent>=0),
+ preview TEXT CHECK(preview IN('asked','ready')), reason TEXT,
  UNIQUE(run,ordinal), UNIQUE(run,kind,work), CHECK((state='open')=(input IS NOT NULL)));
 CREATE INDEX memory_upkeep_open ON memory_upkeep_items(run,state,ordinal);
+CREATE INDEX memory_upkeep_unknown ON memory_upkeep_items(kind,work) WHERE reason='reply_unknown';
 CREATE TRIGGER forget_upkeep_item AFTER INSERT ON invalidated_sources BEGIN
  UPDATE memory_upkeep_items SET state='failed',reason='source_erased',input=NULL,aliases=NULL
   WHERE state='open' AND execution IN(SELECT execution FROM main_dependencies WHERE event=NEW.source);
+ UPDATE memory_upkeep_items SET held=NULL,state='failed',reason='source_erased'
+  WHERE held IS NOT NULL AND execution IN(SELECT execution FROM main_dependencies WHERE event=NEW.source);
 END;
 CREATE TRIGGER forget_upkeep_read AFTER INSERT ON memory_read_redactions BEGIN
  UPDATE memory_upkeep_items SET state='failed',reason='source_erased',input=NULL,aliases=NULL WHERE state='open' AND execution=NEW.execution;
+ UPDATE memory_upkeep_items SET held=NULL,state='failed',reason='source_erased' WHERE held IS NOT NULL AND execution=NEW.execution;
 END;
+CREATE TRIGGER forget_upkeep_held AFTER INSERT ON participation_mention_redactions BEGIN
+ UPDATE memory_upkeep_items SET state='failed',reason='source_erased',input=NULL,aliases=NULL,held=NULL
+  WHERE held IS NOT NULL AND execution=NEW.execution;
+END;
+-- The unread episodes a request carried, at their revision, from the moment it leaves. None is sent twice in one run, and
+-- none again while nobody knows what became of the request that carried it.
+CREATE TABLE memory_upkeep_sent(item TEXT NOT NULL REFERENCES memory_upkeep_items(id), fact TEXT NOT NULL REFERENCES memory_facts(id),
+ revision INTEGER NOT NULL, PRIMARY KEY(item,fact));
+CREATE INDEX memory_upkeep_sent_fact ON memory_upkeep_sent(fact,revision);
 -- before/after: each touched fact's number, status, revision and signature. No text.
 CREATE TABLE memory_upkeep_operations(
  id INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL REFERENCES memory_upkeep_items(id), ordinal INTEGER NOT NULL,

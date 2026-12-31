@@ -115,13 +115,16 @@ installation declares `maintenance.automatic = true` and holds all seven grants;
 what is due, writes each model call's input, reads the paid reply and applies it. The plugin never receives a memory's
 text through these methods.
 
-1. `open` returns the run of the latest reached slot, or why there is none: `disabled`, `no_model` or `done`.
-2. `next` returns the one item to ask about, or the phase that waits for the plugin (`organize`, `finish`).
+1. `open` returns the run of the latest reached slot, or why there is none: `disabled`, `no_model`, `busy`
+   (another installation is at it) or `done`. With `asked` it looks only for a run somebody asked for in chat.
+2. `next` returns the one item to ask about, or the phase that waits: for the plugin (`organize`, `finish`), or for
+   a person to start the plan (`planned`).
 3. `candidates` pages through fact numbers and how close each pair is, one partition of subject, place and audience at
    a time. `queue` takes the groups planned from it. A group that crosses partitions is refused.
 4. `llm.complete` under the item's origin sends the instruction with the Host's own input added.
 5. `settle` finds that call by the item's key and applies its reply once, or keeps the item open for one repair.
-   With `abandon` it gives up a call that was never sent.
+   With `abandon` it gives up a call that was never sent, unless that call only waits for people to stop talking or
+   for the next day. A request that is still out stays open, and what an unknown one carried is never sent again.
 6. `finish` publishes the resident sets, the episode indexes and the profiles. `rollback` takes back a run or one
    operation, unless a fact it touched has changed since.
 

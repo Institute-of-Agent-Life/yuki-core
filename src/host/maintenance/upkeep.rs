@@ -38,6 +38,7 @@ pub struct Here {
     soul: String,
     zone: String,
     vectors: Option<String>,
+    budget: Option<super::ReflectionBudget>,
 }
 async fn here(store: &Store, method: &str) -> Result<Here> {
     let zone = store
@@ -48,6 +49,7 @@ async fn here(store: &Store, method: &str) -> Result<Here> {
     let mut here = Here {
         zone,
         vectors: store.vectors.as_ref().map(|engine| engine.identity()),
+        budget: store.reflection_budget.clone(),
         ..Here::default()
     };
     if method == NEXT {
@@ -122,14 +124,14 @@ pub(super) async fn apply(db: &mut SqliteConnection, c: &Change) -> Result<Value
     let here = c.upkeep.as_ref().ok_or("deployment required")?;
     let params = &c.params;
     let result = match c.method.as_str() {
-        "maintenance.upkeep.open" => open(db, c, text(params, "kind")?).await?,
+        "maintenance.upkeep.open" => open(db, c, text(params, "kind")?, &here.zone).await?,
         "maintenance.upkeep.queue" => {
             let clusters: Vec<Vec<i64>> = serde_json::from_value(params["clusters"].clone())?;
             let reviewed: Vec<i64> = serde_json::from_value(params["reviewed"].clone())?;
             upkeep::queue(db, &c.plugin, text(params, "run")?, &clusters, &reviewed).await?
         }
         NEXT => next(db, c, &revision, here).await?,
-        "maintenance.upkeep.settle" => settle(db, c).await?,
+        "maintenance.upkeep.settle" => settle(db, c, &revision, here).await?,
         "maintenance.upkeep.finish" => {
             let (result, new) = upkeep::finish(db, &c.plugin, text(params, "run")?).await?;
             if new {
@@ -138,7 +140,8 @@ pub(super) async fn apply(db: &mut SqliteConnection, c: &Change) -> Result<Value
             result
         }
         "maintenance.upkeep.rollback" => {
-            upkeep::rollback(db, params["run"].as_str(), params["operation"].as_i64()).await?
+            let operation = params["operation"].as_i64();
+            upkeep::rollback(db, Some(&c.plugin), params["run"].as_str(), operation).await?
         }
         _ => return Err("maintenance method not available".into()),
     };
@@ -174,19 +177,23 @@ async fn route(db: &mut SqliteConnection, plugin: &str, name: &str) -> Result<Op
     }
     Ok(Some(route))
 }
-async fn open(db: &mut SqliteConnection, c: &Change, kind: &str) -> Result<Value> {
-    // Nobody to ask: the slot stays open until a model is configured.
-    if upkeep::enabled(kind) && route(db, &c.plugin, name(kind)).await?.is_none() {
-        return Ok(json!({"run":null,"phase":null,"reason":"no_model"}));
+async fn open(db: &mut SqliteConnection, c: &Change, kind: &str, zone: &str) -> Result<Value> {
+    let ready = route(db, &c.plugin, name(kind)).await?.is_some();
+    if c.params["asked"] == true {
+        return upkeep::asked(db, &c.plugin, kind, ready).await;
     }
-    upkeep::open(db, &c.plugin, kind).await
+    upkeep::open(db, &c.plugin, kind, zone, ready).await
 }
 
 async fn next(db: &mut SqliteConnection, c: &Change, revision: &str, here: &Here) -> Result<Value> {
     let run = text(&c.params, "run")?;
+    let place = upkeep::Place {
+        name: &here.name,
+        zone: &here.zone,
+        vectors: here.vectors.as_deref(),
+    };
     loop {
-        let vectors = here.vectors.as_deref();
-        let claim = upkeep::claim(db, &c.plugin, run, &here.name, &here.zone, vectors).await?;
+        let claim = upkeep::claim(db, &c.plugin, run, &place).await?;
         let item = match claim {
             Claim::Idle(phase) => return Ok(json!({"item":null,"phase":phase})),
             Claim::Open(item) => item,
@@ -210,16 +217,11 @@ async fn next(db: &mut SqliteConnection, c: &Change, revision: &str, here: &Here
                 }
             }
         };
-        let zone = if item.kind == "reflect" {
-            crate::settings::get().reflection.zone()
-        } else {
-            crate::settings::get().dream.zone.as_str()
-        };
         let subject = upkeep::audience(&item);
         return Ok(
             json!({"phase":"items","item":{"id":item.id,"kind":item.kind,"attempt":item.attempt,"self":subject.0,"audience":subject.1,
             "origin":{"maintenance":item.execution},"route":name(&item.kind),"purpose":item.purpose(),"call_id":item.call(),
-            "timezone":zone,"name":here.name,"persona":here.soul}}),
+            "timezone":item.zone,"name":here.name,"persona":here.soul}}),
         );
     }
 }
@@ -231,8 +233,20 @@ async fn begin(
     id: &str,
     prepared: &upkeep::Prepared,
 ) -> Result<upkeep::Item> {
-    let kind = upkeep::item(db, &c.plugin, id).await?;
-    let route_name = name(&kind.kind);
+    let item = upkeep::item(db, &c.plugin, id).await?;
+    let execution = run(db, c, revision, &item, &prepared.entry).await?;
+    upkeep::bind(db, &execution, prepared).await?;
+    upkeep::opened(db, &c.plugin, id, &execution, prepared).await
+}
+/// An execution for the item's one call, kept under that call's own key.
+async fn run(
+    db: &mut SqliteConnection,
+    c: &Change,
+    revision: &str,
+    item: &upkeep::Item,
+    entry: &str,
+) -> Result<String> {
+    let route_name = name(&item.kind);
     let route = route(db, &c.plugin, route_name)
         .await?
         .ok_or("no model for this item")?;
@@ -240,7 +254,7 @@ async fn begin(
     let origin = format!("maintenance:{execution}");
     sqlx::query("INSERT INTO main_origins(ref,kind,conversation) VALUES(?,'plugin',?)")
         .bind(&origin)
-        .bind(&prepared.entry)
+        .bind(entry)
         .execute(&mut *db)
         .await?;
     sqlx::query("INSERT INTO executions(id,origin,state) VALUES(?,?,'running')")
@@ -248,20 +262,18 @@ async fn begin(
         .bind(origin)
         .execute(&mut *db)
         .await?;
-    let params = json!({"item":id,"route":route_name});
+    let params = json!({"item":item.id,"route":route_name});
     sqlx::query("INSERT INTO maintenance_roots VALUES(?,?,?,'upkeep',?,?,?,?,?)")
         .bind(&execution)
         .bind(&c.plugin)
         .bind(revision)
-        .bind(kind.purpose())
+        .bind(item.purpose())
         .bind(NEXT)
-        .bind(id)
+        .bind(item.call())
         .bind(scope::hash(&params))
         .bind(params.to_string())
         .execute(&mut *db)
         .await?;
-    upkeep::bind(db, &execution, prepared).await?;
-    let item = upkeep::opened(db, &c.plugin, id, &execution, prepared).await?;
     execution::root(
         db,
         &execution,
@@ -270,21 +282,60 @@ async fn begin(
         Some(0),
     )
     .await?;
-    Ok(item)
+    Ok(execution)
+}
+/// The one repair gets an execution of its own: the first call's keeps a reply that will never be settled.
+async fn repair(
+    db: &mut SqliteConnection,
+    c: &Change,
+    revision: &str,
+    item: &upkeep::Item,
+) -> Result<upkeep::Item> {
+    let entry: String = sqlx::query_scalar(
+        "SELECT o.conversation FROM executions x JOIN main_origins o ON o.ref=x.origin WHERE x.id=?",
+    )
+    .bind(&item.execution)
+    .fetch_one(&mut *db)
+    .await?;
+    let execution = run(db, c, revision, item, &entry).await?;
+    upkeep::repaired(db, item, &execution).await?;
+    upkeep::item(db, &c.plugin, &item.id).await
+}
+/// Longer than any request may take. One that is still marked as out after this has nobody waiting for it.
+const LOST_AFTER: i64 = 3600;
+/// Whether a reflection only waits for people to stop talking, or for the next day.
+async fn waits(db: &mut SqliteConnection, c: &Change, here: &Here) -> Result<bool> {
+    if super::check_reflection_foreground(db, c.foreground.as_ref())
+        .await
+        .is_err()
+    {
+        return Ok(true);
+    }
+    match &here.budget {
+        Some(budget) => budget.spent(db).await,
+        None => Ok(false),
+    }
 }
 
 /// Read what became of the item's own paid call and settle the item with it. The plugin hands in no reply: the call is
 /// found by the item's key, so a lost answer is looked up and never bought again.
-async fn settle(db: &mut SqliteConnection, c: &Change) -> Result<Value> {
+async fn settle(
+    db: &mut SqliteConnection,
+    c: &Change,
+    revision: &str,
+    here: &Here,
+) -> Result<Value> {
     let id = text(&c.params, "item")?;
     let item = upkeep::item(db, &c.plugin, id).await?;
     if item.state != "open" {
         return Ok(settled(&item, false));
     }
-    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT q.id,q.stopped,(SELECT state FROM model_attempts WHERE logical=q.logical ORDER BY ordinal DESC LIMIT 1)
-         FROM host_aux_requests q WHERE q.plugin=? AND q.origin=? AND q.original_key=?",
+    let row: Option<(String, Option<String>, Option<String>, Option<bool>)> = sqlx::query_as(
+        "SELECT q.id,q.stopped,a.state,unixepoch('now')-unixepoch(a.dispatched_at)>? FROM host_aux_requests q
+         LEFT JOIN model_attempts a ON a.logical=q.logical AND a.ordinal=(SELECT max(ordinal) FROM model_attempts WHERE logical=q.logical)
+         WHERE q.plugin=? AND q.origin=? AND q.original_key=?",
     )
+    .bind(LOST_AFTER)
     .bind(&c.plugin)
     .bind(json!({"maintenance":item.execution}).to_string())
     .bind(item.call())
@@ -292,7 +343,7 @@ async fn settle(db: &mut SqliteConnection, c: &Change) -> Result<Value> {
     .await?;
     let sent = row
         .as_ref()
-        .filter(|(_, stopped, state)| state.is_some() && stopped.as_deref() != Some("deferred"));
+        .filter(|(_, stopped, state, _)| state.is_some() && stopped.as_deref() != Some("deferred"));
     let reply = match sent {
         None if super::background::authorize(db, &item.execution)
             .await
@@ -300,9 +351,17 @@ async fn settle(db: &mut SqliteConnection, c: &Change) -> Result<Value> {
         {
             Reply::Failed("changed")
         }
-        None if c.params["abandon"] == true => Reply::Failed("not_sent"),
+        // Another call of this night took the last request it may send.
+        None if !upkeep::may_leave(db, &item).await? => Reply::Skipped("budget"),
+        None if c.params["abandon"] == true
+            && !(item.kind == "reflect" && waits(db, c, here).await?) =>
+        {
+            Reply::Failed("not_sent")
+        }
         None => return Ok(settled(&item, false)),
-        Some((request, _, state)) => match state.as_deref() {
+        Some((request, _, state, lost)) => match state.as_deref() {
+            // Still out: only what the store says is unknown is.
+            Some("dispatched") if *lost != Some(true) => return Ok(settled(&item, false)),
             Some("response" | "paired") => {
                 match aux_model::structured_receipt(db, &c.plugin, &c.generation, request).await {
                     Ok(receipt) => Reply::Value(receipt["result"].clone()),
@@ -314,8 +373,17 @@ async fn settle(db: &mut SqliteConnection, c: &Change) -> Result<Value> {
             _ => Reply::Failed("reply_unknown"),
         },
     };
-    let (item, repair) = upkeep::settle(db, &c.plugin, id, reply).await?;
-    Ok(settled(&item, repair))
+    let (mut item, again) = upkeep::settle(db, &c.plugin, id, reply).await?;
+    if again {
+        match repair(db, c, revision, &item).await {
+            Ok(renewed) => item = renewed,
+            Err(_) => {
+                upkeep::unavailable(db, id).await?;
+                return Ok(settled(&upkeep::item(db, &c.plugin, id).await?, false));
+            }
+        }
+    }
+    Ok(settled(&item, again))
 }
 fn settled(item: &upkeep::Item, repair: bool) -> Value {
     json!({"item":item.id,"state":item.state,"reason":item.reason,"repair":repair})

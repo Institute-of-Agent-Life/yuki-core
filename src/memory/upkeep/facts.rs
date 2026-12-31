@@ -156,6 +156,19 @@ async fn read(
     Ok(found)
 }
 
+/// Whether these facts may be read as far as Yuki's own memory goes: it is on, or none of them is Yuki's.
+pub(super) async fn self_on(db: &mut SqliteConnection, numbers: &[i64]) -> Result<bool> {
+    if crate::settings::get().reflection.self_memory {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT 1 FROM memory_facts WHERE kind='self' AND number IN(SELECT value FROM json_each(?)))",
+    )
+    .bind(serde_json::to_string(numbers)?)
+    .fetch_one(db)
+    .await?)
+}
+
 /// These facts in the order given; None when one of them can no longer be read.
 pub(super) async fn exactly(
     db: &mut SqliteConnection,

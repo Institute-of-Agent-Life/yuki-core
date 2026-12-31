@@ -1,6 +1,6 @@
 //! What each item's one model call reads. Every row is chosen here from the item's own conversation or partition;
 //! the plugin names items and never sees this text.
-use super::{audience::Audience, facts};
+use super::{Place, audience::Audience, facts};
 use crate::{
     Result,
     memory::{layers, profiles, rank, scope},
@@ -16,8 +16,10 @@ pub(crate) struct Prepared {
     pub aliases: Value,
     /// Facts the input was made from, by number.
     pub facts: Vec<i64>,
-    /// Messages read directly.
+    /// Messages it rests on, those behind Yuki's own replies included.
     pub events: Vec<i64>,
+    /// Those whose words it holds.
+    pub said: Vec<i64>,
     /// The conversation the call is accounted to.
     pub entry: String,
 }
@@ -133,16 +135,15 @@ pub(super) async fn prepare(
     db: &mut SqliteConnection,
     kind: &str,
     subject: &Value,
-    name: &str,
-    vectors: Option<&str>,
+    here: &Place<'_>,
 ) -> Result<Outcome> {
     match kind {
-        "reflect" => reflect(db, subject).await,
-        "distill" => distill(db, subject, name, vectors).await,
-        "cluster" => cluster(db, subject).await,
-        "resident" => resident(db, subject).await,
-        "episodes" => episodes(db, subject).await,
-        "profile" => profile(db, subject).await,
+        "reflect" => reflect(db, subject, here.zone).await,
+        "distill" => distill(db, subject, here).await,
+        "cluster" => cluster(db, subject, here.zone).await,
+        "resident" => resident(db, subject, here.zone).await,
+        "episodes" => episodes(db, subject, here.zone).await,
+        "profile" => profile(db, subject, here.zone).await,
         _ => Err("unknown upkeep item".into()),
     }
 }
@@ -212,9 +213,8 @@ async fn texts(
 
 // ------------------------------------------------------------------ reflection
 
-async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> {
+async fn reflect(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Result<Outcome> {
     let settings = &crate::settings::get().reflection;
-    let zone = settings.zone();
     let entry = subject["entry"].as_str().ok_or("conversation required")?;
     let after = subject["after"].as_i64().ok_or("cursor required")?;
     let ids: Vec<i64> = sqlx::query_scalar(&format!(
@@ -229,6 +229,7 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
     let Some(&first) = ids.first() else {
         return Ok(Skip("nothing_new"));
     };
+    let mut said = vec![];
     let (mut rows, mut aliases, mut events, mut through) = (vec![], Map::new(), vec![], after);
     let mut room = settings.max_characters;
     let mut space = None;
@@ -242,10 +243,10 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
             through = id;
             continue;
         }
-        let shown = cut(
-            &format!("{}: {}", message.name, message.text),
-            settings.max_characters,
-        );
+        let head = format!("{}: ", message.name);
+        let shown = cut(&format!("{head}{}", message.text), settings.max_characters);
+        // Only the words that were shown can be cited.
+        let quote = shown.strip_prefix(&head).unwrap_or_default();
         let cost = shown.chars().count();
         if cost > room && !rows.is_empty() {
             break;
@@ -254,8 +255,9 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
         through = id;
         let alias = format!("event_{}", rows.len() + 1);
         rows.push(json!({"ref":alias,"occurred_at":local(message.at, zone)?,"direction":"inbound","author_kind":"human","rendered":shown}));
-        aliases.insert(alias, json!({"event":id,"quote":cut(&message.text, 1000)}));
+        aliases.insert(alias, json!({"event":id,"quote":cut(quote, 1000)}));
         events.push(id);
+        said.push(id);
     }
     if rows.is_empty() {
         super::advance(db, entry, through).await?;
@@ -276,6 +278,7 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
             && !message.text.is_empty()
         {
             events.push(id);
+            said.push(id);
             context.push((
                 message.at.unwrap_or_default(),
                 format!("{}: {}", message.name, message.text),
@@ -283,7 +286,7 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
             ));
         }
     }
-    let said: Vec<(String, String, i64)> = sqlx::query_as(&format!(
+    let replies: Vec<(String, String, i64)> = sqlx::query_as(&format!(
         "SELECT o.namespace,o.body,o.observed_at FROM social_outbound o WHERE o.entry=?1 AND NOT o.recalled
           AND o.observed_at>=(SELECT observed_at FROM events WHERE id=?2) AND o.observed_at<=(SELECT observed_at FROM events WHERE id=?3)+600000
           AND NOT EXISTS(SELECT 1 FROM executions x JOIN invalidated_sources i ON i.source=x.source WHERE x.id=o.namespace)
@@ -297,7 +300,7 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
     .bind(through)
     .fetch_all(&mut *db)
     .await?;
-    for (execution, body, at) in said {
+    for (execution, body, at) in replies {
         let text = crate::history::outbound_text(&body)?;
         if text.trim().is_empty() {
             continue;
@@ -342,6 +345,7 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
         aliases: json!({"events":aliases,"through":through,"entry":entry,"visibility":scope}),
         facts: vec![],
         events,
+        said,
         entry: entry.into(),
     })))
 }
@@ -372,12 +376,8 @@ fn episode_row(text: &Text, at: &str) -> Value {
 }
 
 #[allow(clippy::too_many_lines)]
-async fn distill(
-    db: &mut SqliteConnection,
-    subject: &Value,
-    name: &str,
-    vectors: Option<&str>,
-) -> Result<Outcome> {
+async fn distill(db: &mut SqliteConnection, subject: &Value, here: &Place<'_>) -> Result<Outcome> {
+    let (name, zone) = (here.name, here.zone);
     let dream = &crate::settings::get().dream;
     let maximum = dream.characters;
     let space = subject["space"].as_str();
@@ -385,7 +385,7 @@ async fn distill(
     let place = Audience::of(space, person).ok_or("conversation required")?;
     let pending = unread(db, &numbers(&subject["facts"])).await?;
     let all: Vec<i64> = pending.iter().map(|row| row.0).collect();
-    let words = texts(db, &all, &dream.zone).await?;
+    let words = texts(db, &all, zone).await?;
     let mut input = json!({"self_name":name,"conversation":if space.is_some() {"group"} else {"private"},
         "people":[],"new_episodes":[],"messages":[],"earlier_episodes":[],"memories":[]});
     let (mut read, mut silent) = (vec![], vec![]);
@@ -412,12 +412,12 @@ async fn distill(
             let Some(mut message) = message(db, event).await? else {
                 continue;
             };
-            let here = match space {
+            let local = match space {
                 Some(space) => message.space.as_deref() == Some(space),
                 None => message.space.is_none() && Some(message.person.as_str()) == person,
             };
             message.text = cut(&message.text, dream.excerpt);
-            if here && !message.text.trim().is_empty() {
+            if local && !message.text.trim().is_empty() {
                 refs.push(format!("event_{}", cited.len() + added.len() + 1));
                 added.push(message);
             }
@@ -491,7 +491,7 @@ async fn distill(
         .into_iter()
         .filter(|number| place.admits(None, false, origins.get(number)))
         .collect();
-    let past = texts(db, &earlier, &dream.zone).await?;
+    let past = texts(db, &earlier, zone).await?;
     let fresh: HashMap<i64, String> = read
         .iter()
         .filter_map(|(number, _, _)| Some((*number, words.get(number)?.body.clone())))
@@ -504,7 +504,7 @@ async fn distill(
         past.iter()
             .map(|(number, text)| (*number, text.body.clone())),
     );
-    let close = relevance(db, &fresh, &others, vectors).await?;
+    let close = relevance(db, &fresh, &others, here.vectors).await?;
     let rank = |number: i64| {
         (
             std::cmp::Reverse((close.get(&number).copied().unwrap_or_default() * 1e9) as i64),
@@ -574,6 +574,7 @@ async fn distill(
         input,
         aliases: json!({"episodes":closing,"events":sources,"people":persons,"memories":memories,"space":space}),
         facts: used,
+        said: events.clone(),
         events,
         entry: entry.ok_or("episode conversation required")?,
     })))
@@ -712,7 +713,7 @@ pub(super) async fn vectors(
 
 // ------------------------------------------------------------------ consolidation
 
-async fn evidence(db: &mut SqliteConnection, fact: &facts::Fact) -> Result<Vec<Value>> {
+async fn evidence(db: &mut SqliteConnection, fact: &facts::Fact, zone: &str) -> Result<Vec<Value>> {
     let dream = &crate::settings::get().dream;
     let rows: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(
         "SELECT v.quote,coalesce(v.relation,v.attribution),coalesce(e.occurred_at,e.observed_at) FROM memory_evidence v
@@ -724,7 +725,7 @@ async fn evidence(db: &mut SqliteConnection, fact: &facts::Fact) -> Result<Vec<V
     select(rows, dream.evidence)
         .into_iter()
         .map(|(quote, relation, at)| {
-            Ok(json!({"occurred_at":local(at, &dream.zone)?,"relation":relation.unwrap_or_else(|| "direct".into()),"excerpt":cut(&quote, dream.excerpt)}))
+            Ok(json!({"occurred_at":local(at, zone)?,"relation":relation.unwrap_or_else(|| "direct".into()),"excerpt":cut(&quote, dream.excerpt)}))
         })
         .collect()
 }
@@ -767,7 +768,7 @@ fn fit(input: &mut Value, maximum: usize) -> bool {
     }
 }
 
-async fn cluster(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> {
+async fn cluster(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Result<Outcome> {
     let members = numbers(&subject["facts"]);
     let Some(facts) = facts::exactly(db, &members).await? else {
         return Ok(Skip("facts_changed"));
@@ -783,7 +784,7 @@ async fn cluster(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
         let mut row = json!({"ref":alias,"kind":fact.sort,"memory_key":fact.key,"content":fact.body,"importance":fact.importance,
             "source_type":if fact.explicit {"explicit"} else {"automatic"},"authority":if fact.authority.is_empty() {"automatic"} else {&fact.authority},
             "status":if fact.contested {"contested"} else {"active"},"conflict_state":if fact.contested {"contested"} else {"clear"},
-            "evidence":evidence(db, fact).await?});
+            "evidence":evidence(db, fact, zone).await?});
         for (key, value) in [
             ("category", json!(fact.category)),
             ("confidence", json!(fact.confidence)),
@@ -811,13 +812,14 @@ async fn cluster(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
         aliases: json!({"facts":aliases,"fingerprint":subject["fingerprint"],"own":facts[0].kind == "self"}),
         facts: members,
         events: vec![],
+        said: vec![],
         entry,
     })))
 }
 
 // ------------------------------------------------------------------ selections
 
-async fn resident(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> {
+async fn resident(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Result<Outcome> {
     let dream = &crate::settings::get().dream;
     let space = subject["space"].as_str().ok_or("group required")?;
     let (kept, unseen) = (numbers(&subject["kept"]), numbers(&subject["unseen"]));
@@ -829,7 +831,7 @@ async fn resident(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome>
     .fetch_all(&mut *db)
     .await?;
     let every: Vec<i64> = kept.iter().chain(&unseen).chain(&pinned).copied().collect();
-    let words = texts(db, &every, &dream.zone).await?;
+    let words = texts(db, &every, zone).await?;
     let row = |alias: String, text: &Text| json!({"ref":alias,"content":text.body,"category":text.category,"recorded_on":text.recorded});
     let list = |prefix: &str, ids: &[i64]| -> Vec<Value> {
         ids.iter()
@@ -873,16 +875,20 @@ async fn resident(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome>
             .filter(|n| words.contains_key(n))
             .collect(),
         events: vec![],
+        said: vec![],
         entry,
     })))
 }
 
-async fn episodes(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> {
+async fn episodes(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Result<Outcome> {
     let dream = &crate::settings::get().dream;
     let owner = subject["owner"].as_str().ok_or("audience required")?;
     let offerable = numbers(&subject["offerable"]);
     let pool = numbers(&subject["pool"]);
-    let words = texts(db, &pool, &dream.zone).await?;
+    if !facts::self_on(db, &pool).await? {
+        return Ok(Skip("self_memory_off"));
+    }
+    let words = texts(db, &pool, zone).await?;
     let build = |ids: &[i64]| {
         let mut ids: Vec<i64> = ids.to_vec();
         ids.sort_by_key(|id| (words.get(id).map(|t| t.day.clone()), *id));
@@ -938,16 +944,16 @@ async fn episodes(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome>
         aliases: json!({"facts":aliases,"offered":offered,"owner":owner}),
         facts: chosen,
         events: vec![],
+        said: vec![],
         entry,
     })))
 }
 
-async fn profile(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> {
-    let dream = &crate::settings::get().dream;
+async fn profile(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Result<Outcome> {
     let person = subject["person_id"].as_str().ok_or("person required")?;
     let audience = subject["audience"].as_str().ok_or("audience required")?;
     let offered = numbers(&subject["facts"]);
-    let words = texts(db, &offered, &dream.zone).await?;
+    let words = texts(db, &offered, zone).await?;
     if words.len() != offered.len() {
         return Ok(Skip("facts_changed"));
     }
@@ -1014,10 +1020,23 @@ async fn profile(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
         aliases: json!({"person_id":person,"audience":audience,"base_version":subject["version"],"signature":subject["signature"]}),
         facts: used,
         events: vec![],
+        said: vec![],
         entry,
     })))
 }
 
+/// The state of the messages an open item holds: what they say, who wrote them from which account period, and that they
+/// may still be read. A later change of any of them ends the item. None of their text can be told from it.
+pub(super) async fn heard(db: &mut SqliteConnection, events: &Value) -> Result<String> {
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(&format!(
+        "SELECT e.id,e.envelope,e.raw_actor,e.actor_stage FROM {SAID} WHERE e.id IN(SELECT value FROM json_each(?)) AND {} ORDER BY e.id",
+        readable()
+    ))
+    .bind(events.to_string())
+    .fetch_all(db)
+    .await?;
+    Ok(scope::hash(&json!(rows)))
+}
 /// The state of the facts an open item was made from. A later change of any of them ends the item.
 pub(super) async fn state(db: &mut SqliteConnection, facts: &Value) -> Result<String> {
     let rows: Vec<(i64, i64, String)> = sqlx::query_as(
