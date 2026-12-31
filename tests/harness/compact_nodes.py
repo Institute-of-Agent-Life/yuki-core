@@ -8,6 +8,9 @@ from tests.harness.compact_rounds import (EXECUTION_CHECKPOINT, FAR, GOAL, KINDS
 CHOICE = "tests/integration/test_compact_trigger_choice_e2e.py::"
 AGAIN = "tests/integration/test_execution_compact_retrigger_e2e.py::"
 ESTIMATE = "tests/integration/test_token_estimate_calibration_e2e.py::"
+CURRENT = "tests/unit/test_current_context_compaction.py::"
+SETTING = "tests/unit/test_compact_trigger_configuration.py::"
+CONTINUITY = "tests/integration/test_execution_continuity_e2e.py::"
 MIDDLE = "tests/integration/test_public_compact_mid_round_e2e.py::"
 ENTRIES = ("ordinary", "work")
 # About 33k estimated tokens: one such round alone exceeds the trigger of the scenes that use it.
@@ -276,6 +279,110 @@ def calibrated(ctx):
             ctx.witness(ESTIMATE + f"test_default_trigger_compacts_near_eighty_thousand_real_tokens[{node}]", near)
 
 
+KEY = "context.compact_trigger_tokens"
+
+
+def configured(ctx):
+    """The trigger as a variable, then as each scope sets it in chat; a group never reads one person's own."""
+    r = Rounds(ctx, "chat", "settings")
+
+    def value(scope="", group=None):
+        return r.config_command(f"get {KEY} {scope}".strip(), group).splitlines()[0].removeprefix(KEY + " = ")
+
+    for given in ("2097153", "1"):
+        with r.running(CONTEXT_COMPACT_TRIGGER_TOKENS=given):
+            bound = f"a trigger of {given} in the environment is taken as it is"
+            ctx.equal(bound, value(), given)
+            ctx.witness(SETTING + "test_compact_trigger_environment_and_domain_have_only_positive_bound"
+                        f"[{given}]", bound)
+    with r.running():
+        authority(ctx, r)
+        zero = r.config_command(f"set {KEY} 0")
+        refused = "a trigger of 0 is refused in chat and nothing is stored"
+        ctx.equal(refused, ("没有修改" in zero, "已立即生效" in zero, value(),
+                            r.d.rows("SELECT count(*) FROM config_overrides WHERE key=?", KEY)),
+                  (True, False, "默认", [(0,)]))
+        ctx.witness(SETTING + "test_hot_trigger_rejects_nonpositive_values", refused)
+
+        # Between the person's 70000 and the default trigger, so only the person's own value would compact it.
+        group = r.group = r.group + 1
+        for where in (group, None):
+            for n in range(3):
+                r.turn(f"HISTORY_{n} " + "fact; " * 10000, r.quiet, where)
+        own = "user " + r.admin
+        r.config_command(f"set {KEY} 2097153")
+        r.config_command(f"set {KEY} 1 group current", group)
+        r.config_command(f"set {KEY} 70000 {own}")
+        scoped = "everybody, a group and a person each have the trigger set for them, at once"
+        ctx.equal(scoped, (value(), value("group current", group), value(own)), ("2097153", "1", "70000"))
+        there = r.turn("In the group.", r.quiet, group)
+        alone = r.turn("In private.", r.quiet)
+        r.config_command(f"unset {KEY} group current", group)
+        after = r.turn("In the group again.", r.quiet, group)
+        shared = "a person's own trigger compacts their private chat and never the group's, with or without the group's"
+        ctx.equal(shared, ([(kinds(facts), facts[0]["estimate"] > 70000) for facts in (there, after)], kinds(alone)),
+                  ([(["main"], True)] * 2, ["public_compact", "main"]))
+        back = "without its own trigger the group has everybody's again, at once"
+        ctx.equal(back, (value("group current", group), value(own)), ("2097153", "70000"))
+        ctx.witness(SETTING + "test_hot_trigger_uses_existing_scope_owners_and_reverts_without_restart",
+                    scoped, shared, back)
+        named(ctx, r)
+
+
+def authority(ctx, r):
+    """Anyone compacts their own private chat by hand; a group's only an administrator does."""
+    group = r.group = r.group + 1
+    for where in (None, group):
+        r.turn("public decision", r.quiet, where)
+    for where, admin, node in ((None, False, "None-1001-True"), (group, False, "2001-1001-False"),
+                               (group, True, "2001-9000-True")):
+        r.d.svc.command("operator", "person", "set-admin", r.admin, "true" if admin else "false")
+        said = len(r.sent)
+        bought = r.turn("/ai compact decisions", r.quiet, where, command=True)
+        r.d.until(lambda: len(r.sent) > said)
+        allowed = where is None or admin
+        place, who = "in a group" if where else "in private", "an administrator" if admin else "anyone"
+        label = f"/ai compact {place} by {who}: "
+        told = label + ("one request and one answer" if allowed else "refused for want of authority, nothing bought")
+        ctx.equal(told, (kinds(bought), len(r.sent) - said, r.sent[said][1] == "已压缩当前会话的公共上下文。",
+                         "权限不足" in r.sent[said][1]),
+                  (["public_compact"] * allowed, 1, allowed, not allowed))
+        names = [told]
+        if allowed:
+            messages = [message["content"] or "" for message in bought[0]["body"]["messages"]]
+            names.append(label + "it reads the public history and the focus, not the command")
+            ctx.equal(names[1], (any("public decision" in text for text in messages),
+                                 any("/ai compact" in text for text in messages[1:]), "decisions" in messages[-1]),
+                      (True, False, True))
+        ctx.witness(CURRENT + f"test_manual_compact_uses_public_main_and_existing_authority[{node}]", *names)
+
+
+def named(ctx, r):
+    """The model's start after the Host admitted the request names that Work; it never accepts a second one."""
+    steps = [("set_short_note", {"slot": 1, "text": "first"}, "first"),
+             ("manage_task", {"action": "start", "goal": "模型自己的目标"}, "late"),
+             ("manage_task", {"action": "update", "goal": "传输报告到本人电脑"}, "rename")]
+    left = iter(steps)
+
+    def respond(body, kind):
+        call = next(left, None)
+        return ("", call) if call else ("done", None)
+    before = {row[0] for row in r.d.rows("SELECT id FROM work_nodes")}
+    facts = r.turn("开始", respond)
+    works = [row for row in r.d.rows("SELECT w.id,w.status,w.goal,a.admission FROM work_nodes w "
+                                     "JOIN work_accept_sources a ON a.work=w.id") if row[0] not in before]
+    late = next(json.loads(message["content"]) for message in facts[2]["body"]["messages"]
+                if message.get("tool_call_id") == "late")
+    one = "a start after the Host admitted the request answers with that Work, running, and accepts no second one"
+    ctx.equal(one, (len(works), late.get("work_id") == works[0][0], late.get("status")), (1, True, "running"))
+    goal = "the Host's Work ends completed under the goal the model gave it last, and all four requests are its own"
+    ctx.equal(goal, (works[0][1:], kinds(facts), r.d.rows(
+        "SELECT count(*) FROM model_requests m JOIN activations a ON a.id=m.activation "
+        "JOIN work_runs w ON w.execution=a.execution WHERE w.work=?", works[0][0])),
+              (("completed", "传输报告到本人电脑", "host"), ["main"] * 4, [(4,)]))
+    ctx.witness(CONTINUITY + "test_explicit_accept_after_host_admission_does_not_create_second_work", one, goal)
+
+
 def scenes(ctx):
     measured = {}
     for kind in KINDS:
@@ -297,4 +404,5 @@ def scenes(ctx):
                     retained(ctx, r, entry)
         measured[kind] = {"requests": r.calls, "groups": r.group - 700}
     calibrated(ctx)
+    configured(ctx)
     return measured

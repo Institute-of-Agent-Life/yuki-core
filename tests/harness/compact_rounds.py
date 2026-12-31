@@ -156,21 +156,22 @@ class Rounds:
         self.ctx, self.kind, self.calls = ctx, kind, 0
         self.group = 700
         groups = ",".join(str(self.group + n) for n in range(1, 40))
-        self.d = Deployment(ctx, "compact-rounds-" + (name or kind), ENABLED_GROUPS=groups, MAX_QQ_MESSAGE_CHARS="200000",
-                            MAX_INPUT_CHARACTERS="1000000", PER_USER_REQUESTS_PER_MINUTE="1000000",
-                            PER_GROUP_REQUESTS_PER_MINUTE="1000000", CONVERSATION_PROACTIVE_WAKEUP_ENABLED="false")
+        self.d = Deployment(ctx, "compact-rounds-" + (name or kind), ENABLED_GROUPS=groups,
+                            MAX_QQ_MESSAGE_CHARS="200000", MAX_INPUT_CHARACTERS="1000000",
+                            PER_USER_REQUESTS_PER_MINUTE="1000000", PER_GROUP_REQUESTS_PER_MINUTE="1000000",
+                            CONVERSATION_PROACTIVE_WAKEUP_ENABLED="false")
         self.config = (self.d.svc.data / "yuki.toml").read_text(encoding="utf-8")
         self.lock, self.sent = threading.Lock(), []
         self.admin = None
 
     @contextmanager
-    def running(self, limits=""):
+    def running(self, limits="", **environment):
         """The deployment with its Bot online. What the Bot is asked to send is confirmed at once."""
         protocol, path = KINDS[self.kind]
         with Recorder(path) as self.model:
             (self.d.svc.data / "yuki.toml").write_text(
                 self.config + MAIN % (protocol, self.model.url, limits), encoding="utf-8")
-            with self.d.running(), closing(self.d.connect()) as self.peer:
+            with self.d.running(**environment), closing(self.d.connect()) as self.peer:
                 prove(self.peer, "100")
                 self.d.until(lambda: self.d.state()[1]["online"])
                 self.peer.socket.settimeout(None)
@@ -200,12 +201,20 @@ class Rounds:
             self.peer.send(packet)
         return packet
 
+    def config_command(self, line, group=None):
+        """An administrator's configuration command said in chat, and what the Bot answers to it."""
+        before = len(self.sent)
+        packet = self.d.packet("/ai admin config " + line, group)
+        with self.lock:
+            self.peer.send(packet)
+        self.d.until(lambda: len(self.sent) > before)
+        return self.sent[before][1]
+
     def trigger(self, tokens):
         """An administrator sets it in chat, and it applies at once."""
-        count = "SELECT count(*) FROM chat_changes"
-        before = self.d.rows(count)[0][0]
-        self._said(f"/ai admin config set context.compact_trigger_tokens {tokens}")
-        self.d.until(lambda: self.d.rows(count)[0][0] > before)
+        done = self.config_command(f"set context.compact_trigger_tokens {tokens}")
+        if "已立即生效" not in done:
+            raise AssertionError(f"the trigger was not set: {done}")
 
     def turn(self, text, respond, group=None, *, usage=None, command=False):
         """Say it and answer the model until the turn is over. Returns what each request was."""
