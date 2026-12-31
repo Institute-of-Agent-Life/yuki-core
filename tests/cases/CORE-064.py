@@ -23,7 +23,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 
-from tests.harness import CaseFailure
+from tests.harness import CaseFailure, delegation_results
 from tests.harness.cargo_target import cargo_binary
 from tests.harness.compact import Owner, call, reply
 from tests.harness.crash import kill_writer
@@ -225,8 +225,9 @@ def write_db(owner, sql, *args):
 class Bench:
     """One owner with a loopback model, the connector plugin and the owner's paired computer."""
 
-    def __init__(self, ctx, s, path, tools=(), extra="", schema='{type="object"}'):
+    def __init__(self, ctx, s, path, tools=(), extra="", schema='{type="object"}', binding=False):
         self.ctx, self.s, self.path, self.tools, self.extra, self.schema = ctx, s, path, tools, extra, schema
+        self.binding = binding  # whether the model's own messages have somewhere to go
         self.o = Owner(ctx, path, 63)
         s.watch(self.o)
         self.connector = Connector(self.o, ctx.working / (path + "-plugin"), s)
@@ -235,7 +236,7 @@ class Bench:
     def __enter__(self):
         self.recorder = Recorder()
         self.model = self.recorder.__enter__()
-        self.o.config(self.model, self.extra, binding=False)
+        self.o.config(self.model, self.extra, binding=self.binding)
         with (self.o.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
             cfg.write(self.connector.config(self.ctx, self.tools, self.schema))
         return self
@@ -2621,6 +2622,9 @@ ROUND_E = [("E-B1", resumer_finished), ("E-B2", cancelled_during_resume), ("E-B3
            ("E-B7", last_answer_runs)]
 
 
+UNREAD = delegation_results.scenes(Bench, http, http_json, phone, key, results, texts)
+
+
 def client_delegation_routes(ctx, s):
     """Client answers are tied to the original Work, turn and native permission."""
     with Bench(ctx, s, "client-shares") as b, b.running():
@@ -2819,7 +2823,7 @@ def run(ctx):
     found, outcomes, kept = {}, {}, {}
     for name, scenario in [("review", review), ("contract", contract)] + K00 + REVIEWED + ROUND2 + ROUND3 + ROUND_E + [
             ("client-delegations", client_delegation_routes), ("client-acp-cancel", acp_cancel_route),
-            ("client-share-revocation", client_share_revocation), ("client-acp-batch", acp_batch_cancel)]:
+            ("client-share-revocation", client_share_revocation), ("client-acp-batch", acp_batch_cancel)] + UNREAD:
         s = Scenario(ctx, name)
         try:
             found[name] = scenario(ctx, s)
