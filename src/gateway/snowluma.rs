@@ -387,6 +387,19 @@ mod tests {
                 .starts_with("NOTE=\"first\nCOMPOSE_PROFILES=inside\n\" # why\nCOMPOSE_PROFILES=")
         );
 
+        // Compose reads its own spelling. Another one is another setting.
+        fs::write(&file, "compose_profiles=mine\n").unwrap();
+        setup(&enable).unwrap();
+        assert!(read().starts_with("compose_profiles=mine\n"));
+        let values = Document::new(&read()).values();
+        assert_eq!(values.get("COMPOSE_PROFILES"), "snowluma");
+        // An open quote is found before anything is written.
+        let open = "COMPOSE_PROFILES=other\nNOTE=\"first\n";
+        fs::write(&file, open).unwrap();
+        let refused = setup(&enable).unwrap_err().to_string();
+        assert_eq!(refused, ".env has a quote that is not closed");
+        assert_eq!(read(), open);
+
         let root = Root::open(&folder).unwrap();
         let before = root.snapshot(".env").unwrap().digest;
         fs::write(&file, "THEIRS=1\n").unwrap();

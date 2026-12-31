@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 const UNWRITABLE: &str = "a gateway setting cannot be written to .env";
 const OPEN: &str = ".env has a quote that is not closed";
 
-/// Settings by upper-case name, in the order they were first set.
+/// Settings by their own names, as Compose tells them apart, in the order they were first set.
 #[derive(Default)]
 pub(super) struct Values(Vec<(String, String)>);
 
@@ -50,6 +50,8 @@ struct Binding {
     value: Option<String>,
     /// The blanks and the comment after the value, then the line end.
     tail: String,
+    /// Its value begins with a quote that its line does not close, and it could not be read.
+    open: bool,
 }
 
 pub(super) struct Document {
@@ -178,6 +180,7 @@ impl<'a> Reader<'a> {
             key,
             value,
             tail: tail[..tail.len() - self.0.len()].to_owned(),
+            open: false,
         })
     }
 
@@ -186,8 +189,10 @@ impl<'a> Reader<'a> {
         self.setting().unwrap_or_else(|| {
             self.take(|c| c != '\r' && c != '\n');
             self.line_end();
+            let text = &start[..start.len() - self.0.len()];
             Binding {
-                text: start[..start.len() - self.0.len()].to_owned(),
+                open: unclosed(text),
+                text: text.to_owned(),
                 prefix: String::new(),
                 written: String::new(),
                 key: None,
@@ -196,6 +201,16 @@ impl<'a> Reader<'a> {
             }
         })
     }
+}
+
+/// Whether the first line sets a value that begins with a quote and does not end it.
+fn unclosed(text: &str) -> bool {
+    let line = text.trim_start_matches(space).split(['\r', '\n']).next();
+    line.and_then(|line| line.split_once('='))
+        .is_some_and(|(_, value)| {
+            let value = value.trim_start_matches(blank);
+            value.starts_with(['"', '\'']) && Reader(value).quoted().is_none()
+        })
 }
 
 /// `known` are the characters a backslash changes; before any other it is itself.
@@ -280,10 +295,6 @@ fn parse(text: &str) -> Vec<Binding> {
 }
 
 impl Binding {
-    fn name(&self) -> Option<String> {
-        self.key.as_ref().map(|key| key.to_ascii_uppercase())
-    }
-
     /// The blank lines before it.
     fn gap(&self) -> &str {
         let blanks = self.text.len() - self.text.trim_start_matches(space).len();
@@ -315,18 +326,21 @@ impl Document {
                     None => process(name),
                 })
             });
-            let name = key.to_ascii_uppercase();
             match &value {
-                Some(value) => values.set(&name, value),
-                None => values.0.retain(|(known, _)| *known != name),
+                Some(value) => values.set(key, value),
+                None => values.0.retain(|(known, _)| known != key),
             }
             earlier.insert(key, value);
         }
         values
     }
 
-    /// The same file with these settings given these values. Every other entry stays.
+    /// The same file with these settings given these values. Every other entry stays, also one whose name differs
+    /// in case only. A file with an open quote is not edited: nobody knows what its writer meant to be the value.
     pub(super) fn with(&self, wanted: &[(&str, String)]) -> Result<String> {
+        if self.entries.iter().any(|entry| entry.open) {
+            return Err(OPEN.into());
+        }
         let current = self.values();
         // A line that already says it stays as it is written.
         let updates: Vec<(&str, &str)> = wanted
@@ -337,7 +351,7 @@ impl Document {
         let mut written: Vec<&str> = Vec::new();
         let mut output = String::new();
         for entry in &self.entries {
-            let name = entry.name().unwrap_or_default();
+            let name = entry.key.as_deref().unwrap_or_default();
             let Some((name, value)) = updates.iter().find(|(updated, _)| *updated == name) else {
                 output.push_str(&entry.text);
                 continue;
@@ -378,10 +392,10 @@ impl Document {
         let raw = |entries: &[Binding]| {
             let mut found = BTreeMap::new();
             for entry in entries {
-                if let Some(name) = entry.name()
-                    && !updates.iter().any(|(updated, _)| *updated == name)
+                if let Some(name) = &entry.key
+                    && !updates.iter().any(|(updated, _)| updated == name)
                 {
-                    found.insert(name, entry.value.clone());
+                    found.insert(name.clone(), entry.value.clone());
                 }
             }
             found
@@ -450,7 +464,8 @@ mod tests {
             error.err().unwrap().to_string()
         };
         assert_eq!(refused("", "private${X}word"), UNWRITABLE);
-        // The open quote would end inside the new line.
-        assert_eq!(refused("H=\"open\n", "two words"), OPEN);
+        for text in cases("open") {
+            assert_eq!(refused(text.as_str().unwrap(), "two words"), OPEN, "{text}");
+        }
     }
 }

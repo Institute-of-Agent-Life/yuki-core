@@ -1,9 +1,9 @@
 {
- "note": "What python-dotenv 1.2.2 reads from a text, where A is set to 9 in it, and values that are written and read back. OUTSIDE is `process` in the environment. yuki-core keeps this at src/gateway/dotenv-cases.json and yuki-extensions at tools/yuki-setup/inputs/dotenv-cases.json; both files are the same.",
+ "note": "What python-dotenv 1.2.2 reads from a text, where A is set to 9 in it, values that are written and read back, and texts with an open quote, which are not edited. Names are told apart by case. OUTSIDE is `process` in the environment. yuki-core keeps this at src/gateway/dotenv-cases.json and yuki-extensions at tools/yuki-setup/inputs/dotenv-cases.json; both files are the same.",
  "reads": [
   ["A = 1\n", [["A", "1"]]],
   ["  export   A =  1  \n", [["A", "1"]]],
-  ["exportA=1\n", [["EXPORTA", "1"]]],
+  ["exportA=1\n", [["exportA", "1"]]],
   ["'A'=1\n", [["A", "1"]]],
   ["A=1 # note\n", [["A", "1"]]],
   ["A=1#kept\n", [["A", "1#kept"]]],
@@ -18,7 +18,7 @@
   ["A=\"open\nB=2\n", [["B", "2"]]],
   ["A=\"C:\\\"\nB=2\n", [["A", "C:\\"], ["B", "2"]]],
   ["A=1\nA\n", []],
-  ["A=1\na=2\n", [["A", "2"]]],
+  ["A=1\na=2\n", [["A", "1"], ["a", "2"]]],
   ["=1\nB=2", [["B", "2"]]],
   ["A B=1\nC=2\n", [["C", "2"]]],
   ["\n\n# A=1\n\nB=2\n\n", [["B", "2"]]],
@@ -36,7 +36,10 @@
   ["", "A=9\n"],
   ["A=\"1\" # note\nB=2\n", "A=9 # note\nB=2\n"],
   ["NOTE=\"first\nA=inside\n\"  # why\nA=1\n", "NOTE=\"first\nA=inside\n\"  # why\nA=9\n"],
-  ["A = \"9\"  # as written\n", "A = \"9\"  # as written\n"]
+  ["A = \"9\"  # as written\n", "A = \"9\"  # as written\n"],
+  ["a=1\n", "a=1\n\nA=9\n"],
+  ["a=1\nA=2\n", "a=1\nA=9\n"],
+  ["A=2\nexport a=1 # mine\n", "A=9\nexport a=1 # mine\n"]
  ],
  "writes": [
   "C:\\",
@@ -50,5 +53,11 @@
   "'",
   "\"",
   ""
+ ],
+ "open": [
+  "H=\"open\n",
+  "B=1\nH='open\n",
+  "H=\"open\nA=\"two\"\n",
+  "\n export H = \"open # note\nB=2\n"
  ]
 }
