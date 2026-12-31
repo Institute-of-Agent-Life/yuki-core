@@ -59,6 +59,11 @@ pub(super) async fn read(store: &Store, service: &Service) -> Result<Value> {
                 target.extend(runtime.as_object().ok_or("missing runtime fields")?.clone());
                 target.extend(work.as_object().ok_or("missing Work history")?.clone());
             }
+            Some("watchdog") => {
+                let state = crate::runtime::main::watchdog::health(store, &mut db).await?;
+                let target = row.as_object_mut().ok_or("invalid worker row")?;
+                target.extend(state.as_object().ok_or("missing watchdog state")?.clone());
+            }
             Some("automation") => row["active_count"] = json!(active),
             Some("memory_maintenance") => {
                 row["last_success_at"] = state["last_success_at"].take();

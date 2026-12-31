@@ -380,6 +380,14 @@ def never_started(ctx, database):
     ctx.equal("a Python installation that never started needs no acceptance", (code, errors), (0, ""))
     ctx.equal("its model file is converted beside the original",
               (python.converted.is_file(), python.models.read_text(encoding="utf-8")), (True, MODELS))
+    names = python.data / "model-settings-left-out.json"
+    ctx.equal("the log says how many settings were left out and which file has their names",
+              json.loads(python.output.splitlines()[0]),
+              {"status": "no_python_database", "left_out": 1, "left_out_in": "data/" + names.name})
+    listed = json.loads(names.read_text(encoding="utf-8"))["left_out"]
+    ctx.equal("that file has the names, is private, and the start gives it to the Host",
+              (len(listed), "video_input" in listed[0], stat.S_IMODE(names.stat().st_mode), names.name in python.given),
+              (1, True, 0o600, True))
     ctx.equal("the persona the deployment names is the only one", (python.data / "SOUL.md").exists(), False)
     (python.data / "SOUL.md").write_text("Another persona.\n")
     before = python.files()

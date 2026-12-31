@@ -71,10 +71,15 @@ pub(super) async fn halt(
     reason: &str,
     every_run: bool,
 ) -> Result<Value> {
-    let nodes:Vec<String>=sqlx::query_scalar("WITH RECURSIVE branch(id,depth) AS(SELECT ?,0 UNION ALL SELECT w.id,b.depth+1 FROM work_nodes w JOIN branch b ON w.parent=b.id) SELECT id FROM branch ORDER BY depth DESC,id").bind(id).fetch_all(&mut *conn).await?;
+    let branch:Vec<(String,bool)>=sqlx::query_as("WITH RECURSIVE branch(id,depth) AS(SELECT ?,0 UNION ALL SELECT w.id,b.depth+1 FROM work_nodes w JOIN branch b ON w.parent=b.id) SELECT b.id,w.status='failed' FROM branch b JOIN work_nodes w ON w.id=b.id ORDER BY b.depth DESC,b.id").bind(id).fetch_all(&mut *conn).await?;
     let mut out = json!({"work_id":id,"status":status});
-    for node in &nodes {
-        let closing = if node == id { status } else { "cancelled" };
+    for (node, failed) in &branch {
+        // A failed Work is given up only by name; under another one it stays failed.
+        let closing = match (node == id, *failed) {
+            (true, _) => status,
+            (false, true) => "failed",
+            (false, false) => "cancelled",
+        };
         if super::delegation::is_record(conn, node).await? {
             let key = if node == id {
                 format!("{exec}:{op}")
@@ -98,6 +103,7 @@ pub(super) async fn halt(
         .await?;
         tree::terminal(conn, node, exec, &format!("{op}:{node}"), closing, reason).await?;
     }
+    let nodes: Vec<&String> = branch.iter().map(|(node, _)| node).collect();
     // An end the Work decided itself is a result its parent reads; one decided for it is not. What the
     // stopped turns held above them may commit.
     let own = super::bound(conn, exec).await?.as_deref() == Some(id);
@@ -656,6 +662,15 @@ pub async fn run(
         },
         _ => false,
     };
+    if let Request::Stop {
+        id: Some(id),
+        cancel: true,
+        ..
+    }
+    | Request::Resume { id: Some(id), .. } = request
+    {
+        super::abandon::unchanged(conn, exec, id).await?;
+    }
     match request {
         Request::Get {
             id,

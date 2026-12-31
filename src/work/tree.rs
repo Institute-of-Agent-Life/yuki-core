@@ -162,8 +162,15 @@ pub async fn wake(
         conversation: r.try_get("entry")?,
         parent: Some(manager.into()),
     };
-    let told = super::unnamed::instruction(conn, work, r.try_get("goal")?).await?;
-    let exec = crate::runtime::main::delegate(conn, &cfg, registration, occurrence, &told).await?;
+    let asked = super::unnamed::instruction(conn, work, r.try_get("goal")?).await?;
+    let exec = crate::runtime::main::delegate(conn, &cfg, registration, occurrence, &asked).await?;
+    if let Some(told) = super::schedule::due::resumed(conn, work, tick()?).await? {
+        sqlx::query("UPDATE main_turns SET material=json_set(material,'$.context',json_array(json(?))) WHERE execution=?")
+            .bind(told.to_string())
+            .bind(&exec)
+            .execute(&mut *conn)
+            .await?;
+    }
     sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,id FROM events WHERE id IN (SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)").bind(&exec).bind(r.try_get::<String,_>("owner_execution")?).execute(&mut *conn).await?;
     sqlx::query("UPDATE budget_members SET root=? WHERE execution=? AND NOT EXISTS(SELECT 1 FROM activations WHERE execution=?)").bind(r.try_get::<String,_>("budget")?).bind(&exec).bind(&exec).execute(&mut *conn).await?;
     sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?,event FROM work_sources WHERE work=?").bind(&exec).bind(work).execute(&mut *conn).await?;
@@ -197,11 +204,11 @@ pub async fn terminal(
         .bind(id)
         .fetch_one(&mut *conn)
         .await?;
-    if matches!(
-        row.try_get::<String, _>("status")?.as_str(),
-        "completed" | "failed" | "cancelled"
-    ) {
-        return Ok(());
+    // A failed Work may still be given up; nothing else moves an ended one.
+    match row.try_get::<&str, _>("status")? {
+        "completed" | "cancelled" => return Ok(()),
+        "failed" if status != "cancelled" => return Ok(()),
+        _ => {}
     }
     sqlx::query(
         "UPDATE work_nodes SET status=?,summary=?,updated=?,terminal_operation=? WHERE id=?",

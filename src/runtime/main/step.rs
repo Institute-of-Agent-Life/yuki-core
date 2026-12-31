@@ -626,10 +626,15 @@ async fn wait_out(
 }
 
 pub async fn hold(conn: &mut SqliteConnection, exec: &str, diagnostic: &str) -> Result<Value> {
-    sqlx::query("UPDATE executions SET state='held' WHERE id=? AND state IN ('pending','running')")
-        .bind(exec)
-        .execute(&mut *conn)
-        .await?;
+    let stopped = sqlx::query(
+        "UPDATE executions SET state='held' WHERE id=? AND state IN ('pending','running')",
+    )
+    .bind(exec)
+    .execute(&mut *conn)
+    .await?;
+    if stopped.rows_affected() == 1 {
+        crate::work::management::stopped(conn, exec).await?;
+    }
     sqlx::query("UPDATE main_turns SET diagnostic=? WHERE execution=? AND EXISTS(SELECT 1 FROM executions x WHERE x.id=? AND x.state='held')")
         .bind(diagnostic).bind(exec).bind(exec).execute(conn).await?;
     Ok(Value::Null)

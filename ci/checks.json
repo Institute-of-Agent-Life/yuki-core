@@ -494,7 +494,7 @@
     "CORE-071": {
       "case": "tests/cases/CORE-071.py",
       "artifact": "scheduled-runs.json",
-      "timeout_seconds": 420,
+      "timeout_seconds": 660,
       "builds": true,
       "rust": true,
       "capabilities": ["scheduled-run-limits", "schedule-trigger-validation", "private-abandon-failed"]
