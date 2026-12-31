@@ -256,7 +256,7 @@ async fn automation(
         }
         let skip = offset(if all { after } else { first })?;
         let rows = sqlx::query(
-            "SELECT s.id,s.status,s.next_due,coalesce(v.name,v.goal) AS name FROM schedules s
+            "SELECT s.id,s.status,s.next_due,v.name FROM schedules s
              JOIN schedule_versions v ON v.schedule=s.id AND v.version=s.version
              LEFT JOIN persons p ON p.id=s.owner
              WHERE v.goal IS NOT NULL AND (?1 OR coalesce(p.current_root,p.id)=?2)
@@ -290,7 +290,7 @@ async fn automation(
                 "[ID {}] [{}] {}；下次：{}",
                 row.try_get::<i64, _>("id")?,
                 row.try_get::<&str, _>("status")?,
-                row.try_get::<&str, _>("name")?,
+                schedule::label(row.try_get("id")?, row.try_get("name")?),
                 time(row.try_get("next_due")?)?
             ));
         }
