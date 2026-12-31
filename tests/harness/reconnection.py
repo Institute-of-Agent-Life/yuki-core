@@ -271,6 +271,15 @@ def boundaries(ctx):
                     changed = {**missed, "sub_type": "other", "message": [{"type": "text", "data": {"text": "altered"}}]}
                     peer.send(changed)
                     time.sleep(1)
+                    broken = [{**g.packet(None, "a quote of nothing"), "message": [{"type": "reply", "data": {}}]},
+                              {**g.packet(None, "no list"), "message": 5}, {**g.packet(None, "nobody"), "user_id": None}]
+                    for packet in broken:
+                        peer.send(packet)
+                    peer.send(whole := g.packet(None, "after the broken ones"))
+                    o.until(lambda: g.stored(whole))
+                    ctx.equal("a message that cannot be read is dropped alone, and its connection stays",
+                              ([g.stored(packet) for packet in broken], g.stored(whole)[0][1]),
+                              ([[], [], []], "after the broken ones"))
                     still = "a message after it comes in on the same connection"
                     ctx.equal(still, g.deliver(peer, g.packet(None, "after the other content"))[1], "after the other content")
                     kept = "another message under a known number does not replace the first"
