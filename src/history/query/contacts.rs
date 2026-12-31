@@ -1,4 +1,4 @@
-use super::scope;
+use super::reach;
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -117,14 +117,14 @@ pub(crate) fn uuid(v: &str) -> bool {
             }
         })
 }
-/// find_contacts for people and groups, in the reader's scope.
+/// find_contacts for people and groups, over what the reader reaches.
 pub(crate) async fn find_contacts(
     db: &mut SqliteConnection,
     exec: &str,
     actor: &str,
     q: Contacts,
 ) -> Result<Value> {
-    let s = scope(db, exec, actor).await?;
+    let s = reach(db, exec, actor).await?;
     let entries = serde_json::to_string(&s.entries)?;
     if q.target_id.is_some() || q.subject_ref.is_some() {
         return contacts(db, exec, &s.subject, &entries, q).await;
@@ -189,7 +189,7 @@ pub(crate) async fn find_conversations(
     actor: &str,
     q: Conversations,
 ) -> Result<Value> {
-    let s = scope(db, exec, actor).await?;
+    let s = reach(db, exec, actor).await?;
     let entries = serde_json::to_string(&s.entries)?;
     let (items, more) = conversations(db, &entries, q).await?;
     let items: Vec<Value> = items.iter().map(Conversation::value).collect();
@@ -319,7 +319,7 @@ async fn contacts(
             sqlx::query_as("SELECT b.id,b.platform FROM contact_space_bindings b JOIN observed_space_bindings o ON o.subject=b.subject AND o.platform=b.platform AND o.namespace=b.namespace AND o.native=b.native WHERE b.subject=?1 AND (?2 IS NULL OR b.platform=?2) ORDER BY b.id").bind(&id).bind(platform).fetch_all(&mut *db).await?
         };
         // An exact account identifies the current owner even before their first message.
-        // Conversation access still goes through the reader's original entry scope.
+        // The conversations listed are the ones the reader reaches.
         let person = q.kind == "person";
         let target = Target {
             person_id: person.then(|| id.clone()),
@@ -375,7 +375,7 @@ pub(crate) async fn conversations(
         }
         filter = (key.to_string(), Some(value.to_ascii_lowercase()));
     }
-    let sql = "SELECT d.*,coalesce(p.current_root,p.id) AS person,s.id AS space_id,coalesce(a.platform,cs.platform) AS platform,b.status AS binding_status,cs.id AS space_binding,CASE d.scope WHEN 'group' THEN coalesce(s.name,'') ELSE coalesce(p.name,'') END AS shown_name FROM entries d LEFT JOIN assignments b ON b.id=d.actor_stage LEFT JOIN persons p ON p.id=b.original_person LEFT JOIN accounts a ON a.id=b.account_id LEFT JOIN contact_spaces s ON (s.space_key=d.space OR s.id=lower(d.space)) LEFT JOIN contact_space_bindings cs ON cs.subject=s.id WHERE d.id IN(SELECT value FROM json_each(?1)) AND (?2 IS NULL OR d.id>?2) AND instr(lower(CASE d.scope WHEN 'group' THEN coalesce(s.name,'') ELSE coalesce(p.name,'') END),lower(?3))>0 AND (?4 IS NULL OR coalesce(a.platform,cs.platform)=?4) AND (?5 IS NULL OR d.scope=?5) AND (?6='all' OR (?6='conversation_id' AND d.id=?7) OR (?6='person_id' AND coalesce(p.current_root,p.id)=(SELECT coalesce(current_root,id) FROM persons WHERE id=?7)) OR (?6='space_id' AND s.id=?7) OR (?6='binding_id' AND ?7 IN(b.id,cs.id)) OR (?6='operation_id' AND EXISTS(SELECT 1 FROM social_outbound o WHERE o.entry=d.id AND o.child=?7 AND NOT o.recalled AND o.body!='{}'))) ORDER BY d.id LIMIT ?8";
+    let sql = "SELECT d.*,coalesce(p.current_root,p.id) AS person,s.id AS space_id,coalesce(a.platform,cs.platform) AS platform,b.status AS binding_status,cs.id AS space_binding,CASE d.scope WHEN 'group' THEN coalesce(s.name,'') ELSE coalesce(nullif(b.display_name,''),p.name,'') END AS shown_name FROM entries d LEFT JOIN assignments b ON b.id=d.actor_stage LEFT JOIN persons p ON p.id=b.original_person LEFT JOIN accounts a ON a.id=b.account_id LEFT JOIN contact_spaces s ON (s.space_key=d.space OR s.id=lower(d.space)) LEFT JOIN contact_space_bindings cs ON cs.subject=s.id WHERE d.id IN(SELECT value FROM json_each(?1)) AND (?2 IS NULL OR d.id>?2) AND instr(lower(CASE d.scope WHEN 'group' THEN coalesce(s.name,'') ELSE coalesce(nullif(b.display_name,''),p.name,'') END),lower(?3))>0 AND (?4 IS NULL OR coalesce(a.platform,cs.platform)=?4) AND (?5 IS NULL OR d.scope=?5) AND (?6='all' OR (?6='conversation_id' AND d.id=?7) OR (?6='person_id' AND coalesce(p.current_root,p.id)=(SELECT coalesce(current_root,id) FROM persons WHERE id=?7)) OR (?6='space_id' AND s.id=?7) OR (?6='binding_id' AND ?7 IN(b.id,cs.id)) OR (?6='operation_id' AND EXISTS(SELECT 1 FROM social_outbound o WHERE o.entry=d.id AND o.child=?7 AND NOT o.recalled AND o.body!='{}'))) ORDER BY d.id LIMIT ?8";
     let rows = sqlx::query(sql)
         .bind(entries)
         .bind(&q.cursor)
@@ -421,7 +421,7 @@ pub(crate) async fn bind_sources(
     actor: &str,
     value: &Value,
 ) -> Result<()> {
-    let original = scope(db, exec, actor).await?;
+    let original = reach(db, exec, actor).await?;
     let items = if let Some(items) = value["items"].as_array() {
         items.clone()
     } else {

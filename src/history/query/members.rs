@@ -101,7 +101,7 @@ pub(crate) async fn read(
     if q.target_id.is_some() && q.display_name.as_ref().is_some_and(|v| !v.is_empty()) {
         return Err("target_selector_conflict".into());
     }
-    let s = scope(db, exec, actor).await?;
+    let s = super::reach(db, exec, actor).await?;
     let entries = serde_json::to_string(&s.entries)?;
     let selected = if let Some(id) = &q.target_id {
         id.clone()

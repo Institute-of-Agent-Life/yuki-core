@@ -277,19 +277,34 @@ async fn render(
         &frame["segments"]
     };
     let mut attachments = vec![];
+    // The number view_file and copy_file take: every part that is not plain speech holds one, as
+    // `media_positions` counts them.
+    let mut number = 0;
     for (position, segment) in segments.as_array().into_iter().flatten().enumerate() {
         let kind = if segment["type"] == "media" {
             segment["kind"].as_str()
         } else {
             segment["type"].as_str()
         };
+        if matches!(
+            segment["type"].as_str(),
+            Some("text" | "at" | "mention" | "face" | "reply")
+        ) || segment["type"] == "opaque"
+            && matches!(
+                segment["kind"].as_str(),
+                Some("yuki_context" | "agent_target")
+            )
+        {
+            continue;
+        }
+        let index = number;
+        number += 1;
         let Some(kind) =
             kind.filter(|k| matches!(*k, "image" | "video" | "file" | "audio" | "record"))
         else {
             continue;
         };
-        let mut a =
-            json!({"attachment_index":attachments.len(),"segment_index":position,"kind":kind});
+        let mut a = json!({"attachment_index":index,"segment_index":position,"kind":kind});
         let metadata = if outbound { &segment["data"] } else { segment };
         for name in [
             "media_id",

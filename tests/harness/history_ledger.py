@@ -1,6 +1,7 @@
 """A real owner without a model, whose stored messages are read back through the operator's chat query.
 
-Each scene uses its own people and groups, so a reader sees only that scene's conversations.
+Each scene uses its own people and groups. A reader reaches every conversation, as Main does, so a search that names
+neither a target nor a source is asked of the reader's own one.
 """
 
 import json
@@ -95,6 +96,8 @@ class Ledger:
         execution = self.claim(event)
 
         def read(**request):
+            if request.get("view") == "search" and "source" not in request:
+                request.setdefault("target", {"conversation_id": read.home})
             return self.op("history", "chat-query", execution, who["person"],
                            json.dumps(request, ensure_ascii=False), why="reading history")
         read.execution, read.event, read.home = execution, event, self.entry(event)

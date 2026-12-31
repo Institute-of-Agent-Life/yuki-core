@@ -7,6 +7,7 @@ import uuid
 
 from tests.harness.compact import Owner, call, reply
 from tests.harness.history_ledger import ids
+from tests.harness.permanent_history import fixture, roomy
 from tests.peers.chat.recorder import Recorder
 
 IDENTITY = "tests/unit/test_event_prompt_canonical_identity.py::"
@@ -25,6 +26,7 @@ class Room:
     def __init__(self, ctx, model):
         self.o = Owner(ctx, "event-lines", 66)
         self.o.config(model, "root_tool_calls=80\nresult_page_budget=32000\n", binding=False)
+        roomy(self.o)
         self.model, self.at, self.serial = model, 1000, 0
 
     def account(self, native, person, platform="qq"):
@@ -89,6 +91,8 @@ def lines(ctx, room):
     named = {recorded: room.say(third, [mention(account, native, "原账号名"), {"type": "text", "text": "原文"}])
              for recorded, account, native in (((), left, "9900001"), ((PEOPLE["E"],), stays, "9900002"))}
     plain = room.say(third, "[提及9912345] 看这里")
+    # The person an older record says it mentions, with no part of the message that does.
+    fixture(o, ("UPDATE events SET mentions=(SELECT mentions FROM events WHERE id=?) WHERE id=?", (mentioned, plain)))
     bodies = ("#473 修复说明", "明天 [12:34] 见")
     kept = [room.say(third, body) for body in bodies]
     last, wire, q = room.open(third, "现在")
@@ -126,8 +130,11 @@ def lines(ctx, room):
         ctx.equal(name, ([m["original"] for m in mentions], line(event)[1]),
                   (list(recorded) or [None], "|提及:原账号名/@{account:%s}" % account["account"]))
         ctx.witness(IDENTITY + "test_canonical_mention_segments_remain_visible_without_rebinding[recorded%d]" % n, name)
-    ctx.equal("a number typed as text mentions nobody", line(plain)[1:], ("", "[提及9912345] 看这里"))
-    ctx.witness(IDENTITY + "test_plain_at_text_is_not_rebound_by_history_metadata", "a number typed as text mentions nobody")
+    name = "a number typed as text mentions nobody, whoever is recorded as mentioned"
+    recorded = json.loads(o.rows("SELECT mentions FROM events WHERE id=?", plain)[0][0])
+    ctx.equal(name, ([m["original"] for m in recorded], line(plain)[1:], "新绑定人" in "".join(line(plain))),
+              ([PEOPLE["A"]], ("", "[提及9912345] 看这里"), False))
+    ctx.witness(IDENTITY + "test_plain_at_text_is_not_rebound_by_history_metadata", name)
     for body, event in zip(bodies, kept):
         name = "the text %r reads whole after its message's ID" % body
         ctx.equal(name, line(event)[1:], ("", body))
@@ -173,7 +180,7 @@ def tools(ctx, room, asker):
     ctx.equal("a private message is read around in the same way", (ids(near[0]), near[1] == near[0]), (private, True))
     lost = ask("read_chat", *({"around": missing, "context": 2, **more} for more in ({}, {"limit": 9})))
     ctx.equal("a message that is not there is said to be unavailable, and nothing else is read",
-              (lost[0]["center_status"], lost[0]["events"], lost[1] == lost[0]), ("unavailable", [], True))
+              (lost[0]["around_status"], lost[0]["events"], lost[1] == lost[0]), ("unavailable", [], True))
     refused = ask("read_chat", *({"around": middle, "context": 4, **more} for more in
                                  ({"limit": 15, "query": "material"}, {"cursor": "5"}, {"order": "oldest"})))
     ctx.equal("around with a filter, a page or an order is refused before anything is read",
@@ -214,7 +221,7 @@ def tools(ctx, room, asker):
         target = {"target": {"conversation_id": entry}}
         (found,), (history,) = ask("find_contacts", target), ask("read_chat", target)
         return ([(item["conversation_id"], item["display_name"]) for item in found["items"]],
-                [source["conversation_name"] for source in history["sources"]])
+                [source["name"] for source in history["sources"]])
 
     entry, = o.rows("SELECT entry_id FROM events WHERE id=?", group[0])[0]
     name = "a group's conversation carries the group's name in the directory and in its history"

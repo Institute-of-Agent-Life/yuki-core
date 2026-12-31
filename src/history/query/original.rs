@@ -1,7 +1,7 @@
 //! Original v4 query contract over the same canonical events exposed by personal clients.
 mod receipts;
 mod rows;
-use super::{Kind, Matcher, Mode, Order, Query, Scope, index, scope};
+use super::{Kind, Matcher, Mode, Order, Query, Scope, index, reach};
 use crate::{
     Result,
     history::Change,
@@ -465,7 +465,7 @@ pub async fn run(
         .await?;
     loop {
         let mut tx = store.readers().begin().await?;
-        let s = scope(&mut tx, exec, actor).await?;
+        let s = reach(&mut tx, exec, actor).await?;
         if let Some(key) = operation
             && let Some(saved) = receipts::replay(&mut tx, exec, key, &canonical, &s).await?
         {

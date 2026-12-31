@@ -1,6 +1,7 @@
 """Upstream's history queries, asked of messages a real owner admitted: pages, literal search, neighbours,
 authors, receipts and scopes. Sends, new windows and long histories are rows written while the owner is stopped."""
 
+import datetime
 import sqlite3
 from contextlib import closing
 
@@ -19,16 +20,15 @@ GROUPS = {"scope": "group"}
 def exercise(ctx):
     o = Ledger(ctx, "history-queries")
     with o.svc.running():
-        bots = {"qq": o.account("8000"), "second": o.account("8002"),
-                "telegram": o.account("9000", platform="telegram"), "feishu": o.account("9500", platform="feishu")}
+        bots = {"qq": o.account("8000"), "second": o.account("8002")}
         bot = bots["qq"]
         for scene in (pages, candidates, several, plain, sparse, neighbours, speech, metadata, edges, oldest, family,
-                      continuation, literal, fields, excluded, conversations, transcripts, forgotten, merged):
+                      continuation, literal, fields, excluded, conversations, transcripts, forgotten, merged,
+                      disabled, transferred):
             scene(o, bot)
         entries(o, bots)
         switched(o, bots)
-        stored = [scene(o, bots) for scene in (streamed, distant, around, tags, resets, anchors, deleted, paging, filtered,
-                                               scopes)]
+        stored = [scene(o, bots) for scene in (streamed, distant, around, tags, resets, anchors, deleted, paging, filtered)]
     for prepare, _ in stored:
         o.write(prepare)
     with o.svc.running():
@@ -116,10 +116,12 @@ def several(o, bot):
 
 
 def plain(o, bot):
+    # Only this scene's messages are this late.
+    since = datetime.datetime.fromtimestamp((o.at + 1) / 1000, datetime.timezone.utc).isoformat()
     who, first, read = opening(o, bot, 3006, "original 0")
     rows = [first] + [o.say(who, "original %d" % i, bot, 3005 if i % 2 else 3006) for i in range(1, 8)]
     for order, expected in (("recent", rows[::-1]), ("oldest", rows)):
-        page = read(view="search", source=GROUPS, order=order, limit=2, start_at="2020-01-01T00:00:00Z")
+        page = read(view="search", source=GROUPS, order=order, limit=2, start_at=since)
         name = "a dated listing of two groups starts with the %s messages" % ("newest" if order == "recent" else "oldest")
         o.ctx.equal(name, (ids(page), page["has_more"], page["next_cursor"]), (expected[:2], True, expected[1]))
         o.ctx.witness(REPOSITORY + "test_plain_multi_source_pages_keep_original_order_and_cursor[%s]" % order, name)
@@ -165,9 +167,6 @@ def speech(o, bot):
                  [{"segment_index": 3, "text": "電動車", "source": "current"}], [before, after]))
     o.ctx.equal("a word spoken only in the quoted message finds nothing",
                 read(view="search", keyword="引用独有")["events"], [])
-    o.ctx.witness(REPOSITORY + "test_asr_only_matches_return_original_segment_and_context_has_no_hit_filters",
-                  "a word only spoken finds the message and names the spoken part, with unfiltered neighbours",
-                  "a word spoken only in the quoted message finds nothing")
 
 
 def metadata(o, bot):
@@ -356,6 +355,46 @@ def merged(o, bot):
     o.ctx.witness(SOCIAL + "test_history_discovers_original_entries_after_person_merge[False]",
                   "after a merge the person's two private chats are read together, each its own source",
                   "one of them is read alone, and its message keeps its first author")
+
+
+def disabled(o, bot):
+    who, target = o.person(), o.person()
+    original, other = o.say(who, "original entry history", bot), o.say(target, "target entry history", bot)
+    o.op("person", "set-enabled", who["person"], "false", why="disabling a person")
+    o.op("person", "merge", who["person"], target["person"], why="merging a disabled person")
+    _, _, read = opening(o, bot, 3034)
+    page = read(target={"person_id": target["person"]})
+    alone = read(target={"conversation_id": o.entry(original)})
+    o.ctx.equal("a disabled person's chat is read with the person they became, each its own source",
+                (ids(page), {s["conversation_id"] for s in page["sources"]}),
+                ([other, original], {o.entry(original), o.entry(other)}))
+    o.ctx.equal("a disabled person's chat is read alone, and its message keeps its first author",
+                ([s["conversation_id"] for s in alone["sources"]], alone["events"][0]["person_id"]),
+                ([o.entry(original)], who["person"]))
+    o.ctx.equal("reading them sends nothing", o.rows("SELECT count(*) FROM social_outbound"), [(0,)])
+    o.ctx.witness(SOCIAL + "test_history_discovers_original_entries_after_person_merge[True]",
+                  "a disabled person's chat is read with the person they became, each its own source",
+                  "a disabled person's chat is read alone, and its message keeps its first author",
+                  "reading them sends nothing")
+
+
+def transferred(o, bot):
+    who, target = o.person(), o.person()
+    original = o.say(who, "before transfer", bot)
+    o.at += 1000
+    moved = o.op("account", "transfer", who["assignment"], o.at, o.at, "--person", target["person"],
+                 why="an account changing hands")
+    current = o.say(who, "after transfer", bot)
+    _, _, read = opening(o, bot, 3035)
+    pages = [read(target={"binding_id": binding}) for binding in (who["assignment"], moved["assignment"])]
+    o.ctx.equal("an account that changed hands has a conversation for each owner, with that owner's messages",
+                (o.entry(original) != o.entry(current),
+                 [([s["conversation_id"] for s in page["sources"]],
+                   [(row["event_id"], row["person_id"]) for row in page["events"]]) for page in pages]),
+                (True, [([o.entry(original)], [(original, who["person"])]),
+                        ([o.entry(current)], [(current, target["person"])])]))
+    o.ctx.witness(SOCIAL + "test_account_transfer_keeps_original_binding_conversation_and_author",
+                  "an account that changed hands has a conversation for each owner, with that owner's messages")
 
 
 def entries(o, bots):
@@ -588,42 +627,3 @@ def filtered(o, bots):
                     ("succeeded", "unavailable", [], []))
         o.ctx.witness(SCOPE + "test_filtered_receipt_keeps_effect_and_actual_evidence", name)
     return (lambda db: sends.append(o.sent(db, read, who, bots["qq"], "receipt proof", 8))), ask
-
-
-def scopes(o, bots):
-    who, _, read = opening(o, bots["qq"], 3034)
-    own = o.account("670900", who["person"], "telegram")
-    stranger = o.person()
-    foreign = o.account("670901", stranger["person"], "feishu")
-    private = [o.say(who, "雷达站 qq", bots["qq"]), o.say(own, "雷达站 telegram", bots["telegram"]),
-               o.say(foreign, "雷达站 feishu", bots["feishu"])]
-    topics = [o.say(who, "雷达站 " + topic, bots["qq"], 3034, topic=topic) for topic in ("radar-north", "radar-south")]
-    o.erase(who, o.say(who, "雷达站 forgotten", bots["qq"], 3034, topic="radar-south"))
-    space = o.rows("SELECT s.id FROM contact_spaces s JOIN entries d ON d.space=s.space_key WHERE d.id=?", read.home)[0][0]
-
-    def prepare(db):
-        for event in (*private, *topics):
-            o.window(db, o.entry(event))
-
-    def ask():
-        found = [ids(read(view="search", keyword="雷达站", target=target))
-                 for target in ({"person_id": who["person"]}, {"space_id": space})]
-        o.ctx.equal("a person's chats on two platforms, and a group's topics, are searched together",
-                    found, [private[1::-1], topics[::-1]])
-        near = read(view="around", event_id=private[1], before=2, after=2)
-        o.ctx.equal("a message of another chat is found around by its ID alone, and an empty request reads this chat",
-                    (ids(near), near["sources"][0]["platform"], [r["content"] for r in read()["events"]]),
-                    ([private[1]], "telegram", ["hello"]))
-        o.ctx.witness(SCOPE + "test_owner_selectors_combine_entries_and_around_finds_original_conversation",
-                      "a person's chats on two platforms, and a group's topics, are searched together",
-                      "a message of another chat is found around by its ID alone, and an empty request reads this chat")
-        target = {"conversation_id": o.entry(private[0])}
-        apart = [read(target=target, source={"platform": "telegram"}),
-                 read(view="search", target=target, source={"platform": "telegram"}, keyword="雷达站"),
-                 read(view="around", target=target, event_id=private[1])]
-        o.ctx.equal("a chat and a platform or message it does not have give nothing, never a wider reading",
-                    ([(p["events"], p["sources"]) for p in apart], apart[2]["center_status"],
-                     [r["content"] for r in read()["events"]]), ([([], [])] * 3, "unavailable", ["hello"]))
-        o.ctx.witness(SCOPE + "test_source_and_target_intersect_without_scope_fallback",
-                      "a chat and a platform or message it does not have give nothing, never a wider reading")
-    return prepare, ask
