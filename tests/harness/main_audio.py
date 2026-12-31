@@ -184,6 +184,27 @@ target_image_digest="{digest}"
             ctx.equal('single-slot Main does not open a media processor call', owner.rows(
                 "SELECT count(*) FROM host_calls WHERE method='media.process'"), [(2,)])
             ctx.check('single-slot Main sends no auxiliary HTTP', upstream.wires.empty())
+        config.write_text(config.read_text().replace('root_slots=1', 'root_slots=8'), encoding='utf-8')
+        # The same recording: too large to fetch, then fetched and given up on after a second instead of eight.
+        for native, name, value, opened in ((106, 'ASR_MAX_DOWNLOAD_BYTES', str(len(raw) - 1), 2),
+                                            (107, 'ASR_TIMEOUT_SECONDS', '1', 3)):
+            (folder/'ready.json').unlink()
+            with owner.svc.running(environment={**env, name: value}), \
+                 closing(Peer(owner.svc.address, '100', env['YUKI_TEST_QQ_A'])) as a:
+                owner.until((folder/'ready.json').exists)
+                owner.until(lambda: owner.rows('SELECT online FROM host_installations') == [(1,)])
+                send_record(a, native, 'record-under-' + name)
+                sent = time.monotonic()
+                held = find(native)
+                last, q = owner.wire(main)
+                waited = time.monotonic() - sent
+                shown = '\n'.join(m.get('content','') for m in last['messages'] if isinstance(m.get('content'),str))
+                ctx.check(name + ' bounds the recording and Main goes on without it',
+                          f'"source_event":{held},"state":"not_ready"' in shown and waited < 6)
+                ctx.equal(name + ' leaves this many media processor calls opened', owner.rows(
+                    "SELECT count(*) FROM host_calls WHERE method='media.process'"), [(opened,)])
+                reply(q, 'received metadata within the limit')
+                owner.finished(held)
         return {'source':source,'other_receiver':duplicate,'quote':quoted,
                 'provider':receipt,'transcript_in_main':True,'paid_calls':0,
                 'unavailable':{'source':failed,'provider':no_transcript,'elapsed_seconds':elapsed},

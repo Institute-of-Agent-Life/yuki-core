@@ -1,5 +1,5 @@
 pub(crate) mod activity;
-mod audio;
+pub(crate) mod audio;
 mod domain;
 pub(crate) use domain::{human_text as event_text, window};
 mod self_report;

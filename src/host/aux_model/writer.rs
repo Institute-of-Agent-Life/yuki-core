@@ -662,6 +662,7 @@ async fn dispatch(
         .await?;
     permit["route"] = serde_json::to_value(&route)?;
     permit["reflection"] = json!(reflection);
+    permit["transcript"] = json!(row.get::<&str, _>("purpose") == "transcript");
     if let Some(generation) = foreground_generation {
         permit["foreground_generation"] = json!(generation);
     }

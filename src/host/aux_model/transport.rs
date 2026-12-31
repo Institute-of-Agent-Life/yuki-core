@@ -55,6 +55,7 @@ pub(super) async fn run(
     let timeout = match &route.jev {
         Some(jev) => Some(jev.timeout()?),
         None if permit["reflection"] == true => crate::settings::get().reflection.timeout,
+        None if permit["transcript"] == true => crate::settings::get().audio.timeout,
         None => None,
     };
     let client = reqwest::Client::builder()
