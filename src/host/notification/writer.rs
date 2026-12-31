@@ -300,6 +300,16 @@ pub(super) async fn publish(db: &mut SqliteConnection, call: &Call) -> Result<Va
             .await?;
         sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,source FROM notification_sources WHERE publication=?")
             .bind(agent).bind(&id).execute(&mut *db).await?;
+        let goal = match text(&manifest, "agent_intent")? {
+            "" => "处理原插件事件",
+            intent => intent,
+        };
+        let work = crate::work::open(db, config, agent, goal).await?;
+        sqlx::query("INSERT OR IGNORE INTO work_sources(work,event) VALUES(?,?)")
+            .bind(work)
+            .bind(event)
+            .execute(&mut *db)
+            .await?;
     }
     receipt(db, &call.plugin, &id, false).await
 }

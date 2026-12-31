@@ -476,6 +476,23 @@ async fn unnamed(conn: &mut SqliteConnection, id: &str, requested: Option<i64>) 
     .fetch_one(conn)
     .await?)
 }
+/// A notice's turn and a wake have their Work from the start, named by what began them (upstream
+/// `admit_background_turn_work` and `_dispatch`); the model's own start is refused there.
+pub(crate) async fn open(
+    conn: &mut SqliteConnection,
+    cfg: &Config,
+    exec: &str,
+    goal: &str,
+) -> Result<String> {
+    let actor: String = sqlx::query_scalar("SELECT origin FROM executions WHERE id=?")
+        .bind(exec)
+        .fetch_one(&mut *conn)
+        .await?;
+    let s = tree::scope(conn, exec, &actor, true).await?;
+    let id = tree::create(conn, cfg, exec, &s, goal, None, false).await?;
+    tree::attach(conn, &id, exec, "open", "accept").await?;
+    Ok(id)
+}
 /// #577: the Host admits a private request into a Work before its first batch that does more than
 /// send, in the writer that pairs the batch. The Work, its root and its occurrence stay the
 /// original input's through any crash and redelivery.

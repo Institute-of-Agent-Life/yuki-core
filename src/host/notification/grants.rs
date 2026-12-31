@@ -142,6 +142,9 @@ pub(super) async fn mutate(db: &mut SqliteConnection, call: &Call) -> Result<Val
              revision=notification_target_grants.revision+1",
     ).bind(&call.plugin).bind(&target.entry).bind(&target.receiver).bind(&actor.person)
         .bind(handle).bind(enabled).execute(&mut *db).await?;
+    if !enabled {
+        crate::work::wait::revoked(db, &call.plugin, &target.entry).await?;
+    }
     let result = if enabled {
         json!({"target_type":call.params["target"]["target_type"],
             "target_id":target.person.as_ref().or(target.space.as_ref()),

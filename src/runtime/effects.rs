@@ -173,6 +173,7 @@ async fn authorize_run(
         }
         if dispatch {
             super::main::wakeup::authorize(conn, execution).await?;
+            crate::work::schedule::due::authorize(conn, execution).await?;
         }
         if dispatch
             && origin.starts_with("memory-extract:")
