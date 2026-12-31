@@ -10,6 +10,7 @@ pub(crate) fn native_id(v: &serde_json::Value) -> Option<String> {
     frame::id(v)
 }
 mod projection;
+mod quote;
 mod recovery;
 mod snowluma;
 mod takeover;
@@ -772,6 +773,17 @@ async fn inbound(
                                     recovery::handle(hub,name,session,packet,control).await
                                 });
                             }
+                            continue;
+                        }
+                        if controls.len()<32 && quote::unknown(inner,bot,&packet).await {
+                            let hub=inner.clone();
+                            let name=bot.to_owned();
+                            // A connection that ends while it waits does not lose the message.
+                            let received=tokio::spawn(async move {
+                                let _handling=handling;
+                                quote::received(hub,name,session,packet).await
+                            });
+                            controls.spawn(async move { let _=received.await; });
                             continue;
                         }
                         match frame::receive(inner,bot,&packet).await {

@@ -19,8 +19,8 @@ from contextlib import ExitStack, closing
 from itertools import count
 
 from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, group_recovery,
-                           message_views, outcome, route_takeover, separate_pictures, sticker_descriptions, sticker_platforms, sticker_recovery,
-                           tool_settings)
+                           message_views, outcome, route_takeover, separate_pictures, social_delivery, sticker_descriptions,
+                           sticker_platforms, sticker_recovery, tool_settings)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -444,11 +444,13 @@ def images(s):
                   s.rows("SELECT file_id FROM social_outbound WHERE namespace=? AND child=?", execution,
                          group_receipt["parts"][0]["child"]), [("/core072-group-file",)])
 
-        # S1: a quote asked of a file and its caption, whose first part cannot carry it.
-        s.intent(execution, "file-quote", {"text": "文件说明", "file": {"artifact_id": "doc-g"}, "reply_to": event})
+        # S1: a quote of a message from another conversation. One asked of a file and its caption goes with the caption,
+        # as upstream has it (adapters/onebot/social.py:65); separate_pictures sends that.
+        _, elsewhere, _ = s.trigger(peer, "a line of another group", group="703")
+        s.intent(execution, "file-quote", {"text": "文件说明", "file": {"artifact_id": "doc-g"}, "reply_to": elsewhere})
         unquotable = s.refuse("a quote the first part cannot carry is refused", "social", "deliver", execution,
                               "file-quote", o.actor)
-        ctx.equal("the refusal has its own kind", kind(unquotable), "reply_target_unquotable")
+        ctx.equal("the refusal has its own kind", kind(unquotable), "reply_event_unavailable")
         ctx.check("the refused quote sends nothing", quiet(peer))
         stack.callback(separate_pictures.scenes(ctx, s, peer, pool, execution, event, trigger, ack, expect, quiet).close)
     upstream = separate_pictures.UPSTREAM
@@ -463,7 +465,7 @@ def images(s):
             "private_file": {"action": file["action"], "locator": private_receipt["parts"][0]["locator"]},
             "group_file": {"action": upload["action"], "file_id": "/core072-group-file"},
             "whole_batch_replay": {"children": 3, "sends_added": 0},
-            "file_caption_quote": kind(unquotable)}
+            "quote_from_elsewhere": kind(unquotable)}
 
 
 def disabled(s):
@@ -1329,6 +1331,28 @@ def model(s):
                     ctx.equal("a file with no caption reads back as a file with its own receipt",
                               evidence["as_file_alone"], {"attachment_kind": "file", "parts": [("pic-z", "")]})
 
+                def named_text():
+                    """What the model is told of a text that mentions somebody: the words as sent, and whom they name."""
+                    message = s.packet("say my name", private=True)
+                    peer.send(message)
+                    _, q = o.wire(http)
+                    event = s.event(message["message_id"])[0][0]
+                    reply(q, calls=[call("named-text", "send", {"text": "@ Alice 收到 @{account:%s}" % MEMBER})])
+                    sent = expect(peer, "send_private_msg")
+                    ack(peer, sent, {"message_id": 8330})
+                    wire, q = o.wire(http)
+                    data = json.loads(next(m["content"] for m in wire["messages"]
+                                           if m.get("tool_call_id") == "named-text")).get("data") or {}
+                    reply(q, "done")
+                    o.finished(event)
+                    account = o.user["account"]
+                    ctx.equal("the model reads whom its text mentioned, and which account it named is none here",
+                              (sent["params"]["message"][0], data.get("delivered_text"), data.get("mentioned_accounts"),
+                               data.get("unresolved_mentions")),
+                              ({"type": "at", "data": {"qq": "200"}}, "@ Alice 收到 @{account:%s}" % MEMBER,
+                               [{"account_id": account, "display_name": "Alice", "reference": "@{account:%s}" % account}],
+                               [{"text": "@{account:%s}" % MEMBER, "error": "account_unavailable"}]))
+
                 def inbound(source, occurred):
                     """A message from the relay's own room, accepted under the relay's own application."""
                     (s.relay / "probed.json").unlink(missing_ok=True)
@@ -1545,7 +1569,7 @@ def model(s):
                               evidence["gateway"]["dispatched"],
                               [{"text": "selected result", "media": None}, {"text": None, "media": picture}])
 
-                steps(as_file, as_file_lines, as_file_alone, gateway, image_text, uploaded, legacy_plan,
+                steps(as_file, as_file_lines, as_file_alone, named_text, gateway, image_text, uploaded, legacy_plan,
                       legacy_picture)
     finally:
         # The sections after this one start from the configuration without QQ or Main.
@@ -1713,6 +1737,7 @@ def run(ctx):
     # state of this process, so they run beside the ones above and one another.
     apart = (("recovery", group_recovery.scenes, "group-recovery.json"),
              ("takeover", route_takeover.scenes, "route-takeover.json"),
+             ("delivery", social_delivery.scenes, "social-delivery.json"),
              ("views", message_views.scenes, "message-view-counts.json"),
              ("names", group_names.messages, "group-names.json"),
              ("adoption", adopted_bot.scenes, "adopted-bot.json"),

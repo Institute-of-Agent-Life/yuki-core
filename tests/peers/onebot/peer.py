@@ -14,6 +14,8 @@ class Peer:
     # The core asks who is in a group whenever a second Bot comes or goes. A test that is not about that never sees
     # the question: this Bot says it is in no such group, which moves nothing.
     routes = False
+    # It also reads a quoted message it never heard. A test that is not about that has none to give.
+    quotes = False
 
     def __init__(self, address, bot, key, *, claimed=None, path=None):
         host, port = address.rsplit(":", 1)
@@ -104,11 +106,16 @@ class Peer:
         return json.loads(data) if opcode == 1 else False
 
     def routing(self, frame):
-        """Whether this was a question about who answers a group, which is answered here."""
-        if self.routes or not (isinstance(frame, dict) and str(frame.get("echo")).startswith("route-")):
+        """Whether this was a question about who answers a group or what a message quotes, which is answered here."""
+        echo = str(frame.get("echo")) if isinstance(frame, dict) else ""
+        if echo.startswith("route-") and not self.routes:
+            message = "not a member"
+        elif echo.startswith("quote-") and not self.quotes:
+            message = "no such message"
+        else:
             return False
         try:
-            self.send({"echo": frame["echo"], "status": "failed", "retcode": 100, "data": None, "message": "not a member"})
+            self.send({"echo": echo, "status": "failed", "retcode": 100, "data": None, "message": message})
         except OSError:
             pass  # the core has closed this connection, which the next read says
         return True

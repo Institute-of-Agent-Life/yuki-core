@@ -25,8 +25,9 @@ pub(crate) async fn is(conn: &mut SqliteConnection, frame: &Frame) -> Result<boo
                 account: Some(account),
                 ..
             } => {
+                // A Bot that is switched off is still her, as upstream's normalizer.py:310 has every presence.
                 sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM assignments WHERE account_id=? AND kind='self' AND status='active')",
+                    "SELECT EXISTS(SELECT 1 FROM assignments WHERE account_id=? AND kind='self')",
                 )
                 .bind(account)
                 .fetch_one(&mut *conn)

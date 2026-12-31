@@ -136,6 +136,11 @@ async fn space(inner: &Inner, group: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether this Bot is the one that hears a group.
+pub(super) async fn heard(inner: &Inner, bot: &str, group: &str) -> bool {
+    matches!(routed(inner, group).await, Ok(Some((_, Some(owner)))) if owner == bot)
+}
+
 /// Whether this is a message of a group whose Bot is gone, heard by another one.
 pub(super) async fn orphan(inner: &Inner, bot: &str, packet: &Value) -> bool {
     if packet["post_type"] != "message" || packet["message_type"] != "group" {
