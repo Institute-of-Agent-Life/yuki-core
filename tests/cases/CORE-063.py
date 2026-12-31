@@ -1597,7 +1597,7 @@ def run(ctx):
     ctx.equal("a result with no business data, or an old failed receipt, is not read as confirmed",
               [outcome.state(v) == "confirmed" for v in ({}, {"state": "failed"}, None, {"ok": True}, {"id": 1})],
               [False, False, False, True, True])
-    from tests.harness import contract_fields, plugin_schemas
+    from tests.harness import contract_fields, cut_results, plugin_schemas
     pinned = contract(ctx)
     contract_fields.verify(ctx, pinned)
     evidence, retired = live(ctx, pinned)
@@ -1607,6 +1607,7 @@ def run(ctx):
     evidence["bundled_manager"] = bundled_manager(ctx)
     evidence["image_result"] = image_result(ctx)
     evidence["plugin_schemas"] = plugin_schemas.exercise(ctx, Manager)
+    evidence["cut_results"] = cut_results.exercise(ctx, Manager)
     if os.name == "posix":
         from tests.harness import command_records, device_link, turn_commands
         evidence["linked_computer"] = device_link.exercise(ctx, Manager, pair, PNG)
