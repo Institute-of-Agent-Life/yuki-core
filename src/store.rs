@@ -151,6 +151,7 @@ pub enum Mutation {
     SeedPausedGroup(String, String, String),
     RecoverGroup(Box<crate::ingress::group_recovery::Recovery>),
     DisableGroup(Box<crate::ingress::group_recovery::Disable>),
+    LimitSwitch(Box<crate::ingress::limits::Switch>),
     Privacy(crate::privacy::Action),
     /// These people have no command secrets left.
     SecretsErased(Vec<String>),
@@ -332,6 +333,9 @@ impl Driver for SqliteDriver {
             }
             Mutation::RecoverGroup(request) => {
                 return crate::ingress::group_recovery::apply(self.connection(), request).await;
+            }
+            Mutation::LimitSwitch(request) => {
+                return crate::ingress::limits::switch(self.connection(), request).await;
             }
             Mutation::DisableGroup(request) => {
                 return crate::ingress::group_recovery::disable(self.connection(), request).await;

@@ -810,7 +810,11 @@ async fn maintain(store: Store, install: Install, session: process::Session) {
             {
                 let f = serde_json::from_str::<admit_frame::Frame>(&raw);
                 if let (Ok(frame), Some(hub)) = (f, &store.host) {
-                    let args = json!({"text":frame.text.unwrap_or_else(||frame.segments.into_iter().filter_map(|s|if let admit_frame::Segment::Text{text}=s{Some(text)}else{None}).collect::<String>())});
+                    // The words the command was found in.
+                    let Ok(text) = said(&store, &frame).await else {
+                        continue;
+                    };
+                    let args = json!({"text":text});
                     let result = hub
                         .execute(
                             &store,
@@ -843,3 +847,7 @@ async fn maintain(store: Store, install: Install, session: process::Session) {
     }
 }
 use crate::ingress::admit as admit_frame;
+async fn said(store: &Store, frame: &admit_frame::Frame) -> Result<String> {
+    let mut reader = store.readers().acquire().await?;
+    crate::ingress::reading::words(&mut reader, frame).await
+}

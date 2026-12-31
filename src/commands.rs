@@ -132,12 +132,12 @@ fn text(frame: &Frame) -> String {
 }
 
 /// What `/ai …` names, or None when the message is no command.
-fn command(text: &str) -> Option<&str> {
+pub(crate) fn command(text: &str) -> Option<&str> {
     let (ai, rest) = word(text);
     ai.eq_ignore_ascii_case("/ai").then_some(rest)
 }
 
-fn starts(line: &str, words: &[&str]) -> bool {
+pub(crate) fn starts(line: &str, words: &[&str]) -> bool {
     let mut given = line.split_whitespace();
     words
         .iter()
@@ -164,19 +164,23 @@ pub(crate) fn session(text: &str) -> Option<Session> {
     (name.eq_ignore_ascii_case("new") && rest.is_empty()).then_some(Session::New)
 }
 
-/// Whether the message is left to its own route: the group switches of the gateway, a plugin's
-/// command, and what Main and self-erasure run.
-fn elsewhere(line: &str, text: &str) -> bool {
-    session(text).is_some()
-        || [
-            &["on"][..],
-            &["off"],
-            &["forgetme"],
-            &["trace", "export"],
-            &["admin", "group", "current"],
-        ]
-        .iter()
-        .any(|words| starts(line, words))
+/// Whether what follows `/ai` names a command, as upstream reads it: by its first word. Anything else is
+/// said to Yuki, not to this Host.
+pub(crate) fn known(line: &str) -> bool {
+    let first = word(line).0;
+    first.is_empty()
+        || OWN
+            .iter()
+            .chain(&UNAVAILABLE)
+            .chain(&NAMES)
+            .any(|name| first.eq_ignore_ascii_case(name))
+        || switch(line)
+}
+
+/// The switch of the group it is said in, which that group's gateway answers. It comes here from a message
+/// that is in no such group.
+fn switch(line: &str) -> bool {
+    crate::ingress::reading::switch(&format!("/ai {line}")).is_some()
 }
 
 /// Store the answer to a claimed command. The gateway worker of the memory commands sends it.
@@ -234,27 +238,8 @@ async fn claim(conn: &mut SqliteConnection, event: i64, confirms: Option<i64>) -
     Ok(())
 }
 
-async fn known(conn: &mut SqliteConnection, event: i64) -> Result<bool> {
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memory_command_events WHERE event=?)")
-            .bind(event)
-            .fetch_one(conn)
-            .await?,
-    )
-}
-
-/// "确认 N" from the sender of command N, in a later message. Anything else is not taken here.
-pub(crate) async fn confirm(
-    conn: &mut SqliteConnection,
-    event: i64,
-    frame: &Frame,
-) -> Result<bool> {
-    let Some(number) = crate::privacy::confirmation::number(frame) else {
-        return Ok(false);
-    };
-    if known(conn, event).await? {
-        return Ok(true);
-    }
+/// "确认 N" for command N, which waits for one. Only its own sender confirms it, in the same conversation.
+pub(crate) async fn confirm(conn: &mut SqliteConnection, event: i64, number: i64) -> Result<()> {
     let own: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM chat_commands c JOIN events old ON old.id=c.event JOIN events e ON e.id=?1
           JOIN persons p ON p.id=old.raw_actor JOIN persons q ON q.id=e.raw_actor AND q.enabled
@@ -267,47 +252,30 @@ pub(crate) async fn confirm(
     .fetch_one(&mut *conn)
     .await?;
     if !own {
-        let anothers: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM chat_commands WHERE event=? AND state='asked')",
-        )
-        .bind(number)
-        .fetch_one(&mut *conn)
-        .await?;
-        if anothers {
-            let proof = admit::claim(conn, event).await?;
-            let execution = proof["execution"]
-                .as_str()
-                .ok_or("missing command execution")?;
-            let actor = proof["original_actor"]
-                .as_str()
-                .ok_or("missing original actor")?;
-            reply(conn, event, execution, actor, "没有等你确认的这一项。").await?;
-            sqlx::query("UPDATE executions SET state='completed' WHERE id=?")
-                .bind(execution)
-                .execute(conn)
-                .await?;
-        }
-        return Ok(anothers);
+        let proof = admit::claim(conn, event).await?;
+        let execution = proof["execution"]
+            .as_str()
+            .ok_or("missing command execution")?;
+        let actor = proof["original_actor"]
+            .as_str()
+            .ok_or("missing original actor")?;
+        reply(conn, event, execution, actor, "没有等你确认的这一项。").await?;
+        sqlx::query("UPDATE executions SET state='completed' WHERE id=?")
+            .bind(execution)
+            .execute(conn)
+            .await?;
+        return Ok(());
     }
     sqlx::query("UPDATE chat_commands SET state='done' WHERE event=?")
         .bind(number)
         .execute(&mut *conn)
         .await?;
-    claim(conn, event, Some(number)).await?;
-    Ok(true)
+    claim(conn, event, Some(number)).await
 }
 
-pub(crate) async fn route(conn: &mut SqliteConnection, event: i64, frame: &Frame) -> Result<bool> {
-    let text = text(frame);
-    let Some(line) = command(&text) else {
-        return Ok(false);
-    };
-    if elsewhere(line, &text) {
-        return Ok(false);
-    }
-    if known(conn, event).await? {
-        return Ok(true);
-    }
+/// Record a command `/ai …` for the worker that runs it.
+pub(crate) async fn route(conn: &mut SqliteConnection, event: i64, text: &str) -> Result<()> {
+    let line = command(text).ok_or("state_mismatch")?;
     claim(conn, event, None).await?;
     if line.is_empty() || line.eq_ignore_ascii_case("help") {
         // History and window reads leave a control out by this row.
@@ -322,7 +290,7 @@ pub(crate) async fn route(conn: &mut SqliteConnection, event: i64, frame: &Frame
             .execute(conn)
             .await?;
     }
-    Ok(true)
+    Ok(())
 }
 
 async fn caller(conn: &mut SqliteConnection, event: i64) -> Result<(Caller, String)> {
@@ -348,7 +316,9 @@ async fn caller(conn: &mut SqliteConnection, event: i64) -> Result<(Caller, Stri
         Some(line) => line,
         None => {
             let frame: Frame = serde_json::from_str(row.try_get("envelope")?)?;
-            command(&text(&frame)).ok_or("state_mismatch")?.to_owned()
+            command(&crate::ingress::reading::words(conn, &frame).await?)
+                .ok_or("state_mismatch")?
+                .to_owned()
         }
     };
     Ok((
@@ -379,6 +349,18 @@ enum Plan {
 const OWN: [&str; 6] = ["ping", "status", "whoami", "stop", "link", "secret"];
 /// Self commands of Yuki 4.2.1 that this Host has no store for.
 const UNAVAILABLE: [&str; 1] = ["plugin"];
+/// The other first words upstream reads as a command.
+const NAMES: [&str; 9] = [
+    "help",
+    "new",
+    "compact",
+    "forgetme",
+    "memory",
+    "preference",
+    "automation",
+    "admin",
+    "confirm",
+];
 const SELF_HELP: &str = "Yuki 命令：
 /ai help | ping | status | whoami
 /ai new | compact [重点] | stop（当前会话；群内 new/compact 需要管理员资格）
@@ -404,6 +386,9 @@ const OWN_MEMORY: [&str; 9] = [
 
 fn plan(line: &str, who: &Caller) -> Plan {
     let (first, rest) = word(line);
+    if who.call.is_none() && switch(line) {
+        return Plan::Say("群开关只能在要开关的群里单独发送：/ai on 或 /ai off。".into());
+    }
     if first.is_empty() || first.eq_ignore_ascii_case("help") {
         return Plan::Say(if rest.is_empty() {
             SELF_HELP.into()

@@ -1,7 +1,11 @@
 use crate::{
     Result,
     identity::{assignment, entry, new_id},
-    ingress::{group_recovery, space_name},
+    ingress::{
+        group_recovery,
+        reading::{self, Ask},
+        space_name,
+    },
     privacy::mentions,
     store::{Mutation, Store},
 };
@@ -740,19 +744,33 @@ async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -
     .await?
     .rows_affected()
         == 1;
-    if !super::limits::admit(conn, event, frame, inserted).await? {
-        return Ok(inserted);
+    // A message is read, counted and routed in the transaction that first accepts it, and never again.
+    if !inserted {
+        return Ok(false);
+    }
+    let reading = reading::read(conn, event, frame).await?;
+    if !super::limits::admit(conn, event, &reading).await? {
+        return Ok(true);
     }
     if let Some(work) = &frame.answer_work_id {
         crate::work::questions::explicit(conn, event, work).await?;
-    } else if !crate::commands::confirm(conn, event, frame).await?
-        && !crate::privacy::confirmation::route(conn, event, frame).await?
-        && !crate::memory::route(conn, event, frame).await?
-        && !crate::commands::route(conn, event, frame).await?
-    {
-        crate::host::domain::route_command(conn, event, frame).await?;
+        return Ok(true);
     }
-    Ok(inserted)
+    match &reading.ask {
+        // Main takes these from the accepted messages.
+        Ask::Chat | Ask::Session => {}
+        Ask::Forget(request) => {
+            crate::privacy::confirmation::route(conn, event, request).await?;
+        }
+        Ask::Confirm(number) => crate::commands::confirm(conn, event, *number).await?,
+        Ask::Command => {
+            if !crate::memory::route(conn, event, &reading.text).await? {
+                crate::commands::route(conn, event, &reading.text).await?;
+            }
+        }
+        Ask::Plugin(command) => crate::host::domain::route_command(conn, event, command).await?,
+    }
+    Ok(true)
 }
 
 /// Promote the stored ID without reconstructing its transport deduplication scope.

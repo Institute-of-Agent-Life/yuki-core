@@ -411,6 +411,15 @@ def limits(ctx):
             ctx.equal("a command over the rate does nothing",
                       d.rows("SELECT (SELECT count(*) FROM memory_command_events),(SELECT count(*) FROM compact_manual)"),
                       [(3, 0)])
+            for name, text in (("a group switch", "/ai on"), ("the long form of a switch", "/ai admin group current disable")):
+                control = d.packet(text, 702)
+                peer.send(control)
+                frame = expect(peer, "send_group_msg")
+                ack(peer, frame, {"message_id": 93000 + d.mid})
+                ctx.equal(f"{name} over the rate is answered by the Host, in a group it does not know",
+                          (plain_text(frame["params"]["message"]), frame["params"]["group_id"]), (late, 702))
+                peer.send(control)
+            ctx.equal("a refused switch switches nothing", d.rows("SELECT count(*) FROM recovered_groups"), [(0,)])
             ctx.equal("trace entries are kept for EXECUTION_TRACE_RETENTION_DAYS", d.rows(kept), [(14 * 86400,)])
         with d.running(EXECUTION_TRACE_RETENTION_DAYS="30"):
             ctx.equal("entries already kept follow a changed retention", d.rows(kept), [(30 * 86400,)])
@@ -418,8 +427,16 @@ def limits(ctx):
         with d.running(**ample), closing(d.connect()) as peer:
             prove(peer, "100")
             d.until(lambda: d.state()[1]["online"])
+            peer.send(d.packet(" /ai help", 700, at="100"))
+            frame = expect(peer, "send_group_msg")
+            ack(peer, frame, {"message_id": 94000})
+            ctx.check("a command after a mention of the Bot is answered by the Host",
+                      "/ai help" in plain_text(frame["params"]["message"]))
+            nothing_asked("the model never sees a command after a mention of the Bot")
             peer.send(d.packet("this one is sent"))
-            sent = model.receive(timeout=12)[1]
+            raw, sent = model.receive(timeout=12)
+            ctx.check("no refused message is in the history of a later one",
+                      "每天提醒我" in raw and "third question" not in raw and "长" * 21 not in raw)
             waiting = d.packet("this one waits", 700, at="100")
             peer.send(waiting)
             d.until(lambda: d.rows(calls) == [(1, 1)])

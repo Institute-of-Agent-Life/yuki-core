@@ -21,7 +21,7 @@ use crate::{
     Result,
     store::{Mutation, Store},
 };
-pub use commands::route;
+pub(crate) use commands::route;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;

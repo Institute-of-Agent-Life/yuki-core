@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
 /// Bound by the authenticated gateway. Caller never supplies an actor or target in the command body.
+#[derive(Clone)]
 pub struct Source {
     pub namespace: String,
     pub group: String,
@@ -210,22 +211,6 @@ fn native_key(space: &str) -> String {
     format!("gateway-group:{:x}", Sha256::digest(space.as_bytes()))
 }
 
-fn native_control(frame: &super::admit::Frame) -> Option<bool> {
-    use super::admit::{Kind, Segment};
-    let [Segment::Text { text }] = frame.segments.as_slice() else {
-        return None;
-    };
-    if frame.kind != Kind::Message {
-        return None;
-    }
-    let normalized = text.to_ascii_lowercase();
-    match normalized.split_whitespace().collect::<Vec<_>>().as_slice() {
-        ["/ai", "on"] | ["/ai", "admin", "group", "current", "enable"] => Some(true),
-        ["/ai", "off"] | ["/ai", "admin", "group", "current", "disable"] => Some(false),
-        _ => None,
-    }
-}
-
 /// One switch per canonical platform/namespace/space, shared across topics. The
 /// receipt, authority check and switch mutation share the Host writer transaction.
 pub(crate) async fn admit_native(
@@ -251,7 +236,7 @@ pub(crate) async fn admit_native(
     let key = native_key(&space);
     let previous = domain::get(conn, &key).await?.unwrap_or_default();
     let disabled = previous["enabled"] == false;
-    let control = native_control(&frame);
+    let control = super::reading::switched(conn, &frame).await?;
     let original: Option<bool> = sqlx::query_scalar(
         "SELECT coalesce(json_extract(e.envelope,'$.segments[0].kind') LIKE 'group-suppressed:%',0)
          FROM host_ingress h JOIN events e ON e.id=h.event WHERE h.plugin=? AND h.source=?",
@@ -278,8 +263,16 @@ pub(crate) async fn admit_native(
     }
     let receipt =
         admit::from_gateway(conn, frame, accept && !disabled && control.is_none()).await?;
+    // Counted before it is known whether the sender may switch the group, as upstream counts it.
+    let allowed = match (control, receipt.0["event"].as_i64()) {
+        (Some(_), Some(event)) if accept && receipt.1 => {
+            super::limits::admit_switch(conn, event, disabled).await?
+        }
+        _ => true,
+    };
     if let (Some(enabled), Some(at)) = (control, occurred)
         && accept
+        && allowed
         && receipt.1
         && previous["occurred"].as_i64().is_none_or(|last| at >= last)
     {
