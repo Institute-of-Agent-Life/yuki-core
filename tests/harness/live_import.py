@@ -173,6 +173,8 @@ def lived_in(ctx, path, revision="0187"):
         ("runtime_work_journal", {"work_id": "paid", "chain_id": "paid", "phase": "dispatched",
                                   "payload_json": "{\"text\":\"journal-canary\"}"}),
         ("runtime_delivery_intents", {"id": "reply", "work_id": "paid", "kind": "reply", "state": "unknown"}),
+        ("memory_dream_runs", {"id": 1, "public_id": "night", "mode": "incremental", "status": "cancelled",
+                               "scheduled_slot": "2026-05-01:04"}),
         ("automations", {"id": 1, "creator_kind": "person", "creator_user_id": "200", "bot_user_id": "100",
                          "status": "active", "canonical_creator_person_id": ALICE, "canonical_presence_id": BOT,
                          "canonical_conversation_id": DM[ALICE], "source_event_id": 1, "run_count": 2,
@@ -288,11 +290,15 @@ def taken_over(ctx, live):
     idle = {"an extraction": "SELECT count(*) FROM extraction_events", "a model request": "SELECT count(*) FROM model_attempts",
             "a vector": "SELECT count(*) FROM embedding_requests",
             "an unread episode": "SELECT count(*) FROM memory_distill_pending",
+            "a message to reflect on": "SELECT count(*) FROM events e LEFT JOIN memory_upkeep_cursors c ON c.entry=e.entry_id "
+                                       "WHERE e.entry_id IS NOT NULL AND e.id>coalesce(c.through,0)",
             "an unfinished execution": "SELECT count(*) FROM executions WHERE state<>'completed'",
             "an unanswered message": "SELECT count(*) FROM main_inputs WHERE consumed=0",
             "an unsent reply": "SELECT count(*) FROM operations WHERE state<>'confirmed'"}
     ctx.equal("being taken over queues nothing", {name: live.rows(sql)[0][0] for name, sql in idle.items()},
               dict.fromkeys(idle, 0))
+    ctx.equal("a night the previous image used up is not run again",
+              live.rows("SELECT kind,state FROM memory_upkeep_runs WHERE slot='2026-05-01:04'"), [("dream", "completed")])
     ctx.check("paid work whose outcome is unknown is named and not carried", tables["runtime_work_journal"]["reason"]
               and not any("journal-canary" in line for line in dump(live)))
     ctx.equal("a daily task goes on at a time still to come",

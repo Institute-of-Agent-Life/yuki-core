@@ -14,21 +14,75 @@ pub(crate) struct Settings {
     /// For one reflection request. Unset, what every auxiliary request has.
     pub(crate) timeout: Option<Duration>,
     pub(crate) max_output: Option<i64>,
+    /// The hours of the day a cycle starts at.
+    pub(crate) hours: Vec<u32>,
+    /// How many batches one cycle reads.
+    pub(crate) batches: usize,
+    /// A conversation is due with this many unread messages, or characters in them, or seconds since the oldest.
+    pub(crate) event_threshold: i64,
+    pub(crate) character_threshold: i64,
+    pub(crate) max_wait: f64,
+    /// What one batch holds.
+    pub(crate) max_events: usize,
+    pub(crate) max_characters: usize,
+}
+
+impl Settings {
+    pub(crate) fn zone(&self) -> &str {
+        self.timezone.as_deref().unwrap_or("Asia/Shanghai")
+    }
+}
+
+fn hours(env: &Env) -> Result<Vec<u32>> {
+    const NAME: &str = "MEMORY_SELF_REFLECTION_SCHEDULE_HOURS";
+    let Some(items) = env.list(NAME)? else {
+        return Ok(vec![4, 12, 20]);
+    };
+    let hours: Option<Vec<u32>> = items
+        .iter()
+        .map(|item| item.parse().ok().filter(|hour| *hour < 24))
+        .collect();
+    hours
+        .filter(|hours| !hours.is_empty())
+        .ok_or_else(|| format!("{NAME} must be hours from 0 to 23").into())
 }
 
 impl Family for Settings {
     const WITHOUT_EFFECT: &'static [Unsupported] = &[
-        Unsupported("MEMORY_SELF_REFLECTION_POLL_SECONDS", &["60"]),
-        Unsupported("MEMORY_SELF_REFLECTION_EVENT_THRESHOLD", &["50"]),
-        Unsupported("MEMORY_SELF_REFLECTION_CHARACTER_THRESHOLD", &["8000"]),
-        Unsupported("MEMORY_SELF_REFLECTION_MAX_WAIT_SECONDS", &["28800"]),
-        Unsupported("MEMORY_SELF_REFLECTION_MAX_EVENTS", &["200"]),
-        Unsupported("MEMORY_SELF_REFLECTION_MAX_CHARACTERS", &["16000"]),
         Unsupported("MEMORY_SELF_REFLECTION_TOOL_RECEIPT_CHARACTERS", &["2000"]),
         Unsupported("MEMORY_SELF_REFLECTION_TOOL_RECEIPT_RETENTION_DAYS", &["7"]),
     ];
     fn read(env: &Env) -> Result<Self> {
+        let most = i64::from(u32::MAX);
+        let count = |name: &str, unset: i64| -> Result<i64> {
+            Ok(env.integer(name, 1..=most)?.unwrap_or(unset))
+        };
+        // The plugin reads this one itself; a wrong value is refused here.
+        env.number(
+            "MEMORY_SELF_REFLECTION_POLL_SECONDS",
+            "above 0 and at most 86400",
+            |seconds| seconds > 0.0 && seconds <= 86400.0,
+        )?;
         Ok(Self {
+            hours: hours(env)?,
+            batches: usize::try_from(count(
+                "MEMORY_SELF_REFLECTION_MAX_BATCHES_PER_RUN",
+                count("MEMORY_SELF_REFLECTION_MAX_SESSIONS_PER_RUN", 32)?,
+            )?)?,
+            event_threshold: count("MEMORY_SELF_REFLECTION_EVENT_THRESHOLD", 50)?,
+            character_threshold: count("MEMORY_SELF_REFLECTION_CHARACTER_THRESHOLD", 8000)?,
+            max_wait: env
+                .number(
+                    "MEMORY_SELF_REFLECTION_MAX_WAIT_SECONDS",
+                    "above 0 and at most 31536000",
+                    |seconds| seconds > 0.0 && seconds <= 31_536_000.0,
+                )?
+                .unwrap_or(28_800.0),
+            max_events: usize::try_from(count("MEMORY_SELF_REFLECTION_MAX_EVENTS", 200)?)?,
+            max_characters: usize::try_from(count(
+                "MEMORY_SELF_REFLECTION_MAX_CHARACTERS",
+                16_000,
+            )?)?,
             timezone: super::context::timezone(env, "MEMORY_SELF_REFLECTION_TIMEZONE")?,
             daily_calls: env
                 .integer(

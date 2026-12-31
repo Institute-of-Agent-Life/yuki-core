@@ -131,6 +131,13 @@ pub(crate) async fn maintenance_state(store: &Store) -> Result<Value> {
                 count += usize::from(online);
                 if let Some(policy) = &slot.spec.maintenance {
                     running |= online;
+                    if policy.automatic {
+                        let settings = crate::settings::get();
+                        reflection.0 |= settings.reflection.self_memory;
+                        reflection.1 |= online && settings.reflection.self_memory;
+                        dream.0 |= settings.dream.enabled;
+                        dream.1 |= online && settings.dream.enabled;
+                    }
                     for scope in policy.scopes.values() {
                         if scope.purposes.contains("reflect") {
                             reflection.0 = true;

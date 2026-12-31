@@ -20,6 +20,8 @@ pub(crate) struct Settings {
     /// How many words one full-text expression carries. Every word is searched whatever it is.
     pub(crate) query_terms: usize,
     pub(crate) fusion: Fusion,
+    /// How many group sets, episode indexes and profiles one Dream compares.
+    pub(crate) selections: i64,
 }
 
 fn count(env: &Env, name: &str, most: i64, unset: usize) -> Result<usize> {
@@ -45,7 +47,6 @@ impl Family for Settings {
         Unsupported("MEMORY_MAINTENANCE_ENABLED", &["true"]),
         Unsupported("MEMORY_MAINTENANCE_INTERVAL_SECONDS", &["300"]),
         Unsupported("MEMORY_MAINTENANCE_BATCH_LIMIT", &["100"]),
-        Unsupported("MEMORY_RESIDENT_MAX_SELECTIONS_PER_RUN", &["24"]),
         Unsupported("MEMORY_SKILL_DIRECTORY_SEATS", &["30"]),
     ];
     fn read(env: &Env) -> Result<Self> {
@@ -56,6 +57,12 @@ impl Family for Settings {
             // One search_memory call may ask for 100 at most.
             context_limit: count(env, "MEMORY_CONTEXT_LIMIT_PER_ENTITY", 100, 4)?,
             query_terms: count(env, "MEMORY_QUERY_TERM_LIMIT", i64::MAX, 12)?.min(QUERY_TERMS),
+            selections: env
+                .integer(
+                    "MEMORY_RESIDENT_MAX_SELECTIONS_PER_RUN",
+                    1..=i64::from(u32::MAX),
+                )?
+                .unwrap_or(24),
             fusion: Fusion {
                 lexical: weight(env, "MEMORY_HYBRID_LEXICAL_WEIGHT")?,
                 semantic: weight(env, "MEMORY_HYBRID_SEMANTIC_WEIGHT")?,

@@ -1100,8 +1100,17 @@ impl Import {
     /// Prompts show what the last Dream published. That one ran in the previous image: what it had
     /// published counts as published here, and what changed after it waits for the next one.
     async fn published(&mut self, db: &mut SqliteConnection) -> Result<()> {
-        for _ in 0..self.rows("memory_dream_runs", "").await?.len() {
+        for run in self.rows("memory_dream_runs", "").await? {
             self.count("memory_dream_runs", "the_last_published_one_is_taken_over");
+            // A night the previous image ran, or began, is not run and paid for again.
+            if let Some(slot) = run.text("scheduled_slot") {
+                let id = crate::identity::new_id(db).await?;
+                sqlx::query("INSERT INTO memory_upkeep_runs(id,plugin,kind,slot,state,phase,completed_at) VALUES(?,'python-upgrade','dream',?,'completed','finish',CURRENT_TIMESTAMP) ON CONFLICT DO NOTHING")
+                    .bind(id)
+                    .bind(slot)
+                    .execute(&mut *db)
+                    .await?;
+            }
         }
         let any: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memory_dream_runs)")
             .fetch_one(&mut *db)

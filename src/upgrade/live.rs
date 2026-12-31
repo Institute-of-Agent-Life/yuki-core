@@ -306,12 +306,24 @@ impl Import {
         sqlx::query("UPDATE extraction_policy SET enabled=0 WHERE id=1")
             .execute(&mut *db)
             .await?;
+        let newest: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
+            .fetch_one(&mut *db)
+            .await?;
         self.people(db).await?;
         self.accounts(db).await?;
         self.groups(db).await?;
         self.places(db).await?;
         self.devices(db).await?;
         self.messages(db).await?;
+        // Nor is it reflected on: that would ask the model about the whole history.
+        sqlx::query(
+            "INSERT INTO memory_upkeep_cursors(entry,through) SELECT entry_id,max(id) FROM events
+             WHERE id>? AND entry_id IS NOT NULL GROUP BY entry_id
+             ON CONFLICT(entry) DO UPDATE SET through=max(through,excluded.through)",
+        )
+        .bind(newest)
+        .execute(&mut *db)
+        .await?;
         self.memories(db).await?;
         self.layers(db).await?;
         self.schedules(db).await?;

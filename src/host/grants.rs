@@ -11,6 +11,9 @@ use yuki_plugin_sdk::{Binding, Declaration};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Install {
+    /// The image's own declaration, not one of `yuki.toml`.
+    #[serde(skip)]
+    pub bundled: bool,
     #[serde(default = "initially_enabled", skip_serializing_if = "is_enabled")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -377,6 +380,7 @@ mod tests {
     #[test]
     fn neither_sender_nor_observer_can_claim_the_native_qq_namespace() {
         let mut i = Install {
+            bundled: false,
             external_search: None,
             gateway_media: None,
             notifications: None,

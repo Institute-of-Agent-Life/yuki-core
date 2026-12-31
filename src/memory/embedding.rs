@@ -35,6 +35,12 @@ pub struct Engine {
     client: reqwest::Client,
     query_locks: [tokio::sync::Mutex<()>; 32],
 }
+impl Engine {
+    /// The profile the stored vectors belong to.
+    pub(crate) fn identity(&self) -> String {
+        self.profile.identity()
+    }
+}
 pub enum Outcome {
     Ok(String),
     /// A refusal with its whole body, read up to REFUSAL_BYTES.
