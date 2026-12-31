@@ -199,6 +199,7 @@ impl std::fmt::Display for Offline {
 }
 impl std::error::Error for Offline {}
 pub async fn deliver(store: &Store, hub: &Hub, exec: &str, id: &str, actor: &str) -> Result<Value> {
+    let mut paused = true;
     loop {
         let session = {
             let mut tx = store.readers().begin().await?;
@@ -217,6 +218,15 @@ pub async fn deliver(store: &Store, hub: &Hub, exec: &str, id: &str, actor: &str
                         .is_some_and(|items| items.iter().any(|p| p["state"] == "dispatched"))
                 {
                     return Ok(receipt);
+                }
+                // Nothing is dispatched while the pause lasts, and the plan is read again after it.
+                if !paused {
+                    paused = true;
+                    if let Some(pause) = crate::settings::get().conversation.pause()? {
+                        drop(tx);
+                        tokio::time::sleep(pause).await;
+                        continue;
+                    }
                 }
             }
             let route = destination::select(&mut tx, exec, actor, id).await?.0;
@@ -265,6 +275,7 @@ pub async fn deliver(store: &Store, hub: &Hub, exec: &str, id: &str, actor: &str
             Change::Reply(exec.into(), id.into(), ordinal, result),
         )
         .await?;
+        paused = false;
     }
 }
 

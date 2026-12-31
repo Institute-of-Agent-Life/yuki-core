@@ -1,12 +1,17 @@
-//! The semantic observer that decides when to join a group's talk.
+//! The semantic observer that decides when to join a group's talk. Here a plugin observes and
+//! proposes; it has its own model, key and state, which its [plugins.*] section names.
 use super::{Env, Family, Unsupported};
-use crate::Result;
+use crate::{Result, config::Config};
+use std::path::Path;
 
-pub(crate) struct Settings;
+pub(crate) struct Settings {
+    /// Whether a participation plugin may put anything before Main.
+    pub(crate) admits: bool,
+    asked: bool,
+}
 
 impl Family for Settings {
     const WITHOUT_EFFECT: &'static [Unsupported] = &[
-        Unsupported("CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED", &["false"]),
         Unsupported("SEMANTIC_PARTICIPATION_API_KEY", &[]),
         Unsupported("SEMANTIC_PARTICIPATION_MODEL", &["jev-1.13.0"]),
         Unsupported(
@@ -18,7 +23,20 @@ impl Family for Settings {
             &["config/autonomous-model.json"],
         ),
     ];
-    fn read(_env: &Env) -> Result<Self> {
-        Ok(Self)
+    fn read(env: &Env) -> Result<Self> {
+        let set = env.boolean("CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED")?;
+        Ok(Self {
+            admits: set.unwrap_or(true),
+            asked: set == Some(true),
+        })
+    }
+    fn notices(&self, config: &Config, _data: &Path) -> Vec<String> {
+        let idle = self.asked && !config.plugins.iter().any(|p| p.participation.is_some());
+        idle.then(|| {
+            "CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED has no effect without a participation plugin"
+                .to_owned()
+        })
+        .into_iter()
+        .collect()
     }
 }

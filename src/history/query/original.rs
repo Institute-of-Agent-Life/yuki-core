@@ -259,6 +259,7 @@ async fn receipt(db: &mut SqliteConnection, q: &Request, s: &Scope) -> Result<Op
 }
 
 async fn select(db: &mut SqliteConnection, q: &Request, s: &Scope, cutoff: i64) -> Result<Value> {
+    let chat = &crate::settings::get().conversation;
     let mut receipt = receipt(db, q, s).await?;
     let mut sources = sources(db, q, s, receipt.as_ref()).await?;
     let mut matched = serde_json::Map::new();
@@ -284,8 +285,8 @@ async fn select(db: &mut SqliteConnection, q: &Request, s: &Scope, cutoff: i64) 
             &sources,
             cutoff,
             center,
-            q.before.unwrap_or(0),
-            q.after.unwrap_or(0),
+            q.before.or(chat.around).unwrap_or(0),
+            q.after.or(chat.around).unwrap_or(0),
         )
         .await?;
         extra.insert("center_event_id".into(), json!(center));
@@ -316,7 +317,7 @@ async fn select(db: &mut SqliteConnection, q: &Request, s: &Scope, cutoff: i64) 
             cutoff,
             rows::Page {
                 cursor: q.cursor,
-                limit: q.limit.unwrap_or(20),
+                limit: q.limit.or(chat.recent).unwrap_or(20),
                 desc: matches!(q.order, Order::Recent),
                 filters: true,
             },

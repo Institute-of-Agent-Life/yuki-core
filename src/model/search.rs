@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 use std::sync::Arc;
-use std::time::Duration;
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -102,7 +101,7 @@ pub fn start(cfg: Option<Config>) -> Result<Option<Arc<Engine>>> {
             cfg,
             client: reqwest::Client::builder()
                 .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
-                .timeout(Duration::from_secs(30))
+                .timeout(crate::settings::get().web.timeout)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
             locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),

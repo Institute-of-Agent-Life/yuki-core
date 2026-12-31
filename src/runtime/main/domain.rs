@@ -1,5 +1,11 @@
-use super::{Action, Config};
-use crate::{Result, identity::new_id, ingress::admit, model::chat::Input, runtime::execution};
+use super::{Action, Config, quiet};
+use crate::{
+    Result,
+    identity::new_id,
+    ingress::{addressed, admit},
+    model::chat::Input,
+    runtime::execution,
+};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
@@ -279,11 +285,23 @@ pub async fn admit_human(
             .await?;
         return Ok(());
     }
-    let previous=sqlx::query("SELECT x.id,x.state,x.work_id,t.ready_after,
-      EXISTS(SELECT 1 FROM operations WHERE namespace=x.id AND state!='intent') OR EXISTS(SELECT 1 FROM model_requests r JOIN activations a ON a.id=r.activation JOIN model_attempts p ON p.logical=r.id WHERE a.execution=x.id AND r.native_tools) AS crossed
+    let group = row.try_get::<&str, _>("scope")? == "group";
+    let waits = crate::settings::get()
+        .conversation
+        .quiet_ms
+        .filter(|_| group);
+    if waits.is_some() {
+        quiet::supersede(conn, &entry, &actor).await?;
+    }
+    let previous = format!("SELECT x.id,x.state,x.work_id,t.ready_after,{} AS crossed
       FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.original_actor=? AND t.conversation=? AND t.window=?
-        AND x.state IN ('pending','running') AND NOT x.cancelled ORDER BY t.rowid DESC LIMIT 1")
-        .bind(&actor).bind(&entry).bind(generation).fetch_optional(&mut *conn).await?;
+        AND x.state IN ('pending','running') AND NOT x.cancelled ORDER BY t.rowid DESC LIMIT 1", quiet::CROSSED);
+    let previous = sqlx::query(&previous)
+        .bind(&actor)
+        .bind(&entry)
+        .bind(generation)
+        .fetch_optional(&mut *conn)
+        .await?;
     let mut target = None;
     if let Some(p) = previous {
         let id: String = p.try_get("id")?;
@@ -303,6 +321,7 @@ pub async fn admit_human(
             }
         }
     }
+    let fresh = target.is_none();
     let target = if let Some(target) = target {
         // A batched event is still authorized independently. No separate execution is minted.
         admit::validate_claim(conn, event).await?;
@@ -329,6 +348,11 @@ pub async fn admit_human(
         .await?;
         exec.to_string()
     };
+    if let Some(pause) = waits {
+        let frame: admit::Frame = serde_json::from_str(row.try_get("envelope")?)?;
+        let asked = addressed::is(conn, &frame.bot_stage, &frame.segments, &text).await?;
+        quiet::wait(conn, &target, fresh, asked, now + pause, now + cfg.merge_ms).await?;
+    }
     sqlx::query("INSERT INTO main_inputs(event,execution) VALUES(?,?)")
         .bind(event)
         .bind(&target)

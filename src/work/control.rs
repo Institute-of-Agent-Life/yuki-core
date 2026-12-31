@@ -160,6 +160,9 @@ async fn derive(
     op: &str,
     a: Assignment<'_>,
 ) -> Result<Value> {
+    if !crate::settings::get().tooling.subagents {
+        return Err("subagent_admission_disabled".into());
+    }
     let parent = s.work.as_deref().ok_or("derive requires current Work")?;
     let id = tree::create(
         conn,

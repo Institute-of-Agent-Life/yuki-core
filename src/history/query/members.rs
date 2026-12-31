@@ -55,7 +55,7 @@ pub(crate) async fn scope(
             subject: origin,
         });
     }
-    let registered: Option<(String,String)>=sqlx::query_as("WITH RECURSIVE family(id) AS(SELECT ?1 UNION SELECT o.parent FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL) SELECT o.ref,o.conversation FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin AND o.kind='self' JOIN entries e ON e.id=o.conversation AND e.scope='group' LIMIT 1")
+    let registered: Option<(String,String)>=sqlx::query_as("WITH RECURSIVE family(id) AS(SELECT ?1 UNION SELECT o.parent FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL) SELECT o.ref,o.conversation FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin AND o.kind='self' JOIN entries e ON e.id=o.conversation AND (e.scope='group' OR o.ref LIKE 'wakeup:%') LIMIT 1")
         .bind(exec).fetch_optional(&mut *db).await?;
     if let Some((origin, entry)) = registered {
         return Ok(super::Scope {

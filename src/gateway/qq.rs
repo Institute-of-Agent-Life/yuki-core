@@ -670,7 +670,7 @@ async fn inbound(
                             continue;
                         }
                         let handling = snowluma::observe(inner, bot, session, &packet);
-                        if let Some(control)=recovery::command(&packet,bot){
+                        if let Some(control)=recovery::command(&packet,bot).filter(|_|!frame::ignored(&packet)){
                             if controls.len()<8 {
                                 let hub=inner.clone();
                                 let name=bot.to_owned();

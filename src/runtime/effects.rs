@@ -161,6 +161,9 @@ async fn authorize_run(
         if dispatch && origin.starts_with("proactive:") {
             super::main::watchdog::route(conn, execution).await?;
         }
+        if dispatch {
+            super::main::wakeup::authorize(conn, execution).await?;
+        }
         if dispatch
             && origin.starts_with("memory-extract:")
             && !crate::memory::extract::can_dispatch(conn, execution).await?

@@ -496,8 +496,11 @@ async fn pair(
         } else {
             start + 1
         };
-        crate::tools::batch::execute(&intents[start..end], |intent| dispatch.clone().one(intent))
-            .await?;
+        let width = crate::settings::get().tooling.parallel;
+        crate::tools::batch::execute(&intents[start..end], width, |intent| {
+            dispatch.clone().one(intent)
+        })
+        .await?;
         #[cfg(test)]
         if intents[start..end].iter().any(|t| t.name() == "send") {
             crate::store::tests::commit_barrier("delivered-before-pair").await;

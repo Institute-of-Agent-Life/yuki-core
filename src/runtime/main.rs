@@ -2,10 +2,12 @@ pub(crate) mod activity;
 pub(crate) mod audio;
 mod domain;
 pub(crate) use domain::{human_text as event_text, window};
+pub(crate) mod quiet;
 mod self_report;
 mod step;
 pub(crate) use step::hold as hold_original;
 pub(crate) mod transport;
+pub(crate) mod wakeup;
 pub(crate) mod watchdog;
 use crate::{
     Result,
@@ -330,6 +332,8 @@ pub enum Change {
     Wait(String, i64),
     Schedule(i64, i64),
     Watchdog(String, String),
+    /// Her own timed wake: the person whose private route it runs in, and its slot.
+    Wakeup(String, String),
     Prepare(String, String, Option<std::collections::BTreeSet<i64>>),
     Hold(String, String),
     /// A paid send waits for its receiver: the turn sleeps until then, never held.
@@ -345,8 +349,9 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
             Ok(Value::Null)
         }
         Change::Watchdog(failure, person) => watchdog::admit(conn, cfg, failure, person).await,
+        Change::Wakeup(person, slot) => wakeup::admit(conn, cfg, person, slot).await,
         Change::Operator(cmd) => {
-            if matches!(cmd,Action::Register{id,..}|Action::Trigger{id,..} if id.starts_with("proactive:"))
+            if matches!(cmd,Action::Register{id,..}|Action::Trigger{id,..} if id.starts_with("proactive:") || id.starts_with("wakeup:"))
             {
                 return Err("reserved proactive origin".into());
             }
@@ -426,12 +431,15 @@ pub fn start(
         watchdog_interval: crate::settings::get().work.watchdog_interval,
         schedules_last: None,
         watchdog_last: None,
+        wake_last: None,
     };
     Ok(Some(tokio::spawn(runner.serve())))
 }
 
 struct Job {
     entry: String,
+    /// Whether it runs a subtask.
+    child: bool,
     cancel: watch::Sender<bool>,
     task: tokio::task::Id,
 }
@@ -446,6 +454,8 @@ struct Runner {
     watchdog_interval: Duration,
     schedules_last: Option<std::time::Instant>,
     watchdog_last: Option<std::time::Instant>,
+    /// The last slot of her own wake this process saw.
+    wake_last: Option<String>,
 }
 impl Runner {
     async fn serve(mut self) {
@@ -502,6 +512,21 @@ impl Runner {
         Ok(())
     }
 
+    async fn wake(&mut self, timestamp: i64) -> Result<()> {
+        let slot = crate::settings::get().conversation.wake_slot(timestamp);
+        let Some(slot) = slot.filter(|slot| self.wake_last.as_ref() != Some(slot)) else {
+            return Ok(());
+        };
+        self.wake_last = Some(slot.clone());
+        for person in wakeup::discover(self.store.readers(), &slot).await? {
+            let change = Change::Wakeup(person, slot.clone());
+            if write(&self.store, &self.cfg, change).await.is_err() {
+                eprintln!("Timed wake admission failed");
+            }
+        }
+        Ok(())
+    }
+
     async fn resume_waits(&self, timestamp: i64) -> Result<()> {
         let waits:Vec<String>=sqlx::query_scalar("SELECT w.id FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.state='armed' AND n.goal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work) ORDER BY w.rowid").fetch_all(self.store.readers()).await?;
         for wait in waits {
@@ -541,6 +566,7 @@ impl Runner {
                 Err(_) => eprintln!("Watchdog discovery failed"),
             }
         }
+        self.wake(timestamp).await?;
         let started = std::time::Instant::now();
         let schedules = self.settle_schedules(timestamp).await;
         self.store
@@ -585,19 +611,29 @@ impl Runner {
                 let _ = job.cancel.send(true);
             }
         }
-        let rows=sqlx::query("SELECT x.id,l.lane,x.source IS NOT NULL AS foreground FROM executions x JOIN main_turns t ON t.execution=x.id JOIN main_work_lanes l ON l.execution=x.id WHERE x.state IN ('pending','running')
-          AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions suspended WHERE suspended.work=x.work_id) AND t.ready_after<=? AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
+        let most = crate::settings::get()
+            .tooling
+            .subagent_runs
+            .unwrap_or(usize::MAX);
+        let mut children = self.active.values().filter(|job| job.child).count();
+        let rows=sqlx::query("SELECT x.id,l.lane,x.source IS NOT NULL AS foreground,EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work WHERE r.execution=x.id AND w.parent IS NOT NULL) AS child FROM executions x JOIN main_turns t ON t.execution=x.id JOIN main_work_lanes l ON l.execution=x.id WHERE x.state IN ('pending','running')
+          AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions suspended WHERE suspended.work=x.work_id) AND t.ready_after<=?1 AND NOT (?2 AND child) AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
           WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions paused WHERE paused.work=p.work_id)) ORDER BY t.rowid LIMIT 32")
-          .bind(timestamp).fetch_all(self.store.readers()).await?;
+          .bind(timestamp).bind(children>=most).fetch_all(self.store.readers()).await?;
         for row in rows {
             let exec: String = row.try_get("id")?;
             let entry: String = row.try_get("lane")?;
             if self.active.len() >= 32 {
                 break;
             }
+            let child: bool = row.try_get("child")?;
+            if child && children >= most {
+                continue;
+            }
             if !busy.insert(entry.clone()) {
                 continue;
             }
+            children += usize::from(child);
             let (tx, rx) = watch::channel(false);
             let (store, cfg, client, data) = (
                 self.store.clone(),
@@ -644,6 +680,7 @@ impl Runner {
                 exec,
                 Job {
                     entry,
+                    child,
                     cancel: tx,
                     task: task.id(),
                 },
