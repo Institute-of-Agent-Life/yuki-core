@@ -140,10 +140,17 @@ pub(crate) async fn unread(conn: &mut SqliteConnection, logical: &str) -> Result
     let attempts = sqlx::query(
         "SELECT coalesce(state='rejected' AND NOT ever_unknown AND refusal NOT IN('gateway_timeout','not_sent','credential_missing'),0) AS refused,
           coalesce(response,'') AS response,coalesce(usage_json,'null') AS usage FROM model_attempts
-         WHERE logical=?1 AND EXISTS(SELECT 1 FROM main_inputs i JOIN executions x ON x.id=i.execution
-          WHERE i.asked=?1 AND i.event IS NOT x.source)",
+         WHERE logical=?1 AND (EXISTS(SELECT 1 FROM main_inputs i JOIN executions x ON x.id=i.execution
+          WHERE i.asked=?1 AND i.event IS NOT x.source)
+          OR EXISTS(SELECT 1 FROM model_requests r JOIN activations a ON a.id=r.activation JOIN work_runs w ON w.execution=a.execution
+           JOIN work_consumption c ON c.work=w.work JOIN work_mail m ON m.work=w.work AND m.id>r.mail_before AND m.id<=c.watermark
+           WHERE r.id=?1 AND m.body IS NOT NULL
+            AND m.kind NOT IN('assignment','sandbox_completion','child_suspended','child_terminal')
+            AND m.body!=?2 AND NOT(m.kind='message' AND EXISTS(SELECT 1 FROM work_runs s JOIN work_nodes n ON n.id=s.work
+             WHERE s.execution=m.origin_execution AND n.parent=m.work))))",
     )
     .bind(logical)
+    .bind(crate::work::failed::RESUMED)
     .fetch_all(conn)
     .await?;
     for row in &attempts {

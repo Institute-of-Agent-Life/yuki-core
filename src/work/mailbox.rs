@@ -124,8 +124,13 @@ async fn child(
     })
 }
 
-/// The Main request that carries the turn's private input up to here is reserved in this transaction.
-pub async fn sent(conn: &mut SqliteConnection, exec: &str, last: i64) -> Result<()> {
+/// The Main request `logical` that carries the turn's private input up to here is reserved in this transaction.
+pub async fn sent(conn: &mut SqliteConnection, exec: &str, logical: &str, last: i64) -> Result<()> {
+    sqlx::query("UPDATE model_requests SET mail_before=coalesce((SELECT c.watermark FROM work_runs r JOIN work_consumption c ON c.work=r.work WHERE r.execution=?),0) WHERE id=?")
+        .bind(exec)
+        .bind(logical)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("INSERT INTO work_consumption SELECT work,? FROM work_runs WHERE execution=? ON CONFLICT(work) DO UPDATE SET watermark=max(watermark,excluded.watermark)")
         .bind(last)
         .bind(exec)

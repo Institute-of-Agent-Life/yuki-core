@@ -875,8 +875,10 @@ def renewed(ctx, live, seen):
         below = "a child whose profile refuses what it holds has failed, and no other profile is asked for it"
         ctx.equal(below, (live.work(run), asked.count("child"), fallback.requests, live.o.rows(
             "SELECT count(*) FROM work_runs WHERE work=?", child)), (("failed", "LLMAuthenticationError"), 2, 0, [(1,)]))
+        live.o.human(ADDED)
+        live.o.until(lambda: live.o.rows("SELECT count(*) FROM main_inputs WHERE execution=?", execution)[0][0] == 2)
         over.append(True)
-        answer.put(({"error": {"message": "synthetic unauthorized"}}, 0, 401))
+        answer.put((signed("yuki", {"command": "help"}), 0, 200))
         again, reason = live.o.until(lambda: live.o.rows(
             "SELECT r.execution,t.diagnostic FROM work_runs r JOIN main_turns t ON t.execution=r.execution "
             "JOIN work_nodes n ON n.id=r.work WHERE r.work=? AND r.execution<>? AND n.status='queued'", root, execution))[0]
@@ -886,6 +888,9 @@ def renewed(ctx, live, seen):
         hops = [[(row["profile_id"], row["outcome"]) for row in one["route_hops"]] for one in live.inspected(again)]
         ctx.equal("that run asks the refusing profile first and then its fallback, which answers",
                   hops[0], [("head", "failed_not_accepted"), ("fallback", "success")])
+        ctx.equal("what its sender added, which only the refused request had carried, is in what the fallback answers",
+                  [ADDED in json.dumps(body, ensure_ascii=False) for body in (refusing.bodies[-2], fallback.bodies[0])],
+                  [True, True])
         ctx.check("what the refusing profile made itself is not sent to the other",
                   "head-owned" not in json.dumps(fallback.bodies))
     ctx.witness("tests/integration/test_chatgpt_plan_e2e.py::test_child_work_is_not_requeued_by_the_same_refusal",

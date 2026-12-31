@@ -48,6 +48,9 @@ pub(crate) async fn fail(conn: &mut SqliteConnection, exec: &str, reason: &str) 
     Ok(())
 }
 
+/// What a resume says to a Work that has nothing more to be told. It is no instruction.
+pub(crate) const RESUMED: &str = "Resume the original Work";
+
 /// What an explicit resume of `work` says to it (oracle `continue_lost_response`): whose last request may have
 /// been taken, and never was asked again, goes on from what it has.
 pub(crate) async fn resumed(conn: &mut SqliteConnection, work: &str) -> Result<&'static str> {
@@ -61,7 +64,7 @@ pub(crate) async fn resumed(conn: &mut SqliteConnection, work: &str) -> Result<&
     Ok(if lost {
         "收到明确的恢复要求。上一次模型请求中断，没有拿到回复，也没有重发。从已有材料接着完成原目标。"
     } else {
-        "Resume the original Work"
+        RESUMED
     })
 }
 

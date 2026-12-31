@@ -155,7 +155,8 @@ pub async fn prepare(
                 return Ok(Value::Null);
             }
             // With something new to say the request is made again with it, whatever became of this one.
-            if fresh.is_empty() && !crate::work::has_mail(conn, exec).await? {
+            // A child that ended says nothing new to a request that may have been answered.
+            if fresh.is_empty() && !crate::work::has_mail(conn, exec, due.is_some()).await? {
                 let unread = due.is_none() && crate::model::retry::unread(conn, &logical).await?;
                 if due.is_some() || unread {
                     // A Work waits out an outage; nothing was bought, so it asks again (oracle work_supervisor).
@@ -178,6 +179,7 @@ pub async fn prepare(
                 }
                 return hold(conn, exec, state).await;
             }
+            attempt::pass(conn, &logical).await?;
             refused = due.map(|_| logical.clone());
         }
         let task = material.structured.as_ref();
@@ -212,7 +214,7 @@ pub async fn prepare(
             .try_get::<Option<String>, _>("response")?
             .unwrap_or_default();
         let result = (!ended).then(|| answering.protocol.decode(&raw, task, &answering, &body));
-        let fresh_mail = crate::work::has_mail(conn, exec).await?;
+        let fresh_mail = crate::work::has_mail(conn, exec, true).await?;
         let mut continue_turn = !fresh.is_empty() || fresh_mail;
         match result {
             None => {}
@@ -594,7 +596,7 @@ pub async fn prepare(
     }
     crate::tools::registry::refreeze(conn, exec, cfg).await?;
     if let Some(last) = private {
-        crate::work::private_sent(conn, exec, last).await?;
+        crate::work::private_sent(conn, exec, &logical, last).await?;
     }
     if first {
         super::observed::woken(conn, exec).await?;
@@ -834,6 +836,60 @@ mod tests {
                 .await?;
             assert!(sent.contains("private_inbox") && sent.contains("use the blue one"), "{sent}");
             assert_eq!(sqlx::query_scalar::<_, i64>(READ).fetch_one(&mut *db).await?, 1);
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_lost_request_is_followed_by_another_only_for_something_new() {
+        crate::commands::tests::opened("lost-request", async |db| {
+            sqlx::raw_sql(ANSWERED).execute(&mut *db).await?;
+            // The answer was lost, and a child ended by itself meanwhile.
+            sqlx::raw_sql(r#"DELETE FROM model_tool_intents; DELETE FROM operations WHERE namespace='turn-3';
+                 UPDATE model_attempts SET state='unknown',ever_unknown=1,response=NULL;
+                 UPDATE model_requests SET request_json='{"messages":[{"role":"user","content":"x"}]}';
+                 UPDATE executions SET work_id='work-3' WHERE id='turn-3';
+                 UPDATE work_nodes SET parent='work-3',status='completed' WHERE id='work-1';
+                 INSERT INTO work_runs(execution,work,occurrence,kind) VALUES('turn-3','work-3','3','start'),('worker','work-1','1','child');
+                 INSERT INTO work_mail(work,origin_execution,source_key,kind,body) VALUES('work-3','worker','ended','child_terminal','done');"#)
+                .execute(&mut *db)
+                .await?;
+            let cfg: Config = serde_json::from_value(json!({"endpoint":"http://127.0.0.1:9/v1/chat/completions",
+                "model":"fixture","name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":100000,"max_output":128}))?;
+            const SEEN: &str = "SELECT w.status,x.state,(SELECT count(*) FROM model_requests) FROM work_nodes w JOIN executions x ON x.id='turn-3' WHERE w.id='work-3'";
+            assert!(crate::work::has_mail(db, "turn-3", true).await?);
+            assert_eq!(prepare(db, &cfg, "turn-3", "", None, &Default::default()).await?, Value::Null);
+            let seen: (String, String, i64) = sqlx::query_as(SEEN).fetch_one(&mut *db).await?;
+            assert_eq!(seen, ("failed".to_owned(), "held".to_owned(), 1));
+            sqlx::raw_sql("INSERT INTO work_mail(work,origin_execution,source_key,kind,body) VALUES('work-3','turn-1','told','operator_control','go on');
+                 UPDATE work_nodes SET status='active' WHERE id='work-3'; UPDATE executions SET state='pending' WHERE id='turn-3';")
+                .execute(&mut *db)
+                .await?;
+            let step = prepare(db, &cfg, "turn-3", "", None, &Default::default()).await?;
+            assert_eq!(step["logical"], "turn-3:logical:1");
+            let rows: Vec<(bool, Option<i64>)> =
+                sqlx::query_as("SELECT passed,mail_before FROM model_requests ORDER BY ordinal")
+                    .fetch_all(&mut *db)
+                    .await?;
+            assert_eq!(rows, [(true, None), (false, Some(0))]);
+            // Refused for good, the request gives its instruction to the run that goes on after it.
+            sqlx::raw_sql("INSERT INTO model_attempts(id,logical,ordinal,state,refusal,not_accepted) VALUES('second','turn-3:logical:1',0,'rejected','invalid_request',1);
+                 INSERT INTO main_inputs(event,execution,consumed,asked) VALUES(1,'turn-3',1,'turn-3:logical:1'),(3,'turn-3',1,'request');
+                 UPDATE executions SET state='held' WHERE id='turn-3';")
+                .execute(&mut *db)
+                .await?;
+            assert!(crate::model::retry::unread(db, "turn-3:logical:1").await?);
+            crate::work::tree::unread(db, "work-3", "due").await?;
+            let words: Vec<(i64, String, bool)> =
+                sqlx::query_as("SELECT event,execution,consumed FROM main_inputs ORDER BY event")
+                    .fetch_all(&mut *db)
+                    .await?;
+            assert_eq!(words, [(1, "due".to_owned(), false), (3, "turn-3".to_owned(), true)]);
+            let mark: i64 = sqlx::query_scalar("SELECT watermark FROM work_consumption WHERE work='work-3'")
+                .fetch_one(&mut *db)
+                .await?;
+            assert_eq!(mark, 0);
             Ok(())
         })
         .await;
