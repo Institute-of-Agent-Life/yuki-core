@@ -1,6 +1,6 @@
 //! What each item's one model call reads. Every row is chosen here from the item's own conversation or partition;
 //! the plugin names items and never sees this text.
-use super::facts;
+use super::{Place, audience::Audience, facts};
 use crate::{
     Result,
     memory::{layers, profiles, rank, scope},
@@ -8,7 +8,7 @@ use crate::{
 use chrono::DateTime;
 use serde_json::{Map, Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 pub(crate) struct Prepared {
     pub input: Value,
@@ -16,8 +16,10 @@ pub(crate) struct Prepared {
     pub aliases: Value,
     /// Facts the input was made from, by number.
     pub facts: Vec<i64>,
-    /// Messages read directly.
+    /// Messages it rests on, those behind Yuki's own replies included.
     pub events: Vec<i64>,
+    /// Those whose words it holds.
+    pub said: Vec<i64>,
     /// The conversation the call is accounted to.
     pub entry: String,
 }
@@ -32,6 +34,7 @@ pub(super) struct Message {
     pub event: i64,
     pub entry: String,
     pub space: Option<String>,
+    /// Who said it, as written: a merge of two people moves nothing they said before.
     pub person: String,
     pub name: String,
     pub text: String,
@@ -69,16 +72,29 @@ fn numbers(value: &Value) -> Vec<i64> {
         .collect()
 }
 
-/// One readable message of a person who is still here, as the model is shown it.
-pub(super) async fn message(db: &mut SqliteConnection, event: i64) -> Result<Option<Message>> {
-    let row = sqlx::query(
-        "SELECT e.entry_id,e.envelope,e.occurred_at,n.space,a.native,r.id AS person FROM events e
-         JOIN entries n ON n.id=e.entry_id JOIN accounts a ON a.id=e.account_id
-         JOIN persons p ON p.id=e.raw_actor AND p.enabled
-         JOIN persons r ON r.id=coalesce(p.current_root,p.id) AND r.enabled
-         WHERE e.id=? AND json_extract(e.envelope,'$.kind')='message'
-         AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)",
+/// Messages with their conversation, their account's period and who wrote them.
+pub(super) const SAID: &str =
+    "events e JOIN entries n ON n.id=e.entry_id JOIN assignments s ON s.id=e.actor_stage
+ JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id)";
+/// Those reflection may read at all: what an import brought, and what was here before this reader, never is.
+pub(super) const OURS: &str =
+    "NOT EXISTS(SELECT 1 FROM memory_upkeep_taken t WHERE e.id>t.after AND e.id<=t.through)";
+/// Those a call may read now, as an ordinary conversation reads them: something said, not a command, in a conversation
+/// that is open, from an account that is still that person's, by somebody who is still here.
+pub(super) fn readable() -> String {
+    format!(
+        "json_extract(e.envelope,'$.kind')='message' AND n.closed_at IS NULL AND s.status='active' AND p.enabled AND r.enabled
+         AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id) AND NOT {}",
+        crate::context::event::command("e.id")
     )
+}
+/// One readable message, as the model is shown it.
+pub(super) async fn message(db: &mut SqliteConnection, event: i64) -> Result<Option<Message>> {
+    let row = sqlx::query(&format!(
+        "SELECT e.entry_id,e.envelope,e.occurred_at,n.space,a.native,p.id AS person FROM {SAID} JOIN accounts a ON a.id=e.account_id
+         WHERE e.id=? AND {}",
+        readable()
+    ))
     .bind(event)
     .fetch_optional(&mut *db)
     .await?;
@@ -119,16 +135,15 @@ pub(super) async fn prepare(
     db: &mut SqliteConnection,
     kind: &str,
     subject: &Value,
-    name: &str,
-    vectors: Option<&str>,
+    here: &Place<'_>,
 ) -> Result<Outcome> {
     match kind {
-        "reflect" => reflect(db, subject).await,
-        "distill" => distill(db, subject, name, vectors).await,
-        "cluster" => cluster(db, subject).await,
-        "resident" => resident(db, subject).await,
-        "episodes" => episodes(db, subject).await,
-        "profile" => profile(db, subject).await,
+        "reflect" => reflect(db, subject, here.zone).await,
+        "distill" => distill(db, subject, here).await,
+        "cluster" => cluster(db, subject, here.zone).await,
+        "resident" => resident(db, subject, here.zone).await,
+        "episodes" => episodes(db, subject, here.zone).await,
+        "profile" => profile(db, subject, here.zone).await,
         _ => Err("unknown upkeep item".into()),
     }
 }
@@ -198,14 +213,14 @@ async fn texts(
 
 // ------------------------------------------------------------------ reflection
 
-async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> {
+async fn reflect(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Result<Outcome> {
     let settings = &crate::settings::get().reflection;
-    let zone = settings.zone();
     let entry = subject["entry"].as_str().ok_or("conversation required")?;
     let after = subject["after"].as_i64().ok_or("cursor required")?;
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM events WHERE entry_id=? AND id>? AND raw_actor IS NOT NULL AND json_extract(envelope,'$.kind')='message' ORDER BY id LIMIT ?",
-    )
+    let ids: Vec<i64> = sqlx::query_scalar(&format!(
+        "SELECT e.id FROM {SAID} WHERE e.entry_id=? AND e.id>? AND {} AND {OURS} ORDER BY e.id LIMIT ?",
+        readable()
+    ))
     .bind(entry)
     .bind(after)
     .bind(i64::try_from(settings.max_events)?)
@@ -214,6 +229,7 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
     let Some(&first) = ids.first() else {
         return Ok(Skip("nothing_new"));
     };
+    let mut said = vec![];
     let (mut rows, mut aliases, mut events, mut through) = (vec![], Map::new(), vec![], after);
     let mut room = settings.max_characters;
     let mut space = None;
@@ -227,10 +243,10 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
             through = id;
             continue;
         }
-        let shown = cut(
-            &format!("{}: {}", message.name, message.text),
-            settings.max_characters,
-        );
+        let head = format!("{}: ", message.name);
+        let shown = cut(&format!("{head}{}", message.text), settings.max_characters);
+        // Only the words that were shown can be cited.
+        let quote = shown.strip_prefix(&head).unwrap_or_default();
         let cost = shown.chars().count();
         if cost > room && !rows.is_empty() {
             break;
@@ -239,8 +255,9 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
         through = id;
         let alias = format!("event_{}", rows.len() + 1);
         rows.push(json!({"ref":alias,"occurred_at":local(message.at, zone)?,"direction":"inbound","author_kind":"human","rendered":shown}));
-        aliases.insert(alias, json!({"event":id,"quote":cut(&message.text, 1000)}));
+        aliases.insert(alias, json!({"event":id,"quote":cut(quote, 1000)}));
         events.push(id);
+        said.push(id);
     }
     if rows.is_empty() {
         super::advance(db, entry, through).await?;
@@ -248,9 +265,10 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
     }
     // What came just before, and Yuki's own replies in between: readable, never evidence.
     let mut context: Vec<(i64, String, bool)> = vec![];
-    let earlier: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM events WHERE entry_id=? AND id<? AND raw_actor IS NOT NULL AND json_extract(envelope,'$.kind')='message' ORDER BY id DESC LIMIT 4",
-    )
+    let earlier: Vec<i64> = sqlx::query_scalar(&format!(
+        "SELECT e.id FROM {SAID} WHERE e.entry_id=? AND e.id<? AND {} AND {OURS} ORDER BY e.id DESC LIMIT 4",
+        readable()
+    ))
     .bind(entry)
     .bind(first)
     .fetch_all(&mut *db)
@@ -260,6 +278,7 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
             && !message.text.is_empty()
         {
             events.push(id);
+            said.push(id);
             context.push((
                 message.at.unwrap_or_default(),
                 format!("{}: {}", message.name, message.text),
@@ -267,19 +286,21 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
             ));
         }
     }
-    let said: Vec<(String, String, i64)> = sqlx::query_as(
+    let replies: Vec<(String, String, i64)> = sqlx::query_as(&format!(
         "SELECT o.namespace,o.body,o.observed_at FROM social_outbound o WHERE o.entry=?1 AND NOT o.recalled
           AND o.observed_at>=(SELECT observed_at FROM events WHERE id=?2) AND o.observed_at<=(SELECT observed_at FROM events WHERE id=?3)+600000
           AND NOT EXISTS(SELECT 1 FROM executions x JOIN invalidated_sources i ON i.source=x.source WHERE x.id=o.namespace)
           AND NOT EXISTS(SELECT 1 FROM main_dependencies d JOIN invalidated_sources i ON i.source=d.event WHERE d.execution=o.namespace)
+          AND NOT EXISTS(SELECT 1 FROM executions x WHERE x.id=o.namespace AND x.source IS NOT NULL AND {})
          ORDER BY o.id DESC LIMIT 40",
-    )
+        crate::context::event::command("x.source")
+    ))
     .bind(entry)
     .bind(first)
     .bind(through)
     .fetch_all(&mut *db)
     .await?;
-    for (execution, body, at) in said {
+    for (execution, body, at) in replies {
         let text = crate::history::outbound_text(&body)?;
         if text.trim().is_empty() {
             continue;
@@ -324,6 +345,7 @@ async fn reflect(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
         aliases: json!({"events":aliases,"through":through,"entry":entry,"visibility":scope}),
         facts: vec![],
         events,
+        said,
         entry: entry.into(),
     })))
 }
@@ -354,19 +376,16 @@ fn episode_row(text: &Text, at: &str) -> Value {
 }
 
 #[allow(clippy::too_many_lines)]
-async fn distill(
-    db: &mut SqliteConnection,
-    subject: &Value,
-    name: &str,
-    vectors: Option<&str>,
-) -> Result<Outcome> {
+async fn distill(db: &mut SqliteConnection, subject: &Value, here: &Place<'_>) -> Result<Outcome> {
+    let (name, zone) = (here.name, here.zone);
     let dream = &crate::settings::get().dream;
     let maximum = dream.characters;
     let space = subject["space"].as_str();
-    let root = subject["root"].as_str();
+    let person = subject["person"].as_str();
+    let place = Audience::of(space, person).ok_or("conversation required")?;
     let pending = unread(db, &numbers(&subject["facts"])).await?;
     let all: Vec<i64> = pending.iter().map(|row| row.0).collect();
-    let words = texts(db, &all, &dream.zone).await?;
+    let words = texts(db, &all, zone).await?;
     let mut input = json!({"self_name":name,"conversation":if space.is_some() {"group"} else {"private"},
         "people":[],"new_episodes":[],"messages":[],"earlier_episodes":[],"memories":[]});
     let (mut read, mut silent) = (vec![], vec![]);
@@ -393,12 +412,12 @@ async fn distill(
             let Some(mut message) = message(db, event).await? else {
                 continue;
             };
-            let here = match space {
+            let local = match space {
                 Some(space) => message.space.as_deref() == Some(space),
-                None => message.space.is_none() && Some(message.person.as_str()) == root,
+                None => message.space.is_none() && Some(message.person.as_str()) == person,
             };
             message.text = cut(&message.text, dream.excerpt);
-            if here && !message.text.trim().is_empty() {
+            if local && !message.text.trim().is_empty() {
                 refs.push(format!("event_{}", cited.len() + added.len() + 1));
                 added.push(message);
             }
@@ -454,20 +473,25 @@ async fn distill(
             "nothing_said"
         }));
     }
-    let known = known(db, space, root, &people).await?;
+    let known = known(db, space, person, &people).await?;
     let earlier: Vec<i64> = sqlx::query_scalar(
         "SELECT f.number FROM memory_facts f JOIN extract_fact_details d ON d.fact=f.id AND d.kind='episode'
          JOIN entries n ON n.id=f.visibility_entry LEFT JOIN assignments s ON s.id=n.actor_stage LEFT JOIN persons p ON p.id=s.original_person
          WHERE f.kind='self' AND f.status='active' AND f.number NOT IN(SELECT value FROM json_each(?1))
-          AND CASE WHEN ?2 IS NULL THEN f.visibility='private' AND coalesce(p.current_root,p.id)=?3 ELSE f.visibility='group' AND n.space=?2 END
+          AND CASE WHEN ?2 IS NULL THEN f.visibility='private' AND p.id=?3 ELSE f.visibility='group' AND n.space=?2 END
          ORDER BY f.number DESC LIMIT 400",
     )
     .bind(serde_json::to_string(&all)?)
     .bind(space)
-    .bind(root)
+    .bind(person)
     .fetch_all(&mut *db)
     .await?;
-    let past = texts(db, &earlier, &dream.zone).await?;
+    let origins = layers::origins(db, earlier.iter().copied()).await?;
+    let earlier: Vec<i64> = earlier
+        .into_iter()
+        .filter(|number| place.admits(None, false, origins.get(number)))
+        .collect();
+    let past = texts(db, &earlier, zone).await?;
     let fresh: HashMap<i64, String> = read
         .iter()
         .filter_map(|(number, _, _)| Some((*number, words.get(number)?.body.clone())))
@@ -480,7 +504,7 @@ async fn distill(
         past.iter()
             .map(|(number, text)| (*number, text.body.clone())),
     );
-    let close = relevance(db, &fresh, &others, vectors).await?;
+    let close = relevance(db, &fresh, &others, here.vectors).await?;
     let rank = |number: i64| {
         (
             std::cmp::Reverse((close.get(&number).copied().unwrap_or_default() * 1e9) as i64),
@@ -548,8 +572,9 @@ async fn distill(
     );
     Ok(Ready(Box::new(Prepared {
         input,
-        aliases: json!({"episodes":closing,"events":sources,"people":persons,"memories":memories,"space":space,"root":root}),
+        aliases: json!({"episodes":closing,"events":sources,"people":persons,"memories":memories,"space":space}),
         facts: used,
+        said: events.clone(),
         events,
         entry: entry.ok_or("episode conversation required")?,
     })))
@@ -568,52 +593,40 @@ fn memory_row(alias: &str, item: &Known) -> Value {
 }
 
 /// The facts and preferences this conversation may see about its people, its group and Yuki, and whether a result may
-/// rewrite each. A group sees of a person only what they said themselves in groups; a private chat nothing from another.
+/// rewrite each. A group sees of a person only what they said themselves in it; a private chat only what was said there.
 async fn known(
     db: &mut SqliteConnection,
     space: Option<&str>,
-    root: Option<&str>,
+    person: Option<&str>,
     people: &[(String, String)],
 ) -> Result<Vec<Known>> {
-    let roots: Vec<&str> = people.iter().map(|(root, _)| root.as_str()).collect();
+    let place = Audience::of(space, person).ok_or("conversation required")?;
+    let persons: Vec<&str> = people.iter().map(|(person, _)| person.as_str()).collect();
     let found: Vec<i64> = sqlx::query_scalar(
-        "SELECT f.number FROM memory_facts f LEFT JOIN persons p ON p.id=f.person LEFT JOIN extract_fact_details d ON d.fact=f.id
-         LEFT JOIN entries n ON n.id=f.visibility_entry LEFT JOIN assignments s ON s.id=n.actor_stage LEFT JOIN persons q ON q.id=s.original_person
+        "SELECT f.number FROM memory_facts f LEFT JOIN extract_fact_details d ON d.fact=f.id
+         LEFT JOIN entries n ON n.id=f.visibility_entry LEFT JOIN assignments s ON s.id=n.actor_stage
          WHERE f.status='active' AND coalesce(d.kind,'fact') IN('fact','preference') AND (
-          (f.kind='person' AND coalesce(p.current_root,p.id) IN(SELECT value FROM json_each(?1)))
-          OR (f.kind='person_group' AND f.space=?2 AND coalesce(p.current_root,p.id) IN(SELECT value FROM json_each(?1)))
+          (f.kind='person' AND f.person IN(SELECT value FROM json_each(?1)))
+          OR (f.kind='person_group' AND f.space=?2 AND f.person IN(SELECT value FROM json_each(?1)))
           OR (f.kind='group' AND f.space=?2)
           OR (f.kind='self' AND (f.visibility='global' OR (f.visibility='group' AND n.space=?2)
-           OR (f.visibility='private' AND ?2 IS NULL AND coalesce(q.current_root,q.id)=?3))))",
+           OR (f.visibility='private' AND ?2 IS NULL AND s.original_person=?3))))",
     )
-    .bind(serde_json::to_string(&roots)?)
+    .bind(serde_json::to_string(&persons)?)
     .bind(space)
-    .bind(root)
+    .bind(person)
     .fetch_all(&mut *db)
     .await?;
-    let owned: HashSet<i64> = sqlx::query_scalar::<_, i64>(
-        "SELECT item.value FROM memory_resident_sets r JOIN json_each(r.fact_numbers) item WHERE r.source='owner'",
-    )
-    .fetch_all(&mut *db)
-    .await?
-    .into_iter()
-    .collect();
     let origins = layers::origins(db, found.iter().copied()).await?;
-    // Who wrote each evidence row, by current root.
-    let authors: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
-        "SELECT id,coalesce(current_root,id) FROM persons WHERE coalesce(current_root,id) IN(SELECT value FROM json_each(?))",
-    )
-    .bind(serde_json::to_string(&roots)?)
-    .fetch_all(&mut *db)
-    .await?
-    .into_iter()
-    .collect();
     let mut known = vec![];
     for (number, fact) in facts::load(db, Some(&found)).await? {
-        let evidence = origins.get(&number).map_or(&[][..], |rows| rows);
-        let subject = match (&fact.root, fact.kind.as_str()) {
-            (Some(root), _) => {
-                let Some(at) = people.iter().position(|(r, _)| r == root) else {
+        let everybody = fact.kind == "self" && fact.visibility == "global";
+        if !place.admits(fact.person.as_deref(), everybody, origins.get(&number)) {
+            continue;
+        }
+        let subject = match (&fact.person, fact.kind.as_str()) {
+            (Some(person), _) => {
+                let Some(at) = people.iter().position(|(p, _)| p == person) else {
                     continue;
                 };
                 format!("person_{}", at + 1)
@@ -621,31 +634,7 @@ async fn known(
             (None, "self") => "self".into(),
             _ => "group".into(),
         };
-        let visible = match space {
-            None => !evidence
-                .iter()
-                .any(|o| o.private && o.root.as_deref() != root),
-            Some(space) => evidence.iter().all(|o| {
-                o.direct
-                    && !o.private
-                    && match &fact.root {
-                        Some(person) => {
-                            o.author.as_ref().and_then(|author| authors.get(author)) == Some(person)
-                        }
-                        None => fact.visibility == "global" || o.space.as_deref() == Some(space),
-                    }
-            }),
-        };
-        if !visible {
-            continue;
-        }
-        let locked = fact.explicit
-            || fact.contested
-            || fact.authority == "third_party"
-            || owned.contains(&number)
-            || fact.visibility == "global"
-            // Seen in other conversations too: a rewrite would carry this one there.
-            || (space.is_none() && evidence.iter().any(|o| !o.private));
+        let locked = fact.fixed();
         known.push(Known {
             fact,
             subject,
@@ -724,7 +713,7 @@ pub(super) async fn vectors(
 
 // ------------------------------------------------------------------ consolidation
 
-async fn evidence(db: &mut SqliteConnection, fact: &facts::Fact) -> Result<Vec<Value>> {
+async fn evidence(db: &mut SqliteConnection, fact: &facts::Fact, zone: &str) -> Result<Vec<Value>> {
     let dream = &crate::settings::get().dream;
     let rows: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(
         "SELECT v.quote,coalesce(v.relation,v.attribution),coalesce(e.occurred_at,e.observed_at) FROM memory_evidence v
@@ -736,7 +725,7 @@ async fn evidence(db: &mut SqliteConnection, fact: &facts::Fact) -> Result<Vec<V
     select(rows, dream.evidence)
         .into_iter()
         .map(|(quote, relation, at)| {
-            Ok(json!({"occurred_at":local(at, &dream.zone)?,"relation":relation.unwrap_or_else(|| "direct".into()),"excerpt":cut(&quote, dream.excerpt)}))
+            Ok(json!({"occurred_at":local(at, zone)?,"relation":relation.unwrap_or_else(|| "direct".into()),"excerpt":cut(&quote, dream.excerpt)}))
         })
         .collect()
 }
@@ -779,7 +768,7 @@ fn fit(input: &mut Value, maximum: usize) -> bool {
     }
 }
 
-async fn cluster(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> {
+async fn cluster(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Result<Outcome> {
     let members = numbers(&subject["facts"]);
     let Some(facts) = facts::exactly(db, &members).await? else {
         return Ok(Skip("facts_changed"));
@@ -795,7 +784,7 @@ async fn cluster(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
         let mut row = json!({"ref":alias,"kind":fact.sort,"memory_key":fact.key,"content":fact.body,"importance":fact.importance,
             "source_type":if fact.explicit {"explicit"} else {"automatic"},"authority":if fact.authority.is_empty() {"automatic"} else {&fact.authority},
             "status":if fact.contested {"contested"} else {"active"},"conflict_state":if fact.contested {"contested"} else {"clear"},
-            "evidence":evidence(db, fact).await?});
+            "evidence":evidence(db, fact, zone).await?});
         for (key, value) in [
             ("category", json!(fact.category)),
             ("confidence", json!(fact.confidence)),
@@ -823,13 +812,14 @@ async fn cluster(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
         aliases: json!({"facts":aliases,"fingerprint":subject["fingerprint"],"own":facts[0].kind == "self"}),
         facts: members,
         events: vec![],
+        said: vec![],
         entry,
     })))
 }
 
 // ------------------------------------------------------------------ selections
 
-async fn resident(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> {
+async fn resident(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Result<Outcome> {
     let dream = &crate::settings::get().dream;
     let space = subject["space"].as_str().ok_or("group required")?;
     let (kept, unseen) = (numbers(&subject["kept"]), numbers(&subject["unseen"]));
@@ -841,7 +831,7 @@ async fn resident(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome>
     .fetch_all(&mut *db)
     .await?;
     let every: Vec<i64> = kept.iter().chain(&unseen).chain(&pinned).copied().collect();
-    let words = texts(db, &every, &dream.zone).await?;
+    let words = texts(db, &every, zone).await?;
     let row = |alias: String, text: &Text| json!({"ref":alias,"content":text.body,"category":text.category,"recorded_on":text.recorded});
     let list = |prefix: &str, ids: &[i64]| -> Vec<Value> {
         ids.iter()
@@ -885,16 +875,20 @@ async fn resident(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome>
             .filter(|n| words.contains_key(n))
             .collect(),
         events: vec![],
+        said: vec![],
         entry,
     })))
 }
 
-async fn episodes(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> {
+async fn episodes(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Result<Outcome> {
     let dream = &crate::settings::get().dream;
     let owner = subject["owner"].as_str().ok_or("audience required")?;
     let offerable = numbers(&subject["offerable"]);
     let pool = numbers(&subject["pool"]);
-    let words = texts(db, &pool, &dream.zone).await?;
+    if !facts::self_on(db, &pool).await? {
+        return Ok(Skip("self_memory_off"));
+    }
+    let words = texts(db, &pool, zone).await?;
     let build = |ids: &[i64]| {
         let mut ids: Vec<i64> = ids.to_vec();
         ids.sort_by_key(|id| (words.get(id).map(|t| t.day.clone()), *id));
@@ -950,16 +944,16 @@ async fn episodes(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome>
         aliases: json!({"facts":aliases,"offered":offered,"owner":owner}),
         facts: chosen,
         events: vec![],
+        said: vec![],
         entry,
     })))
 }
 
-async fn profile(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> {
-    let dream = &crate::settings::get().dream;
+async fn profile(db: &mut SqliteConnection, subject: &Value, zone: &str) -> Result<Outcome> {
     let person = subject["person_id"].as_str().ok_or("person required")?;
     let audience = subject["audience"].as_str().ok_or("audience required")?;
     let offered = numbers(&subject["facts"]);
-    let words = texts(db, &offered, &dream.zone).await?;
+    let words = texts(db, &offered, zone).await?;
     if words.len() != offered.len() {
         return Ok(Skip("facts_changed"));
     }
@@ -985,16 +979,15 @@ async fn profile(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
         .fetch_all(&mut *db)
         .await?;
         let origins = layers::origins(db, asked.iter().copied()).await?;
+        // Only what they asked for in private: a group's stays with that group.
         let mut explicit: Vec<facts::Fact> = facts::load(db, Some(&asked))
             .await?
             .into_values()
             .filter(|fact| {
                 !fact.contested
-                    && !origins
-                        .get(&fact.number)
-                        .into_iter()
-                        .flatten()
-                        .any(|o| o.private && o.root.as_deref() != Some(person))
+                    && fact.person.as_deref().is_some_and(|own| {
+                        Audience::Private(own).admits(Some(own), false, origins.get(&fact.number))
+                    })
             })
             .collect();
         explicit.sort_by_key(|fact| fact.number);
@@ -1027,10 +1020,23 @@ async fn profile(db: &mut SqliteConnection, subject: &Value) -> Result<Outcome> 
         aliases: json!({"person_id":person,"audience":audience,"base_version":subject["version"],"signature":subject["signature"]}),
         facts: used,
         events: vec![],
+        said: vec![],
         entry,
     })))
 }
 
+/// The state of the messages an open item holds: what they say, who wrote them from which account period, and that they
+/// may still be read. A later change of any of them ends the item. None of their text can be told from it.
+pub(super) async fn heard(db: &mut SqliteConnection, events: &Value) -> Result<String> {
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(&format!(
+        "SELECT e.id,e.envelope,e.raw_actor,e.actor_stage FROM {SAID} WHERE e.id IN(SELECT value FROM json_each(?)) AND {} ORDER BY e.id",
+        readable()
+    ))
+    .bind(events.to_string())
+    .fetch_all(db)
+    .await?;
+    Ok(scope::hash(&json!(rows)))
+}
 /// The state of the facts an open item was made from. A later change of any of them ends the item.
 pub(super) async fn state(db: &mut SqliteConnection, facts: &Value) -> Result<String> {
     let rows: Vec<(i64, i64, String)> = sqlx::query_as(

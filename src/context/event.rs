@@ -239,6 +239,21 @@ async fn own_mentions(conn: &mut SqliteConnection, id: i64) -> Result<HashSet<(i
 }
 /// A message's text as the model reads it, with the mentions of Yuki herself renamed. A quote may
 /// be taken from here as well as from the stored text.
+/// SQL: whether the event this expression names was a command, a confirmation or an answer to a question, and so no
+/// part of a conversation. What a person types there may be a key or a code.
+pub(crate) fn command(event: &str) -> String {
+    let tables = [
+        "main_controls",
+        "host_command_events",
+        "memory_command_events",
+        "compact_manual",
+        "work_explicit_answers",
+        "work_wait_routed",
+    ];
+    let one = |table: &str| format!("EXISTS(SELECT 1 FROM {table} k WHERE k.event={event})");
+    format!("({})", tables.map(one).join(" OR "))
+}
+
 pub(crate) async fn shown_text(
     conn: &mut SqliteConnection,
     id: i64,

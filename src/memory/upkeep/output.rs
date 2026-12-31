@@ -1,4 +1,5 @@
 //! The shapes a model's reply may have. A reply of another shape gets one repair; a well-formed one is never repaired.
+use crate::memory::metadata::normalize;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -122,6 +123,13 @@ fn unique(names: &mut Vec<String>) {
     let mut seen = BTreeSet::new();
     names.retain(|name| seen.insert(name.clone()));
 }
+/// Longer than any memory a model is asked for.
+const LONGEST: usize = 4096;
+/// Whether a text says anything once it is written as a memory is.
+fn says(text: &str) -> bool {
+    let text = normalize(text);
+    !text.is_empty() && text.chars().count() <= LONGEST
+}
 fn grade(value: i64) -> bool {
     (1..=5).contains(&value)
 }
@@ -153,7 +161,7 @@ pub(super) fn actions(reply: &Value) -> Result<Vec<Action>, Invalid> {
                     && action.outputs.iter().all(|part| {
                         !part.source_refs.is_empty()
                             && grade(part.importance)
-                            && !part.content.trim().is_empty()
+                            && says(&part.content)
                             && part
                                 .source_refs
                                 .iter()
@@ -161,11 +169,7 @@ pub(super) fn actions(reply: &Value) -> Result<Vec<Action>, Invalid> {
                     })
             }
             Operation::Synthesize => {
-                action.outputs.is_empty()
-                    && action
-                        .content
-                        .as_ref()
-                        .is_some_and(|text| !text.trim().is_empty())
+                action.outputs.is_empty() && action.content.as_ref().is_some_and(|text| says(text))
             }
             Operation::Keep | Operation::Contest => action.outputs.is_empty(),
         };
@@ -182,7 +186,7 @@ pub(super) fn distilled(reply: &Value) -> Result<Vec<Distilled>, Invalid> {
     let memories = read::<Memories>(reply)?.memories;
     if memories.iter().any(|item| {
         !matches!(item.kind.as_str(), "fact" | "preference")
-            || item.content.trim().is_empty()
+            || !says(&item.content)
             || !grade(item.importance)
     }) {
         return Err(Invalid("memory_shape"));
@@ -197,7 +201,7 @@ pub(super) fn episodes(reply: &Value) -> Result<Vec<Episode>, Invalid> {
             || item
                 .passages
                 .iter()
-                .any(|p| p.evidence_refs.is_empty() || p.content.trim().is_empty())
+                .any(|p| p.evidence_refs.is_empty() || !says(&p.content))
     }) {
         return Err(Invalid("episode_shape"));
     }
@@ -219,6 +223,7 @@ mod tests {
         assert!(actions(&json!({"actions":[merge,merge]})).is_err());
         assert!(actions(&json!({"actions":[{"operation":"merge","source_refs":["memory_1"],"anchor_ref":"memory_2"}]})).is_err());
         assert!(actions(&json!({"actions":[{"operation":"synthesize","source_refs":["memory_1"],"content":" "}]})).is_err());
+        assert!(actions(&json!({"actions":[{"operation":"synthesize","source_refs":["memory_1"],"content":"\u{1}\u{7f}"}]})).is_err());
         assert!(actions(&json!([])).is_err());
         assert!(actions(&json!({})).unwrap().is_empty());
     }

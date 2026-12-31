@@ -931,6 +931,8 @@ def rollback_without_topics(ctx, c):
     before = c.turn(a, "群里谁玩游戏", g)
     back = c.control("rollback", person_id=b, audience="public", expected_version=2, version=1)
     pending = c.turn(a, "群里还玩吗", g)
+    # Only those who spoke since the last Dream are listed as members.
+    c.say(b, "我也在", g)
     c.dream()
     after = c.turn(a, "现在呢", g)
     last = c.history(b)[-1]

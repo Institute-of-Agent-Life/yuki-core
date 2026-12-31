@@ -170,6 +170,12 @@ pub(super) async fn execution(
         execution::eligible(db, &exec).await?;
         return Ok(exec);
     }
+    if let Some(parent) = &origin.parent
+        && crate::privacy::source::execution_erased(db, parent, None).await?
+    {
+        // What it read was forgotten meanwhile: the copy of its sources below would no longer say so.
+        return Err("original execution source erased".into());
+    }
     let exec = new_id(db).await?;
     let reference = format!("plugin-aux:{exec}");
     sqlx::query("INSERT INTO main_origins(ref,kind,conversation,parent) VALUES(?,'plugin',?,?)")
