@@ -3,6 +3,7 @@ one always, one named in `[qq]` when its `typing_private` says so. It waits for 
 The behaviour is that of the upstream tests it witnesses in test_processing_status.py, over a real connection."""
 
 import json
+import sqlite3
 import threading
 import time
 from contextlib import closing
@@ -338,4 +339,16 @@ def answers(ctx, s):
             finish(*ask("最后一次请求"))
             ended(start, 2)
             ctx.equal("a later turn shows typing again", shape(start), [1, 0])
+
+            start = len(line.frames)
+            lease(event, "erased", True)
+            until(lambda: told(start))
+            with closing(sqlite3.connect(d.svc.data / "core.sqlite", timeout=5)) as db, db:
+                # Only the message goes: a forget would end the conversation, and its status with it. No erasure
+                # request stands behind this row, so its keys are not asked for.
+                db.execute("INSERT INTO invalidated_sources(source,subject,watermark) VALUES(?,?,0)", (event, person))
+            lease(event, "erased", False)
+            ended(start, 2)
+            ctx.equal("typing begun for a message stops when it is told to, though the message was erased meanwhile",
+                      shape(start), [1, 0])
     return {"frames": len(line.frames)}
