@@ -443,6 +443,7 @@ pub fn start(
         data,
         active: HashMap::new(),
         opened: false,
+        since: now()?,
         tasks: tokio::task::JoinSet::new(),
         schedules_last: None,
         wake_last: None,
@@ -465,6 +466,8 @@ struct Runner {
     data: PathBuf,
     active: HashMap<String, Job>,
     opened: bool,
+    /// When this process began: before it starts any notice.
+    since: i64,
     tasks: tokio::task::JoinSet<String>,
     schedules_last: Option<std::time::Instant>,
     /// The last slot of her own wake this process saw.
@@ -575,6 +578,15 @@ impl Runner {
                 .await?;
             if first {
                 write(&self.store, &self.cfg, Change::Opened).await?;
+            }
+            let left: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM proactive_turns WHERE state='running')",
+            )
+            .fetch_one(self.store.readers())
+            .await?;
+            if left {
+                let lost = watchdog::Step::Lost(self.since, timestamp);
+                write(&self.store, &self.cfg, Change::Watchdog(lost)).await?;
             }
             self.opened = true;
         }

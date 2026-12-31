@@ -90,12 +90,11 @@ const OTHERS: &[Group] = &[
     ),
     (
         "retired",
-        "unasked messages and group scores of the previous image give no right to speak here",
+        "group scores and unasked messages of the previous image give no right to speak here",
         &[
             "autonomy_initiative_runs",
             "autonomy_initiative_feedback",
             "autonomy_bindings",
-            "proactive_turns",
             "plugin_background_target_grants",
             "social_emoji_intents",
         ],
@@ -151,7 +150,6 @@ const OTHERS: &[Group] = &[
             "memory_recall_items",
             "memory_fact_relations",
             "canonical_generation_reset_batches",
-            "watchdog_issues",
             "web_search_runs",
             "web_search_sources",
             "plugin_audit_events",

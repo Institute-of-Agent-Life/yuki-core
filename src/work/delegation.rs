@@ -277,8 +277,16 @@ struct Record {
     state: String,
     parent: Option<String>,
 }
+/// Not the caller's record: who asks learns nothing else of it.
+pub(super) fn foreign(error: crate::Error) -> crate::Error {
+    if error.to_string() == tree::DENIED {
+        Refused::new("subtask_not_owned", "id 不是当前任务的子任务。").into()
+    } else {
+        error
+    }
+}
 async fn record(conn: &mut SqliteConnection, s: &Scope, id: &str) -> Result<Record> {
-    tree::authorize(conn, s, id).await?;
+    tree::authorize(conn, s, id).await.map_err(foreign)?;
     let row = sqlx::query("SELECT d.relationship,d.state,w.status,w.parent FROM work_delegations d JOIN work_nodes w ON w.id=d.work WHERE d.work=?")
         .bind(id)
         .fetch_one(conn)
@@ -377,10 +385,13 @@ async fn control(
     Ok(key.to_owned())
 }
 
+/// The requests of a record's current turn, and which of them wait for an answer its parent may give.
+pub(crate) const ASKED: &str =
+    "work_delegation_requests r JOIN work_delegations d ON d.work=r.work AND d.turn=r.turn";
+pub(crate) const UNANSWERED: &str = "d.relationship!='observe' AND r.answer_at IN('yuki_or_user','deny_only') AND r.answer_state='open'";
 /// The open requests of a record's current turn that its parent may answer, oldest first.
 pub async fn unanswered(conn: &mut SqliteConnection, work: &str) -> Result<Vec<Value>> {
-    let rows = sqlx::query("SELECT r.permission,r.kind,r.tool,r.received,r.answer_at FROM work_delegation_requests r JOIN work_delegations d ON d.work=r.work AND d.turn=r.turn
-        WHERE r.work=? AND d.relationship!='observe' AND r.answer_at IN('yuki_or_user','deny_only') AND r.answer_state='open' ORDER BY r.received,r.permission")
+    let rows = sqlx::query(&format!("SELECT r.permission,r.kind,r.tool,r.received,r.answer_at FROM {ASKED} WHERE r.work=? AND {UNANSWERED} ORDER BY r.received,r.permission"))
         .bind(work)
         .fetch_all(conn)
         .await?;
@@ -857,7 +868,14 @@ pub async fn stop(
     status: &str,
     reason: &str,
 ) -> Result<Value> {
-    record(conn, s, id).await?;
+    let r = record(conn, s, id).await?;
+    if r.status == "failed" && r.relationship != "observe" {
+        return Err(Refused::new(
+            "failed_record_release",
+            "已失败的委派先用 cancel 放弃恢复；需要交还会话的话，之后再 release",
+        )
+        .into());
+    }
     close(
         conn,
         s.work.as_deref(),
@@ -917,7 +935,9 @@ pub(crate) async fn close(
             .await?,
         )
     };
-    if CLOSED.contains(&current.as_str()) && (current != "failed" || closing != "cancelled") {
+    if CLOSED.contains(&current.as_str())
+        && (current != "failed" || release || closing != "cancelled")
+    {
         return Ok(json!({"work_id":id,"status":current,"delegation":state,"control":control}));
     }
     tree::terminal(conn, id, exec, key, closing, reason).await?;

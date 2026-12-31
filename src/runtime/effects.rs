@@ -169,7 +169,7 @@ async fn authorize_run(
             .await?
     {
         if dispatch && origin.starts_with("proactive:") {
-            super::main::watchdog::route(conn, execution).await?;
+            super::main::watchdog::home(conn, execution).await?;
         }
         if dispatch {
             super::main::wakeup::authorize(conn, execution).await?;

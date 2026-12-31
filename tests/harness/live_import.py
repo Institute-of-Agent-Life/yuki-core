@@ -663,6 +663,21 @@ def left_behind(ctx):
         ("skills", {"id": 2, "name": "gone", "status": "active", "version": 1, "teacher_person_id": ALICE}),
         ("skill_versions", {"id": 3, "skill_id": 2, "version": 1, "purpose": "Gone", "body": "skill-canary",
                             "author_person_id": ALICE, "source_event_id": 20}),
+        # What the watchdog had told, was telling, and had still to tell; and a Work that stays behind.
+        *[("proactive_turns", {"id": uid(3000 + number), "source_kind": "watchdog", "person_id": who, "state": state,
+                               "attempts": tries, "created": 1777600000.5, "started": begun, "updated": 1777600001.0})
+          for number, who, state, tries, begun in (
+              (1, OTHER_ALICE, "finished", 1, 1777600000.75), (2, ALICE, "running", 1, 1777600002.0),
+              (3, ALICE, "pending", 0, None), (4, ALICE, "pending", 0, None))],
+        *[("watchdog_issues", {"person_id": who, "issue_key": key, "opened": 1777600000.25, "turn_id": uid(3000 + turn),
+                               "facts_json": json.dumps(facts)})
+          for who, key, turn, facts in (
+              (OTHER_ALICE, "automation:5", 1, {"automation_id": 5, "run_id": 77}),
+              (ALICE, "automation:5", 3, {"automation_id": 5}),
+              (ALICE, "loop_stopped:media", 2, {"loop": "media"}),
+              (ALICE, "component:memory_dream:failed", 3, {"component": "memory_dream"}),
+              (ALICE, "automation:40", 3, {"automation_id": 40}),
+              (ALICE, "work_failed:paid:3", 4, {"work_id": "paid"}))],
         f"DELETE FROM space_binding_ingest_routes WHERE space_binding_id='{BLUE_ADDRESS}'")
     # Numbers that were given out and are not there any more.
     source.write(message(40, DM[BOB], BOB, "deleted"), *memory(40, 5, "deleted", "person", canonical_subject_person_id=BOB),
@@ -722,6 +737,18 @@ def left_behind(ctx):
     ctx.equal("single tasks that are past or began are over, and a run that began counts",
               live.rows("SELECT id,status,next_due,run_count FROM schedules WHERE id>1 ORDER BY id"),
               [(2, "failed", None, 0), (3, "failed", None, 1), (4, "completed", None, 2), (5, "blocked", None, 0)])
+    ctx.equal("what the watchdog told, or was telling, is not told again, and what it had to tell still is", live.rows(
+        "SELECT i.issue_key,i.person,i.opened,json_extract(i.facts,'$.run_id'),t.state,t.reason,t.attempts "
+        "FROM watchdog_issues i JOIN proactive_turns t ON t.id=i.turn ORDER BY i.issue_key"), [
+            ("automation:5", ALICE, 1777600000250, None, "finished", None, 1),
+            ("component:memory_dream:failed", ALICE, 1777600000250, None, "pending", None, 0),
+            ("loop_stopped:media", ALICE, 1777600000250, None, "unknown", "delivery_unknown", 1)])
+    ctx.equal("an issue of a Work or a task that stays behind stays behind too, and so does its turn", (
+        report["watchdog_issues"]["first"], report["proactive_turns"]["first"],
+        live.rows("SELECT count(*) FROM proactive_turns")), ({
+            "left_out_its_work_is_not_here": ["work_failed:paid:3"], "left_out_its_task_is_not_here": ["automation:40"],
+            "left_out_the_same_person_has_it": ["automation:5"]}, {
+            "also_was_under_way_and_is_not_repeated": [uid(3002)], "left_out_it_has_nothing_to_tell": [uid(3004)]}, [(3,)]))
     ctx.equal("a task whose authority nobody wrote down is stopped and named",
               report["automations"]["first"]["also_stopped_nothing_proves_its_authority"], ["5"])
     ctx.equal("Yuki's answers to a message that stays behind stay behind, however they name it",

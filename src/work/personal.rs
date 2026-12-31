@@ -87,12 +87,11 @@ pub async fn cancel(
     expected: i64,
 ) -> Result<Value> {
     let row=sqlx::query("SELECT r.revision,w.status,coalesce(x.original_actor,x.origin) AS actor FROM personal_work_revisions r JOIN work_nodes w ON w.id=r.work JOIN executions x ON x.id=w.owner_execution WHERE w.id=?").bind(id).fetch_one(&mut *conn).await?;
-    if row.get::<i64, _>("revision") != expected
-        || matches!(
-            row.get::<&str, _>("status"),
-            "completed" | "cancelled" | "failed"
-        )
-    {
+    if row.get::<i64, _>("revision") != expected {
+        return Err("version_conflict".into());
+    }
+    // A failed Work can still be given up.
+    if matches!(row.get::<&str, _>("status"), "completed" | "cancelled") {
         return Err("precondition_failed".into());
     }
     let actor = row.get::<&str, _>("actor");
@@ -106,7 +105,7 @@ pub async fn cancel(
         manager,
         key,
         "cancelled",
-        "Cancelled by original owner",
+        "person_cancelled",
     )
     .await?["status"]
         .clone();

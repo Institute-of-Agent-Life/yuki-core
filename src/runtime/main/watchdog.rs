@@ -17,7 +17,7 @@ use crate::{
     },
     store::Store,
 };
-pub(crate) use checks::stopped;
+pub(crate) use checks::{stopped, stopped_work};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::{
@@ -56,7 +56,7 @@ pub(super) async fn configure(
         return Ok(json!({"person":person,"enabled":false}));
     };
     let available: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM proactive_destinations WHERE person=? AND entry=?)",
+        "SELECT EXISTS(SELECT 1 FROM proactive_places WHERE person=? AND entry=?)",
     )
     .bind(person)
     .bind(entry)
@@ -328,21 +328,24 @@ pub enum Step {
     Attempt(Attempt),
     /// The run of this turn is over: settle it from what was delivered.
     Settle(String, i64),
+    /// The process that ran the turns begun before the first time is gone, and so are they; now is the second.
+    Lost(i64, i64),
 }
 pub struct Attempt {
     turn: String,
     now: i64,
     /// Issues seen healthy by now: a turn does not tell them.
     gone: HashSet<Key>,
-    /// Whether the Bot of the person's route is connected.
-    online: bool,
+    /// The place of the person's route and its revision, when it was reachable a moment ago.
+    online: Option<(String, String, String)>,
 }
 
 pub(super) async fn apply(db: &mut SqliteConnection, cfg: &Config, step: &Step) -> Result<Value> {
     match step {
         Step::Register(plan, now) => register(db, plan, *now).await?,
         Step::Attempt(attempt) => return Ok(json!(attempt.start(db, cfg).await?)),
-        Step::Settle(turn, now) => settle(db, turn, *now).await?,
+        Step::Settle(turn, now) => settle(db, turn, *now, false).await?,
+        Step::Lost(since, now) => lost(db, *since, *now).await?,
     }
     Ok(Value::Null)
 }
@@ -442,7 +445,7 @@ impl Attempt {
             return self.note(db, "conversation_busy").await;
         }
         let material = if own {
-            self.own_material(db, &entry).await?
+            self.own_material(db, &person, &entry).await?
         } else {
             self.material(db).await?
         };
@@ -505,9 +508,9 @@ impl Attempt {
         person: &str,
     ) -> Result<std::result::Result<(String, String), &'static str>> {
         let row = sqlx::query(
-            "SELECT r.entry,r.revision,r.enabled,e.closed_at,b.status,d.entry IS NOT NULL AS usable
+            "SELECT r.entry,r.revision,r.enabled,e.closed_at,b.status,d.stage
               FROM proactive_routes r JOIN entries e ON e.id=r.entry LEFT JOIN assignments b ON b.id=e.bot_stage
-              LEFT JOIN proactive_destinations d ON d.person=r.person AND d.entry=r.entry WHERE r.person=?",
+              LEFT JOIN proactive_places d ON d.person=r.person AND d.entry=r.entry WHERE r.person=?",
         )
         .bind(person)
         .fetch_optional(db)
@@ -515,18 +518,24 @@ impl Attempt {
         let Some(row) = row else {
             return Ok(Err("route_none"));
         };
+        let (entry, revision): (String, String) = (row.try_get("entry")?, row.try_get("revision")?);
+        let stage: Option<String> = row.try_get("stage")?;
         Ok(if !row.try_get::<bool, _>("enabled")? {
             Err("route_paused")
         } else if row.try_get::<Option<&str>, _>("status")? != Some("active") {
             Err("route_presence_unavailable")
         } else if row.try_get::<Option<i64>, _>("closed_at")?.is_some() {
             Err("conversation_missing")
-        } else if !row.try_get::<bool, _>("usable")? {
-            Err("route_binding_unavailable")
-        } else if !self.online {
-            Err("route_original_presence_unavailable")
+        } else if let Some(stage) = stage {
+            // What was found reachable is this place as it is set now, not the one before it.
+            let here = (entry, stage, revision);
+            if self.online.as_ref() == Some(&here) {
+                Ok((here.0, here.2))
+            } else {
+                Err("route_original_presence_unavailable")
+            }
         } else {
-            Ok((row.try_get("entry")?, row.try_get("revision")?))
+            Err("route_binding_unavailable")
         })
     }
 
@@ -590,6 +599,7 @@ impl Attempt {
     async fn own_material(
         &self,
         db: &mut SqliteConnection,
+        person: &str,
         here: &str,
     ) -> Result<Option<Material>> {
         let told: Vec<(String, i64)> = sqlx::query_as(
@@ -602,9 +612,11 @@ impl Attempt {
         let names: Vec<String> = told.iter().map(|(work, _)| work.clone()).collect();
         let (mut tasks, mut sources) = (Vec::new(), Vec::new());
         for work in checks::failed(db, Some(&names)).await? {
-            if !told
-                .iter()
-                .any(|(id, revision)| *id == work.id && *revision == work.revision)
+            // Whose task it is, is asked again: nobody is told of another person's.
+            if work.started_by.as_deref() != Some(person)
+                || !told
+                    .iter()
+                    .any(|(id, revision)| *id == work.id && *revision == work.revision)
             {
                 continue;
             }
@@ -652,8 +664,27 @@ fn delivery(state: &str) -> &'static str {
         _ => "unknown",
     }
 }
+/// Before anything runs: a notice an earlier process left under way does not go on. What it had delivered counts.
+async fn lost(db: &mut SqliteConnection, since: i64, now: i64) -> Result<()> {
+    let turns: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM proactive_turns WHERE state='running' AND coalesce(started,0)<? ORDER BY id")
+            .bind(since)
+            .fetch_all(&mut *db)
+            .await?;
+    for turn in turns {
+        sqlx::query(
+            "UPDATE executions SET cancelled=1,state='held' WHERE state IN('pending','running')
+              AND id=(SELECT execution FROM proactive_turns WHERE id=?)",
+        )
+        .bind(&turn)
+        .execute(&mut *db)
+        .await?;
+        settle(db, &turn, now, true).await?;
+    }
+    Ok(())
+}
 /// One complete send stands, however the turn ended; a partial or unknown delivery is never sent again.
-async fn settle(db: &mut SqliteConnection, turn: &str, now: i64) -> Result<()> {
+async fn settle(db: &mut SqliteConnection, turn: &str, now: i64, lost: bool) -> Result<()> {
     let row = sqlx::query(
         "SELECT p.execution,x.cancelled,t.diagnostic FROM proactive_turns p LEFT JOIN executions x ON x.id=p.execution
           LEFT JOIN main_turns t ON t.execution=x.id WHERE p.id=? AND p.state='running'",
@@ -665,9 +696,13 @@ async fn settle(db: &mut SqliteConnection, turn: &str, now: i64) -> Result<()> {
         return Ok(());
     };
     let execution: Option<String> = row.try_get("execution")?;
+    // A send that did not go out through QQ has no parts here, only what became of it. A picture asked for alone
+    // is chosen and sent later: it told nobody anything.
     let sends: Vec<(String, String)> = sqlx::query_as(
         "SELECT o.operation_id,o.state FROM operations o WHERE o.namespace=? AND o.target='send' AND o.parent IS NULL
-          AND EXISTS(SELECT 1 FROM social_plans s WHERE s.namespace=o.namespace AND s.operation_id=o.operation_id) ORDER BY o.rowid",
+          AND (EXISTS(SELECT 1 FROM social_parts p WHERE p.namespace=o.namespace AND p.operation_id=o.operation_id)
+           OR (o.state IN('dispatched','confirmed','unknown') AND (CASE WHEN json_valid(o.payload) THEN coalesce(json_extract(o.payload,'$.text'),'')<>'' END
+             OR NOT EXISTS(SELECT 1 FROM social_images i WHERE i.namespace=o.namespace AND i.operation_id=o.operation_id)))) ORDER BY o.rowid",
     )
     .bind(&execution)
     .fetch_all(&mut *db)
@@ -683,6 +718,12 @@ async fn settle(db: &mut SqliteConnection, turn: &str, now: i64) -> Result<()> {
         .bind(&id)
         .fetch_all(&mut *db)
         .await?;
+        let whole = [state.clone()];
+        let parts = if parts.is_empty() {
+            &whole[..]
+        } else {
+            &parts[..]
+        };
         let parts: Vec<&str> = parts.iter().map(|part| delivery(part)).collect();
         let sent = parts.iter().filter(|part| **part == "succeeded").count();
         messages += sent;
@@ -705,7 +746,7 @@ async fn settle(db: &mut SqliteConnection, turn: &str, now: i64) -> Result<()> {
             .collect();
         deliveries.push(json!({"operation_id":id,"status":status,"parts":parts}));
     }
-    let failure = if execution.is_none() {
+    let failure = if lost || execution.is_none() {
         Some("process_lost")
     } else if row.try_get::<Option<bool>, _>("cancelled")? == Some(true) {
         Some("superseded")
@@ -713,7 +754,15 @@ async fn settle(db: &mut SqliteConnection, turn: &str, now: i64) -> Result<()> {
         row.try_get::<Option<&str>, _>("diagnostic")?.map(code)
     };
     let (state, reason) = if statuses.contains("succeeded") {
-        ("finished", failure)
+        let recovered = failure == Some("process_lost");
+        (
+            "finished",
+            if recovered {
+                Some("recovered_sent")
+            } else {
+                failure
+            },
+        )
     } else if statuses.contains("partial") {
         ("unknown", Some("partial_delivery"))
     } else if statuses.contains("unknown") {
@@ -854,19 +903,12 @@ impl Watchdog {
         });
         self.recover().await?;
         for turn in self.due(now, pace).await? {
-            let stage: Option<String> = sqlx::query_scalar(
-                "SELECT d.stage FROM proactive_turns t JOIN persons p ON p.id=t.person
-                  JOIN proactive_routes r ON r.person=coalesce(p.current_root,p.id)
-                  JOIN proactive_destinations d ON d.person=r.person AND d.entry=r.entry WHERE t.id=?",
-            )
-            .bind(&turn)
-            .fetch_optional(self.store.readers())
-            .await?;
+            let online = self.reachable(&turn).await?;
             let attempt = Attempt {
                 turn,
                 now,
                 gone: self.absent.keys().cloned().collect(),
-                online: stage.is_some_and(|stage| self.hub.session(&stage).is_some()),
+                online,
             };
             match self.write(Step::Attempt(attempt)).await {
                 Ok(outcome) => self.running += usize::from(outcome == "started"),
@@ -877,6 +919,35 @@ impl Watchdog {
             }
         }
         Ok(true)
+    }
+
+    /// The place the person of this turn is written to, while the Bot there is connected. The App and ACP are
+    /// served here and always are.
+    async fn reachable(&self, turn: &str) -> Result<Option<(String, String, String)>> {
+        let row = sqlx::query(
+            "SELECT d.entry,d.stage,r.revision,d.platform,EXISTS(SELECT 1 FROM host_installations i
+               WHERE i.platform=d.platform AND i.bot_stage=d.stage AND i.enabled AND i.online) AS served
+              FROM proactive_turns t JOIN persons p ON p.id=t.person
+              JOIN proactive_routes r ON r.person=coalesce(p.current_root,p.id)
+              JOIN proactive_places d ON d.person=r.person AND d.entry=r.entry WHERE t.id=?",
+        )
+        .bind(turn)
+        .fetch_optional(self.store.readers())
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let stage: String = row.try_get("stage")?;
+        let online = match row.try_get::<&str, _>("platform")? {
+            "qq" => self.hub.session(&stage).is_some(),
+            "app" | "acp" => true,
+            _ => row.try_get("served")?,
+        };
+        Ok(if online {
+            Some((row.try_get("entry")?, stage, row.try_get("revision")?))
+        } else {
+            None
+        })
     }
 
     async fn known(&self, seen: &checks::Observation) -> Result<Known> {
@@ -995,15 +1066,18 @@ pub(crate) async fn health(store: &Store, db: &mut SqliteConnection) -> Result<V
     Ok(health)
 }
 
-/// The scene of a running notice, while its person may still be told there.
-pub(crate) async fn route(db: &mut SqliteConnection, exec: &str) -> Result<Route> {
+/// The scene of a running notice, on whatever platform, while its person may still be told there.
+pub(crate) async fn home(
+    db: &mut SqliteConnection,
+    exec: &str,
+) -> Result<crate::host::personal::delivery::Route> {
     let row = sqlx::query(
-        "SELECT d.entry,d.stage,d.actor_stage,d.target,t.window
+        "SELECT d.entry,d.stage,d.actor_stage,d.platform,d.target,d.bot,t.window
         FROM executions x JOIN proactive_turns p ON p.origin=x.origin AND p.state='running'
         JOIN persons raw ON raw.id=p.person
         JOIN proactive_routes r ON r.person=coalesce(raw.current_root,raw.id) AND r.enabled
           AND r.entry=p.entry AND r.revision=p.route_revision
-        JOIN proactive_destinations d ON d.person=r.person AND d.entry=r.entry AND (d.admin OR p.kind='own_tasks')
+        JOIN proactive_places d ON d.person=r.person AND d.entry=r.entry AND (d.admin OR p.kind='own_tasks')
         JOIN main_turns t ON t.execution=x.id AND t.conversation=d.entry
         JOIN main_windows w ON w.conversation=d.entry AND w.generation=t.window
         WHERE x.id=? AND NOT x.cancelled",
@@ -1012,13 +1086,30 @@ pub(crate) async fn route(db: &mut SqliteConnection, exec: &str) -> Result<Route
     .fetch_optional(db)
     .await?
     .ok_or("proactive_recipient_changed")?;
-    Ok(Route {
+    Ok(crate::host::personal::delivery::Route {
         entry: row.try_get("entry")?,
+        platform: row.try_get("platform")?,
         stage: row.try_get("stage")?,
-        target: row.try_get::<&str, _>("target")?.parse()?,
-        private_stage: Some(row.try_get("actor_stage")?),
+        binding: Some(row.try_get("actor_stage")?),
+        native: row.try_get("target")?,
+        bot: row.try_get("bot")?,
+        generation: row.try_get("window")?,
+        revision: None,
+    })
+}
+/// The same where QQ carries it.
+pub(crate) async fn route(db: &mut SqliteConnection, exec: &str) -> Result<Route> {
+    let home = home(db, exec).await?;
+    if home.platform != "qq" {
+        return Err("no QQ receiver".into());
+    }
+    Ok(Route {
+        entry: home.entry,
+        stage: home.stage,
+        target: home.native.parse()?,
+        private_stage: home.binding,
         group: false,
-        window: row.try_get("window")?,
+        window: home.generation,
         revision: None,
     })
 }
@@ -1054,7 +1145,7 @@ pub(super) async fn refusal(
     let denied = match name {
         "send" => {
             let material: Value = serde_json::from_str(payload)?;
-            let home = route(db, exec).await?;
+            let home = home(db, exec).await?;
             let target = match stored_target(material.get("target"))? {
                 None => return Ok(None),
                 Some(Stored::Target(target)) => Canonical::resolve(db, target).await?,
