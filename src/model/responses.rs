@@ -3,6 +3,16 @@ use crate::{Result, runtime::main::Config};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+/// What OpenRouter calls its search: the tool, and each use of it in an answer.
+pub(crate) const OPENROUTER_SEARCH: &str = "openrouter:web_search";
+/// Whether a tool of a Responses body is the provider's own search.
+pub(crate) fn searches(tool: &Value) -> bool {
+    matches!(
+        tool["type"].as_str(),
+        Some("web_search" | OPENROUTER_SEARCH)
+    )
+}
+
 pub fn request(layout: Value, cfg: &Config, task: Option<&Task>) -> Result<Value> {
     let legacy = cfg.protocol == super::wire::Protocol::DeepseekResponsesLegacy;
     let native = cfg.native_web_search && task.is_none();
@@ -15,6 +25,13 @@ pub fn request(layout: Value, cfg: &Config, task: Option<&Task>) -> Result<Value
     } else {
         cfg.tool_choice.as_deref().unwrap_or("auto")
     };
+    let vendor = cfg
+        .profile_binding
+        .as_ref()
+        .and_then(|binding| binding.profile["provider"].as_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    let vendor = vendor.as_str();
     if legacy && choice == "none" && native {
         return Err("legacy Responses cannot suppress declared native tools".into());
     }
@@ -41,7 +58,11 @@ pub fn request(layout: Value, cfg: &Config, task: Option<&Task>) -> Result<Value
         }
     }
     if native {
-        tools.push(json!({"type":"web_search"}));
+        tools.push(match vendor {
+            "openrouter" => json!({"type":OPENROUTER_SEARCH}),
+            "doubao" => json!({"type":"web_search","sources":["doubao"]}),
+            _ => json!({"type":"web_search"}),
+        });
     }
     if !tools.is_empty() {
         body["tools"] = json!(tools);
@@ -60,6 +81,13 @@ pub fn request(layout: Value, cfg: &Config, task: Option<&Task>) -> Result<Value
         body["store"] = json!(false);
         let mut include = vec!["reasoning.encrypted_content"];
         if native {
+            // A search on its own is never continued, and some compatible services take nothing else here.
+            if !vendor.is_empty()
+                && vendor != "openai"
+                && body["tools"].as_array().map(Vec::len) == Some(1)
+            {
+                include.clear();
+            }
             include.push("web_search_call.action.sources");
         }
         body["include"] = json!(include);
@@ -132,6 +160,8 @@ pub fn decode(raw: &str, task: Option<&Task>, cfg: &Config) -> Result<Turn> {
                     );
                 }
             }
+            // It tells of no sources and is nothing to continue from (oracle passes over it).
+            Some(OPENROUTER_SEARCH) if cfg.native_web_search => {}
             Some("web_search_call") => {
                 if !cfg.native_web_search
                     || task.is_some()

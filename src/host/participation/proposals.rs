@@ -135,7 +135,8 @@ pub(super) async fn submit(
         key: key.into(),
         body: json!({"text":c.params["text"],"context":contexts}).to_string(),
     });
-    let result = main::apply(db, c.config.as_ref().ok_or("Main unavailable")?, &action).await?;
+    let config = c.config.as_ref().ok_or("Main unavailable")?;
+    let result = main::apply(db, config, &action).await?;
     let execution = result["execution"]
         .as_str()
         .ok_or("missing original SELF execution")?;
@@ -150,8 +151,11 @@ pub(super) async fn submit(
         .bind(execution)
         .bind(&c.plugin)
         .bind(key)
-        .execute(db)
+        .execute(&mut *db)
         .await?;
+    // Named by what Yuki was told to do, as every initiative upstream's `_dispatch` starts.
+    let goal = c.params["text"].as_str().ok_or("proposal text required")?;
+    crate::work::open(db, config, execution, goal).await?;
     Ok(json!({"execution":execution,"newly_accepted":true}))
 }
 

@@ -28,6 +28,7 @@ pub async fn apply(db: &mut SqliteConnection, key: &str, person: &str) -> Result
             .await?;
     let family = serde_json::to_string(&members)?;
     let ids:Vec<i64>=sqlx::query_scalar("SELECT e.id FROM events e LEFT JOIN entries d ON d.id=e.entry_id LEFT JOIN assignments a ON a.id=d.actor_stage WHERE e.raw_actor IN(SELECT value FROM json_each(?1)) OR (d.scope='private' AND a.original_person IN(SELECT value FROM json_each(?1))) ORDER BY e.id").bind(&family).fetch_all(&mut *db).await?;
+    crate::social::send::keep_in_flight(db, &family, &serde_json::to_string(&ids)?).await?;
     let r = owner_erasure::erase_sources(db, key, person, ids, Some(&family)).await?;
     let mark = r["watermark"].as_i64().ok_or("missing erasure watermark")?;
     // Changes only name/family-owned rows and derived facts. A reused transport

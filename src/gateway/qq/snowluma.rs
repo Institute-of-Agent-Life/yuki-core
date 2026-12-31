@@ -3,7 +3,7 @@ use super::{
     early::{self, Gap, Missed},
     frame,
 };
-use crate::{Result, ingress::group_recovery};
+use crate::{Result, gateway::health::Owner, ingress::group_recovery};
 use axum::{
     Json, Router,
     extract::{
@@ -137,6 +137,15 @@ async fn upgrade(
     })
 }
 
+/// Whether this deployment brings its own SnowLuma.
+pub(super) fn configured() -> bool {
+    std::env::var("COMPOSE_PROFILES").is_ok_and(|profiles| {
+        profiles
+            .split(',')
+            .any(|name| name.trim().eq_ignore_ascii_case("snowluma"))
+    }) || crate::host::personal::snowluma_display::configured()
+}
+
 pub(super) struct Health {
     pub(super) snow: bool,
     online: bool,
@@ -148,6 +157,8 @@ pub(super) struct Health {
     stale_after: Duration,
     /// Its peer sends heartbeats, so their absence says something.
     beats: bool,
+    /// When it was last well, in seconds.
+    success: i64,
     /// Told each time it is well again after it said that it was not.
     recovered: Arc<Notify>,
 }
@@ -171,6 +182,7 @@ impl Health {
             beat: Instant::now(),
             stale_after: Duration::from_secs(75),
             beats: false,
+            success: now(),
             recovered: Arc::default(),
         }
     }
@@ -187,6 +199,8 @@ struct Activity {
 
 pub(super) struct Monitor {
     activity: Arc<Mutex<Activity>>,
+    /// The last time a connection that is gone was well, once there was one.
+    gone: Mutex<Option<i64>>,
     pub(super) missed: Arc<Missed>,
     max_age: i64,
     started: i64,
@@ -196,6 +210,7 @@ impl Monitor {
     pub(super) fn new() -> Self {
         Self {
             activity: Arc::default(),
+            gone: Mutex::default(),
             missed: Arc::default(),
             max_age: crate::settings::get().qq.catchup_seconds,
             started: now_millis(),
@@ -208,6 +223,10 @@ impl Monitor {
 
     /// A connection that is gone was gone since the last thing it said.
     pub(super) fn lost(&self, bot: &str, health: &Health) {
+        {
+            let mut gone = self.gone.lock().unwrap();
+            *gone = (*gone).max(Some(health.success));
+        }
         let quiet = i64::try_from(health.last.elapsed().as_secs()).unwrap_or(i64::MAX);
         self.disconnected_at(bot, now().saturating_sub(quiet));
     }
@@ -225,6 +244,38 @@ impl Monitor {
     fn begin(&self, bot: &str) {
         let mut activity = self.activity.lock().unwrap();
         activity.disconnected.entry(bot.to_owned()).or_default();
+    }
+
+    /// Upstream's `OneBotConnectionMonitor.health`. None before the first connection.
+    pub(super) fn health(&self, inner: &Inner) -> Option<Owner> {
+        let active = inner.active.lock().unwrap();
+        let gone = *self.gone.lock().unwrap();
+        if active.is_empty() {
+            return gone.map(|success| Owner {
+                enabled: true,
+                running: false,
+                healthy: Some(false),
+                error: Some("disconnected"),
+                success: Some(success),
+            });
+        }
+        let any = |wrong: fn(&Health) -> bool| active.values().any(|peer| wrong(&peer.health));
+        let error = if any(|h| !h.online) {
+            Some("qq_offline")
+        } else if any(|h| !h.good) {
+            Some("snowluma_receive_stalled")
+        } else if any(|h| h.beat.elapsed() > h.stale_after) {
+            Some("heartbeat_stale")
+        } else {
+            None
+        };
+        Some(Owner {
+            enabled: true,
+            running: true,
+            healthy: Some(error.is_none()),
+            error,
+            success: active.values().map(|peer| peer.health.success).max(),
+        })
     }
 
     fn state(&self, inner: &Inner) -> Value {
@@ -316,8 +367,11 @@ fn beat(inner: &Inner, bot: &str, session: u64, status: &Value) {
         h.good = status["good"].as_bool().unwrap_or(h.good);
         if !h.online || !h.good {
             inner.monitor.disconnected(bot);
-        } else if !well {
-            h.recovered.notify_one();
+        } else {
+            h.success = now();
+            if !well {
+                h.recovered.notify_one();
+            }
         }
     }
 }

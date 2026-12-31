@@ -209,7 +209,7 @@ async fn ready(State(store): State<store::Store>) -> (StatusCode, Json<serde_jso
         Json(json!({"ready":ready})),
     )
 }
-async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
+async fn health(State(store): State<store::Store>) -> std::result::Result<Json<Value>, StatusCode> {
     let database = store.health().await;
     let mut health = json!(database);
     health["version"] = json!(VERSION);
@@ -239,7 +239,7 @@ async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
     let (_, vector_running) = worker("memory_vectors");
     health["runtime_work"] = store.active_turns.runtime_status(work, work_running);
     health["watchdog"] = store.active_turns.watchdog.status();
-    health["plugin_system_enabled"] = json!(store.host.is_some());
+    health["plugin_system_enabled"] = json!(settings::get().plugins.on());
     health["llm_configured"] = json!(model::profile_store::runtime::configured(&store).await);
     health["web_configured"] = json!(
         store
@@ -265,6 +265,32 @@ async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
     health["memory_maintenance_running"] = maintenance["running"].clone();
     health["memory_maintenance_last_success_at"] = maintenance["last_success_at"].clone();
     health["plugin_running_count"] = maintenance["plugin_count"].clone();
+    // A failed read of who is registered fails the answer, as upstream's does; a store that cannot be read at all has
+    // been told above.
+    let platforms = if database.reader_ok {
+        gateway::health::platforms(&store)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    } else {
+        Default::default()
+    };
+    health["onebot_connected"] = json!(
+        platforms
+            .get("qq")
+            .is_some_and(|qq| qq.connected && qq.summary()["healthy"] != false)
+    );
+    health["telegram_gateway"] = platforms
+        .get("telegram")
+        .filter(|telegram| telegram.owner.is_some())
+        .map_or_else(
+            || json!({"enabled":false,"running":false,"healthy":null}),
+            |telegram| telegram.summary(),
+        );
+    health["gateways"] = platforms
+        .iter()
+        .map(|(name, platform)| (name.clone(), platform.summary()))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
     if store
         .profile_files
         .as_ref()
@@ -277,9 +303,10 @@ async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
         || (work && !work_running)
         || (automation && !automation_running)
         || health["memory"]["degraded"] == true
-        || health["memory_self_reflection"].is_null();
+        || health["memory_self_reflection"].is_null()
+        || platforms.values().any(|platform| platform.failing());
     health["status"] = json!(if degraded { "degraded" } else { "ok" });
-    Json(health)
+    Ok(Json(health))
 }
 
 async fn close_writer(store: &store::Store) {
@@ -372,6 +399,7 @@ async fn execute(args: Args) -> Result<()> {
         | Action::Setup { .. }
         | Action::RenderSnowlumaConfig { .. }
         | Action::RenderSnowlumaRuntime { .. }
+        | Action::Gateway { .. }
         | Action::SnowlumaRuntime
         | Action::CheckModel
         | Action::CheckInstall
@@ -619,6 +647,7 @@ async fn execute(args: Args) -> Result<()> {
             if let Some(runner) = runner {
                 runner.abort();
                 let _ = runner.await;
+                runtime::main::cut(&store).await;
             }
             control.abort();
             let _ = control.await;

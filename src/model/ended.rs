@@ -11,7 +11,9 @@ pub(crate) const UNSUPPORTED: &str = "LLMUnsupportedFeatureError";
 /// No usable profile, or none of its key.
 pub(crate) const UNCONFIGURED: &str = "LLMConfigurationError";
 const UNAVAILABLE: &str = "LLMUnavailableError";
-/// The process ended while its request was out.
+/// Yuki cut her own request; its Work asks again.
+pub(crate) const CANCELLED: &str = "activation_cancelled";
+/// The process died while its request was out.
 pub(crate) const LOST: &str = "work_response_not_persisted";
 
 /// Why `logical` got no answer to go on from: that of the last attempt that sent something, if any did.
@@ -71,6 +73,7 @@ fn named(
         ("unknown" | "dispatched", _) => match diagnostic {
             Some("timeout") => "LLMTimeoutError",
             None | Some("interrupted") => LOST,
+            Some(super::retry::CUT) => CANCELLED,
             Some(_) => UNAVAILABLE,
         },
         _ => match response.and_then(answered::incomplete) {

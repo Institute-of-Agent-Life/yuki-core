@@ -24,7 +24,7 @@ static REQUESTS: LazyLock<Option<Semaphore>> = LazyLock::new(|| {
 });
 
 fn client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+    Ok(crate::https::client()?
         .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
         .timeout(crate::settings::get().embedding.request_timeout)
         .redirect(reqwest::redirect::Policy::none())

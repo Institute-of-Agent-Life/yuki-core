@@ -224,6 +224,7 @@ pub async fn wake(
         if delegated { "child" } else { "resume" },
     )
     .await?;
+    unread(conn, work, &exec).await?;
     // Why it had failed is over with that.
     sqlx::query("UPDATE work_admin_metadata SET reason=NULL WHERE work=?1 AND EXISTS(SELECT 1 FROM work_nodes WHERE id=?1 AND status='failed')")
         .bind(work)
@@ -241,6 +242,36 @@ pub async fn wake(
         .execute(conn)
         .await?;
     Ok(exec)
+}
+/// What an ended run of `work` had put into a request no provider took is said to `run` (oracle: it stays `staged`):
+/// the messages, which the run's own first words already hold, and the private mail.
+pub(crate) async fn unread(conn: &mut SqliteConnection, work: &str, run: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE main_inputs SET execution=?2,consumed=0,asked=NULL WHERE consumed AND asked IN(SELECT logical FROM unread_requests WHERE work=?1)
+         AND event IS NOT (SELECT source FROM executions WHERE id=main_inputs.execution)
+         AND event NOT IN(SELECT source FROM invalidated_sources)",
+    )
+    .bind(work)
+    .bind(run)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT execution,event FROM main_inputs WHERE execution=?")
+        .bind(run)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "UPDATE work_consumption SET watermark=min(watermark,coalesce((SELECT min(r.mail_before) FROM unread_requests u
+          JOIN model_requests r ON r.id=u.logical WHERE u.work=?1),watermark)) WHERE work=?1",
+    )
+    .bind(work)
+    .execute(&mut *conn)
+    .await?;
+    // It is given back once.
+    sqlx::query("UPDATE model_requests SET mail_before=NULL WHERE mail_before IS NOT NULL AND id IN(SELECT logical FROM unread_requests WHERE work=?)")
+        .bind(work)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 pub async fn terminal(
     conn: &mut SqliteConnection,

@@ -41,8 +41,10 @@ def run(ctx, sdk, install, peer_type):
             frame['message_seq'] = sequence
         return frame
 
-    def send_record(peer, native, key):
-        peer.send(packet(100, native, [{'type': 'record', 'data': {'file': key}}], sequence=native))
+    words = [{'type': 'text', 'data': {'text': '听一下'}}]
+
+    def send_record(peer, native, key, *said):
+        peer.send(packet(100, native, [{'type': 'record', 'data': {'file': key}}, *said], sequence=native))
         request = peer.receive()
         ctx.equal('QQ conversion uses original receiver and recording', (request['action'], request['params']),
                   ('get_record', {'file': key, 'out_format': 'mp3'}))
@@ -148,7 +150,7 @@ target_image_digest="{digest}"
                 ctx.equal('only one Host processor call was opened',
                           owner.rows("SELECT count(*) FROM host_calls WHERE method='media.process'"), [(1,)])
                 started = time.monotonic()
-                send_record(a, 104, 'failed-record')
+                send_record(a, 104, 'failed-record', *words)
                 failed = find(104)
                 pending = owner.until(lambda: next((
                     json.loads(p.read_bytes())['params'] for p in folder.glob('call-*.json')
@@ -173,7 +175,7 @@ target_image_digest="{digest}"
                 duplicate = find(901)
         config.write_text(config.read_text().replace('root_slots=8', 'root_slots=1'), encoding='utf-8')
         with owner.svc.running(environment=env), closing(Peer(owner.svc.address, '100', env['YUKI_TEST_QQ_A'])) as a:
-            a.send(packet(100, 105, [{'type':'record','data':{'file':'single-slot-record'}}], sequence=105))
+            a.send(packet(100, 105, [{'type':'record','data':{'file':'single-slot-record'}}, *words], sequence=105))
             limited = find(105)
             last, q = owner.wire(main)
             shown = '\n'.join(m.get('content','') for m in last['messages'] if isinstance(m.get('content'),str))
@@ -193,7 +195,7 @@ target_image_digest="{digest}"
                  closing(Peer(owner.svc.address, '100', env['YUKI_TEST_QQ_A'])) as a:
                 owner.until((folder/'ready.json').exists)
                 owner.until(lambda: owner.rows('SELECT online FROM host_installations') == [(1,)])
-                send_record(a, native, 'record-under-' + name)
+                send_record(a, native, 'record-under-' + name, *words)
                 sent = time.monotonic()
                 held = find(native)
                 last, q = owner.wire(main)
@@ -205,6 +207,23 @@ target_image_digest="{digest}"
                     "SELECT count(*) FROM host_calls WHERE method='media.process'"), [(opened,)])
                 reply(q, 'received metadata within the limit')
                 owner.finished(held)
+        # A recording that is all there is, and is not heard (upstream services/processor.py:882-886, 1331-1337).
+        (folder/'ready.json').unlink()
+        with owner.svc.running(environment={**env, 'ASR_TIMEOUT_SECONDS': '1'}), \
+             closing(Peer(owner.svc.address, '100', env['YUKI_TEST_QQ_A'])) as a:
+            owner.until((folder/'ready.json').exists)
+            owner.until(lambda: owner.rows('SELECT online FROM host_installations') == [(1,)])
+            send_record(a, 108, 'record-alone')
+            alone = find(108)
+            told = a.receive()
+            a.send({'echo': told['echo'], 'status': 'ok', 'retcode': 0, 'data': {'message_id': 9108}})
+            ctx.equal('a recording that is all there is and is not heard is answered with why, in upstream words',
+                      (told['action'], told['params']['group_id'], told['params']['message']),
+                      ('send_group_msg', 702, [{'type': 'text', 'data': {'text': '语音识别超时，请稍后重试。'}}]))
+            owner.finished(alone)
+            ctx.equal('and no model is asked about it', (main.wires.empty(), upstream.wires.empty(), owner.rows(
+                'SELECT count(*) FROM model_requests r JOIN activations a ON a.id=r.activation JOIN executions x ON x.id=a.execution'
+                ' WHERE x.source=?', alone)), (True, True, [(0,)]))
         return {'source':source,'other_receiver':duplicate,'quote':quoted,
                 'provider':receipt,'transcript_in_main':True,'paid_calls':0,
                 'unavailable':{'source':failed,'provider':no_transcript,'elapsed_seconds':elapsed},

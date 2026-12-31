@@ -77,6 +77,13 @@ pub(super) fn upkeep(config: &mut Config) {
     }
 }
 
+impl Settings {
+    /// Whether the plugins a person added run.
+    pub(crate) fn on(&self) -> bool {
+        self.enabled == Some(true)
+    }
+}
+
 impl Family for Settings {
     const WITHOUT_EFFECT: &'static [Unsupported] = &[
         Unsupported("PLUGIN_DIRECTORY", &["plugins"]),
@@ -99,7 +106,7 @@ impl Family for Settings {
     /// Upstream's switch governs the plugins a person adds. What upstream has built in and this
     /// Host runs as an official plugin, the environment tools among them, is not one of those.
     fn apply(&self, config: &mut Config, _data: &Path) -> Result<()> {
-        if self.enabled != Some(true) {
+        if !self.on() {
             let (kept, off): (Vec<_>, Vec<_>) = std::mem::take(&mut config.plugins)
                 .into_iter()
                 .partition(|install| install.namespace.starts_with(OFFICIAL));
