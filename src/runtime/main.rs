@@ -438,6 +438,8 @@ pub fn start(
 
 struct Job {
     entry: String,
+    /// Whether it runs a subtask.
+    child: bool,
     cancel: watch::Sender<bool>,
     task: tokio::task::Id,
 }
@@ -609,19 +611,29 @@ impl Runner {
                 let _ = job.cancel.send(true);
             }
         }
-        let rows=sqlx::query("SELECT x.id,l.lane,x.source IS NOT NULL AS foreground FROM executions x JOIN main_turns t ON t.execution=x.id JOIN main_work_lanes l ON l.execution=x.id WHERE x.state IN ('pending','running')
-          AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions suspended WHERE suspended.work=x.work_id) AND t.ready_after<=? AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
+        let most = crate::settings::get()
+            .tooling
+            .subagent_runs
+            .unwrap_or(usize::MAX);
+        let mut children = self.active.values().filter(|job| job.child).count();
+        let rows=sqlx::query("SELECT x.id,l.lane,x.source IS NOT NULL AS foreground,EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work WHERE r.execution=x.id AND w.parent IS NOT NULL) AS child FROM executions x JOIN main_turns t ON t.execution=x.id JOIN main_work_lanes l ON l.execution=x.id WHERE x.state IN ('pending','running')
+          AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions suspended WHERE suspended.work=x.work_id) AND t.ready_after<=?1 AND NOT (?2 AND child) AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
           WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions paused WHERE paused.work=p.work_id)) ORDER BY t.rowid LIMIT 32")
-          .bind(timestamp).fetch_all(self.store.readers()).await?;
+          .bind(timestamp).bind(children>=most).fetch_all(self.store.readers()).await?;
         for row in rows {
             let exec: String = row.try_get("id")?;
             let entry: String = row.try_get("lane")?;
             if self.active.len() >= 32 {
                 break;
             }
+            let child: bool = row.try_get("child")?;
+            if child && children >= most {
+                continue;
+            }
             if !busy.insert(entry.clone()) {
                 continue;
             }
+            children += usize::from(child);
             let (tx, rx) = watch::channel(false);
             let (store, cfg, client, data) = (
                 self.store.clone(),
@@ -668,6 +680,7 @@ impl Runner {
                 exec,
                 Job {
                     entry,
+                    child,
                     cancel: tx,
                     task: task.id(),
                 },

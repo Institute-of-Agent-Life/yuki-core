@@ -35,6 +35,16 @@ pub(crate) async fn retain(
         }
         return Ok(Some((handle, hash)));
     }
+    if let Some(seconds) = crate::settings::get().tooling.retention {
+        sqlx::query(
+            "UPDATE tool_artifacts SET body=NULL WHERE body IS NOT NULL AND execution!=?
+            AND handle IN(SELECT handle FROM tool_artifact_times WHERE stored<=unixepoch()-?)",
+        )
+        .bind(exec)
+        .bind(seconds)
+        .execute(&mut *conn)
+        .await?;
+    }
     let bytes = i64::try_from(raw.len())?;
     let used: i64 = sqlx::query_scalar(
         "SELECT coalesce(sum(length(CAST(body AS BLOB))),0) FROM tool_artifacts",
@@ -56,6 +66,37 @@ pub(crate) async fn retain(
     Ok(Some((handle, hash)))
 }
 
+/// The entries of the longest list anywhere in a value.
+fn longest(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .map(longest)
+            .max()
+            .unwrap_or(0)
+            .max(items.len()),
+        Value::Object(fields) => fields.values().map(longest).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+/// The same value with no list longer than `most`.
+fn shortened(value: &Value, most: usize) -> Value {
+    match value {
+        Value::Array(items) => items
+            .iter()
+            .take(most)
+            .map(|v| shortened(v, most))
+            .collect(),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(name, v)| (name.clone(), shortened(v, most)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 // The limit includes the complete JSON model receipt. A stored array length describes only
 // that artifact; an original query's total and next_cursor have independent meanings.
 pub async fn present(
@@ -66,13 +107,36 @@ pub async fn present(
     limit: usize,
     quota: i64,
 ) -> Result<Value> {
-    if size(&original) <= limit {
+    let set = &crate::settings::get().tooling;
+    let mut most = set.items.filter(|most| longest(&original) > *most);
+    if most.is_some() {
+        // A page of a stored result is what the model asked for; it is not stored again.
+        let page: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE namespace=? AND operation_id=? AND target='read_result')",
+        )
+        .bind(exec)
+        .bind(op)
+        .fetch_one(&mut *conn)
+        .await?;
+        most = most.filter(|_| !page);
+    }
+    let fits = size(&original) <= limit;
+    if fits && most.is_none() {
         return Ok(original);
     }
     let raw = original.to_string();
-    let artifact = retain(conn, exec, op, &raw, quota).await?;
+    let artifact = if set.stores {
+        retain(conn, exec, op, &raw, quota).await?
+    } else {
+        None
+    };
+    let reason = match (&artifact, fits) {
+        (None, _) if set.stores => "storage_full",
+        (_, true) => "items",
+        _ => "size",
+    };
     let cursor = original["result"].get("next_cursor").cloned();
-    let mut out = json!({"id":op,"state":original["state"],"result":{"truncated":true,"reason":if artifact.is_some(){"size"}else{"storage_full"},"total":original["result"].get("total")}});
+    let mut out = json!({"id":op,"state":original["state"],"result":{"truncated":true,"reason":reason,"total":original["result"].get("total")}});
     if let Some(cursor) = cursor {
         out["result"]["next_cursor"] = cursor;
     }
@@ -80,7 +144,11 @@ pub async fn present(
         // read_more holds read_result's own parameters, so the model passes it back unchanged.
         out["result"]["read_more"] = json!({"handle":h});
     }
-    let text = original.get("result").unwrap_or(&original).to_string();
+    let shown = original.get("result").unwrap_or(&original);
+    let text = match most {
+        Some(most) => shortened(shown, most).to_string(),
+        None => shown.to_string(),
+    };
     out["result"]["preview"] = json!("");
     let chars: Vec<_> = text.chars().take(limit).collect();
     let mut low = 0;
@@ -116,6 +184,18 @@ pub async fn authorize(
     .fetch_optional(&mut *conn)
     .await?
     .ok_or("artifact unavailable")?;
+    if let Some(seconds) = crate::settings::get().tooling.retention {
+        let expired: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM tool_artifact_times WHERE handle=? AND stored<=unixepoch()-?)",
+        )
+        .bind(handle)
+        .bind(seconds)
+        .fetch_one(&mut *conn)
+        .await?;
+        if expired {
+            return Err("artifact unavailable".into());
+        }
+    }
     effects::authorize(conn, &owner, actor, false).await?;
     crate::operator::domain::trace::authorize_artifact(conn, handle, actor).await?;
     if owner != exec {

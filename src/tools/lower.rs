@@ -481,6 +481,12 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     _ => wire.insert(key.clone(), value.clone()),
                 };
             }
+            if let (Computer, Some((side, pixels))) =
+                (tool, crate::settings::get().tooling.screenshot)
+            {
+                wire.insert("max_dimension".into(), json!(side));
+                wire.insert("max_pixels".into(), json!(pixels));
+            }
             Request::Sandbox(
                 tool.method().expect("sandbox tool method"),
                 Value::Object(wire),

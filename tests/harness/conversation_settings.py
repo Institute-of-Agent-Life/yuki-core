@@ -66,7 +66,7 @@ def scenes(ctx):
         reply(answer, calls=[call("page", "read_chat", {})])
         raw, answer = model.receive(timeout=12)
         found = [json.loads(m["content"]) for m in json.loads(raw)["messages"] if m.get("tool_call_id") == "page"]
-        return found[0]["result"]["returned_count"], answer
+        return found[0]["returned_count"], answer
 
     with Recorder() as model:
         with d.running():
