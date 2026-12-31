@@ -66,6 +66,7 @@ def scenes(ctx):
 
         with d.running(AGENT_TOOL_RESULT_MAX_CHARACTERS="64000", TOOLING_RESULT_ITEM_LIMIT="1",
                        TOOLING_RESULT_ARTIFACT_ENABLED="false", SUBAGENT_CONCURRENCY="1"), closing(d.connect()) as peer:
+            prove(peer, "100")
             packet, _, answer = said(peer, "again")
             raw, answer = ask(answer, ("page", "read_chat", {"order": "oldest"}))
             page = json.loads(result(raw, "page"))

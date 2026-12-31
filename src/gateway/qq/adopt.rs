@@ -5,10 +5,10 @@
 //! that holds ONEBOT_ACCESS_TOKEN and proves its number becomes the Bot, once and for good. With
 //! one, that Bot is used again. With more than one, or with a Bot an operator closed, nothing is
 //! chosen: `[qq]` must then name every Bot and the designated ingress.
-use super::{Admission, Bot, Config, Hub, IDENTITY, Inner, Join, connection, identity, snowluma};
+use super::{Admission, Bot, Config, Hub, IDENTITY, Inner, Join, connection, proved, snowluma};
 use crate::{Result, identity::assignment, store::Mutation, store::Store};
 use axum::{
-    extract::ws::{WebSocket, WebSocketUpgrade},
+    extract::ws::{Message, WebSocket, WebSocketUpgrade},
     http::HeaderMap,
     response::Response,
 };
@@ -32,7 +32,7 @@ pub(super) enum Known {
 pub(super) struct Adoption {
     store: Store,
     data: PathBuf,
-    /// One connection is examined at a time.
+    /// One connection at a time decides who the Bot is.
     turn: tokio::sync::Mutex<()>,
 }
 
@@ -110,37 +110,54 @@ pub(super) fn upgrade(
     ws.on_upgrade(move |socket| examine(hub, bot, token, socket))
 }
 
+/// Every connection proves its account here before it waits for its turn, so one that finds the Bot
+/// chosen by an earlier one is held to the same proof.
 async fn examine(hub: Hub, bot: String, token: String, mut socket: WebSocket) {
-    let inner = match adopt(&hub, &bot, &mut socket).await {
+    let mut held = Vec::new();
+    let deadline = tokio::time::Instant::now() + IDENTITY;
+    if let Err(reason) = proved(&bot, 0, &mut socket, &mut held, deadline).await {
+        return snowluma::refuse(socket, reason).await;
+    }
+    let inner = match adopt(&hub, &bot).await {
         Ok(inner) => inner,
         Err(reason) => return snowluma::refuse(socket, reason).await,
     };
     let Admission::Current(generation) = inner.credentials.admit(&bot, &token) else {
         return snowluma::refuse(socket, "unavailable").await;
     };
+    serve(inner, bot, socket, held, generation).await;
+}
+
+/// A SnowLuma connection of an adopted Bot after a restart or a reconnection.
+pub(super) async fn again(inner: Arc<Inner>, bot: String, mut socket: WebSocket, generation: u64) {
+    let mut held = Vec::new();
+    let deadline = tokio::time::Instant::now() + IDENTITY;
+    match proved(&bot, 0, &mut socket, &mut held, deadline).await {
+        Ok(()) => serve(inner, bot, socket, held, generation).await,
+        Err(reason) => snowluma::refuse(socket, reason).await,
+    }
+}
+
+async fn serve(
+    inner: Arc<Inner>,
+    bot: String,
+    socket: WebSocket,
+    held: Vec<Message>,
+    generation: u64,
+) {
     let session = inner
         .next
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    connection(inner, bot, socket, session, Join::Snow(generation)).await;
+    connection(inner, bot, socket, held, (session, Join::Snow(generation))).await;
 }
 
 /// The configured gateway, set up for this Bot if no other was first. The caller still admits the
 /// Bot under its key: this decides who the Bot of the deployment is, not whether this one is it.
-async fn adopt(
-    hub: &Hub,
-    bot: &str,
-    socket: &mut WebSocket,
-) -> std::result::Result<Arc<Inner>, &'static str> {
+async fn adopt(hub: &Hub, bot: &str) -> std::result::Result<Arc<Inner>, &'static str> {
     let adoption = hub.0.adoption.as_ref().ok_or("unavailable")?;
     let _turn = adoption.turn.lock().await;
     if let Some(inner) = hub.inner() {
         return Ok(inner.clone());
-    }
-    // The header is a claim. The account the gateway is signed in to is the proof.
-    match tokio::time::timeout(IDENTITY, identity(bot, 0, socket)).await {
-        Ok(Ok(true)) => {}
-        Ok(Ok(false)) => return Err("identity_mismatch"),
-        _ => return Err("identity_unverified"),
     }
     configure(hub, adoption, bot).await.map_err(|error| {
         eprintln!(
