@@ -35,7 +35,7 @@ pub(crate) struct Settings {
     pub(crate) worker_interval: Duration,
     /// Whole seconds before a refusal that proves no work was done is asked again.
     pub(crate) retry_seconds: i64,
-    /// Requests under way at once. Unset, there is no limit.
+    /// Requests under way at once.
     pub(crate) http_concurrency: Option<usize>,
     pub(crate) cache_seconds: i64,
     pub(crate) cache_entries: i64,
@@ -165,19 +165,20 @@ impl Family for Settings {
             worker_interval: duration(
                 env,
                 "MEMORY_EMBEDDING_WORKER_INTERVAL_SECONDS",
-                Duration::from_millis(300),
+                Duration::from_secs(5),
             )?,
             retry_seconds: seconds(env, "MEMORY_EMBEDDING_RETRY_INITIAL_SECONDS")?
                 .map_or(30, |seconds| seconds.ceil() as i64),
             http_concurrency: env
                 .integer("MEMORY_EMBEDDING_HTTP_CONCURRENCY", 1..=1024)?
                 .map(usize::try_from)
-                .transpose()?,
+                .transpose()?
+                .or(Some(2)),
             cache_seconds: seconds(env, "MEMORY_EMBEDDING_QUERY_CACHE_TTL_SECONDS")?
-                .map_or(300, |seconds| seconds.ceil() as i64),
+                .map_or(600, |seconds| seconds.ceil() as i64),
             cache_entries: env
                 .integer("MEMORY_EMBEDDING_QUERY_CACHE_MAX_ENTRIES", 1..=i64::MAX)?
-                .unwrap_or(256),
+                .unwrap_or(512),
         })
     }
     fn apply(&self, config: &mut Config, _data: &Path) -> Result<()> {
@@ -281,22 +282,22 @@ mod tests {
     fn times_and_counts_replace_the_hosts_own() {
         let unset = given(&[]).unwrap().embedding;
         assert_eq!(unset.request_timeout, Duration::from_secs(20));
-        assert_eq!(unset.worker_interval, Duration::from_millis(300));
-        assert_eq!((unset.retry_seconds, unset.http_concurrency), (30, None));
-        assert_eq!((unset.cache_seconds, unset.cache_entries), (300, 256));
+        assert_eq!(unset.worker_interval, Duration::from_secs(5));
+        assert_eq!((unset.retry_seconds, unset.http_concurrency), (30, Some(2)));
+        assert_eq!((unset.cache_seconds, unset.cache_entries), (600, 512));
         let set = given(&[
             ("MEMORY_EMBEDDING_REQUEST_TIMEOUT_SECONDS", "1.5"),
             ("MEMORY_EMBEDDING_WORKER_INTERVAL_SECONDS", "0.0000001"),
             ("MEMORY_EMBEDDING_RETRY_INITIAL_SECONDS", "0.2"),
-            ("MEMORY_EMBEDDING_HTTP_CONCURRENCY", "2"),
-            ("MEMORY_EMBEDDING_QUERY_CACHE_TTL_SECONDS", "600"),
-            ("MEMORY_EMBEDDING_QUERY_CACHE_MAX_ENTRIES", "512"),
+            ("MEMORY_EMBEDDING_HTTP_CONCURRENCY", "3"),
+            ("MEMORY_EMBEDDING_QUERY_CACHE_TTL_SECONDS", "300"),
+            ("MEMORY_EMBEDDING_QUERY_CACHE_MAX_ENTRIES", "256"),
         ])
         .unwrap()
         .embedding;
         assert_eq!(set.request_timeout, Duration::from_millis(1500));
         assert_eq!(set.worker_interval, Duration::from_millis(1));
-        assert_eq!((set.retry_seconds, set.http_concurrency), (1, Some(2)));
-        assert_eq!((set.cache_seconds, set.cache_entries), (600, 512));
+        assert_eq!((set.retry_seconds, set.http_concurrency), (1, Some(3)));
+        assert_eq!((set.cache_seconds, set.cache_entries), (300, 256));
     }
 }

@@ -41,7 +41,7 @@ pub(crate) struct Spec {
     pub sensitive: bool,
     settings_fields: Vec<String>,
     pub category: String,
-    /// Upstream's value where nothing sets it, written only where this Host uses the same one.
+    /// What it is where nothing sets it: upstream's value, or this Host's own bound of it.
     default: Option<String>,
 }
 
@@ -825,7 +825,13 @@ mod tests {
             shown("agent.tool_result_max_characters"),
             Some(("900".into(), "tooling.result_token_budget"))
         );
-        assert_eq!(shown("reply.delay_min_seconds"), None);
+        let default = |value: &str| Some((value.to_owned(), "default"));
+        assert_eq!(shown("reply.delay_min_seconds"), default("1.0"));
+        assert_eq!(
+            shown("memory.self_reflection_schedule_hours"),
+            default("4,12,20")
+        );
+        assert_eq!(shown("tooling.result_item_limit"), None);
     }
 
     #[tokio::test]

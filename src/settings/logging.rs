@@ -3,7 +3,6 @@ use super::{Env, Family, Unsupported};
 use crate::Result;
 
 pub(crate) struct Settings {
-    /// Unset, trace entries keep the database's 30 days.
     pub(crate) trace_days: Option<i64>,
 }
 
@@ -15,7 +14,9 @@ impl Family for Settings {
     ];
     fn read(env: &Env) -> Result<Self> {
         Ok(Self {
-            trace_days: env.integer("EXECUTION_TRACE_RETENTION_DAYS", 1..=365)?,
+            trace_days: env
+                .integer("EXECUTION_TRACE_RETENTION_DAYS", 1..=365)?
+                .or(Some(14)),
         })
     }
 }

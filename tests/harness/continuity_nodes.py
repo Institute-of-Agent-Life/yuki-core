@@ -206,6 +206,28 @@ def interjected(ctx, r):
     ctx.witness(FILE + "test_interjection_joins_admitted_execution_without_second_main", joined, stale, kept)
 
 
+def corrected_in_a_group(ctx, r):
+    r.group += 1
+    before, hand = known(r), Hand(r)
+    key = str(r._said("记一下颜色是红色", r.group)["message_id"])
+    hand.ask()
+    hand.tell(call=note("group-red", "red"))
+    hand.ask()
+    r.interject("改成蓝色", r.group)
+    hand.tell(call=note("group-red-again", "red-again"))
+    body = hand.ask()
+    hand.tell(call=note("group-blue", "blue"))
+    last = hand.ask()
+    hand.tell(call=("manage_task", {"action": "finish"}, "finish"))
+    hand.over(key)
+    works = new_works(r, before)
+    refused, done = results(body)["red-again"], results(last)["blue"]
+    ctx.equal("a correction said to the Bot in a group stops the call decided before it, and the next request reads it",
+              (len(works), refused.get("error"), refused.get("executed"),
+               "改成蓝色" in json.dumps(body, ensure_ascii=False), "error" in done),
+              (1, "new_input_before_execution", False, True, False))
+
+
 def fenced(ctx, r):
     before, said, hand = known(r), len(r.sent), Hand(r)
     old = str(r._said("先做旧的")["message_id"])
@@ -240,7 +262,7 @@ def resumed(ctx, r):
         if told.get("work_id") == work:
             if "chain" in seen:
                 return "完成原工作", None
-            seen["chain"] = json.dumps(body, ensure_ascii=False)
+            seen["chain"], seen["hint"] = json.dumps(body, ensure_ascii=False), told["reply_hint"]
             return "", note("done", "finish")
         if "resume" in results(body):
             seen["receipt"] = results(body)["resume"]
@@ -265,6 +287,8 @@ def resumed(ctx, r):
                      seen["receipt"].get("status")), ([work], work, "queued"))
     chain = "its own run reads the message, goes on and completes it"
     ctx.equal(chain, ("改用 Documents 目录" in seen["chain"], new_works(r, before)[0][2]), (True, "completed"))
+    ctx.check("a Work a message began is told on its wake that its material is seen by nobody else",
+              "工作材料和回执只有你看得到" in seen["hint"] and "对方一个字都看不到" in seen["hint"])
     r.turn("查一下进度", script([("get_tasks", {"id": work}, "lookup"), ("get_tasks", {}, "listing")], "查询完毕"))
     asked = "a turn that only asks about tasks accepts none"
     ctx.equal(asked, [row[0] for row in new_works(r, before)], [work])
@@ -301,10 +325,33 @@ def reminded(ctx, r):
     ctx.witness(FILE + "test_automation_sees_previous_private_execution_and_user_message_queues", sees, waits)
 
 
+def bound(ctx, r):
+    said = r.command("/ai link")
+    code = re.fullmatch(r"绑定码：([\w-]{16,})（10 分钟内有效，使用一次后失效）。", said)
+    ctx.check("/ai link gives its sender a code", code)
+    r.d.until(lambda: r.d.rows("SELECT 1 FROM social_outbound WHERE body LIKE '%绑定码：%'"))
+    readable = r.d.rows("SELECT body FROM social_outbound UNION ALL SELECT envelope FROM events")
+    told = r.turn("刚才的绑定码是什么", script(("read_chat", {"query": "绑定码"}, "find-code"), "NO_REPLY"))
+    ctx.check("the code is in no message that is kept, and Main cannot read it",
+              not any(code[1] in str(text) for text, in readable) and code[1] not in str([f["body"] for f in told]))
+
+
+def hinted(ctx, r):
+    """A final text reaches nobody, and the request says so before it says what was asked. Upstream's
+    test_private_reply_hint_keeps_internal_text_private also reads its `turn_end` trace, which this trace lacks."""
+    before, said, told = known(r), len(r.sent), []
+    for final in ("仅供内部使用的结果", "NO_REPLY", ""):
+        body = r.turn("在吗？", script(final))[0]["body"]
+        hint, text = facts(body)["reply_hint"], "\n".join(str(m["content"]) for m in body["messages"])
+        told.append(all(word in hint for word in ("send", "最终正文", "text")) and text.index(hint) < text.rindex("在吗？"))
+    ctx.equal("a private request is told before the message that its final text reaches nobody, and none is sent",
+              (told, r.sent[said:], new_works(r, before)), ([True] * 3, [], []))
+
+
 def scenes(ctx):
     r = Rounds(ctx, "chat", "continuity")
     with r.running():
-        for scene in (fenced, batch, looked_back, passing, interjected, resumed, incident,
-                      incident_in_a_group, reminded):
+        for scene in (fenced, batch, looked_back, passing, interjected, corrected_in_a_group, resumed, incident,
+                      incident_in_a_group, reminded, bound, hinted):
             scene(ctx, r)
     return r

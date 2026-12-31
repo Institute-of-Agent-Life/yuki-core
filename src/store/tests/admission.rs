@@ -289,7 +289,8 @@ async fn only_what_upstream_reads_as_a_command_is_one() {
     assert_eq!(named.unwrap().text, "@Alice /ai off");
 }
 
-/// The reading an accepted message was routed by is the one Main and a waiting Work find.
+/// The reading an accepted message was routed by is the one Main and a waiting Work find. What is said to Yuki keeps
+/// its own turn: the Work takes no message of a private chat, and sees the one whose turn has it.
 #[tokio::test]
 async fn a_work_that_waits_takes_chat_and_no_command() {
     let (_temp, mut driver) = seeded().await;
@@ -308,12 +309,13 @@ async fn a_work_that_waits_takes_chat_and_no_command() {
            VALUES('job','job','run','00000000-0000-4000-8000-000000000088','private','run','{}','wait','active',1);
          INSERT INTO work_waits(id,work,execution,logical,operation,mode,generation,since_event,created,state)
            VALUES('wait','job','run','logical','operation','any',1,1,1,'proposed');
-         INSERT INTO work_wait_terms(wait,ordinal,kind) VALUES('wait',0,'conversation');",
+         INSERT INTO work_wait_terms(wait,ordinal,kind) VALUES('wait',0,'conversation');
+         INSERT INTO main_turns(execution,conversation,window,ready_after) VALUES('run','private',1,0);",
     )
     .execute(&mut *conn)
     .await
     .unwrap();
-    for (said, ask, taken) in [
+    for (said, ask, seen) in [
         ("/ai new", "session", false),
         ("/ai compact", "session", false),
         ("/ai status", "command", false),
@@ -328,11 +330,18 @@ async fn a_work_that_waits_takes_chat_and_no_command() {
             (stored.session, stored.text.as_str()),
             (ask == "session", said)
         );
-        assert_eq!(
-            crate::work::wait::route_event(conn, event).await.unwrap(),
-            taken,
-            "{said}"
-        );
+        assert!(!crate::work::wait::route_event(conn, event).await.unwrap());
+        sqlx::query("INSERT INTO main_inputs(event,execution) VALUES(?,'run')")
+            .bind(event)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        crate::work::wait::deliver(conn, event).await.unwrap();
+        let hit: Option<String> = sqlx::query_scalar("SELECT hit FROM work_wait_terms")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(hit, seen.then(|| format!("direct:{event}")), "{said}");
     }
 }
 

@@ -604,14 +604,15 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .bind(row.get::<&str, _>("operation"))
                 .fetch_one(&mut *conn)
                 .await?;
-                let body_kept = super::stickers::labelled(
+                let mut body_kept = super::stickers::labelled(
                     conn,
                     &exec,
                     parent.as_deref().unwrap_or_default(),
                     &args["part"].to_string(),
                 )
-                .await?
-                .to_string();
+                .await?;
+                crate::commands::secrets::kept(&mut body_kept);
+                let body_kept = body_kept.to_string();
                 let (kept, stage, sender) = accepted.ok_or("original delivery route unrecorded")?;
                 if kept != entry {
                     return Err("original delivery scene changed".into());

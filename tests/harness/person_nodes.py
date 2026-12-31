@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from tests.harness import app_entries, person_claims, person_forget, person_ingress, person_material, person_notices
+from tests.harness import app_entries, person_claims, person_cold, person_forget, person_ingress, person_material, person_notices, person_schedules
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -548,7 +548,7 @@ def works(ctx, app):
 def warm(ctx, app):
     """Whoever a person becomes while the model is still answering, the Work it answers for is the one that was begun."""
     o = app.o
-    for change in ("merge", "rename"):
+    for change in ("merge", "rename", "merge_disabled"):
         who, other = app.person("Asker by " + change), app.person("Other by " + change)
         device, _ = app.pair(who)
         before = app.bought()
@@ -557,15 +557,19 @@ def warm(ctx, app):
         _, answer = o.wire(app.model)
         (work,), = o.rows("SELECT w.id FROM work_nodes w JOIN executions x ON x.id=w.owner_execution WHERE x.source=?", event)
         source, spent, bought = app.source(work), app.spent(work), app.bought()
-        if change == "merge":
+        paused = change == "merge_disabled"
+        if change != "rename":
             app.merge(who, other)
+            if paused:
+                app.enabled(other, False)
         else:
             app.control("write", "person.rename", id=who, display_name="new independent name")
-        reply(answer, calls=[call("original-2", "manage_task", dict(action="finish", result="original internal task"))])
-        o.finished(event)
-        done = "a Work whose person changes while the model answers is finished by that answer, and nothing is asked again: " + change
+        reply(answer, calls=[call("original-2", "manage_task", dict(action="update", goal="original internal task") if paused else
+                                  dict(action="finish", result="original internal task"))])
+        o.until(lambda: o.rows("SELECT 1 FROM work_nodes WHERE id=? AND status IN('completed','failed')", work))
+        done = "a Work whose person changes while the model answers ends with that answer, and nothing is asked again: " + change
         ctx.equal(done, (o.rows("SELECT status,parent FROM work_nodes WHERE id=?", work), bought - before, app.bought()),
-                  ([("completed", None)], 2, bought))
+                  ([("failed" if paused else "completed", None)], 2, bought))
         kept = "it keeps its person and source, and has paid for no more requests: " + change
         ctx.equal(kept, (app.source(work), app.source(work)[0][0], app.spent(work)[0]), (source, who, spent[0]))
         ctx.witness(RUNTIME + "test_warm_work_retains_paid_request_source_and_budget[%s]" % change, done, kept)
@@ -651,5 +655,6 @@ def run(ctx):
     with ThreadPoolExecutor(max_workers=4) as pool:
         for done in [pool.submit(together, ctx), pool.submit(person_material.run, ctx, App), pool.submit(person_forget.run, ctx, App),
                      pool.submit(person_notices.run, ctx, App), pool.submit(app_entries.run, ctx, App),
-                     pool.submit(person_ingress.run, ctx)]:
+                     pool.submit(person_ingress.run, ctx), pool.submit(person_cold.run, ctx, App),
+                     pool.submit(person_schedules.run, ctx)]:
             done.result()

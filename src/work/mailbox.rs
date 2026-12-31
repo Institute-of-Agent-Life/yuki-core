@@ -72,6 +72,9 @@ pub async fn unread(
             Some(event) => {
                 format!("[Work input_id={id} event_id={event} 已归入当前任务]\n{body}")
             }
+            None if kind == "wait_signal" => {
+                super::handling::signal(conn, work, exec, body).await?
+            }
             None => body,
         };
         let mut item = json!({"id":id,"kind":kind,"text":text,"reply_to":r.try_get::<Option<i64>,_>("reply_to")?});

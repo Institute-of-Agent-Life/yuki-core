@@ -133,7 +133,8 @@ pub enum Mutation {
     ParticipationQq(Vec<String>, Vec<(String, String, String, bool)>),
     /// The QQ accounts of Yuki's that are connected now.
     QqConnections(Vec<String>),
-    ToolBudget(String, String, String),
+    /// The execution, its actor, the operation, and whether the call changes nothing.
+    ToolBudget(String, String, String, bool),
     Personal(Box<crate::host::personal::Request>),
     Host(Box<crate::host::Change>),
     Tool(Box<crate::tools::Change>),
@@ -309,8 +310,9 @@ impl Driver for SqliteDriver {
                 }
                 return Ok(Value::Null);
             }
-            Mutation::ToolBudget(exec, actor, op) => {
-                return crate::tools::budget::charge(self.connection(), exec, actor, op).await;
+            Mutation::ToolBudget(exec, actor, op, read) => {
+                return crate::tools::budget::charge(self.connection(), exec, actor, op, *read)
+                    .await;
             }
             Mutation::SeedPausedGroup(namespace, group, stage) => {
                 sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision,paused) VALUES(?,?,?,0,1,1)
