@@ -62,11 +62,12 @@ pub async fn apply(db: &mut SqliteConnection, key: &str, person: &str) -> Result
             .await?;
     }
     sqlx::query("INSERT INTO forgotten_people SELECT value,?2 FROM json_each(?1)")
-        .bind(family)
+        .bind(&family)
         .bind(mark)
         .execute(&mut *db)
         .await?;
     super::source::scrub_participation_mentions(db, mark).await?;
+    super::mentions::scrub(db, &family, mark).await?;
     // The person's facts are erased without an event: every execution that showed one.
     super::source::redact_memory_reads(db).await?;
     crate::host::plugin_sessions::scrub_inactive(db).await?;

@@ -481,6 +481,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         }
         existing = stored(conn, &scope_of(&Some(space.clone()))?, &f.source).await?;
     }
+    let mut redelivered = None;
     let (id, eligible, created) = if let Some(row) = existing {
         if row.try_get::<bool, _>("erased")? {
             return Ok((
@@ -492,6 +493,14 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         original.observed = f.observed; // Arrival timestamps may differ on redelivery.
         original.space =
             group_recovery::canonical(conn, original.space.as_deref(), &original.bot_stage).await?;
+        // A person it mentions may have been forgotten since; the stored copy no longer names them.
+        let mut again = f.clone();
+        if original != again
+            && crate::privacy::mentions::replay(conn, row.try_get("id")?, &mut again).await?
+        {
+            redelivered = Some(again);
+        }
+        let f = redelivered.as_ref().unwrap_or(f);
         let hidden=original!=*f && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM event_reply_links WHERE event=? AND state!='external')")
             .bind(row.try_get::<i64,_>("id")?).fetch_one(&mut *conn).await?;
         let shared_peer = request.shared_image.is_some() && original.bot_stage != f.bot_stage;
@@ -534,6 +543,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
             .bind(facts.mentions.to_string()).fetch_one(&mut *conn).await?;
         (id, entry.is_some(), true)
     };
+    let f = redelivered.as_ref().unwrap_or(f);
     if let Some(native) = &f.native_id {
         sqlx::query(
             "INSERT INTO event_locators(event_id,receiver,native_id) VALUES(?,?,?)

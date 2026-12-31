@@ -1,5 +1,6 @@
 pub(crate) mod confirmation;
 pub(crate) mod forget;
+pub(crate) mod mentions;
 mod owner_erasure;
 pub mod source;
 use crate::{

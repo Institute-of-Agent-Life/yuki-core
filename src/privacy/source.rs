@@ -345,13 +345,22 @@ pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()>
         return Ok(());
     }
     let list = serde_json::to_string(&shown)?;
+    sqlx::query("INSERT INTO memory_read_redactions(execution) SELECT value FROM json_each(?1)")
+        .bind(&list)
+        .execute(&mut *db)
+        .await?;
+    redact_executions(db, &list).await
+}
+
+/// Clear what these executions, a JSON list, asked, received and did. Their usage and the messages they
+/// sent stay. The caller records them, so that a late reply is held.
+pub(super) async fn redact_executions(db: &mut SqliteConnection, list: &str) -> Result<()> {
     for statement in [
-        "INSERT INTO memory_read_redactions(execution) SELECT value FROM json_each(?1)",
         "UPDATE main_turns SET result=NULL,material=NULL,diagnostic='source_erased' WHERE execution IN(SELECT value FROM json_each(?1))",
         "DELETE FROM internal_values WHERE execution IN(SELECT value FROM json_each(?1))",
         "UPDATE host_aux_requests SET task=NULL WHERE logical IN(
           SELECT r.id FROM model_requests r JOIN activations a ON a.id=r.activation WHERE a.execution IN(SELECT value FROM json_each(?1)))",
-        "UPDATE model_requests SET request_json='{}' WHERE activation IN(
+        "UPDATE model_requests SET request_json='{}',ask_json=NULL WHERE activation IN(
           SELECT id FROM activations WHERE execution IN(SELECT value FROM json_each(?1)))",
         "UPDATE model_tool_intents SET paired_receipt='{\"erased\":true}' WHERE paired_receipt IS NOT NULL
           AND execution IN(SELECT value FROM json_each(?1))",
@@ -359,18 +368,18 @@ pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()>
           WHERE namespace IN(SELECT value FROM json_each(?1))",
         "DELETE FROM local_effect_values WHERE source_execution IN(SELECT value FROM json_each(?1))",
     ] {
-        sqlx::query(statement).bind(&list).execute(&mut *db).await?;
+        sqlx::query(statement).bind(list).execute(&mut *db).await?;
     }
     let attempts: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT t.id,t.usage_json FROM model_attempts t JOIN model_requests r ON r.id=t.logical
          JOIN activations a ON a.id=r.activation WHERE a.execution IN(SELECT value FROM json_each(?))",
     )
-    .bind(&list)
+    .bind(list)
     .fetch_all(&mut *db)
     .await?;
     for (id, usage) in attempts {
         sqlx::query(
-            "UPDATE model_attempts SET response=NULL,partial_bytes=NULL,intents_json=NULL,
+            "UPDATE model_attempts SET response=NULL,hop_request=NULL,partial_bytes=NULL,intents_json=NULL,
             retry_proof=0,usage_json=?,diagnostic='source_erased' WHERE id=?",
         )
         .bind(usage.as_deref().map(accounting_only))
