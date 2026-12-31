@@ -254,7 +254,7 @@ pub async fn prepare(
                         )?;
                     }
                     for t in tools {
-                        media.fresh.insert(crate::context::request_media::header(
+                        media.fresh.insert(crate::context::request_media::identity(
                             t.try_get("call_id")?,
                             t.try_get("operation_id")?,
                         ));

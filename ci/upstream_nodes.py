@@ -4,7 +4,9 @@ Turn what the cases of one complete ssh win suite witnessed (Context.witness) in
 SUITE is the output folder of ci/win_docker.py for this clean checkout. It passes the merge gate's own checks first
 (local_matrix.verify_suite), so a focused run, a failed assertion or an altered file yields nothing. The collection is
 the reviewed union of every platform's pytest nodes. A T number becomes a result only when all its nodes there were
-witnessed; every other one is listed under "open" with its count. Reads evidence only and prints an intermediate JSON.
+witnessed; every other one is listed under "open" with its count. --chat adds what ci/w17_chat.py witnessed with this
+commit's Host and the extension's own code: its output folder, from a run of this checkout's driver in which no scene
+failed. Reads evidence only and prints an intermediate JSON.
 """
 import argparse
 import json
@@ -15,6 +17,7 @@ from source import digest, source_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 AUDIT = ROOT / "docs/taskbook/main/audit"
+UPSTREAM = "704dd0bb48d25cd2997aa7cb1deb61aa456221d8"
 COLLECTION = "4d61e335bed5f75222b9ac37e230c9504622d9a9b4784024d914d91aab672b4a"
 SOURCE_MAP = "4b7eb2887de5b4c129590cc0936ce7068e91b1e85ad58b8b3ef180fbc1ab113c"
 
@@ -94,10 +97,24 @@ def proofs(suite, verified):
         yield f"{card}/ci/manifest.json", sha, nodes
 
 
+def chat(folder, source):
+    """What the scenes with both repositories' code witnessed: (candidate, one proof as `collect` takes them). A node's
+    only assertion is the scene that ended with it."""
+    raw = (folder / "chat-summary.json").read_bytes()
+    summary = json.loads(raw)
+    require(summary["upstream"] == UPSTREAM and summary["candidate"]["CORE"] == source["commit"]
+            and summary["driver_sha256"] == source["files"]["ci/w17_chat.py"], "chat: another candidate or driver")
+    require(summary["failures"] == {}, "chat: a scene failed")
+    nodes = {node: [seen["scene"]] for node, seen in summary["upstream_nodes"].items()}
+    require(all(isinstance(scene, str) and scene for scene, in nodes.values()), "chat: a node without its scene")
+    return summary["candidate"], (f"{folder.name}/chat-summary.json", digest(raw), nodes)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("suite", type=Path)
     parser.add_argument("--collection", type=Path, required=True)
+    parser.add_argument("--chat", type=Path, help="output folder of ci/w17_chat.py for the same commit")
     args = parser.parse_args()
     # A snapshot file would answer for Git here, as in local_matrix.main.
     require(not (ROOT / ".yuki-source.json").exists(), "a source snapshot cannot stand for a checkout")
@@ -105,8 +122,12 @@ def main():
     require(source["dirty"] is False and source["commit"], "needs the clean checkout the suite ran")
     verified = verify_suite(args.suite, source, *rules_of(ROOT))
     tests = reference(args.collection.read_bytes(), (AUDIT / "source-map.json").read_bytes())
-    results, unfinished = collect(tests, proofs(args.suite, verified))
-    print(json.dumps(dict(commit=source["commit"], suite_sha256=verified["suite_sha256"], results=results,
+    found, both = list(proofs(args.suite, verified)), {}
+    if args.chat:
+        both["candidate"], proof = chat(args.chat.resolve(), source)
+        found.append(proof)
+    results, unfinished = collect(tests, found)
+    print(json.dumps(dict(commit=source["commit"], suite_sha256=verified["suite_sha256"], **both, results=results,
                           open=unfinished), ensure_ascii=False, indent=2))
 
 
