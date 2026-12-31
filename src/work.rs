@@ -138,9 +138,12 @@ pub async fn apply(conn: &mut SqliteConnection, call: &Call) -> Result<Value> {
             sqlx::query("ROLLBACK TO work_action")
                 .execute(&mut *conn)
                 .await?;
-            let body = match e.downcast_ref::<delegation::Refused>() {
-                Some(refused) => refused.result(),
-                None => json!({"error":e.to_string()}),
+            let body = if let Some(refused) = e.downcast_ref::<delegation::Refused>() {
+                refused.result()
+            } else if let Some(refusal) = e.downcast_ref::<crate::tools::contract::Refusal>() {
+                refusal.result()
+            } else {
+                json!({"error":e.to_string()})
             };
             ("failed", body)
         }
@@ -179,9 +182,15 @@ pub async fn private_input(conn: &mut SqliteConnection, exec: &str) -> Result<Ve
         None => Ok(Vec::new()),
     }
 }
-/// Mail that asks for another request. A command's exit does not: it is read with the next one.
+/// Mail that asks for another request. A command's exit does not: it is read with the next one. Nor does
+/// the end of a child that was stopped rather than returned (#924): of a record, one closed under the
+/// stopping call's own key; of another Work, one its own run did not decide.
 pub async fn has_mail(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_runs r JOIN work_mail m ON m.work=r.work WHERE r.execution=? AND m.body IS NOT NULL AND m.kind!='sandbox_completion' AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=r.work),0))").bind(exec).fetch_one(conn).await?)
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_runs r JOIN work_mail m ON m.work=r.work WHERE r.execution=? AND m.body IS NOT NULL AND m.kind!='sandbox_completion' AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=r.work),0)
+        AND NOT(m.kind='child_terminal' AND CASE WHEN EXISTS(SELECT 1 FROM work_result_boundaries b WHERE b.mail=m.id)
+            THEN substr(m.source_key,1,length(m.origin_execution)+1)=m.origin_execution||':'
+            ELSE NOT EXISTS(SELECT 1 FROM work_runs c JOIN work_nodes n ON n.id=c.work
+                WHERE c.execution=m.origin_execution AND n.parent=m.work) END))").bind(exec).fetch_one(conn).await?)
 }
 /// A command launched in `work` ended. A completion that waited for it commits as accepted; a Work that
 /// goes on gets the one notice of its kind, unless it read the exit itself.
@@ -278,6 +287,9 @@ pub async fn settle(
     };
     if !(kind == "completed" && delegation::defer(conn, &id, exec, &op, &summary).await?) {
         tree::terminal(conn, &id, exec, &op, &kind, &summary).await?;
+        if kind != "need_input" {
+            delegation::returned(conn, &id, &format!("{exec}:{op}")).await?;
+        }
     }
     if kind == "need_input"
         && !sqlx::query_scalar::<_, bool>("SELECT parent IS NOT NULL FROM work_nodes WHERE id=?")

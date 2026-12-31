@@ -36,6 +36,16 @@ pub enum Trigger {
 }
 
 impl Trigger {
+    /// The zone this rule is read in: its own, or the one the schedule was made in.
+    pub fn zone<'a>(&'a self, default: &'a str) -> &'a str {
+        match self {
+            Self::Daily { timezone, .. }
+            | Self::Weekly { timezone, .. }
+            | Self::Cron { timezone, .. } => timezone.as_deref().unwrap_or(default),
+            _ => default,
+        }
+    }
+
     pub fn initial(&self, now: i64, default_zone: &str) -> Result<i64> {
         let due = match self {
             Self::After { seconds } | Self::Interval { seconds } => {

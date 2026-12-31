@@ -7,6 +7,15 @@ use chrono::DateTime;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
+/// A Work waits only on a run of its own, or on a delegation it may continue here.
+fn not_owned() -> crate::Error {
+    super::delegation::Refused::new(
+        "waiting_requires_owned_execution",
+        "只能等待当前任务自己启动的执行，或本会话这一代里可以续接的委派",
+    )
+    .into()
+}
+
 /// One condition a wait ends on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Term {
@@ -138,14 +147,21 @@ pub async fn propose(
                     .bind(generation)
                     .execute(&mut *conn)
                     .await?;
-                    if watched.rows_affected() == 0 {
-                        return Err("delegation wait unavailable or repeated".into());
+                    // A second condition on the same record is watched already.
+                    if watched.rows_affected() == 0
+                        && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM work_delegation_watches WHERE wait=? AND work=?)")
+                            .bind(&id)
+                            .bind(key)
+                            .fetch_one(&mut *conn)
+                            .await?
+                    {
+                        return Err(not_owned());
                     }
                 } else if !known
                     && !drawing
                     && !crate::host::terminal_work::owned(conn, work, key).await?
                 {
-                    return Err("run is not owned by this Work".into());
+                    return Err(not_owned());
                 }
                 if known {
                     super::delegation::refuse_wait(conn, key).await?;
@@ -329,10 +345,12 @@ fn asks(hit: &Value) -> bool {
         .is_some_and(|h| h.starts_with("request:") || h.starts_with("mail:request:"))
 }
 /// Whether a delegation the wait watches has a question for this Work still open, whatever hit its
-/// term first: a control's result may have hit it before the question came.
+/// term first: a control's result may have hit it before the question came. A question goes to the
+/// Work that owns the delegation now; one that only watches it goes on waiting.
 async fn asked(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_wait_terms t JOIN work_delegations d ON d.work=t.target
-        JOIN work_nodes n ON n.id=d.work AND n.status IN('active','need_input','queued')
+        JOIN work_waits w ON w.id=t.wait
+        JOIN work_nodes n ON n.id=d.work AND n.parent=w.work AND n.status IN('active','need_input','queued')
         JOIN work_delegation_requests r ON r.work=d.work AND r.turn=d.turn
         WHERE t.wait=? AND t.kind='owned_run' AND r.answer_state='open' AND r.answer_at!='native_terminal')")
         .bind(id).fetch_one(conn).await?)
