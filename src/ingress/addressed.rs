@@ -33,8 +33,12 @@ pub(crate) async fn is(conn: &mut SqliteConnection, frame: &Frame) -> Result<boo
                 .fetch_one(&mut *conn)
                 .await?
             }
-            Segment::Reply { native_id, .. } => {
-                answers(conn, &frame.bot_stage, place, native_id).await?
+            Segment::Reply {
+                native_id,
+                snapshot,
+            } => {
+                snapshot.as_ref().is_some_and(|quoted| quoted.ours)
+                    || answers(conn, &frame.bot_stage, place, native_id).await?
             }
             _ => false,
         };
@@ -76,7 +80,8 @@ async fn answers(
          named(own) AS(
           SELECT 1 FROM social_outbound WHERE stage=?1 AND locator=?2 AND entry IN(SELECT id FROM here)
           UNION ALL SELECT coalesce(s.kind='self',0) FROM event_locators l JOIN events e ON e.id=l.event_id
-           LEFT JOIN assignments s ON s.id=e.actor_stage WHERE l.receiver=?1 AND l.native_id=?2
+           JOIN assignments heard ON heard.id=l.receiver JOIN assignments now ON now.account_id=heard.account_id
+           LEFT JOIN assignments s ON s.id=e.actor_stage WHERE now.id=?1 AND l.native_id=?2
             AND e.entry_id IN(SELECT id FROM here) AND json_extract(e.envelope,'$.kind') IN('message','echo'))
          SELECT coalesce(min(own),0)=1 FROM named",
     )
