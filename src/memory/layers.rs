@@ -788,7 +788,7 @@ fn evidence_fits(aud: &Audience, evidence: &[Origin]) -> bool {
 
 /// What a directory may name: beside the evidence rule, nothing from a private chat of anybody but the person it belongs
 /// to, as written. A merge since makes no one's earlier private chat another's.
-fn listed(f: &Fact, aud: &Audience, evidence: &[Origin]) -> bool {
+fn nameable(f: &Fact, aud: &Audience, evidence: &[Origin]) -> bool {
     let Audience::Private(own) = aud else {
         return true;
     };
@@ -1425,7 +1425,7 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
                 && f.eligible
                 && f.owners().contains(aud)
                 && evidence_fits(aud, evidence.get(n).map_or(&[][..], |e| e))
-                && listed(f, aud, evidence.get(n).map_or(&[][..], |e| e))
+                && nameable(f, aud, evidence.get(n).map_or(&[][..], |e| e))
         })
     };
     kept.retain(shown);
@@ -1555,7 +1555,7 @@ async fn visible(conn: &mut SqliteConnection, zone: &str) -> Result<Visible> {
     for f in ordered {
         for owner in f.owners() {
             let rests = evidence.get(&f.number).map_or(&[][..], |e| e);
-            if evidence_fits(&owner, rests) && !listed(f, &owner, rests) {
+            if evidence_fits(&owner, rests) && !nameable(f, &owner, rests) {
                 if f.eligible {
                     counted.entry(owner).or_default().push(f.number);
                 }
