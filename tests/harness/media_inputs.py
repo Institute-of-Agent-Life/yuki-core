@@ -232,6 +232,14 @@ def together(ctx, stage, telegram):
               (pictures, taken(stage, event)[0], kept(stage, data), telegram.read("wanted")),
               ([data], "collected", True, 1))
 
+    data = picture((14, 41, 90))
+    (telegram.folder / "originals" / "twice-sent").write_bytes(data)
+    events = [telegram.say([{"type": "media", "kind": "image", "reference": "twice-sent"}]) for _ in range(2)]
+    looks = [view(stage, telegram, event, f"look-at-sent-{n}")[1] for n, event in enumerate(events)]
+    each = "the same file sent again in another message is an original of its own, fetched for that message"
+    ctx.equal(each, (looks, telegram.read("twice-sent")), ([[data], [data]], 2))
+    ctx.witness(SHARED + "test_same_locator_in_new_message_does_not_share_original", each)
+
     busy = telegram.folder / "full-late-edit"
     busy.touch()
     event, data = fresh(stage, telegram, "late-edit")
