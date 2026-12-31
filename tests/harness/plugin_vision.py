@@ -9,7 +9,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from tests.harness import media_index, media_inputs, sticker_previews
-from tests.harness.drawing import base, inline, picture
+from tests.harness.compact_rounds import strings
+from tests.harness.drawing import base, inline, picture, shown
 from tests.harness.sticker_platforms import Telegram
 from tests.harness.sticker_previews import change, digest
 from tests.harness.stickers import Chat, Stage
@@ -156,6 +157,31 @@ def unread(ctx, looker):
     ctx.equal(nothing, [(inline(body), "[Host 工具媒体观察：call_id=" in json.dumps(body, ensure_ascii=False))
                         for body in bodies], [([], False)] * 3)
     ctx.witness(LONG + "test_model_without_image_input_keeps_click_effect", stands, nothing)
+
+
+def stored(ctx, looker):
+    """A picture a tool gave is kept with its result, once; a file of Yuki's own is not, and neither is one read again."""
+    screen, studio = ctx.working / "stored-screen.png", looker.stage.studio
+    shot, mine = picture((15, 95, 165)), picture((165, 95, 15))
+    screen.write_bytes(shot)
+    studio.file("/workspace/own.png").write_bytes(mine)
+    looker.open()
+    clicked = studio.call("click", {"x": 10, "screen": str(screen)}, "stored-click")
+    handle = clicked.get("media_artifact_handle")
+    kept = "a tool's picture is kept with its result, which tells the handle, and is shown"
+    ctx.equal(kept, (bool(handle), shown(studio.body, "stored-click")), (True, [shot]))
+    own = studio.call("view_file", {"path": "own.png", "question": "画面"}, "stored-own")
+    plain = "a file of Yuki's own is shown and no result is kept for it"
+    ctx.equal(plain, ("media_artifact_handle" in own, shown(studio.body, "stored-own")), (False, [mine]))
+    studio.call("read_result", {"handle": handle}, "stored-again")
+    title = [text for text in strings(studio.body["messages"]) if text.startswith("[Host 工具媒体观察：call_id=stored-again；")]
+    again = "a kept picture that is read again is shown under the same handle, and nothing more is kept"
+    ctx.equal(again, (shown(studio.body, "stored-again"), [f"；media_artifact_handle={handle}；" in text for text in title],
+                      looker.o.rows("SELECT handle FROM tool_artifacts WHERE execution=?", studio.execution())),
+              ([shot], [True], [(handle,)]))
+    looker.stage.close()
+    studio.file("/workspace/own.png").unlink()
+    ctx.witness(LONG + "test_device_view_file_archives_and_read_result_does_not", kept, plain, again)
 
 
 def withdrawn(ctx, looker):
@@ -325,6 +351,7 @@ def scenes(ctx):
         with stage.running():
             telegram.online()
             other.online()
+            looker.online()
             captioned = sticker_previews.edited(ctx, stage, telegram)
             sticker_previews.edited_photo(ctx, stage, telegram)
             media_inputs.files(ctx, stage, telegram)
@@ -332,6 +359,7 @@ def scenes(ctx):
             told = media_inputs.stickers(ctx, stage, telegram, eyes.asked)
             media_inputs.moving(ctx, stage, telegram, eyes.asked)
             media_inputs.raw(ctx, stage, telegram)
+            stored(ctx, looker)
             media_index.told(ctx, stage, telegram)
             media_index.observed(ctx, stage, telegram)
             media_inputs.unindexed(ctx, stage, telegram)

@@ -404,8 +404,11 @@ pub(crate) async fn append_unobserved(
     }
     Ok(known)
 }
-/// SQL: this execution and the other runs of its Work, whose last pictures it may carry.
-const RUNS: &str = "SELECT ?1 UNION SELECT b.execution FROM work_runs a JOIN work_runs b ON b.work=a.work WHERE a.execution=?1";
+/// SQL: this execution and the run of its Work that was answered last before it, whose last pictures it may carry.
+const RUNS: &str = "SELECT ?1 UNION SELECT execution FROM(SELECT b.execution FROM work_runs a
+  JOIN work_runs b ON b.work=a.work AND b.rowid<a.rowid JOIN model_requests q ON q.activation='main:'||b.execution
+  JOIN model_attempts t ON t.logical=q.id AND t.state IN('response','paired')
+  WHERE a.execution=?1 ORDER BY q.rowid DESC LIMIT 1)";
 /// Whether an edit has replaced what this operation looked at.
 async fn replaced(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<bool> {
     Ok(sqlx::query_scalar(&format!(
