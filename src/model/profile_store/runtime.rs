@@ -418,7 +418,9 @@ pub(super) fn compile_connection(
         .get("headers")
         .cloned()
         .map(serde_json::from_value)
-        .transpose()?
+        .transpose()
+        // Its own message quotes the header.
+        .map_err(|_| "validation_error")?
         .unwrap_or_default();
     for (name, value) in &headers {
         if matches!(

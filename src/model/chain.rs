@@ -42,9 +42,31 @@ static CALLS: LazyLock<Option<tokio::sync::Semaphore>> = LazyLock::new(|| {
     most.map(tokio::sync::Semaphore::new)
 });
 
+/// One of the GLOBAL_LLM_CONCURRENCY calls a deployment makes at a time, held until the whole answer
+/// is read. Whoever records an attempt takes its place first: one that is stopped while it waits has
+/// recorded nothing, and a recorded attempt is one that was sent. The writer is never held meanwhile.
+pub(crate) type Place = Option<tokio::sync::SemaphorePermit<'static>>;
+
+pub(crate) async fn place() -> Place {
+    match CALLS.as_ref() {
+        Some(calls) => calls.acquire().await.ok(),
+        None => None,
+    }
+}
+
+/// Sends a request that no attempt records.
+pub(crate) async fn send(client: &reqwest::Client, cfg: &Config, raw: &str) -> Exchange {
+    send_in(&place().await, client, cfg, raw).await
+}
+
 /// Sends one physical attempt. Only a failure before the connection exists proves the
 /// provider never saw the request; a failure after it may follow a paid acceptance.
-pub(crate) async fn send(client: &reqwest::Client, cfg: &Config, raw: &str) -> Exchange {
+pub(crate) async fn send_in(
+    _place: &Place,
+    client: &reqwest::Client,
+    cfg: &Config,
+    raw: &str,
+) -> Exchange {
     let client = match client_for(client, cfg) {
         Ok(client) => client,
         Err(error) => return Exchange::NotSent("not_sent", error),
@@ -52,11 +74,6 @@ pub(crate) async fn send(client: &reqwest::Client, cfg: &Config, raw: &str) -> E
     let request = match prepare(&client, cfg, raw) {
         Ok(request) => request,
         Err(error) => return Exchange::NotSent("not_sent", error),
-    };
-    // GLOBAL_LLM_CONCURRENCY: held until the whole answer is read.
-    let _place = match CALLS.as_ref() {
-        Some(calls) => calls.acquire().await.ok(),
-        None => None,
     };
     let mut response = match request.send().await {
         Ok(response) => response,

@@ -961,6 +961,40 @@ pub struct Drafted {
     topics: Vec<Topic>,
     reason: String,
 }
+/// A profile as it stands, for the call that may rewrite it: its live entries and topics, citing `offered` by position,
+/// and every fact they rest on.
+pub(super) async fn shown(
+    conn: &mut SqliteConnection,
+    person: &str,
+    audience: &str,
+    offered: &[i64],
+) -> Result<(Vec<Value>, Vec<Value>, Vec<i64>)> {
+    let aud = Audience::parse(audience)?;
+    let version = profile(conn, person, aud).await?.map_or(0, |r| r.version);
+    let current = content_at(conn, person, aud, version)
+        .await?
+        .unwrap_or_default();
+    let checked = Cited::load(conn, current.ids()).await?;
+    let (live, _, _) = checked.content(&current, person, aud);
+    let refs = |ids: &[i64]| -> Vec<String> {
+        ids.iter()
+            .filter_map(|id| offered.iter().position(|o| o == id))
+            .map(|n| format!("f_{}", n + 1))
+            .collect()
+    };
+    let entries = live
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(n, e)| json!({"ref":format!("cur_{}", n + 1),"section":e.section,"text":e.text,"facts":refs(&e.fact_ids)}))
+        .collect();
+    let topics = live
+        .topics
+        .iter()
+        .map(|t| json!({"text":t.text,"facts":refs(&t.fact_ids)}))
+        .collect();
+    Ok((entries, topics, live.ids().collect()))
+}
 /// Each proposal on its own: an owner's change or lock since the call read the profile leaves it whole, a
 /// broken rule or a fact the profile may not cite records only the attempt.
 pub(super) async fn propose(

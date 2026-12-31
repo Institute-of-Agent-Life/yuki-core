@@ -43,6 +43,11 @@ impl ReflectionBudget {
         self.quiet_seconds = quiet_seconds.or(self.quiet_seconds);
     }
 
+    /// Upstream's wait after a person's turn, where nothing else is set.
+    pub(crate) fn yield_to_people(&mut self) {
+        self.quiet_seconds = self.quiet_seconds.or(Some(300));
+    }
+
     pub(crate) fn quiet_seconds(&self) -> Option<u32> {
         self.quiet_seconds
     }
@@ -96,7 +101,9 @@ impl ReflectionBudget {
         }
         // A model response alone does not prove the reviewed edits were applied.
         let last: Option<String> = sqlx::query_scalar(
-            "SELECT CASE WHEN p.state='erased' THEN 'erased'
+            "SELECT CASE WHEN p.state='erased' OR u.reason='source_erased' THEN 'erased'
+                      WHEN u.state='applied' THEN 'completed'
+                      WHEN u.state='failed' THEN 'failed'
                       WHEN EXISTS(SELECT 1 FROM maintenance_apply m WHERE m.preview=p.id)
                         THEN 'completed'
                       WHEN a.state='rejected' THEN 'failed'
@@ -104,6 +111,7 @@ impl ReflectionBudget {
                       ELSE 'processing' END
              FROM host_aux_requests q JOIN model_attempts a ON a.logical=q.logical
              LEFT JOIN maintenance_previews p ON p.plugin=q.plugin AND p.request=q.id
+             LEFT JOIN memory_upkeep_items u ON u.execution=json_extract(q.origin,'$.maintenance')
              WHERE q.purpose='reflect' AND json_type(q.origin,'$.maintenance')='text'
              ORDER BY a.dispatched_at DESC,a.rowid DESC LIMIT 1",
         )

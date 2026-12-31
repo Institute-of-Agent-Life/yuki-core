@@ -75,6 +75,7 @@ macro_rules! families {
             }
             pub(crate) fn apply(&self, config: &mut Config, data: &Path) -> Result<()> {
                 $(self.$name.apply(config, data)?;)*
+                plugins::upkeep(config);
                 Ok(())
             }
             pub(crate) fn notices(&self, config: &Config, data: &Path) -> Vec<String> {

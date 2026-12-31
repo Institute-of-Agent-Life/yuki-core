@@ -113,7 +113,7 @@ impl Canonical {
     }
 }
 
-pub(super) async fn select(
+pub(crate) async fn select(
     db: &mut SqliteConnection,
     exec: &str,
     actor: &str,

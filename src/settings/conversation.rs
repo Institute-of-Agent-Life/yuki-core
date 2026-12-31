@@ -51,6 +51,9 @@ impl Settings {
         let slot = (now_ms as f64 / 1000.0 / interval).floor();
         Some(format!("{interval}:{slot}"))
     }
+    pub(crate) fn prefix(&self) -> Option<&str> {
+        self.prefix.as_deref()
+    }
     /// Whether this text, after any leading mention of the Bot, starts with AI_PREFIX.
     pub(crate) fn calls(&self, text: &str) -> bool {
         let Some(prefix) = &self.prefix else {
@@ -63,6 +66,7 @@ impl Settings {
         text.strip_prefix(prefix.as_str())
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
     }
+    /// Whether IGNORED_BOT_USERS names this account number.
     pub(crate) fn ignores(&self, native: &str) -> bool {
         self.ignored.contains(native)
     }
@@ -111,7 +115,8 @@ impl Family for Settings {
             ignored: env
                 .list("IGNORED_BOT_USERS")?
                 .unwrap_or_default()
-                .into_iter()
+                .iter()
+                .map(|user| crate::identity::native("qq", user).to_owned())
                 .collect(),
         })
     }
@@ -159,6 +164,15 @@ mod tests {
             assert!(!set.calls(text));
         }
         assert!(!given(&[]).unwrap().conversation.calls("!ai hello"));
+    }
+
+    #[test]
+    fn an_ignored_account_is_its_number_however_it_was_written() {
+        let set = given(&[("IGNORED_BOT_USERS", "00200, 300")]).unwrap();
+        for user in ["200", "300"] {
+            assert!(set.conversation.ignores(user));
+        }
+        assert!(!set.conversation.ignores("20"));
     }
 
     #[test]

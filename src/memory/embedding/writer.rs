@@ -10,7 +10,8 @@ const SELECT_FACT:&str="SELECT f.id,f.revision,f.created_execution,v.execution,c
  (SELECT conversation FROM executions x JOIN main_origins o ON o.ref=x.origin WHERE x.id=f.created_execution)) AS entry
  FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision LEFT JOIN extract_fact_details d ON d.fact=f.id
  WHERE f.status='active' AND v.body IS NOT NULL";
-const MISSING:&str=" AND NOT EXISTS(SELECT 1 FROM fact_vectors z WHERE z.fact=f.id AND z.revision=f.revision AND z.profile=?1)
+/// A memory an upgrade took over waits for the operator: see `upgrade_vector_holds`.
+const MISSING:&str=" AND NOT EXISTS(SELECT 1 FROM upgrade_vector_holds h WHERE h.fact=f.id AND h.revision=f.revision) AND NOT EXISTS(SELECT 1 FROM fact_vectors z WHERE z.fact=f.id AND z.revision=f.revision AND z.profile=?1)
  AND NOT EXISTS(SELECT 1 FROM embedding_items i JOIN embedding_requests j ON j.logical=i.logical WHERE i.fact=f.id AND i.revision=f.revision AND i.state NOT IN('released','stale') AND j.profile=?1)";
 /// Documents whose refusal upstream retries by itself (429, 5xx, never connected), once
 /// MEMORY_EMBEDDING_RETRY_INITIAL_SECONDS has passed. The delay is flat and has no attempt

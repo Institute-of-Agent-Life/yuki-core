@@ -1,4 +1,5 @@
 """Stopped snapshot identity, evidence closure, replay and rollback."""
+from tests.harness import live_import
 from tests.harness.handoff import Snapshot
 from tests.harness.startup import Stores, dangling, store_tests, violations
 
@@ -44,4 +45,5 @@ def run(ctx):
     ctx.equal("a broken identity map rolls back downstream rows", s.rows("SELECT watermark FROM source_import"), [(7,)])
     ctx.write("schema-0187-reconciliation.json", original)
     startup(ctx)
+    live_import.scenes(ctx)
     return {"first": original, "second": again}

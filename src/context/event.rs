@@ -227,7 +227,9 @@ async fn own_mentions(conn: &mut SqliteConnection, id: i64) -> Result<HashSet<(i
         "SELECT json_extract(m.value,'$.position'), a.id FROM events e, json_each(e.mentions) m
          JOIN assignments s ON s.id=json_extract(m.value,'$.assignment') AND s.kind='self'
          JOIN accounts a ON a.id=s.account_id AND a.id=json_extract(m.value,'$.account')
-           AND a.native=json_extract(m.value,'$.native') WHERE e.id=?",
+           AND (a.native=json_extract(m.value,'$.native')
+             OR a.platform='qq' AND ltrim(a.native,'0')=ltrim(json_extract(m.value,'$.native'),'0'))
+         WHERE e.id=?",
     )
     .bind(id)
     .fetch_all(conn)

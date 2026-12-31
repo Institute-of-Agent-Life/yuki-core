@@ -129,6 +129,7 @@ pub(super) async fn write(
         {
             return Err("precondition_failed".into());
         }
+        let native = crate::identity::native(platform, native);
         // Admin v1 has no namespace field. Resolve only actual configured account/installation facts.
         let namespaces: Vec<String>=sqlx::query_scalar("SELECT namespace FROM accounts WHERE platform=?1 UNION SELECT namespace FROM host_installations WHERE platform=?1")
             .bind(platform).fetch_all(&mut *db).await?;

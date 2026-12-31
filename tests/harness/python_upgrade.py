@@ -52,8 +52,17 @@ plugin_agent_session = "primary_agent"
 SECRETS = '{"version": 1, "keys": {"SAVED_KEY": "synthetic-saved-key"}}'
 
 
+# What `Snapshot`'s small database lacks. A database with upstream's own schema has both.
+TABLES = """
+    CREATE TABLE character_profile(id TEXT PRIMARY KEY,display_name TEXT);
+    INSERT INTO character_profile VALUES('character','Mio');
+    CREATE TABLE automation_jobs(id TEXT PRIMARY KEY);
+    INSERT INTO automation_jobs VALUES('daily');
+"""
+
+
 class Deployment(Container):
-    def __init__(self, ctx, name, database):
+    def __init__(self, ctx, name, database, tables=TABLES):
         super().__init__(ctx, name)
         self.data = self.app / "data"
         for directory in ("data", "webui-config", "character"):
@@ -61,12 +70,7 @@ class Deployment(Container):
         self.database = self.data / "yuki.db"
         shutil.copyfile(database, self.database)
         with closing(sqlite3.connect(self.database)) as db:
-            db.executescript("""
-                CREATE TABLE character_profile(id TEXT PRIMARY KEY,display_name TEXT);
-                INSERT INTO character_profile VALUES('character','Mio');
-                CREATE TABLE automation_jobs(id TEXT PRIMARY KEY);
-                INSERT INTO automation_jobs VALUES('daily');
-            """)
+            db.executescript(tables)
         self.models = self.app / "webui-config/model_profiles.toml"
         self.models.write_text(MODELS, encoding="utf-8")
         secrets = self.app / "webui-config/model_profiles.secrets.json"
@@ -85,6 +89,13 @@ class Deployment(Container):
         done = subprocess.run([self.binary, "--data", str(self.data), "upgrade", "--deployment-root", str(self.app)],
                               env={**self.environment, **settings}, capture_output=True, text=True, timeout=60)
         return done.returncode, done.stdout, done.stderr
+
+    def interrupted(self):
+        """What a killed upgrade leaves: its note, and its copy in a directory that carries the note's id."""
+        (self.data / ".python-upgrade.begun").write_text('{"operation": "killed-run", "store": false}')
+        (self.data / ".python-upgrade").mkdir()
+        (self.data / ".python-upgrade/operation").write_text("killed-run")
+        (self.data / ".python-upgrade/source.sqlite").write_bytes(b"half a copy")
 
     def history(self, key):
         with closing(sqlite3.connect((self.data / "handoff.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
@@ -155,12 +166,16 @@ def taken_over(ctx, database):
                ["capability video_input of model profile primary_agent"]))
     # An interrupted run: its private copy is still there and its receipt is not.
     (python.data / ".python-upgrade.json").unlink()
-    (python.data / ".python-upgrade").mkdir()
-    (python.data / ".python-upgrade/source.sqlite").write_bytes(b"half a copy")
+    python.interrupted()
     python.converted.unlink()
     code, calls, errors = python.start(**ACCEPT)
     ctx.equal("the start finishes an interrupted upgrade and reaches the Host", (code, calls[-1], errors),
               (0, "yuki-core --data ROOT/app/data run", ""))
+    ctx.equal("the start gives the Host what it writes, and nothing the previous image reads",
+              ([name for name in python.given if name.startswith("yuki.db")],
+               {"yuki.toml", "handoff.sqlite"} <= set(python.given),
+               [line for line in calls if line.startswith("chown") and "webui-config" in line]),
+              ([], True, ["chown -R 10001:10001 ROOT/app/webui-config/yuki-core"]))
     ctx.equal("the database, its WAL, the model file, its keys and the persona are byte for byte what they were",
               originals(), kept)
     ctx.equal("no copy of the database stays behind", (python.data / ".python-upgrade").exists(), False)
@@ -200,6 +215,59 @@ def taken_over(ctx, database):
               python.converted.read_text().endswith("# edited in the new version\n"))
 
 
+def guarded(ctx, database):
+    """What an upgrade says, reads, replaces and removes when something is not as it should be."""
+    python = Deployment(ctx, "upgrade-guarded", database)
+    named = {"MODEL_PROFILES_FILE": str(python.app / "canary-owner/models.toml"),
+             "SOUL_FILE": str(python.app / "canary-owner/SOUL.md")}
+    code, _, errors = python.upgrade(**ACCEPT, **named)
+    ctx.equal("a model file and a persona that are not there are named by their settings, not by their paths",
+              (code, "MODEL_PROFILES_FILE" in errors, "SOUL_FILE" in errors, "canary-owner" in errors),
+              (1, True, True, False))
+
+    before = python.files()
+    with python.lock.open("rb") as running:
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, calls, errors = python.start(**ACCEPT)
+        ctx.equal("a start beside a running Python Bot stops before it makes a Host",
+                  (code, len(calls), "still runs" in errors, python.files()), (1, 1, True, before))
+        whole = python.database.read_bytes()
+        python.database.write_bytes(b"not a database")
+        code, output, _ = python.upgrade(**ACCEPT)
+        ctx.equal("beside a running Python Bot its database is not opened", (code, json.loads(output)["status"]),
+                  (0, "waiting_for_the_python_bot_to_stop"))
+        python.database.write_bytes(whole)
+
+    foreign = python.data / ".python-upgrade"
+    foreign.mkdir()
+    (foreign / "notes.txt").write_text("somebody else's")
+    before = python.files()
+    code, _, errors = python.upgrade(**ACCEPT)
+    ctx.equal("a directory that is not this upgrade's is named and kept",
+              (code, "not this upgrade's" in errors, python.files()), (1, True, before))
+    shutil.rmtree(foreign)
+
+    code, _, errors = python.upgrade(**ACCEPT)
+    ctx.equal("an upgrade succeeds once nothing is in its way", (code, errors), (0, ""))
+    python.interrupted()
+    code, output, _ = python.upgrade(**ACCEPT)
+    ctx.equal("a run after a finished upgrade removes the copy a killed one left",
+              (code, json.loads(output)["replayed"], foreign.exists(), (python.data / ".python-upgrade.begun").exists()),
+              (0, True, False, False))
+
+    older = python.database.read_bytes()
+    append(python.database, 6)
+    ctx.equal("a newer message is taken over", (python.upgrade(**ACCEPT)[0], python.history("6")), (0, 1))
+    for suffix in ("-wal", "-shm"):
+        python.database.with_name("yuki.db" + suffix).unlink(missing_ok=True)
+    python.database.write_bytes(older)
+    kept = (python.data / "handoff.sqlite").read_bytes()
+    code, _, errors = python.upgrade(**ACCEPT)
+    ctx.equal("an older database is refused and the newer history stays",
+              (code, "older than the one already taken over" in errors,
+               (python.data / "handoff.sqlite").read_bytes() == kept), (1, True, True))
+
+
 def never_started(ctx, database):
     """`yuki setup` of the Python image wrote its files, and its Bot never ran."""
     python = Deployment(ctx, "upgrade-never-started", database)
@@ -217,7 +285,30 @@ def never_started(ctx, database):
               (code, "Two personas differ" in errors, python.files()), (0, True, before))
 
 
+def decided(ctx, database):
+    """The core reads the model file as TOML to tell whose form it has; no spelling of a key hides it."""
+    python = Deployment(ctx, "upgrade-quoted-routes", database)
+    python.database.unlink()
+    python.lock.unlink()
+    python.models.write_text(MODELS.replace("\nchat_agent =", '\n"chat_agent" ='), encoding="utf-8")
+    code, _, errors = python.start()
+    ctx.equal("a model file with a quoted route name is converted too", (code, errors, python.converted.is_file()),
+              (0, "", True))
+    # Secrets left beside the place of the converted file belong to nobody known.
+    python.converted.unlink()
+    secrets = python.converted.with_name("model_profiles.secrets.json")
+    secrets.write_text(SECRETS.replace("synthetic-saved-key", "synthetic-older-key"), encoding="utf-8")
+    before = python.files()
+    code, _, errors = python.upgrade()
+    ctx.equal("other secrets beside the converted file stop the upgrade by name",
+              (code, secrets.name in errors, "synthetic-" in errors, json.loads(errors)["public"]),
+              (1, True, False, True))
+    ctx.equal("they are kept and nothing is written", python.files(), before)
+
+
 def scenes(ctx, database):
     refusals(ctx, database)
     taken_over(ctx, database)
+    guarded(ctx, database)
     never_started(ctx, database)
+    decided(ctx, database)

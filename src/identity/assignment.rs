@@ -141,6 +141,7 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
             person,
             start,
         } => {
+            let native = super::native(platform, native);
             let id = new_id(conn).await?;
             sqlx::query(
                 "INSERT INTO accounts(id,platform,namespace,native) VALUES(?,?,?,?)

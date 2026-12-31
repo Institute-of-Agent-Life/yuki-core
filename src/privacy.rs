@@ -40,6 +40,16 @@ pub enum Action {
     },
     /// Clear forgotten people's command secrets now, and say where the file is.
     CommandSecrets,
+    /// Store one person's command secret. Give the value only through --arguments-stdin.
+    StoreSecret {
+        person: String,
+        name: String,
+        value: String,
+    },
+    /// Stop waiting for an earlier command secrets file that no longer exists.
+    SecretPlaceGone {
+        path: String,
+    },
     Erase {
         key: String,
         person: String,
@@ -75,6 +85,12 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
             owner_erasure::pending(&mut tx, &owner).await
         }
         Action::CommandSecrets => secrets::check(store).await,
+        Action::StoreSecret {
+            person,
+            name,
+            value,
+        } => secrets::save(store, &person, &name, &value).await,
+        Action::SecretPlaceGone { path } => secrets::gone(store, &path).await,
         Action::Forget { key, person } => {
             let asked = key.clone();
             store
@@ -87,6 +103,19 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
         }
         update => store.write(Mutation::Privacy(update)).await,
     }
+}
+
+/// Messages an upgrade took over name people who were forgotten here before: clear those names the way
+/// each forget cleared the ones it found.
+pub(crate) async fn scrub_imported(conn: &mut SqliteConnection) -> Result<()> {
+    let forgets: Vec<(String, i64)> =
+        sqlx::query_as("SELECT members,watermark FROM person_forgets ORDER BY watermark")
+            .fetch_all(&mut *conn)
+            .await?;
+    for (members, watermark) in forgets {
+        mentions::scrub(conn, &members, watermark).await?;
+    }
+    Ok(())
 }
 
 pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value> {
@@ -116,6 +145,8 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
         Action::Read { .. }
         | Action::Pending { .. }
         | Action::ForgetStatus { .. }
-        | Action::CommandSecrets => Err("read command belongs on snapshot reader".into()),
+        | Action::CommandSecrets
+        | Action::StoreSecret { .. }
+        | Action::SecretPlaceGone { .. } => Err("read command belongs on snapshot reader".into()),
     }
 }

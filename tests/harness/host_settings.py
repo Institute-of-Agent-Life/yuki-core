@@ -61,6 +61,9 @@ def scenes(ctx):
                   code == 1 and name in errors and CANARY not in errors)
     ctx.equal("a database in the data directory is where the Host keeps it",
               doctor(DATABASE_URL=f"sqlite+aiosqlite:///{owner.data / 'yuki.db'}")[0], 0)
+    code, _, errors = doctor(DATABASE_URL=f"sqlite+aiosqlite:///{owner.data / (CANARY + '.db')}")
+    ctx.check("another file in the data directory is refused by the variable's name",
+              code == 1 and "DATABASE_URL" in errors and CANARY not in errors)
     ctx.equal("a database elsewhere is refused",
               doctor(DATABASE_URL=f"sqlite+aiosqlite:///{ctx.working / 'yuki.db'}")[0], 1)
     ctx.equal("upstream's defaults for what this Host lacks are not worth a notice",

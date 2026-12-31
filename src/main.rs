@@ -31,7 +31,48 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type Error = Box<dyn std::error::Error + Send + Sync>;
+type Result<T> = std::result::Result<T, Error>;
+
+/// A reason written for the person who runs the command. It quotes no file, no setting's value and
+/// no other program's words, so a caller may show it.
+#[derive(Debug)]
+struct Refused(String);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+impl std::error::Error for Refused {}
+
+pub(crate) fn refused(reason: impl Into<String>) -> Error {
+    Box::new(Refused(reason.into()))
+}
+
+/// What may be shown of any error: a reason of ours, the system's own words for its error number, or
+/// a fixed code. Everything else may quote what somebody typed.
+pub(crate) fn said(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    if let Some(Refused(reason)) = error.downcast_ref() {
+        return reason.clone();
+    }
+    if let Some(number) = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::raw_os_error)
+    {
+        return std::io::Error::from_raw_os_error(number).to_string();
+    }
+    #[cfg(unix)]
+    if let Some(number) = error.downcast_ref::<rustix::io::Errno>() {
+        return std::io::Error::from(*number).to_string();
+    }
+    let text = error.to_string();
+    let code = (1..=64).contains(&text.len())
+        && text.contains('_')
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if code { text } else { "internal_error".into() }
+}
 
 /// The version this server reports. A release build is given its own in YUKI_RELEASE_VERSION; any
 /// other build reports the crate's development version, which no deployment check accepts.
@@ -103,6 +144,9 @@ enum Action {
     Upgrade(upgrade::Options),
     /// Ask one model once whether it answers. The connection is one JSON object on standard input.
     CheckModel,
+    /// Check a deployment that is not in use yet: all that a start would read, and that its Agent model is
+    /// the connection given as one JSON object on standard input. Names the file and field in the way.
+    CheckInstall,
     /// Send one HTTPS request, given as one JSON object on standard input.
     HttpsRequest,
     Doctor,
@@ -269,6 +313,12 @@ async fn execute(args: Args) -> Result<()> {
             println!("{}", https::send(&https::input()?).await?);
             return Ok(());
         }
+        Action::CheckInstall => {
+            let data = args.data.as_deref().ok_or("--data is required")?;
+            let report = model::profile_store::deployment::examine(data, &https::input()?);
+            println!("{report}");
+            return Ok(());
+        }
         _ => {}
     }
     let data = args.data.ok_or("--data is required")?;
@@ -303,6 +353,7 @@ async fn execute(args: Args) -> Result<()> {
         | Action::RenderSnowlumaRuntime { .. }
         | Action::SnowlumaRuntime
         | Action::CheckModel
+        | Action::CheckInstall
         | Action::HttpsRequest => unreachable!("handled before acquiring data"),
         Action::Init { memory_mode } => {
             let owner = config::init(&data, memory_mode)?;
@@ -314,7 +365,10 @@ async fn execute(args: Args) -> Result<()> {
         }
         Action::InspectWork { .. } => unreachable!("inspect-work runs before the data directory"),
         Action::Cutover { command } => println!("{}", cutover::run(&data, command).await?),
-        Action::Upgrade(options) => println!("{}", upgrade::run(&data, options).await?),
+        Action::Upgrade(options) => {
+            let report = upgrade::run(&data, options).await;
+            println!("{}", report.map_err(|error| refused(said(&*error)))?);
+        }
         Action::ImportHistory(options) => println!("{}", handoff::run(&data, options).await?),
         Action::ImportModels(options) => {
             let result = model::profile_store::legacy::run(&data, options).await?;
@@ -367,6 +421,8 @@ async fn execute(args: Args) -> Result<()> {
                 privacy::secrets::location(&owner.data, config.model_profiles_file.as_deref())?
                     .into(),
             );
+            store.data = Some(owner.data.as_path().into());
+            privacy::secrets::find(&store, config.model_profiles_file.as_deref()).await?;
             store.reflection_budget = config.reflection_budget.take();
             store.control = Some(operator::domain::Service::open(
                 &owner.data,
@@ -415,7 +471,8 @@ async fn execute(args: Args) -> Result<()> {
                 ))
                 .await?;
             let qq = gateway::qq::Hub::new(store.clone(), config.qq, &owner.data).await?;
-            host::Hub::start(&mut store, config.plugins, &owner.data, qq.clone()).await?;
+            let off = config.plugins_off.into_iter().map(|p| p.id).collect();
+            host::Hub::start(&mut store, config.plugins, off, &owner.data, qq.clone()).await?;
             let stop = Arc::new(Notify::new());
             let control = match operator::listen(
                 &owner.data,
@@ -550,7 +607,11 @@ async fn main() {
         Err(error) => Err(error),
     };
     if let Err(error) = result {
-        eprintln!("{}", json!({"error":error.to_string()}));
+        let mut report = json!({"error":error.to_string()});
+        if error.is::<Refused>() {
+            report["public"] = json!(true);
+        }
+        eprintln!("{report}");
         std::process::exit(1);
     }
 }
@@ -561,6 +622,21 @@ mod tests {
 
     fn given(items: &[&str], input: &str) -> Result<Args> {
         arguments(items.iter().map(OsString::from).collect(), input.as_bytes())
+    }
+
+    #[test]
+    fn an_error_shown_to_a_person_quotes_nobody() {
+        let quoting: Error = serde_json::from_str::<u8>("\"private-word\"")
+            .unwrap_err()
+            .into();
+        assert_eq!(said(&*quoting), "internal_error");
+        assert_eq!(said(&*Error::from("private-word")), "internal_error");
+        assert_eq!(said(&*Error::from("validation_error")), "validation_error");
+        assert_eq!(said(&*refused("persons 2")), "persons 2");
+        let system: Error = std::io::Error::from_raw_os_error(13).into();
+        assert_eq!(said(&*system), system.to_string());
+        let wrapped: Error = std::io::Error::other("private-word").into();
+        assert_eq!(said(&*wrapped), "internal_error");
     }
 
     #[test]

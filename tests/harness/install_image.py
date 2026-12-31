@@ -150,6 +150,101 @@ def addresses(ctx):
                       elsewhere.wires.empty() and not elsewhere.header_shapes)
 
 
+INSTALLED = """schema_version = 3
+[profiles.primary_agent]
+provider = "openai_compatible"
+protocol = "chat_completions"
+base_url_env = "LLM_BASE_URL"
+api_key_env = "LLM_API_KEY"
+model_env = "LLM_MODEL"
+timeout_seconds = 600.0
+max_retries = 2
+default_temperature = 0.7
+default_max_output_tokens = 32768
+capabilities = ["tools"]
+[routes]
+chat_agent = "primary_agent"
+memory_extraction = "primary_agent"
+memory_self_reflection = "primary_agent"
+memory_dream = "primary_agent"
+plugin_agent_session = "primary_agent"
+utility_structured = "primary_agent"
+"""
+PROFILE = ('profile_task = "{}"\nendpoint = "http://127.0.0.1:9/v1/chat/completions"\nmodel = "model-profiles"\n'
+           'name = "Yuki"\nmerge_ms = 450\nroot_slots = 64\nmax_input_units = 4000000\nmax_output = 32768\n'
+           'allow_remote = true\n')
+INSTALLED_HOST = ('format_version = 1\nlisten = "0.0.0.0:8080"\nmodel_profiles_file = "../model_profiles.toml"\n'
+                  'operator_registry_file = "../operators.toml"\n[memory]\nmode = "lexical-only"\n[main]\n'
+                  + PROFILE.format("chat_agent") + '[extraction]\nmode = "function_tool"\n[extraction.profile]\n'
+                  + PROFILE.format("memory_extraction"))
+
+
+def checked_install(ctx):
+    """check-install reads all a start would and says which file and field contradict the installer's answers."""
+    root = ctx.working / "install-check"
+    data = root / "data"
+    data.mkdir(parents=True)
+    binary = Service(ctx, data).checked_argv()[0]
+    settings, models = data / "yuki.toml", root / "model_profiles.toml"
+    operators, secrets = root / "operators.toml", root / "model_profiles.secrets.json"
+    environment = {**os.environ, "MODEL_PROFILES_FILE": str(models), "CONTROL_OPERATORS_FILE": str(operators),
+                   "LLM_BASE_URL": "https://api.example/v1", "LLM_API_KEY": "synthetic-new-key", "LLM_MODEL": "main"}
+    answers = {"protocol": "chat_completions", "provider": "openai_compatible", "base_url": "https://api.example/v1",
+               "api_key": "synthetic-new-key", "model": "main"}
+
+    def fresh():
+        settings.write_text(INSTALLED_HOST, encoding="utf-8")
+        models.write_text(INSTALLED, encoding="utf-8")
+        operators.write_text("", encoding="utf-8")
+        secrets.unlink(missing_ok=True)
+
+    def report(**changed):
+        done = subprocess.run([binary, "--data", str(data), "check-install"], input=json.dumps({**answers, **changed}),
+                              env=environment, capture_output=True, text=True, timeout=20)
+        ctx.equal("check-install reports and repeats no key", (done.returncode, "synthetic-" in done.stdout + done.stderr),
+                  (0, False))
+        found = json.loads(done.stdout)
+        return found["ok"] or (found["file"], found["field"])
+
+    def saved(key):
+        secrets.write_text(json.dumps({"version": 1, "keys": {"LLM_API_KEY": key}}), encoding="utf-8")
+        secrets.chmod(0o600)
+
+    fresh()
+    ctx.equal("a complete installation that agrees with the answers is accepted", report(), True)
+    saved("synthetic-new-key")
+    ctx.equal("a saved key equal to the answer is accepted", report(), True)
+    saved("synthetic-old-key")
+    ctx.equal("a saved key that would win over the answer is found", report(), ("secrets", "api_key"))
+    secrets.write_text("{")
+    ctx.equal("an unreadable secrets file is named", report(), ("secrets", "content"))
+    for label, target, old, new, expected in (
+            ("a model file without one of the six routes", models, 'memory_dream = "primary_agent"\n', "",
+             ("models", "content")),
+            ("another protocol", models, "chat_completions", "gemini", ("models", "protocol")),
+            ("another provider", models, "openai_compatible", "deepseek", ("models", "provider")),
+            ("another model", models, 'model_env = "LLM_MODEL"', 'model = "other"', ("models", "model")),
+            ("another address", models, 'base_url_env = "LLM_BASE_URL"', 'base_url = "https://old.example/v1"',
+             ("models", "base_url")),
+            ("another key", models, 'api_key_env = "LLM_API_KEY"', 'api_key_env = ""', ("models", "api_key")),
+            ("settings that name another model file", settings, "../model_profiles.toml", "../operators.toml",
+             ("settings", "model_profiles_file")),
+            ("settings without memory extraction", settings, "[extraction]", "[ignored]", ("settings", "content")),
+            ("settings that are no TOML", settings, "[main]", "[main", ("settings", "content"))):
+        fresh()
+        text = target.read_text(encoding="utf-8")
+        ctx.check(f"the fixture has what {label} changes", old in text)
+        target.write_text(text.replace(old, new), encoding="utf-8")
+        ctx.equal(f"{label}: the file and the field are named", report(), expected)
+    fresh()
+    operators.write_text("[[operators]]\nprincipal_id = 1\n")
+    ctx.equal("an operator file a start would refuse is named", report(), ("operators", "content"))
+    fresh()
+    settings.write_text("private-word = [", encoding="utf-8")
+    refusal = Service(ctx, data).command("doctor", accepted=False, name="unreadable settings are refused")
+    ctx.check("the refusal of unreadable settings does not quote them", "private-word" not in refusal)
+
+
 def gateway_scripts(ctx):
     """render-snowluma-runtime writes upstream's four scripts, and writes them whole again over what is there."""
     binary = Service(ctx, ctx.working / "install-scripts-data").checked_argv()[0]
@@ -263,12 +358,18 @@ class Container:
                             "REAL_CORE": self.binary, "PYTHONPATH": str(modules.parent)}
 
     def start(self, **settings):
-        """The exit code, the commands called with this root written as ROOT, and standard error."""
+        """The exit code, the commands called with this root written as ROOT, and standard error. What the start
+        gives away inside data/ is kept in `given`, and its call reads as if it had named data/*."""
         self.trace.write_text("")
         self.inherited.write_text("")
         done = subprocess.run(["sh", str(self.script)], env={**self.environment, **settings}, capture_output=True,
                               text=True, timeout=60)
         calls = self.trace.read_text(encoding="utf-8").replace(str(self.root), "ROOT").splitlines()
+        self.given, inside = [], re.compile(r"(chown -R \S+)((?: ROOT/app/data/\S+)+)")
+        for index, line in enumerate(calls):
+            if found := inside.fullmatch(line):
+                self.given = [name.removeprefix("ROOT/app/data/") for name in found.group(2).split()]
+                calls[index] = found.group(1) + " ROOT/app/data/*"
         return done.returncode, calls, done.stderr
 
     def files(self):
@@ -285,7 +386,8 @@ def host(uid, gid, *command):
 def start_script(ctx):
     plain = Container(ctx, "start-plain")
     owned = ["chown -R 10001:10001 ROOT/app/character", "chown -R 10001:10001 ROOT/app/webui-config",
-             "chown 10001:10001 ROOT/app/workspace ROOT/app/social-transfer", "chown -R 10001:10001 ROOT/app/data"]
+             "chown 10001:10001 ROOT/app/workspace ROOT/app/social-transfer", "chown 10001:10001 ROOT/app/data",
+             "chown -R 10001:10001 ROOT/app/data/*"]
     expected = [*owned, *host(10001, 10001, "migrate"), *host(10001, 10001, "run")]
     code, calls, errors = plain.start()
     ctx.equal("an empty deployment gets its owners, its database, then its Host", (code, calls, errors),
@@ -319,7 +421,8 @@ def start_script(ctx):
     code, calls, errors = full.start(**given)
     ctx.equal("a configured deployment starts", (code, errors), (0, ""))
     ctx.equal("proxies come first, the gateway's files are rendered as root, the character is named, the Host is last",
-              calls, ["python", *(call.replace("10001:10001", "1234:2345") for call in owned),
+              calls, ["python", "yuki-core --data ROOT/app/data upgrade --deployment-root ROOT/app",
+                      *(call.replace("10001:10001", "1234:2345") for call in owned),
                       "yuki-core render-snowluma-runtime --output ROOT/gateway-scripts",
                       "yuki-core render-snowluma-config --output ROOT/app/snowluma-data/config/onebot.json",
                       "chown -R 3456:1000 ROOT/app/snowluma-data/config",
@@ -440,6 +543,7 @@ def pins(ctx):
 def scenes(ctx):
     version(ctx)
     addresses(ctx)
+    checked_install(ctx)
     gateway_scripts(ctx)
     character(ctx)
     outside(ctx)

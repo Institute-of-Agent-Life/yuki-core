@@ -44,7 +44,13 @@ impl Config {
         if data.join("plugin-base-1.0").try_exists()? != crate::host::grants::stable_base() {
             return Err("plugin base changed while opening the data directory".into());
         }
-        let mut config: Self = toml::from_str(&fs::read_to_string(data.join("yuki.toml"))?)?;
+        let text = fs::read_to_string(data.join("yuki.toml"))?;
+        // The parser's own message quotes the line, which may hold a credential.
+        let mut config: Self = toml::from_str(&text).map_err(|error| {
+            let before = error.span().and_then(|span| text.get(..span.start));
+            let line = before.map_or(1, |before| before.matches('\n').count() + 1);
+            format!("yuki.toml cannot be read: see line {line}")
+        })?;
         if config.format_version != 1 {
             return Err("unsupported configuration format".into());
         }
@@ -167,8 +173,9 @@ impl Owner {
             options.mode(0o600);
         }
         let file = options.open(data.join(".owner.lock"))?;
-        file.try_lock()
-            .map_err(|error| format!("data directory writer unavailable: {error}"))?;
+        file.try_lock().map_err(|error| {
+            crate::refused(format!("data directory writer unavailable: {error}"))
+        })?;
         Ok(Self {
             _file: std::sync::Arc::new(file),
             _legacy: None,

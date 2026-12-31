@@ -276,6 +276,14 @@ async fn contacts(
     };
     let platform = q.source.as_ref().and_then(|s| s.platform.as_deref());
     let scope = q.source.as_ref().and_then(|s| s.scope.as_deref());
+    // A person's number has one spelling here; a group's binding keeps the one it was observed with.
+    let account = q.account.as_deref().map(|account| {
+        if q.kind == "person" && platform.is_none_or(|platform| platform == "qq") {
+            crate::identity::native("qq", account)
+        } else {
+            account
+        }
+    });
     let sql = if q.kind == "person" {
         "SELECT p.id,p.name FROM persons p WHERE p.enabled AND p.current_root IS NULL AND (?3 IS NULL OR p.id=?3) AND (?4 IS NULL OR p.id>?4) AND (?5 IS NULL OR ?5='private') AND (?8 IS NOT NULL OR EXISTS(SELECT 1 FROM events e JOIN persons author ON author.id=e.raw_actor WHERE coalesce(author.current_root,author.id)=p.id AND author.enabled AND e.entry_id IN(SELECT value FROM json_each(?1)) AND json_extract(e.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id))) AND (instr(lower(p.name),lower(?2))>0 OR EXISTS(SELECT 1 FROM person_names n JOIN persons former ON former.id=n.person WHERE coalesce(former.current_root,former.id)=p.id AND instr(lower(n.name),lower(?2))>0) OR EXISTS(SELECT 1 FROM events e JOIN persons old ON old.id=e.raw_actor WHERE coalesce(old.current_root,old.id)=p.id AND e.entry_id IN(SELECT value FROM json_each(?1)) AND (instr(lower(coalesce(json_extract(e.envelope,'$.sender.nickname'),'')),lower(?2))>0 OR instr(lower(coalesce(json_extract(e.envelope,'$.sender.card'),'')),lower(?2))>0) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id))) AND ((?6 IS NULL AND ?8 IS NULL) OR EXISTS(
             SELECT 1 FROM assignments b JOIN persons old ON old.id=b.original_person
@@ -298,7 +306,7 @@ async fn contacts(
         .bind(scope)
         .bind(platform)
         .bind(q.limit + 1)
-        .bind(q.account.as_deref())
+        .bind(account)
         .fetch_all(&mut *db)
         .await?;
     let more = rows.len() > q.limit as usize;

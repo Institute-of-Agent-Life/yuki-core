@@ -747,6 +747,10 @@ pub async fn run(
                 .fetch_one(store.readers())
                 .await?;
         let entry = usize::try_from(entry.unwrap_or(0))?;
+        let place = tokio::select! {
+            _ = cancel.changed() => return Ok(()),
+            place = chain::place() => place,
+        };
         let permit = attempt::invoke(
             store,
             Action::Dispatch {
@@ -780,16 +784,19 @@ pub async fn run(
             },
             |hop, raw, _| {
                 let mut cancel = cancel.clone();
+                let place = &place;
                 async move {
                     tokio::select! {
                         _ = cancel.changed() => None,
-                        exchange = chain::send(client, &hop, &raw) => Some(exchange),
+                        exchange = chain::send_in(place, client, &hop, &raw) => Some(exchange),
                     }
                 }
             },
             |hop, body| hop.protocol.usage(body),
         )
         .await?;
+        // The tools an answer asks for may call a model themselves.
+        drop(place);
         let chain::Walk::Answer(answer) = walked else {
             continue;
         };

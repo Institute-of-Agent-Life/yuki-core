@@ -163,8 +163,7 @@ pub(super) async fn open(db: &mut SqliteConnection, c: &Change, g: &Granted) -> 
             json!({"origin":{"maintenance":root},"route":route_name,"purpose":c.params["purpose"]}),
         );
     }
-    let contract: Value =
-        serde_json::from_str(include_str!("../../../fixtures/extract/v4-batch.json"))?;
+    let contract: Value = serde_json::from_str(include_str!("../../memory/extract/contract.json"))?;
     Ok(
         json!({"model_params":{"origin":{"maintenance":root},"call_id":"original-extraction","route":route_name,"purpose":c.params["purpose"],"text":json!({"events":primary,"conversation_context":context}).to_string(),"context":[contract["instruction"]],"task":{"mode":c.params["mode"],"schema":contract["schema"],"validation_retries":0}}}),
     )
@@ -185,6 +184,18 @@ pub(crate) async fn authorize(db: &mut SqliteConnection, exec: &str) -> Result<(
         .await?;
         let method: String = row.get("method");
         super::super::domain::active(db, &plugin, &generation, &method).await?;
+        if method == super::upkeep::NEXT {
+            let installed: String =
+                sqlx::query_scalar("SELECT revision FROM host_installations WHERE plugin=?")
+                    .bind(&plugin)
+                    .fetch_one(&mut *db)
+                    .await?;
+            if installed != row.get::<String, _>("revision") {
+                return Err("original maintenance installation changed".into());
+            }
+            memory::upkeep::current(db, row.get("execution")).await?;
+            continue;
+        }
         let c = Change {
             plugin,
             generation,
@@ -192,6 +203,7 @@ pub(crate) async fn authorize(db: &mut SqliteConnection, exec: &str) -> Result<(
             params: serde_json::from_str(row.get("params"))?,
             paid_request: None,
             foreground: None,
+            upkeep: None,
         };
         let g = scope::resolve(db, &c).await?;
         if g.revision != row.get::<String, _>("revision") {
@@ -240,7 +252,7 @@ pub(crate) async fn resolve_origin(
     root: &str,
     route: &str,
 ) -> Result<String> {
-    let (entry,params,method):(String,String,String)=sqlx::query_as("SELECT o.conversation,r.params,r.method FROM maintenance_roots r JOIN executions x ON x.id=r.execution JOIN main_origins o ON o.ref=x.origin WHERE r.execution=? AND r.plugin=? AND r.method IN('maintenance.extract.preview','maintenance.model.open')")
+    let (entry,params,method):(String,String,String)=sqlx::query_as("SELECT o.conversation,r.params,r.method FROM maintenance_roots r JOIN executions x ON x.id=r.execution JOIN main_origins o ON o.ref=x.origin WHERE r.execution=? AND r.plugin=? AND r.method IN('maintenance.extract.preview','maintenance.model.open','maintenance.upkeep.next')")
         .bind(root).bind(plugin).fetch_one(&mut *db).await?;
     super::super::domain::active(db, plugin, generation, &method).await?;
     if serde_json::from_str::<Value>(&params)?["route"] != route {

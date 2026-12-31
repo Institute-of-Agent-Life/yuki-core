@@ -35,6 +35,12 @@ pub struct Engine {
     client: reqwest::Client,
     query_locks: [tokio::sync::Mutex<()>; 32],
 }
+impl Engine {
+    /// The profile the stored vectors belong to.
+    pub(crate) fn identity(&self) -> String {
+        self.profile.identity()
+    }
+}
 pub enum Outcome {
     Ok(String),
     /// A refusal with its whole body, read up to REFUSAL_BYTES.
@@ -63,8 +69,13 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         Change::Dispatch(p, id) => writer::dispatch(conn, p, id).await,
         Change::Settle(p, id, out) => writer::settle(conn, p, id, out).await,
         Change::Retry(profile) => {
-            let n=sqlx::query("UPDATE embedding_items SET state='released' WHERE state='missing' AND logical IN(SELECT logical FROM embedding_requests WHERE profile=? AND state IN('partial','failed','erased'))").bind(profile).execute(conn).await?.rows_affected();
-            Ok(json!({"released_missing":n}))
+            let n=sqlx::query("UPDATE embedding_items SET state='released' WHERE state='missing' AND logical IN(SELECT logical FROM embedding_requests WHERE profile=? AND state IN('partial','failed','erased'))").bind(profile).execute(&mut *conn).await?.rows_affected();
+            // Memories an upgrade took over wait for exactly this request.
+            let held = sqlx::query("DELETE FROM upgrade_vector_holds")
+                .execute(conn)
+                .await?
+                .rows_affected();
+            Ok(json!({"released_missing":n+held}))
         }
     }
 }
@@ -129,7 +140,14 @@ async fn transport(
     client: &reqwest::Client,
     id: &str,
 ) -> Result<Value> {
-    // Waiting comes before the dispatch is recorded: a request given up here was never sent.
+    // A missing key and a wait come before the dispatch is recorded: a request given up here was never sent.
+    let key = if let Some(key) = &p.credential {
+        Some(key.as_str().to_owned())
+    } else if p.credential_hash.is_some() {
+        return Err("original_embedding_credentials_unavailable".into());
+    } else {
+        p.key_env.as_ref().map(std::env::var).transpose()?
+    };
     let _permit = match REQUESTS.as_ref() {
         Some(requests) => Some(requests.acquire().await?),
         None => None,
@@ -147,12 +165,8 @@ async fn transport(
                 .ok_or("missing original embedding request")?
                 .to_owned(),
         );
-    if let Some(key) = &p.credential {
-        req = req.bearer_auth(key.as_str());
-    } else if p.credential_hash.is_some() {
-        return Err("original_embedding_credentials_unavailable".into());
-    } else if let Some(key) = &p.key_env {
-        req = req.bearer_auth(std::env::var(key)?);
+    if let Some(key) = key {
+        req = req.bearer_auth(key);
     }
     let outcome = match req.send().await {
         Ok(mut r) if r.status().is_success() => {

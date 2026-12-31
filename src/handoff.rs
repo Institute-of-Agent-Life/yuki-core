@@ -94,7 +94,7 @@ async fn select(db: &mut SqliteConnection, spec: &tables::Table) -> Result<Strin
 
 pub async fn run(data: &Path, options: Options) -> Result<Value> {
     let owner = Owner::acquire(data)?;
-    import_locked(&owner, options, Origin::Snapshot).await
+    import_locked(&owner, options, Origin::Snapshot, &|| Ok(())).await
 }
 
 /// Which snapshot an import reads, and what may follow an earlier one.
@@ -105,7 +105,8 @@ enum Origin {
     /// The same rule, for the copy a cutover keeps in the data directory.
     Cutover,
     /// The Python database in this data directory, as it is now. It replaces the last import of
-    /// it: the previous image may have written it again without a new message.
+    /// it: the previous image may have written it again without a new message. An older one, or
+    /// one that holds other messages under the same numbers, is refused.
     Upgrade,
 }
 
@@ -133,7 +134,7 @@ pub(crate) async fn import_cutover(
         watermark,
         forgotten,
     };
-    import_locked(owner, options, Origin::Cutover).await
+    import_locked(owner, options, Origin::Cutover, &|| Ok(())).await
 }
 
 /// Import a settled copy of the data directory's own Python database.
@@ -141,17 +142,24 @@ pub(crate) async fn import_upgrade(
     owner: &Owner,
     snapshot: PathBuf,
     watermark: i64,
+    forgotten: Vec<String>,
+    unchanged: &(dyn Fn() -> Result<()> + Sync),
 ) -> Result<Value> {
     let options = Options {
         sha256: digest(&snapshot)?,
         snapshot,
         watermark,
-        forgotten: Vec::new(),
+        forgotten,
     };
-    import_locked(owner, options, Origin::Upgrade).await
+    import_locked(owner, options, Origin::Upgrade, unchanged).await
 }
 
-async fn import_locked(owner: &Owner, options: Options, origin: Origin) -> Result<Value> {
+async fn import_locked(
+    owner: &Owner,
+    options: Options,
+    origin: Origin,
+    unchanged: &(dyn Fn() -> Result<()> + Sync),
+) -> Result<Value> {
     let source = options.snapshot.canonicalize()?;
     let destination = owner.data.join("handoff.sqlite");
     if (origin == Origin::Snapshot && source.starts_with(&owner.data))
@@ -234,11 +242,10 @@ async fn import_locked(owner: &Owner, options: Options, origin: Origin) -> Resul
         sqlx::query_as("SELECT digest,watermark FROM source_import WHERE id=1")
             .fetch_optional(&mut *tx)
             .await?;
-    if origin != Origin::Upgrade
-        && previous.as_ref().is_some_and(|(hash, mark)| {
-            options.watermark < *mark || options.watermark == *mark && options.sha256 != *hash
-        })
-    {
+    if previous.as_ref().is_some_and(|(hash, mark)| {
+        options.watermark < *mark
+            || origin != Origin::Upgrade && options.watermark == *mark && options.sha256 != *hash
+    }) {
         return Err("stale or conflicting snapshot barrier".into());
     }
     let mut revoked = false;
@@ -260,7 +267,13 @@ async fn import_locked(owner: &Owner, options: Options, origin: Origin) -> Resul
             .await?
             .into_iter()
             .collect();
-        sqlx::query("DELETE FROM history").execute(&mut *tx).await?;
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE earlier AS SELECT namespace,source_key,json_extract(payload,'$.occurred_at') AS at
+              FROM history WHERE domain='chat_events' AND payload IS NOT NULL;
+             DELETE FROM history;",
+        )
+        .execute(&mut *tx)
+        .await?;
         let mut state = classify::State::new(redacted);
         for (table, sql) in projections {
             let mut rows = sqlx::query(&sql).fetch(&mut src);
@@ -278,6 +291,15 @@ async fn import_locked(owner: &Owner, options: Options, origin: Origin) -> Resul
             }
         }
         state.finish(&mut tx).await?;
+        let conflicting: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM earlier e JOIN history h ON h.domain='chat_events' AND h.namespace=e.namespace
+              AND h.source_key=e.source_key WHERE h.payload IS NOT NULL AND json_extract(h.payload,'$.occurred_at') IS NOT e.at)",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if origin == Origin::Upgrade && conflicting {
+            return Err("stale or conflicting snapshot barrier".into());
+        }
         sqlx::query("INSERT OR REPLACE INTO source_import VALUES(1,?,?,?)")
             .bind(&options.sha256)
             .bind(options.watermark)
@@ -300,6 +322,7 @@ async fn import_locked(owner: &Owner, options: Options, origin: Origin) -> Resul
     if options.sha256 != digest(&source)? {
         return Err("snapshot changed during import".into());
     }
+    unchanged()?;
     tx.commit().await?;
     out.close().await?;
     src.close().await?;
