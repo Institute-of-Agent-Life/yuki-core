@@ -32,18 +32,24 @@ fi
 models=${MODEL_PROFILES_FILE:-webui-config/model_profiles.toml}
 asked=
 # What an earlier upgrade left is looked at too, when the database and the model file are gone.
-for item in "$data/yuki.db" "$models" "$data/.python-upgrade.json" "$data"/.python-upgrade-*; do
+for item in \
+    "$data/yuki.db" \
+    "$models" \
+    "$data/.python-upgrade.json" \
+    "$data"/.python-upgrade-*; do
     if [ -e "$item" ]; then asked=yes; fi
 done
 if [ -n "$asked" ]; then
     taken=$(yuki-core --data "$data" upgrade --deployment-root "$app")
     printf '%s\n' "$taken"
     # Going on would give this directory a new, empty Host that every later upgrade leaves alone.
-    case "$taken" in
-        *waiting_for_the_python_bot_to_stop*)
+    # The answer also holds names and settings of the deployment. Only its status says how it went.
+    state=$(printf '%s' "$taken" | python -P -c 'import json, sys; print(json.load(sys.stdin).get("status", ""))')
+    case "$state" in
+        waiting_for_the_python_bot_to_stop)
             printf '%s\n' "The Python Bot of this deployment still runs. Stop it, then start this one." >&2
             exit 1 ;;
-        *data_directory_busy*)
+        data_directory_busy)
             printf '%s\n' "Another process uses the data directory of this deployment. Stop it, then start this one." >&2
             exit 1 ;;
     esac
@@ -115,85 +121,177 @@ elif [ ! -e "$data/SOUL.md" ]; then
     cp "$soul" "$data/.SOUL.md.new"
     mv "$data/.SOUL.md.new" "$data/SOUL.md"
 fi
-# What the Host writes becomes its own. What only the previous image reads keeps its owner: the files an
-# upgrade left as they were, and upstream's databases.
-chown -R "$yuki_uid:$yuki_gid" "$app/character"
-# Let the Host pass through every directory from the deployment down to this one.
+# From here on the Host is given what it cannot reach yet: the folders and files it writes, a way to those it
+# only reads. Everything beside them keeps its owner and mode, for the previous image and the installer's account.
+real_app=$(readlink -f "$app")
+say() {
+    printf '%s\n' "$*" >&2
+}
+# Where a path of the deployment really is. Behind a link that leads out of it is somebody else's.
+place() {
+    found=$(readlink -f "$1") || found=
+    case "$found" in
+        "$real_app"/?*) printf '%s\n' "$app${found#"$real_app"}" ;;
+        *) say "$1 is outside the deployment${found:+, at $found}. Its owner and mode are left alone." ;;
+    esac
+}
+as_host() {
+    setpriv --reuid="$yuki_uid" --regid="$yuki_gid" --clear-groups "$@"
+}
+# Give the Host a whole folder, as upstream does. A mount that refuses is named, and the start goes on.
+give() {
+    whole=$1
+    shift
+    chown "$@" || say "$whole keeps its owner. What the Host writes there must be writable for UID $yuki_uid."
+}
+# Whether the Host can use a path in each of these ways: -r, -w, -x. Then nothing is changed.
+able() {
+    looked=$1
+    shift
+    for way in "$@"; do
+        as_host test "$way" "$looked" || return 1
+    done
+}
+# Let the Host pass through every directory from the deployment down to this one. A change a mount refuses is
+# not the end of the start: what the Host still cannot use is named afterwards.
 pass() {
-    step=$1
-    while case "$step" in "$app"/?*) true ;; *) false ;; esac; do
-        if [ -d "$step" ] &&
-            [ -z "$(find -H "$step" -prune \( -perm -001 -o -user "$yuki_uid" -perm -100 \))" ]; then
-            chown ":$yuki_gid" "$step"
-            chmod g+x "$step"
-        fi
-        step=${step%/*}
-    done
-}
-# Let the Host read a file that is somebody else's.
-readable() {
+    case "$1" in "$app"/?*) ;; *) return 0 ;; esac
     pass "${1%/*}"
-    if [ -z "$(find -H "$1" -prune \( -perm -004 -o -user "$yuki_uid" \))" ]; then
-        chown ":$yuki_gid" "$1"
-        chmod g+r "$1"
+    if ! able "$1" -x && chown ":$yuki_gid" "$1" 2>/dev/null; then
+        chmod g+x "$1" 2>/dev/null || true
     fi
 }
-# A directory where the Host replaces its files by renaming new ones, beside files that are not its own. Those
-# keep their owner and content.
+# Make the Host the owner of a directory it writes in. Being the owner counts by itself: the `yuki` command, run as
+# root, leaves its files to whoever owns the directory.
+enter() {
+    if [ -z "$(find "$1" -prune -user "$yuki_uid")" ] || ! able "$1" -r -w -x; then
+        if chown "$yuki_uid" "$1" 2>/dev/null; then
+            chmod u+rwx,go+x "$1" 2>/dev/null || true
+        fi
+        able "$1" -r -w -x ||
+            say "The Host cannot write in $1. To change settings there, make it writable for UID $yuki_uid."
+    fi
+}
+shared=
+# A directory where the Host replaces its files by renaming new ones, and the names of those files. Whoever had
+# the directory can still pass through it to files of its own.
 share() {
-    pass "${1%/*}"
-    chown "$yuki_uid:$yuki_gid" "$1"
-    chmod u+rwx "$1"
-    for name in platforms.toml platforms.secrets.json command.secrets.json .command.secrets.lock \
-        .command.secrets.staged; do
-        if [ -f "$1/$name" ] && [ ! -L "$1/$name" ]; then
-            chown "$yuki_uid:$yuki_gid" "$1/$name"
+    folder=$(place "$1")
+    shift
+    case "$folder" in ''|"$data"|"$data"/*) return 0 ;; esac
+    case "$shared" in
+        *"|$folder|"*) ;;
+        *) shared="$shared|$folder|"
+            pass "${folder%/*}"
+            enter "$folder" ;;
+    esac
+    for name in "$@"; do
+        if [ -f "$folder/$name" ]; then
+            hand "$folder/$name"
         fi
     done
 }
-# The admin API writes model settings here; the installer created them as its own user. After an upgrade the
-# Host has its own model file, and the user's beside it is the previous image's.
-if [ -d "$app/webui-config/yuki-core" ]; then
-    share "$app/webui-config"
-    chown -R "$yuki_uid:$yuki_gid" "$app/webui-config/yuki-core"
-else
-    chown -R "$yuki_uid:$yuki_gid" "$app/webui-config"
-fi
-# Files the settings name elsewhere in the deployment.
-for named in "${MODEL_PROFILES_FILE:-}" "${PLATFORMS_FILE:-}" "${CONTROL_OPERATORS_FILE:-}"; do
-    case "$named" in
-        ''|../*|*/../*) continue ;;
-        /*) ;;
-        *) named="$app/$named" ;;
-    esac
-    folder=${named%/*}
-    case "$folder" in
-        "$app/webui-config"|"$app/webui-config/yuki-core"|"$data"|"$data"/*) continue ;;
-        "$app"/?*) ;;
-        *) continue ;;
-    esac
-    if [ "$named" != "$app/${CONTROL_OPERATORS_FILE:-}" ] && [ "$named" != "${CONTROL_OPERATORS_FILE:-}" ] &&
-        [ -d "$folder" ]; then
-        share "$folder"
-        # The keys beside a model file are the Host's to replace, and it takes them only as its own.
-        if [ -f "$folder/model_profiles.secrets.json" ] && [ ! -L "$folder/model_profiles.secrets.json" ]; then
-            chown "$yuki_uid:$yuki_gid" "$folder/model_profiles.secrets.json"
+# One of the Host's own files.
+hand() {
+    ways=-r
+    case "$1" in *.lock) ways="-r -w" ;; esac
+    # shellcheck disable=SC2086
+    if able "$1" $ways; then return 0; fi
+    file=$(place "$1")
+    if [ -n "$file" ]; then
+        chown "$yuki_uid" "$file" 2>/dev/null || true
+    fi
+    # shellcheck disable=SC2086
+    able "$1" $ways || unread "$1"
+}
+# A file the Host only reads.
+readable() {
+    if [ ! -e "$1" ] || able "$1" -r; then return 0; fi
+    file=$(place "$1")
+    if [ -n "$file" ]; then
+        pass "${file%/*}"
+        if ! able "$file" -r && chown ":$yuki_gid" "$file" 2>/dev/null; then
+            chmod g+r "$file" 2>/dev/null || true
         fi
     fi
-    if [ -f "$named" ]; then
-        readable "$named"
+    able "$1" -r || unread "$1"
+}
+unread() {
+    say "The Host cannot read $1. Make it readable for UID $yuki_uid or GID $yuki_gid on the machine that holds it, then start again."
+}
+character=$(place "$app/character")
+if [ -n "$character" ]; then
+    give "$character" -R "$yuki_uid:$yuki_gid" "$character"
+fi
+# The admin API writes platform settings here, and model settings too. After an upgrade the Host has its own model
+# file, and the one beside the platforms is the previous image's.
+# The credentials of commands are beside whichever model file the environment or yuki.toml names, and in both of
+# these; src/privacy/secrets.rs looks for them in the same places.
+configured=
+if [ -f "$data/yuki.toml" ]; then
+    configured=$(sed -n '/^\[/q; s/^model_profiles_file *= *"\(.*\)" *$/\1/p' "$data/yuki.toml")
+fi
+case "$configured" in ''|/*) ;; *) configured="$data/$configured" ;; esac
+models=${MODEL_PROFILES_FILE:-${configured:-webui-config/model_profiles.toml}}
+share "$app/webui-config" platforms.toml platforms.secrets.json \
+    command.secrets.json .command.secrets.lock .command.secrets.staged
+if [ -d "$app/webui-config/yuki-core" ]; then
+    converted=$(place "$app/webui-config/yuki-core")
+    if [ -n "$converted" ]; then
+        give "$converted" -R "$yuki_uid:$yuki_gid" "$converted"
+        shared="$shared|$converted|"
+    fi
+fi
+# The folder of a file a setting names, if it is there and below the deployment's own.
+folder_of() {
+    case "$1" in
+        /*) set -- "${1%/*}" ;;
+        */*) set -- "$app/${1%/*}" ;;
+        *) return 0 ;;
+    esac
+    if [ -d "$1" ]; then printf '%s\n' "$1"; fi
+}
+folder=$(folder_of "$models")
+if [ -n "$folder" ]; then
+    share "$folder" "${models##*/}" model_profiles.secrets.json \
+        command.secrets.json .command.secrets.lock .command.secrets.staged
+fi
+folder=$(folder_of "$configured")
+if [ -n "$folder" ]; then
+    share "$folder" command.secrets.json .command.secrets.lock .command.secrets.staged
+fi
+folder=$(folder_of "${PLATFORMS_FILE:-}")
+if [ -n "$folder" ]; then
+    share "$folder" platforms.toml platforms.secrets.json
+fi
+if [ -n "$character" ]; then
+    chmod 750 "$character" || true
+fi
+set --
+for item in "$app/workspace" "$app/social-transfer"; do
+    item=$(place "$item")
+    if [ -n "$item" ]; then
+        set -- "$@" "$item"
     fi
 done
-chmod 750 "$app/character"
-chown "$yuki_uid:$yuki_gid" "$app/workspace" "$app/social-transfer"
-chmod 755 "$app/social-transfer"
+if [ "$#" -gt 0 ]; then
+    give "$*" "$yuki_uid:$yuki_gid" "$@"
+fi
+transfer=$(place "$app/social-transfer" 2>/dev/null)
+if [ -n "$transfer" ]; then
+    chmod 755 "$transfer" || true
+fi
 # The memory plugin keeps its job files here and refuses a directory anyone else can read.
 if [ -n "${YUKI_MEMORY_WORKFLOW_JOBS:-}" ]; then
     mkdir -p "$YUKI_MEMORY_WORKFLOW_JOBS"
-    chmod 700 "$YUKI_MEMORY_WORKFLOW_JOBS"
+    jobs=$(place "$YUKI_MEMORY_WORKFLOW_JOBS")
+    if [ -n "$jobs" ]; then
+        chmod 700 "$jobs"
+    fi
 fi
-chown "$yuki_uid:$yuki_gid" "$data"
 own_data() {
+    if [ -z "$(place "$data")" ]; then return 0; fi
+    chown "$yuki_uid:$yuki_gid" "$data"
     set --
     for item in "$data"/* "$data"/.[!.]*; do
         case "${item##*/}" in
@@ -208,6 +306,12 @@ own_data() {
     fi
 }
 own_data
+# Each file a setting names is looked at by itself, also where its folder has been handled.
+for named in "${CONTROL_OPERATORS_FILE:-}" "${SOUL_FILE:-}"; do
+    if [ -n "$named" ]; then
+        readable "$named"
+    fi
+done
 
 if [ -d "$gateway_scripts" ]; then
     yuki-core render-snowluma-runtime --output "$gateway_scripts"
@@ -226,8 +330,11 @@ case ",${COMPOSE_PROFILES:-}," in
             ''|*[!0-9]*) printf '%s\n' "Invalid SnowLuma GID" >&2; exit 1 ;;
         esac
         yuki-core render-snowluma-config --output "$SNOWLUMA_CONFIG_OUTPUT"
-        chown -R "$snowluma_uid:$snowluma_gid" "$app/snowluma-data/config"
-        chmod 600 "$SNOWLUMA_CONFIG_OUTPUT"
+        written=$(place "$app/snowluma-data/config")
+        if [ -n "$written" ]; then
+            chown -R "$snowluma_uid:$snowluma_gid" "$written"
+            chmod 600 "$SNOWLUMA_CONFIG_OUTPUT"
+        fi
     fi
     ;;
 esac

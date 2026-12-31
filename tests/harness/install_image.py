@@ -304,11 +304,15 @@ def character(ctx):
               "Yuki")
 
 
-# Each stand-in adds its command line to $TRACE. chown needs root, so it only records. setpriv runs its command.
+# Each stand-in adds its command line to $TRACE. chown needs root, so it only records, and fails below $READONLY as on
+# a read-only mount. setpriv runs its command, but answers a `test` itself: with the modes that are there and the
+# owners that $OWNERS (lines of uid, gid and path) and the recorded chowns say. All else is root's.
 # yuki-core runs the real binary, except that `run` records what the Host would inherit.
 STAND_INS = {
-    "chown": 'printf "chown %s\\n" "$*" >> "$TRACE"',
-    "setpriv": 'printf "setpriv %s\\n" "$*" >> "$TRACE"\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"',
+    "chown": 'for last; do :; done\n[ -z "${READONLY-}" ] || case "$last/" in "$READONLY"/*) echo "Read-only" >&2; exit 1 ;; esac\n'
+             'printf "chown %s\\n" "$*" >> "$TRACE"',
+    "setpriv": 'case " $* " in *" --clear-groups test "*) exec "$REAL_PYTHON" "$REACH" "$@" ;; esac\n'
+               'printf "setpriv %s\\n" "$*" >> "$TRACE"\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"',
     "python": 'printf "python\\n" >> "$TRACE"\nexec "$REAL_PYTHON" "$@"',
     "yuki-core": """printf "yuki-core %s\\n" "$*" >> "$TRACE"
 for last; do :; done
@@ -318,6 +322,35 @@ if [ "$last" = run ]; then
 fi
 exec "$REAL_CORE" "$@\"""",
 }
+REACH = """import os, re, sys
+uid, gid = (int(word.partition("=")[2]) for word in sys.argv[1:3])
+way, path = sys.argv[-2:]
+app, path = os.path.realpath(os.environ["APP"]), os.path.realpath(path)
+rules = []
+if os.environ.get("OWNERS"):
+    rules = [(*line.split(" ", 2), False) for line in open(os.environ["OWNERS"]).read().splitlines()]
+for line in open(os.environ["TRACE"]):
+    if found := re.fullmatch(r"chown (-R )?([0-9]*)(?::([0-9]*))? (/.*)", line.rstrip()):
+        for name in found[4].split():
+            rules.append((found[2] or None, found[3] or None, name, bool(found[1])))
+def allowed(item, bit):
+    owner = [0, 0]
+    for user, group, name, below in rules:
+        name = os.path.realpath(name)
+        if item == name or below and item.startswith(name + "/"):
+            owner = [int(new) if new else old for new, old in zip((user, group), owner)]
+    shift = 6 if uid == owner[0] else 3 if gid == owner[1] else 0
+    return os.stat(item).st_mode >> shift & bit
+steps, item = [], path
+while item not in (app, "/"):
+    item = os.path.dirname(item)
+    steps.append(item)
+if item == "/":
+    # A place outside: only what holds it is looked at.
+    steps = steps[:1]
+ok = os.path.exists(path) and all(allowed(step, 1) for step in steps if step != app)
+sys.exit(not (ok and allowed(path, {"-r": 4, "-w": 2, "-x": 1}[way])))
+"""
 # The extension repository owns the rule itself. This one takes the fixture's two names, one of them awkward to quote.
 PROXY_MODULE = """import os
 def load_http_environment():
@@ -341,6 +374,7 @@ class Container:
         for command, body in STAND_INS.items():
             (commands / command).write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
             (commands / command).chmod(0o755)
+        (self.root / "reach.py").write_text(REACH, encoding="utf-8")
         (modules / "__init__.py").write_text("")
         (modules / "http_environment.py").write_text(PROXY_MODULE, encoding="utf-8")
         (bundled / "SOUL.md").write_text("Bundled persona.\n", encoding="utf-8")
@@ -355,6 +389,7 @@ class Container:
             ("SNOWLUMA_", "ONEBOT_", "COMPOSE_", "YUKI_", "MODEL_", "CONTROL_", "DEFAULT_"))}
         self.environment = {**kept, "PATH": f"{commands}{os.pathsep}{kept['PATH']}", "TRACE": str(self.trace),
                             "INHERITED": str(self.inherited), "REAL_PYTHON": sys.executable,
+                            "REACH": str(self.root / "reach.py"), "APP": str(self.app),
                             "REAL_CORE": self.binary, "PYTHONPATH": str(modules.parent)}
 
     def start(self, **settings):
@@ -385,7 +420,7 @@ def host(uid, gid, *command):
 
 def start_script(ctx):
     plain = Container(ctx, "start-plain")
-    owned = ["chown -R 10001:10001 ROOT/app/character", "chown -R 10001:10001 ROOT/app/webui-config",
+    owned = ["chown -R 10001:10001 ROOT/app/character", "chown 10001 ROOT/app/webui-config",
              "chown 10001:10001 ROOT/app/workspace ROOT/app/social-transfer", "chown 10001:10001 ROOT/app/data",
              "chown -R 10001:10001 ROOT/app/data/*"]
     expected = [*owned, *host(10001, 10001, "migrate"), *host(10001, 10001, "run")]
@@ -421,8 +456,8 @@ def start_script(ctx):
     code, calls, errors = full.start(**given)
     ctx.equal("a configured deployment starts", (code, errors), (0, ""))
     ctx.equal("proxies come first, the gateway's files are rendered as root, the character is named, the Host is last",
-              calls, ["python", "yuki-core --data ROOT/app/data upgrade --deployment-root ROOT/app",
-                      *(call.replace("10001:10001", "1234:2345") for call in owned),
+              calls, ["python", "yuki-core --data ROOT/app/data upgrade --deployment-root ROOT/app", "python",
+                      *(call.replace("10001:10001", "1234:2345").replace("10001", "1234") for call in owned),
                       "yuki-core render-snowluma-runtime --output ROOT/gateway-scripts",
                       "yuki-core render-snowluma-config --output ROOT/app/snowluma-data/config/onebot.json",
                       "chown -R 3456:1000 ROOT/app/snowluma-data/config",
@@ -464,31 +499,7 @@ def start_script(ctx):
                    any("render-snowluma-config" in call or call.startswith("setpriv") for call in calls)),
                   (1, message, True, False))
 
-    upgraded = Container(ctx, "start-upgraded")
-    shared, elsewhere = upgraded.app / "webui-config", upgraded.app / "private/models"
-    for directory in (shared / "yuki-core", elsewhere):
-        directory.mkdir(parents=True)
-    (shared / "yuki-core/model_profiles.toml").write_text(INSTALLED)
-    hosts = ["platforms.toml", "platforms.secrets.json", "command.secrets.json", ".command.secrets.lock"]
-    for name in ("model_profiles.toml", "model_profiles.secrets.json", "notes.txt", *hosts):
-        (shared / name).write_text('{"version":1,"keys":{}}' if name.endswith(".json") else "schema_version = 3\n")
-        (shared / name).chmod(0o600)
-    operators = elsewhere / "operators.toml"
-    operators.write_text("")
-    operators.chmod(0o600)
-    shared.chmod(0o700)
-    elsewhere.parent.chmod(0o700)
-    # The uid is nobody's here, so the start finds what a Host of another account could not reach.
-    before, calls = upgraded.files(), upgraded.start(CONTROL_OPERATORS_FILE="private/models/operators.toml")[1]
-    ctx.equal("after an upgrade the Host gets the directory it writes in and its own files there, and no other's",
-              [call for call in calls if call.startswith("chown") and "webui-config" in call],
-              ["chown 10001:10001 ROOT/app/webui-config", *(f"chown 10001:10001 ROOT/app/webui-config/{name}" for name in hosts),
-               "chown -R 10001:10001 ROOT/app/webui-config/yuki-core"])
-    ctx.equal("it may pass through to a file it only reads, whose owner stays",
-              ([call for call in calls if "private" in call], stat.S_IMODE(elsewhere.parent.stat().st_mode),
-               stat.S_IMODE(operators.stat().st_mode)),
-              (["chown :10001 ROOT/app/private", "chown :10001 ROOT/app/private/models/operators.toml"], 0o710, 0o640))
-    ctx.equal("no file the start found is changed", {name: upgraded.files().get(name) for name in before}, before)
+    reaches(ctx)
 
     python = Container(ctx, "start-python-deployment")
     (python.app / "data").mkdir()
@@ -499,6 +510,144 @@ def start_script(ctx):
               (1, ["yuki-core --data ROOT/app/data upgrade --deployment-root ROOT/app"],
                # The lock a Python Bot would need, which it makes itself when it starts.
                {"data/yuki.db": b"an upstream database", "data/yuki.db.application.lock": b""}, True))
+
+
+def reaches(ctx):
+    """The start gives the Host what it cannot reach, and nothing else. The account that ran Yuki before, here 501:20,
+    keeps its files and its way to them."""
+    def deployment(name, files, folders=()):
+        made = Container(ctx, name)
+        for file, mode in files.items():
+            path = made.app / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(INSTALLED if file.endswith("model_profiles.toml") else "{}" if file.endswith(".json") else "")
+            path.chmod(mode)
+        for folder, mode in dict(folders).items():
+            (made.app / folder).chmod(mode)
+        owners = made.root / "owners"
+        owners.write_text("".join(f"501 20 {made.app / name}\n" for name in [*files, *dict(folders)]))
+        made.environment["OWNERS"] = str(owners)
+        return made
+
+    def able(made, uid, way, path):
+        words = [sys.executable, str(made.root / "reach.py"), f"--reuid={uid}", f"--regid={20 if uid == 501 else uid}",
+                 "--clear-groups", "test", way, str(made.app / path)]
+        return subprocess.run(words, env=made.environment, timeout=20).returncode == 0
+
+    def changed(calls, *folders):
+        return [call for call in calls if call.startswith("chown") and any(f"app/{folder}" in call for folder in folders)]
+
+    hosts = [f"webui-config/{name}" for name in
+             ("platforms.toml", "platforms.secrets.json", "command.secrets.json", ".command.secrets.lock")]
+    mine = [f"webui-config/{name}" for name in ("model_profiles.toml", "model_profiles.secrets.json", "notes.txt")]
+    operators = "private/models/operators.toml"
+    upgraded = deployment("start-upgraded", {**dict.fromkeys([*hosts, *mine, operators], 0o600),
+                                             "webui-config/yuki-core/model_profiles.toml": 0o600},
+                          {"webui-config": 0o700, "private": 0o700})
+    before = upgraded.files()
+    code, calls, errors = upgraded.start(CONTROL_OPERATORS_FILE=operators)
+    ctx.equal("after an upgrade the Host gets the directory it writes in and its own files there, and no other's",
+              (code, errors, changed(calls, "webui-config")),
+              (0, "", ["chown 10001 ROOT/app/webui-config", *(f"chown 10001 ROOT/app/{name}" for name in hosts),
+                       "chown -R 10001:10001 ROOT/app/webui-config/yuki-core"]))
+    ctx.equal("it may pass through to a file it only reads, whose owner stays",
+              (changed(calls, "private"), stat.S_IMODE((upgraded.app / "private").stat().st_mode),
+               stat.S_IMODE((upgraded.app / operators).stat().st_mode)),
+              (["chown :10001 ROOT/app/private", f"chown :10001 ROOT/app/{operators}"], 0o710, 0o640))
+    ctx.equal("no file the start found is changed", {name: upgraded.files().get(name) for name in before}, before)
+    ctx.equal("the Host reads its files, and the account before it still reads its own",
+              ([able(upgraded, 10001, "-r", name) for name in [*hosts, operators]],
+               [able(upgraded, 501, "-r", name) for name in [*mine, operators]],
+               [able(upgraded, 10001, "-r", name) for name in mine]), ([True] * 5, [True] * 4, [False] * 3))
+    # Only the folder's owner is asked of the file system, where no chown happened.
+    ctx.equal("a second start finds that the Host reaches all of it",
+              changed(upgraded.start(CONTROL_OPERATORS_FILE=operators, OWNERS=owned_after(upgraded))[1], "webui-config", "private"),
+              ["chown 10001 ROOT/app/webui-config", "chown -R 10001:10001 ROOT/app/webui-config/yuki-core"])
+
+    apart = deployment("start-apart", dict.fromkeys(["models/model_profiles.toml", "models/model_profiles.secrets.json",
+                                                     "models/platforms.secrets.json", "shared/platforms.toml",
+                                                     "shared/model_profiles.secrets.json"], 0o600),
+                       {"models": 0o700, "shared": 0o700})
+    calls = apart.start(MODEL_PROFILES_FILE="models/model_profiles.toml", PLATFORMS_FILE="shared/platforms.toml")[1]
+    ctx.equal("in a folder a setting names, only the files of that setting become the Host's", changed(calls, "models", "shared"),
+              [f"chown 10001 ROOT/app/{name}" for name in ("models", "models/model_profiles.toml",
+               "models/model_profiles.secrets.json", "shared", "shared/platforms.toml")])
+
+    linked = deployment("start-linked", {"plain/x": 0o600})
+    outside_it = linked.root / "elsewhere"
+    outside_it.mkdir()
+    for name in ("platforms.toml", "operators.toml", "command.secrets.json"):
+        (outside_it / name).write_text("")
+        (outside_it / name).chmod(0o600)
+    outside_it.chmod(0o700)
+    (linked.app / "webui-config").mkdir()
+    (linked.app / "webui-config/command.secrets.json").symlink_to(outside_it / "command.secrets.json")
+    (linked.app / "far").symlink_to(outside_it)
+    code, calls, errors = linked.start(PLATFORMS_FILE="far/platforms.toml", CONTROL_OPERATORS_FILE="far/operators.toml")
+    ctx.equal("nothing behind a link that leaves the deployment is changed",
+              (code, [call for call in calls if "elsewhere" in call or "far" in call or "command.secrets" in call],
+               [stat.S_IMODE(path.stat().st_mode) for path in (outside_it, *sorted(outside_it.iterdir()))]),
+              (0, [], [0o700, 0o600, 0o600, 0o600]))
+    ctx.equal("and the log names each place that was left alone",
+              [f"{linked.app}/{name} is outside the deployment, at {outside_it.resolve()}{rest}. Its owner and mode are left alone."
+               in errors for name, rest in (("far", ""), ("webui-config/command.secrets.json", "/command.secrets.json"))]
+              + [f"far/operators.toml is outside the deployment, at {outside_it.resolve()}/operators.toml." in errors],
+              [True] * 3)
+
+    for name, group, mode, told in (("start-readable", 10001, 0o640, False), ("start-unreadable", 20, 0o640, True)):
+        fixed = deployment(name, {"config/operators.toml": mode}, {"config": 0o750})
+        (fixed.root / "owners").write_text(f"0 {group} {fixed.app}/config\n0 {group} {fixed.app}/config/operators.toml\n")
+        code, calls, errors = fixed.start(CONTROL_OPERATORS_FILE="config/operators.toml", READONLY=str(fixed.app / "config"))
+        ctx.equal(f"{name}: a read-only mount does not end the start, and only a file the Host cannot read is named",
+                  (code, calls[-1], changed(calls, "config"), errors),
+                  (0, "yuki-core --data ROOT/app/data run", [],
+                   "The Host cannot read config/operators.toml. Make it readable for UID 10001 or GID 10001 on the machine"
+                   " that holds it, then start again.\n" if told else ""))
+    beside = deployment("start-operators-beside", {"webui-config/operators.toml": 0o600,
+                                                   "webui-config/yuki-core/model_profiles.toml": 0o600},
+                        {"webui-config": 0o700})
+    calls = beside.start(CONTROL_OPERATORS_FILE="webui-config/operators.toml")[1]
+    ctx.equal("a file a setting names is looked at also where its folder was handled",
+              (changed(calls, "webui-config/operators"), able(beside, 10001, "-r", "webui-config/operators.toml"),
+               able(beside, 501, "-r", "webui-config/operators.toml")),
+              (["chown :10001 ROOT/app/webui-config/operators.toml"], True, True))
+
+    named = deployment("start-named-in-settings", {"mine/command.secrets.json": 0o600, "data/yuki.toml": 0o600})
+    (named.app / "data/yuki.toml").write_text('format_version = 1\nmodel_profiles_file = "../mine/models.toml"\n')
+    ctx.equal("command credentials beside the model file yuki.toml names become the Host's",
+              changed(named.start()[1], "mine"),
+              ["chown 10001 ROOT/app/mine", "chown 10001 ROOT/app/mine/command.secrets.json"])
+
+    for status, stops in (("complete", False), ("data_directory_busy", True), ("waiting_for_the_python_bot_to_stop", True)):
+        asked = deployment(f"start-{status}", {"webui-config/model_profiles.toml": 0o644})
+        answer = {"character_name": "data_directory_busy", "left_out": ["waiting_for_the_python_bot_to_stop"],
+                  "nested": {"status": "data_directory_busy"}, "status": status}
+        core = asked.root / "answering-core"
+        core.write_text(f"""#!/bin/sh\ncase " $* " in *" upgrade "*) echo '{json.dumps(answer)}'; exit 0 ;; esac\n"""
+                        f"""exec "{asked.binary}" "$@"\n""")
+        core.chmod(0o755)
+        code, calls, errors = asked.start(REAL_CORE=str(core))
+        ctx.equal(f"only the status of the upgrade's own answer decides: {status}",
+                  (code, calls[-1] == "yuki-core --data ROOT/app/data run", "then start this one" in errors),
+                  (int(stops), not stops, stops))
+
+    kept = deployment("start-read-only-persona", {"character/SOUL.md": 0o600}, {"character": 0o755})
+    code, calls, errors = kept.start(SOUL_FILE="character/SOUL.md", READONLY=str(kept.app / "character"))
+    ctx.equal("a persona on a read-only mount that the Host cannot read is named, and the start goes on",
+              (code, calls[-1], "The Host cannot read character/SOUL.md." in errors),
+              (0, "yuki-core --data ROOT/app/data run", True))
+
+
+def owned_after(made):
+    """The owners a start left, for the next one."""
+    owners, after = made.root / "owners", made.root / "owners-after"
+    lines = owners.read_text().splitlines()
+    for line in made.trace.read_text().splitlines():
+        if found := re.fullmatch(r"chown (\d*)(?::(\d*))? (/\S+)", line):
+            old = next((known.split(" ", 2) for known in reversed(lines) if known.endswith(" " + found[3])), ["0", "0"])
+            lines.append(f"{found[1] or old[0]} {found[2] or old[1]} {found[3]}")
+    after.write_text("\n".join(lines) + "\n")
+    return str(after)
 
 
 def outside(ctx):

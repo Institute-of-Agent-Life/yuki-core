@@ -179,7 +179,7 @@ def taken_over(ctx, database):
               ([name for name in python.given if name.startswith("yuki.db")],
                {"yuki.toml", "handoff.sqlite"} <= set(python.given),
                [line for line in calls if line.startswith("chown") and "webui-config" in line]),
-              ([], True, ["chown 10001:10001 ROOT/app/webui-config",
+              ([], True, ["chown 10001 ROOT/app/webui-config",
                           "chown -R 10001:10001 ROOT/app/webui-config/yuki-core"]))
     ctx.equal("the database, its WAL, the model file, its keys and the persona are byte for byte what they were",
               originals(), kept)
@@ -245,7 +245,7 @@ def guarded(ctx, database):
         fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
         code, calls, errors = python.start(**ACCEPT)
         ctx.equal("a start beside a running Python Bot stops before it makes a Host",
-                  (code, len(calls), "still runs" in errors, python.files()), (1, 1, True, before))
+                  (code, len(calls), "still runs" in errors, python.files()), (1, 2, True, before))
         whole = python.database.read_bytes()
         python.database.write_bytes(b"not a database")
         code, output, _ = python.upgrade(**ACCEPT)
@@ -327,7 +327,7 @@ def compared(ctx, database):
         fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
         code, calls, errors = python.start(**ACCEPT)
         ctx.equal("a data directory another process uses is reported as busy, and no Host starts",
-                  (code, len(calls), "Another process uses the data directory" in errors), (1, 1, True))
+                  (code, len(calls), "Another process uses the data directory" in errors), (1, 2, True))
     ctx.equal("an empty journal and a read-only database are no obstacle", python.upgrade(**ACCEPT)[0], 0)
     ctx.equal("the database keeps its own mode", stat.S_IMODE(python.database.stat().st_mode), 0o400)
     python.database.chmod(0o600)
