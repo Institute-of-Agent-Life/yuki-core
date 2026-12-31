@@ -87,6 +87,27 @@ pub(crate) fn start(store: Store) -> tokio::task::JoinHandle<()> {
     })
 }
 
+/// The names of one person's command secrets. The values stay in the file.
+pub(crate) fn names(path: &Path, person: &str) -> Result<Vec<String>> {
+    let folder = path.parent().ok_or(UNAVAILABLE)?;
+    if !folder.try_exists()? {
+        return Ok(Vec::new());
+    }
+    let Some(current) = Root::open(&folder.canonicalize()?)?.snapshot_optional(FILE)? else {
+        return Ok(Vec::new());
+    };
+    if current.data.is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries: Map<String, Value> =
+        serde_json::from_slice(&current.data).map_err(|_| UNAVAILABLE)?;
+    Ok(entries
+        .get(person)
+        .and_then(Value::as_object)
+        .map(|named| named.keys().cloned().collect())
+        .unwrap_or_default())
+}
+
 fn erase(path: &Path, forgotten: &HashSet<String>) -> Result<()> {
     let folder = path.parent().ok_or(UNAVAILABLE)?;
     if !folder.try_exists()? {

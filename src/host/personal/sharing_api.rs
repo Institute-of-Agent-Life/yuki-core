@@ -142,7 +142,7 @@ async fn grant(db: &mut SqliteConnection, row: &SqliteRow, provider: bool) -> Re
     Ok(data)
 }
 
-async fn overview(db: &mut SqliteConnection, who: &Principal) -> Result<Value> {
+pub(super) async fn overview(db: &mut SqliteConnection, who: &Principal) -> Result<Value> {
     let mut published = Vec::new();
     let mut received = Vec::new();
     let rows = sqlx::query(
@@ -181,7 +181,11 @@ async fn published(db: &mut SqliteConnection, who: &Principal, id: &str) -> Resu
     grant(db, &row, true).await
 }
 
-async fn publish(db: &mut SqliteConnection, who: &Principal, body: &Value) -> Result<Value> {
+pub(super) async fn publish(
+    db: &mut SqliteConnection,
+    who: &Principal,
+    body: &Value,
+) -> Result<Value> {
     let instance = field(body, "instance_id")?;
     let grantee = field(body, "grantee_person_id")?;
     credentials::uuid(grantee)?;
@@ -594,7 +598,7 @@ async fn answer(
     )
 }
 
-async fn stop(
+pub(super) async fn stop(
     db: &mut SqliteConnection,
     who: &Principal,
     id: &str,
@@ -634,7 +638,7 @@ async fn stop(
     Ok(stopped)
 }
 
-async fn revoke(
+pub(super) async fn revoke(
     db: &mut SqliteConnection,
     who: &Principal,
     id: &str,

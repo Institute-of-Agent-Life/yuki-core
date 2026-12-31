@@ -1,5 +1,5 @@
 mod attribution;
-mod commands;
+pub(crate) mod commands;
 mod distill;
 pub mod embedding;
 pub(crate) mod evidence;

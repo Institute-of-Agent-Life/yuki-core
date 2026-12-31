@@ -237,40 +237,41 @@ pub async fn admit_human(
     let text = human_text(row.try_get("envelope")?)?;
     let generation = window(conn, &entry).await?;
     // The ingress claim revalidates original actor and route after any concurrent assignment change.
-    let cmd = text.trim().to_ascii_lowercase();
-    if matches!(cmd.as_str(), "/ai new" | "/ai help") {
-        let proof = admit::claim(conn, event).await?;
-        let generation = if cmd == "/ai new" {
-            sqlx::query_scalar("UPDATE main_windows SET generation=generation+1 WHERE conversation=? RETURNING generation").bind(&entry).fetch_one(&mut *conn).await?
-        } else {
-            generation
-        };
-        sqlx::query("INSERT INTO main_controls(event,command,generation) VALUES(?,?,?)")
-            .bind(event)
-            .bind(cmd)
-            .bind(generation)
-            .execute(&mut *conn)
-            .await?;
-        sqlx::query("UPDATE executions SET state='completed' WHERE id=?")
-            .bind(proof["execution"].as_str())
-            .execute(conn)
-            .await?;
-        return Ok(());
-    }
-    if text
-        .split_whitespace()
-        .take(2)
-        .map(|s| s.to_ascii_lowercase())
-        .eq(["/ai", "compact"].into_iter().map(str::to_owned))
-    {
-        let focus = text
-            .trim()
-            .splitn(3, char::is_whitespace)
-            .nth(2)
-            .unwrap_or("")
-            .trim();
-        crate::context::compact_public::job::manual(conn, cfg, event, focus).await?;
-        return Ok(());
+    match crate::commands::session(&text) {
+        Some(crate::commands::Session::New) => {
+            let proof = admit::claim(conn, event).await?;
+            let execution = proof["execution"].as_str().ok_or("missing execution")?;
+            // A group's window is everyone's, so only an administrator resets it.
+            let permitted: bool = sqlx::query_scalar("SELECT ?1='private' OR EXISTS(SELECT 1 FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE p.id=?2 AND p.enabled AND r.enabled AND r.admin)")
+                .bind(row.try_get::<&str, _>("scope")?).bind(&actor).fetch_one(&mut *conn).await?;
+            if permitted {
+                let generation: i64 = sqlx::query_scalar("UPDATE main_windows SET generation=generation+1 WHERE conversation=? RETURNING generation")
+                    .bind(&entry).fetch_one(&mut *conn).await?;
+                sqlx::query(
+                    "INSERT INTO main_controls(event,command,generation) VALUES(?,'/ai new',?)",
+                )
+                .bind(event)
+                .bind(generation)
+                .execute(&mut *conn)
+                .await?;
+            }
+            let text = if permitted {
+                "已为当前会话开始新的历史窗口；永久聊天账本和长期记忆仍然保留。"
+            } else {
+                crate::commands::GROUP_SESSION
+            };
+            crate::commands::reply(conn, event, execution, &actor, text).await?;
+            sqlx::query("UPDATE executions SET state='completed' WHERE id=?")
+                .bind(execution)
+                .execute(conn)
+                .await?;
+            return Ok(());
+        }
+        Some(crate::commands::Session::Compact(focus)) => {
+            crate::context::compact_public::job::manual(conn, cfg, event, &focus).await?;
+            return Ok(());
+        }
+        None => {}
     }
     if crate::work::wait::route_event(conn, event).await? {
         return Ok(());

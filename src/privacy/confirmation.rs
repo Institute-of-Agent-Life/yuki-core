@@ -57,6 +57,14 @@ fn request(frame: &Frame) -> Option<Request> {
     Some(Request::Agree(raw.parse().ok()?))
 }
 
+/// The number of a message that is only "确认 N".
+pub(crate) fn number(frame: &Frame) -> Option<i64> {
+    match request(frame) {
+        Some(Request::Agree(number)) => Some(number),
+        _ => None,
+    }
+}
+
 pub(crate) async fn route(db: &mut SqliteConnection, event: i64, frame: &Frame) -> Result<bool> {
     let Some(request) = request(frame) else {
         return Ok(false);

@@ -155,7 +155,19 @@ pub(super) async fn publish(
     if let Some(view) = prior(db, who, &body.request_id, &digest).await? {
         return Ok(view);
     }
-    let device = credentials::device(db, &body.device_id, credentials::Purpose::Connector)
+    let id = grant(db, who, &body.device_id, &body.grantee_person_id, label).await?;
+    save(db, who, &body.request_id, &digest, &id).await
+}
+
+/// Let another person send files to one of this person's computers.
+pub(super) async fn grant(
+    db: &mut SqliteConnection,
+    who: &Principal,
+    device_id: &str,
+    grantee: &str,
+    label: &str,
+) -> Result<String> {
+    let device = credentials::device(db, device_id, credentials::Purpose::Connector)
         .await
         .map_err(|_| "not_found")?;
     if device.root != who.root {
@@ -164,30 +176,29 @@ pub(super) async fn publish(
     let person: String = sqlx::query_scalar(
         "SELECT r.id FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id) AND r.enabled
          WHERE p.id=? AND p.enabled")
-        .bind(&body.grantee_person_id).fetch_optional(&mut *db).await?.ok_or("not_found")?;
+        .bind(grantee).fetch_optional(&mut *db).await?.ok_or("not_found")?;
     if person == who.root {
         return Err("validation_error".into());
     }
     let active: Option<String> = sqlx::query_scalar(
         "SELECT g.id FROM personal_computer_grants g JOIN persons p ON p.id=g.grantee
          WHERE g.device=? AND coalesce(p.current_root,p.id)=? AND g.revoked IS NULL ORDER BY g.id LIMIT 1")
-        .bind(&body.device_id).bind(&person).fetch_optional(&mut *db).await?;
-    let id = if let Some(id) = active {
-        id
+        .bind(device_id).bind(&person).fetch_optional(&mut *db).await?;
+    if let Some(id) = active {
+        Ok(id)
     } else {
         let id = new_id(db).await?;
         sqlx::query("INSERT INTO personal_computer_grants VALUES(?,?,?,?,?,?,NULL)")
             .bind(&id)
-            .bind(&body.device_id)
+            .bind(device_id)
             .bind(&who.root)
             .bind(person)
             .bind(label)
             .bind(credentials::now()?)
             .execute(&mut *db)
             .await?;
-        id
-    };
-    save(db, who, &body.request_id, &digest, &id).await
+        Ok(id)
+    }
 }
 
 pub(super) async fn revoke(
@@ -201,6 +212,14 @@ pub(super) async fn revoke(
     if let Some(view) = prior(db, who, request, &digest).await? {
         return Ok(view);
     }
+    withdraw(db, who, id).await?;
+    save(db, who, request, &digest, id).await
+}
+pub(super) async fn withdraw(
+    db: &mut SqliteConnection,
+    who: &Principal,
+    id: &str,
+) -> Result<Value> {
     owner_view(db, who, id).await?;
     sqlx::query(
         "UPDATE personal_computer_grants SET revoked=unixepoch() WHERE id=? AND revoked IS NULL",
@@ -208,5 +227,5 @@ pub(super) async fn revoke(
     .bind(id)
     .execute(&mut *db)
     .await?;
-    save(db, who, request, &digest, id).await
+    owner_view(db, who, id).await
 }

@@ -87,7 +87,7 @@ async fn authorize(conn: &mut SqliteConnection, caller: &Scope, id: i64) -> Resu
     }
     Ok(())
 }
-async fn definition(conn: &mut SqliteConnection, id: i64) -> Result<Value> {
+pub(crate) async fn definition(conn: &mut SqliteConnection, id: i64) -> Result<Value> {
     let r=sqlx::query("SELECT s.*,v.goal,v.name,v.trigger_json,v.zone FROM schedules s JOIN schedule_versions v ON v.schedule=s.id AND v.version=s.version WHERE s.id=? AND v.goal IS NOT NULL")
         .bind(id).fetch_one(conn).await?;
     Ok(
@@ -271,7 +271,7 @@ async fn list(
         json!({"schedules":items,"next_cursor":(rows.len()>limit as usize).then(||(i64::from(offset)+limit).to_string())}),
     )
 }
-async fn history(
+pub(crate) async fn history(
     conn: &mut SqliteConnection,
     id: i64,
     limit: Option<i64>,
