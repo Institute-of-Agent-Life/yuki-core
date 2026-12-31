@@ -12,13 +12,6 @@ yuki_gid=${YUKI_RUNTIME_GID:-10001}
 data="$app/data"
 cd "$app"
 
-# The Host never opens upstream's database, and an empty one beside it would look like lost memory.
-if [ -e "$data/yuki.db" ] && [ ! -e "$data/core.sqlite" ]; then
-    printf '%s\n' "data/yuki.db belongs to a Python Yuki and has not been taken over; nothing was changed." \
-        "Import it with yuki-core (import-history, import-models, cutover), or go back to the previous image." >&2
-    exit 1
-fi
-
 # Compose passes the proxy variables itself. A start with only a .env takes those from it, before
 # anything else runs, and exports nothing else the file holds.
 if [ -f .env ]; then
@@ -31,6 +24,22 @@ for name in sorted(set(os.environ) - known):
     print(f"export {name}={shlex.quote(os.environ[name])}")
 ')
     eval "$exports"
+fi
+
+# The Host never opens upstream's database, and an empty one beside it would look like lost memory.
+# `upgrade` takes the directory over, or names what it cannot carry over and changes nothing. A model
+# file that Python Yuki wrote and never used needs its new form too.
+models=${MODEL_PROFILES_FILE:-webui-config/model_profiles.toml}
+if [ -e "$data/yuki.db" ] || {
+    [ -f "$models" ] && grep -q '^[[:space:]]*chat_agent[[:space:]]*=' "$models" \
+        && ! grep -q '^[[:space:]]*memory_extraction[[:space:]]*=' "$models"
+}; then
+    yuki-core --data "$data" upgrade --deployment-root "$app"
+fi
+# The upgrade's own model file. The one the previous image reads stays as it is.
+if [ -f "$app/webui-config/yuki-core/model_profiles.toml" ]; then
+    MODEL_PROFILES_FILE="$app/webui-config/yuki-core/model_profiles.toml"
+    export MODEL_PROFILES_FILE
 fi
 
 # A TOML string.
@@ -75,7 +84,19 @@ if [ ! -e "$data/yuki.toml" ] && [ ! -e "$data/core.sqlite" ]; then
     chmod 600 "$data/.yuki.toml.new"
     mv "$data/.yuki.toml.new" "$data/yuki.toml"
 fi
-if [ ! -e "$data/SOUL.md" ]; then
+# One persona file counts: the one SOUL_FILE names, else data/SOUL.md. A second, different copy is
+# kept and named, never merged.
+if [ -n "${SOUL_FILE:-}" ]; then
+    if [ ! -e "$SOUL_FILE" ]; then
+        soul="$data/SOUL.md"
+        [ -f "$soul" ] || soul="$bundled/SOUL.md"
+        mkdir -p "$(dirname "$SOUL_FILE")"
+        cp "$soul" "$SOUL_FILE.new"
+        mv "$SOUL_FILE.new" "$SOUL_FILE"
+    elif [ -f "$data/SOUL.md" ] && ! cmp -s "$data/SOUL.md" "$SOUL_FILE"; then
+        printf '%s\n' "Two personas differ. $SOUL_FILE is used; data/SOUL.md is kept and not used." >&2
+    fi
+elif [ ! -e "$data/SOUL.md" ]; then
     soul="$app/character/SOUL.md"
     [ -f "$soul" ] || soul="$bundled/SOUL.md"
     cp "$soul" "$data/.SOUL.md.new"

@@ -5,6 +5,7 @@ import json
 import os
 import queue
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -366,7 +367,61 @@ def start_script(ctx):
     code, calls, errors = python.start()
     ctx.equal("a Python deployment's data is refused before anything is called or written",
               (code, calls, python.files(), "has not been taken over" in errors),
-              (1, [], {"data/yuki.db": b"an upstream database"}, True))
+              (1, ["yuki-core --data ROOT/app/data upgrade --deployment-root ROOT/app"],
+               {"data/yuki.db": b"an upstream database"}, True))
+
+
+def outside(ctx):
+    """What yuki-setup asks of this binary, because it has no TLS and no model client of its own."""
+    binary = Service(ctx, ctx.working / "install-outside").checked_argv()[0]
+
+    def ask(command, request):
+        return subprocess.run([binary, command], input=json.dumps(request), capture_output=True, text=True, timeout=30)
+
+    chosen = {"protocol": "chat_completions", "provider": "openai_compatible", "api_key": KEY, "model": "chosen"}
+    untested = ["tools", "image_input", "video_input", "embedding", "asr"]
+    for name, status, body, expected in (
+            ("answers", 200, {"choices": [{"message": {"role": "assistant", "content": "OK"},
+                                           "finish_reason": "stop"}], "usage": {"total_tokens": 7}},
+             {"answered": True, "total_tokens": 7, "error": None, "untested": untested}),
+            ("refuses the key", 401, {"error": {"message": KEY}},
+             {"answered": False, "total_tokens": None, "error": "LLMAuthenticationError", "untested": untested})):
+        with Recorder() as model:
+            done = {}
+            url = f"http://127.0.0.1:{model.server.server_port}/v1"
+            asking = threading.Thread(target=lambda: done.update(
+                result=ask("check-model", {**chosen, "base_url": url})), daemon=True)
+            asking.start()
+            _, raw, answer = model.wires.get(timeout=12)
+            answer.put((body, 0, status))
+            asking.join(timeout=30)
+            request = json.loads(raw)
+            ctx.equal(f"a model that {name} is asked once with upstream's question",
+                      (request["model"], request["messages"][-1]["content"], model.header_shapes[0]["bearer"],
+                       model.wires.empty()), ("chosen", "Reply OK.", True, True))
+            ctx.equal(f"a model that {name} gets upstream's report",
+                      (done["result"].returncode, json.loads(done["result"].stdout)), (0, expected))
+            ctx.check(f"the report of a model that {name} does not hold the key",
+                      KEY not in done["result"].stdout + done["result"].stderr)
+
+    # A listener that speaks no TLS sees the first bytes of whatever is sent to it.
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(12)
+        seen = []
+
+        def peer():
+            connection, _ = listener.accept()
+            with connection:
+                seen.append(connection.recv(65536))
+
+        waiting = threading.Thread(target=peer, daemon=True)
+        waiting.start()
+        done = ask("https-request", {"method": "POST", "url": f"https://127.0.0.1:{listener.getsockname()[1]}/admin",
+                                     "bearer": KEY, "body": "{}", "timeout_seconds": 5.0})
+        waiting.join(timeout=12)
+    ctx.equal("an HTTPS request to a peer without TLS fails", (done.returncode, done.stdout), (1, ""))
+    ctx.check("nothing but a TLS greeting left, and the error does not repeat the credential",
+              seen[0][:1] == b"\x16" and KEY.encode() not in seen[0] and KEY not in done.stderr)
 
 
 def pins(ctx):
@@ -387,6 +442,7 @@ def scenes(ctx):
     addresses(ctx)
     gateway_scripts(ctx)
     character(ctx)
+    outside(ctx)
     pins(ctx)
     if os.name == "posix":
         start_script(ctx)

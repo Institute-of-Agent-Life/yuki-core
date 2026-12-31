@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import sys
 
-from tests.harness import writer_nodes
+from tests.harness import python_upgrade, writer_nodes
 from tests.harness.compact import Owner
 from tests.harness.handoff import Snapshot
 from tests.harness.service import Service
@@ -16,6 +16,7 @@ from tests.harness.service import Service
 
 def run(ctx):
     stopped = Snapshot(ctx)
+    python_upgrade.scenes(ctx, stopped.source)
     source = ctx.working / "original"
     source.mkdir()
     db = source / "yuki.sqlite"

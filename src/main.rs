@@ -5,6 +5,7 @@ mod gateway;
 mod handoff;
 mod history;
 mod host;
+mod https;
 mod identity;
 mod ingress;
 mod media;
@@ -16,6 +17,7 @@ mod runtime;
 mod social;
 mod store;
 mod tools;
+mod upgrade;
 mod work;
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
@@ -93,6 +95,12 @@ enum Action {
         #[arg(long)]
         source: std::path::PathBuf,
     },
+    /// Take over the directory of a stopped Python Yuki 4.2.x. Its database and files stay as they are.
+    Upgrade(upgrade::Options),
+    /// Ask one model once whether it answers. The connection is one JSON object on standard input.
+    CheckModel,
+    /// Send one HTTPS request, given as one JSON object on standard input.
+    HttpsRequest,
     Doctor,
     Run,
     Operator {
@@ -213,6 +221,15 @@ async fn execute(args: Args) -> Result<()> {
             println!("{}", gateway::snowluma::runtime()?);
             return Ok(());
         }
+        Action::CheckModel => {
+            let report = model::profile_store::deployment::check(&https::input()?).await;
+            println!("{report}");
+            return Ok(());
+        }
+        Action::HttpsRequest => {
+            println!("{}", https::send(&https::input()?).await?);
+            return Ok(());
+        }
         _ => {}
     }
     let data = args.data.ok_or("--data is required")?;
@@ -229,7 +246,9 @@ async fn execute(args: Args) -> Result<()> {
         | Action::Setup { .. }
         | Action::RenderSnowlumaConfig { .. }
         | Action::RenderSnowlumaRuntime { .. }
-        | Action::SnowlumaRuntime => unreachable!("handled before acquiring data"),
+        | Action::SnowlumaRuntime
+        | Action::CheckModel
+        | Action::HttpsRequest => unreachable!("handled before acquiring data"),
         Action::Init { memory_mode } => {
             let owner = config::init(&data, memory_mode)?;
             let version = store::bootstrap(&owner.data).await?;
@@ -240,6 +259,7 @@ async fn execute(args: Args) -> Result<()> {
         }
         Action::InspectWork { .. } => unreachable!("inspect-work runs before the data directory"),
         Action::Cutover { command } => println!("{}", cutover::run(&data, command).await?),
+        Action::Upgrade(options) => println!("{}", upgrade::run(&data, options).await?),
         Action::ImportHistory(options) => println!("{}", handoff::run(&data, options).await?),
         Action::ImportModels(options) => {
             let result = model::profile_store::legacy::run(&data, options).await?;
@@ -253,7 +273,8 @@ async fn execute(args: Args) -> Result<()> {
             let owner = config::Owner::acquire(&data)?;
             let version = store::bootstrap(&owner.data).await?;
             let mut report = json!({"status":"migrated","schema_version":version});
-            if let Some(name) = character_name {
+            // A name the character had before an upgrade outranks the installer's.
+            if let Some(name) = upgrade::character(&owner.data)?.or(character_name) {
                 report["character"] = store::name_character(&owner.data, &name).await?;
             }
             println!("{report}");

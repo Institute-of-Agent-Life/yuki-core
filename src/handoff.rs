@@ -94,7 +94,31 @@ async fn select(db: &mut SqliteConnection, spec: &tables::Table) -> Result<Strin
 
 pub async fn run(data: &Path, options: Options) -> Result<Value> {
     let owner = Owner::acquire(data)?;
-    import_locked(&owner, options, false).await
+    import_locked(&owner, options, Origin::Snapshot).await
+}
+
+/// Which snapshot an import reads, and what may follow an earlier one.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    /// A file outside the data directory. An older or conflicting one is refused.
+    Snapshot,
+    /// The same rule, for the copy a cutover keeps in the data directory.
+    Cutover,
+    /// The Python database in this data directory, as it is now. It replaces the last import of
+    /// it: the previous image may have written it again without a new message.
+    Upgrade,
+}
+
+/// Whether an imported table's rows are read, so that a report can name the others.
+pub(crate) fn reads(table: &str) -> bool {
+    tables::ALL.iter().any(|known| known.name == table)
+}
+
+/// A source revision the importer has a mapping for.
+pub(crate) fn supported(revision: &str) -> bool {
+    revision
+        .parse::<u32>()
+        .is_ok_and(|number| (157..=187).contains(&number) && revision == format!("{number:04}"))
 }
 
 pub(crate) async fn import_cutover(
@@ -109,13 +133,28 @@ pub(crate) async fn import_cutover(
         watermark,
         forgotten,
     };
-    import_locked(owner, options, true).await
+    import_locked(owner, options, Origin::Cutover).await
 }
 
-async fn import_locked(owner: &Owner, options: Options, cutover: bool) -> Result<Value> {
+/// Import a settled copy of the data directory's own Python database.
+pub(crate) async fn import_upgrade(
+    owner: &Owner,
+    snapshot: PathBuf,
+    watermark: i64,
+) -> Result<Value> {
+    let options = Options {
+        sha256: digest(&snapshot)?,
+        snapshot,
+        watermark,
+        forgotten: Vec::new(),
+    };
+    import_locked(owner, options, Origin::Upgrade).await
+}
+
+async fn import_locked(owner: &Owner, options: Options, origin: Origin) -> Result<Value> {
     let source = options.snapshot.canonicalize()?;
     let destination = owner.data.join("handoff.sqlite");
-    if (!cutover && source.starts_with(&owner.data))
+    if (origin == Origin::Snapshot && source.starts_with(&owner.data))
         || !source.is_file()
         || options.watermark < 0
         || options.sha256 != digest(&source)?
@@ -139,10 +178,10 @@ async fn import_locked(owner: &Owner, options: Options, cutover: bool) -> Result
     let [revision] = versions.as_slice() else {
         return Err("expected one source revision".into());
     };
-    let number = revision.parse::<u32>()?;
-    if !(157..=187).contains(&number) || *revision != format!("{number:04}") {
+    if !supported(revision) {
         return Err("unsupported Yuki revision".into());
     }
+    let number = revision.parse::<u32>()?;
     let mut projections = vec![];
     for table in tables::ALL {
         if ordinary(&mut src, table.name).await? {
@@ -195,9 +234,11 @@ async fn import_locked(owner: &Owner, options: Options, cutover: bool) -> Result
         sqlx::query_as("SELECT digest,watermark FROM source_import WHERE id=1")
             .fetch_optional(&mut *tx)
             .await?;
-    if previous.as_ref().is_some_and(|(hash, mark)| {
-        options.watermark < *mark || options.watermark == *mark && options.sha256 != *hash
-    }) {
+    if origin != Origin::Upgrade
+        && previous.as_ref().is_some_and(|(hash, mark)| {
+            options.watermark < *mark || options.watermark == *mark && options.sha256 != *hash
+        })
+    {
         return Err("stale or conflicting snapshot barrier".into());
     }
     let mut revoked = false;
