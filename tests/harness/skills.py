@@ -631,6 +631,32 @@ def secrets(ctx, c):
               ["密钥已保存。请撤回平台上的原消息。", [member]])
 
 
+def managed(ctx, c):
+    """A command the tool offers runs there as the typed one does; one it cannot run is not offered."""
+    member = c.people["member"]
+    body = "SELECT v.body,f.status FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision" \
+           " WHERE f.person=? ORDER BY f.number DESC LIMIT 1"
+    added, twice = c.yuki("member", "记住我喜欢蓝色的灯", ["memory add 喜欢蓝色的灯", "memory add 喜欢绿色的灯"])
+    fact = json.loads(out(twice))["fact"]
+    shown, changed = c.yuki("member", "改成红色", [f"memory show {fact}", f"memory correct {fact} 喜欢红色的灯"])
+    after = c.o.rows(body, member)
+    removed, = c.yuki("member", "算了，删掉", [f"memory delete {fact}"])
+    ctx.equal("commands: the tool adds, shows, corrects and deletes a memory as the typed command does",
+              [bool(out(added)), json.loads(out(added))["fact"] != fact, "喜欢绿色的灯" in out(shown), bool(out(changed)),
+               after, bool(out(removed)), c.o.rows(body, member)[0][1] != "active"],
+              [True, True, True, True, [("喜欢红色的灯", "active")], True, True])
+    stopped, new, told = c.yuki("member", "停下，再开新会话", ["session stop", "session new", "help session new"])
+    ctx.equal("commands: a stop from the tool leaves its own turn, and a new session is its sender's own line",
+              [bool(out(stopped)), errors([new]), "Yuki 不能代发" in out(told)], [True, ["own_message_required"], True])
+    group = c.group()
+    c.said("owner", "在吗", group)
+    space = c.o.rows("SELECT space FROM entries WHERE scope='group' ORDER BY rowid DESC LIMIT 1")[0][0]
+    unknown, unrouted = c.yuki("owner", "关掉那个群", ["group disable no-such-group", f"group disable {space}"])
+    ctx.equal("commands: a group switch from the tool names what it cannot find",
+              [errors([unknown]), "没有收到过这个群的消息" in json.dumps(unknown, ensure_ascii=False), errors([unrouted])],
+              [["not_done"], True, ["not_done"]])
+
+
 def resumed(ctx, c):
     """The process stopped after the file changed and before the answer was stored, so the command runs again."""
     kept = "SELECT result FROM chat_trials WHERE source=?"
@@ -711,7 +737,7 @@ def run(ctx, model):
             c.member("other")
             first = tool(c), directory(c.system("owner"))
             for part in (teach, versions, names, approval, ownership, groups, stable, shared, uses, deletion, preferences,
-                         secrets, resumed, forms, authority):
+                         secrets, managed, resumed, forms, authority):
                 part(ctx, c)
             install(ctx, c, site)
             reviewed(ctx, c, site)
