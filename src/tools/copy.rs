@@ -10,6 +10,14 @@ fn choose_one() -> Refusal {
     )
 }
 
+/// The message has no such attachment, or there is no such message for who asks.
+pub(crate) fn no_attachment() -> Refusal {
+    Refusal::new(
+        "attachment_not_found",
+        "这条消息没有该附件；先读聊天记录，用真实 event_id 与从 0 开始的 attachment",
+    )
+}
+
 /// Where a file comes from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
@@ -39,6 +47,16 @@ pub fn source(args: &Value) -> Result<Source, Refusal> {
         return Err(choose_one());
     }
     let text = |key: &str| args[key].as_str().map(str::to_owned);
+    // A number no message can have is one that has no attachment (upstream `attachment_not_found`).
+    let number = |key: &str| {
+        args[key].as_i64().ok_or_else(|| {
+            if args[key].is_number() {
+                no_attachment()
+            } else {
+                choose_one()
+            }
+        })
+    };
     Ok(if let Some(path) = text("path") {
         Source::Path {
             path,
@@ -48,8 +66,8 @@ pub fn source(args: &Value) -> Result<Source, Refusal> {
         Source::Artifact(id)
     } else {
         Source::Attachment {
-            event: args["event_id"].as_i64().ok_or_else(choose_one)?,
-            index: args["attachment"].as_i64().ok_or_else(choose_one)?,
+            event: number("event_id")?,
+            index: number("attachment")?,
         }
     })
 }
@@ -99,5 +117,7 @@ mod tests {
         ] {
             assert_eq!(request(&refused).unwrap_err().error, "choose_one_source");
         }
+        let beyond = json!({"event_id":1_u64 << 63,"attachment":0,"destination":"b"});
+        assert_eq!(request(&beyond).unwrap_err().error, "attachment_not_found");
     }
 }

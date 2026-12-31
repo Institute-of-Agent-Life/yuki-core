@@ -59,7 +59,7 @@ async fn known(inner: &Inner, bot: &str, quoted: &str, own: &str) -> Result<bool
            JOIN assignments now ON now.account_id=heard.account_id WHERE now.id=?1 AND l.native_id IN(?2,?3))
           OR EXISTS(SELECT 1 FROM social_outbound WHERE stage=?1 AND locator=?2)",
     )
-    .bind(&inner.bots[bot].stage)
+    .bind(inner.stage(bot))
     .bind(quoted)
     .bind(own)
     .fetch_one(&mut *reader)
@@ -76,7 +76,7 @@ pub(super) async fn received(inner: Arc<Inner>, bot: String, session: u64, mut p
         data["media"] = json!(media);
         data["ours"] = json!(ours);
     }
-    if let Ok(None) = frame::receive(&inner, &bot, &packet).await
+    if let Ok(None) = frame::receive(&inner, &bot, &packet, true).await
         && takeover::orphan(&inner, &bot, &packet).await
     {
         takeover::late(inner, bot, packet).await;

@@ -2,6 +2,7 @@
 read afterwards."""
 
 import json
+import uuid
 import os
 import re
 
@@ -74,6 +75,21 @@ def wakeup(wire):
     return [m for m in materials if "state_scope" not in m], lead, json.loads(body)
 
 
+def elsewhere(told):
+    """A plugin's notice speaks only to the person it was published to (upstream `require_notification_recipient`)."""
+    ctx, o = told.ctx, told.o
+    other = str(uuid.uuid4())
+    o.op("person", "create", other)
+    account = o.op("account", "open", "qq", "compact", "2888", 1, "--person", other, "--start", 1)
+    o.op("ingress", "record", json.dumps({"source": "notice-other", "account": account["account"], "bot_stage": o.bot["assignment"],
+                                          "kind": "message", "occurred": 10, "observed": 10,
+                                          "segments": [{"type": "text", "text": "known to her"}]}))
+    reply(told.q, calls=[call("notice-other", "send", {"text": "not for them", "target": {"person_id": other}})])
+    wire, told.q = o.wire(told.http)
+    result = next(json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id") == "notice-other")
+    ctx.equal("a notice's turn may not write to another person", (result.get("ok"), result.get("error")), (False, "permission_denied"))
+
+
 def scene(told, entry):
     ctx, o = told.ctx, told.o
     hello = o.human("hello")
@@ -94,6 +110,7 @@ def scene(told, entry):
         "kind": "external_event_wakeup", "source": told.params["external_source"], "event_type": told.params["event_type"],
         "occurred_at": told.params["occurred_at"], "summary": "first source", "agent_intent": "comment briefly"}))
     reads(told, entry, q)
+    elsewhere(told)
     parts = told.send(told.q, "first proactive part", "second proactive part")
     told.ended(execution)
 
@@ -170,6 +187,26 @@ def reads(told, entry, q):
     middle, = [row for row in around["events"] if row["event_id"] == clip]
     ctx.equal("an attachment's number counts the parts before it that cannot be shown", middle["attachments"],
               [{"attachment": 1, "segment_index": 1, "kind": "video"}])
+    declared = next(t["function"]["parameters"]["properties"] for t in wire["tools"] if t["function"]["name"] == "read_chat")
+    named = o.op("ingress", "record", json.dumps({
+        "source": "notice-named", "account": o.user["account"], "bot_stage": o.bot["assignment"], "kind": "message",
+        "occurred": 901, "observed": 901, "segments": [
+            {"type": "opaque", "kind": "unknown"}, {"type": "media", "kind": "video", "reference": "native", "name": "clip.mp4"},
+            {"type": "text", "text": "named clip"}]}))["event"]
+    queries = ({"limit": 1}, {"platform_message_id": "history-attachment"}, {"around": named}, {"query": "named"}, {"has": ["video"]})
+    reply(told.q, calls=[call("named-%d" % n, "read_chat", query) for n, query in enumerate(queries)])
+    wire, told.q = o.wire(told.http)
+    read = {m["tool_call_id"]: json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id")}
+    newest, invalid, around, searched, videos = (read["named-%d" % n] for n in range(5))
+    middle, = [row for row in around["events"] if row["event_id"] == named]
+    name = "a notice's turn reads a file's number, place, kind and name, and may not name a message by its platform ID"
+    ctx.equal(name, ("ok" in newest, ids(newest), (invalid["ok"], invalid["error"]), middle["attachments"], ids(searched),
+                     videos["events"][0]["event_id"], o.rows("SELECT count(*) FROM social_outbound")),
+              (False, [named], (False, "invalid_arguments"),
+               [{"attachment": 1, "segment_index": 1, "kind": "video", "name": "clip.mp4"}], [named], named, before))
+    shape = "read_chat is declared with around, and with neither a view nor a platform's message ID"
+    ctx.equal(shape, [key in declared for key in ("around", "view", "platform_message_id")], [True, False, False])
+    ctx.witness(EXTERNAL + "test_plugin_wakeup_read_tools_use_canonical_target_without_a_fake_actor", name, shape)
 
 
 def same_number(told, own):

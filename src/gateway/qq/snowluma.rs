@@ -473,7 +473,7 @@ async fn groups(inner: &Inner, bot: &str) -> Result<BTreeSet<i64>> {
         .collect();
     for (group, pin, open) in &routes {
         let ours = match pin {
-            Some(stage) => *stage == inner.bots[bot].stage,
+            Some(stage) => *stage == inner.stage(bot),
             None => designated && inner.groups.contains_key(group),
         };
         if *open && ours {
@@ -486,7 +486,7 @@ async fn groups(inner: &Inner, bot: &str) -> Result<BTreeSet<i64>> {
 }
 
 async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
-    let stage = &inner.bots[bot].stage;
+    let stage = &inner.stage(bot);
     let lost = inner
         .monitor
         .activity
@@ -653,7 +653,7 @@ impl Place {
         let spaces = if group {
             let mut reader = inner.store.readers().acquire().await?;
             let named = json!(["qq", inner.namespace, id]).to_string();
-            let group = group_recovery::group(&mut reader, &named, &inner.bots[bot].stage)
+            let group = group_recovery::group(&mut reader, &named, &inner.stage(bot))
                 .await?
                 .ok_or("no QQ group")?;
             let mut spaces = group_recovery::spellings(&mut reader, &group).await?;
@@ -714,7 +714,7 @@ async fn take(
           AND NOT EXISTS(SELECT 1 FROM session_starts c JOIN events x ON x.id=c.event JOIN here ON here.id=x.entry_id
                WHERE coalesce(x.occurred_at,x.observed_at)>?6)",
     )
-    .bind(&inner.bots[bot].stage)
+    .bind(inner.stage(bot))
     .bind(frame::id(&item["message_id"]))
     .bind(&inner.namespace)
     .bind(&place.number)
@@ -726,7 +726,7 @@ async fn take(
         return Ok(None);
     }
     let _handling = observe(inner, bot, session, &item);
-    let receipt = frame::receive(inner, bot, &item).await?;
+    let receipt = frame::receive(inner, bot, &item, false).await?;
     Ok(receipt.map(|receipt| receipt["accepted"] == true))
 }
 

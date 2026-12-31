@@ -128,7 +128,8 @@ impl Arrived {
     }
 }
 
-/// An original in the store.
+/// An original in the store. Its row is found and read in one snapshot: one removed in between leaves its number to
+/// another original.
 pub(crate) struct Stored {
     pub digest: String,
     pub size: usize,
@@ -137,7 +138,7 @@ pub(crate) struct Stored {
 impl Stored {
     /// None when it is not there.
     pub(crate) async fn find(store: &Store, digest: &str) -> Result<Option<Self>> {
-        let mut conn = store.readers().acquire().await?;
+        let mut conn = store.readers().begin().await?;
         let Some((row, size)) = place(&mut conn, digest).await? else {
             return Ok(None);
         };
@@ -150,7 +151,7 @@ impl Stored {
     }
     /// Whether it is still what it was: all of it is read for that.
     pub(crate) async fn whole(&self, store: &Store) -> Result<bool> {
-        let mut conn = store.readers().acquire().await?;
+        let mut conn = store.readers().begin().await?;
         let Some((row, size)) = place(&mut conn, &self.digest).await? else {
             return Ok(false);
         };
@@ -163,7 +164,7 @@ impl Stored {
         offset: usize,
         most: usize,
     ) -> Result<Option<Vec<u8>>> {
-        let mut conn = store.readers().acquire().await?;
+        let mut conn = store.readers().begin().await?;
         let Some((row, _)) = place(&mut conn, &self.digest).await? else {
             return Ok(None);
         };
@@ -345,5 +346,25 @@ mod tests {
             read.extend(part);
         }
         assert!(read == original && arrived.snapshot().await.unwrap().data == original);
+
+        // Another original takes its row while it is being read.
+        let owner = crate::config::Owner::acquire(&data).unwrap();
+        let store = Store::open(&owner).await.unwrap();
+        let stored = Stored::find(&store, &digest).await.unwrap().unwrap();
+        let mut reading = store.readers().begin().await.unwrap();
+        let found = place(&mut reading, &digest).await.unwrap().unwrap();
+        sqlx::query("DELETE FROM media_objects")
+            .execute(&mut db)
+            .await
+            .unwrap();
+        let other = Arrived::of(b"another picture").await.unwrap();
+        other.store(&mut db).await.unwrap();
+        assert_eq!(place(&mut db, &other.digest).await.unwrap().unwrap().0, row);
+        assert_eq!(
+            piece(&mut reading, found.0, 8, 32).await.unwrap(),
+            original[8..40]
+        );
+        drop(reading);
+        assert!(stored.part(&store, 8, 32).await.unwrap().is_none());
     }
 }

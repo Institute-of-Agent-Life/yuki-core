@@ -1202,6 +1202,7 @@ impl Import {
                         reference: any(&["file", "file_id", "url", "id"]).unwrap_or_default(),
                         onebot: None,
                         sticker: None,
+                        name: any(&["name", "filename"]),
                     },
                     _ => Segment::Opaque {
                         kind: kind.into(),

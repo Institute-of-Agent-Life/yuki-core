@@ -26,8 +26,6 @@ fn base<'a>(
         sql.push(" AND (CASE WHEN h.outbound IS NOT NULL THEN 'message' ELSE h.kind END)=")
             .push_bind(kind.to_owned());
     }
-    // A control input is a permanent event, but not a conversation message.
-    sql.push(" AND NOT EXISTS(SELECT 1 FROM main_controls c WHERE c.event=h.event)");
     Ok(sql)
 }
 

@@ -224,8 +224,8 @@ impl Import {
                 .max(begun + 1)
         });
         sqlx::query(
-            "INSERT INTO assignments(id,account_id,original_person,kind,status,first_observed,started_at,ended_at,previous,ingest_eligible,display_name)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO assignments(id,account_id,original_person,kind,status,first_observed,started_at,ended_at,previous,ingest_eligible,display_name,end_unproven)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
         )
         .bind(&id)
         .bind(&account.id)
@@ -238,6 +238,7 @@ impl Import {
         .bind(&previous)
         .bind(row.is("ingest_eligible") || !self.has("account_assignments", "ingest_eligible"))
         .bind(name)
+        .bind(status == "ended" && row.time("ended_at").is_none())
         .execute(&mut *db)
         .await?;
         let mut states = vec![(begun, "active")];

@@ -486,8 +486,9 @@ def run(ctx):
                 [(None, None)],
             )
             ctx.check(
-                "SELF model input excludes unrelated member",
-                "nearby group member" not in str(body),
+                # Upstream `ContextAssembler._assemble_activation` gives a turn of Yuki's own the group's common history.
+                "SELF model input holds what the group said",
+                "nearby group member" in str(body),
             )
             reply(
                 q,

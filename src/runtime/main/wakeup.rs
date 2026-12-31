@@ -30,7 +30,7 @@ pub(super) async fn admit(
          WHERE r.person=?1 AND r.enabled AND d.admin AND NOT EXISTS(SELECT 1 FROM self_wakeups s WHERE s.person=r.person AND s.slot=?2)
            AND NOT EXISTS(SELECT 1 FROM self_wakeups s JOIN executions x ON x.origin=s.origin
              WHERE s.person=r.person AND x.state IN('pending','running') AND NOT x.cancelled
-               AND NOT EXISTS(SELECT 1 FROM work_suspensions w WHERE w.work=x.work_id))",
+               AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id))",
     )
     .bind(person)
     .bind(slot)

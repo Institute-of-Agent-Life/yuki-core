@@ -206,12 +206,16 @@ def exercise(ctx, dialect, old):
                 "topic": "news",
                 "max_results": 2,
             }
-            for n in range(2):
-                _, part = physical(f"date-{n}", dated, source(dialect))
-                ctx.check(
-                    "unknown dates remain partial and never populate success cache",
-                    part["status"] == "partial" and not part["cached"],
-                )
+            # Upstream web/native_bridge.py _search and search: the days say date_filter_unverified, and only a
+            # partial_failure is kept out of the cache.
+            _, part = physical("date-0", dated, source(dialect))
+            again = search("date-1", dated)
+            ctx.equal(
+                "a search within days says they were not checked, is whole and is cached",
+                [(r["status"], r["date_filter_unverified"], r["cached"]) for r in (part, again)]
+                + [peer.wires.empty()],
+                [("complete", True, False), ("complete", True, True), True],
+            )
             bad = source(dialect)
             if dialect == "anthropic_messages":
                 bad["content"][1]["tool_use_id"] = "different-attempt"
@@ -244,7 +248,7 @@ def exercise(ctx, dialect, old):
             ctx.equal(
                 "one original reserve per physical call in controlled scenario",
                 len(ledger),
-                6,
+                5,
             )
         with svc.running(environment=environment):
             repeated = op(
@@ -254,7 +258,7 @@ def exercise(ctx, dialect, old):
                 "cold repeat of uncertain request makes no purchase",
                 repeated["status"] == "unknown"
                 and peer.wires.empty()
-                and len(rows(svc, "SELECT id FROM model_attempts")) == 6,
+                and len(rows(svc, "SELECT id FROM model_attempts")) == 5,
             )
             same = op(
                 "search",

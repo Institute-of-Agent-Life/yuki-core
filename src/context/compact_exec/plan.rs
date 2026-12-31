@@ -25,12 +25,12 @@ pub(super) struct Sources<'a> {
     pub rounds: &'a [Round],
     pub public: &'a [Value],
 }
-/// How the parts hold a round next: as it was paid, or as the evidence a chain after a compaction carries.
-fn held<'a>(round: &'a Round, parts: &[Value]) -> Option<&'a [Value]> {
+/// How many parts hold a round next: as it was paid, or as the evidence a chain after a compaction carries.
+fn held(p: crate::model::wire::Protocol, round: &Round, parts: &[Value]) -> Option<usize> {
     [&round.parts, &round.portable]
         .into_iter()
-        .find(|form| !form.is_empty() && parts.starts_with(form))
-        .map(Vec::as_slice)
+        .filter(|form| !form.is_empty())
+        .find_map(|form| crate::context::request_media::holding(p, parts, form))
 }
 /// Cost each complete source round and its portable replacement once. A tool
 /// batch contributes exactly one boundary even when a provider flattens its blocks.
@@ -71,7 +71,7 @@ pub(super) fn select<T>(
                 pair[0] == *last
                     && history
                         .iter()
-                        .any(|r| held(r, &original[i + 1..]).is_some())
+                        .any(|r| held(p, r, &original[i + 1..]).is_some())
             })
             .collect();
         if candidates.len() != 1 {
@@ -85,19 +85,19 @@ pub(super) fn select<T>(
     let mut next_round = 0;
     let last = history.last().ok_or("no original paid normal response")?;
     while i < original.len() {
-        let (n, retained, protected) = if let Some((j, r, form)) = history
+        let (n, retained, protected) = if let Some((j, r, n)) = history
             .iter()
             .enumerate()
             .skip(next_round)
-            .find_map(|(j, r)| held(r, &original[i..]).map(|form| (j, r, form)))
+            .find_map(|(j, r)| held(p, r, &original[i..]).map(|n| (j, r, n)))
         {
             next_round = j + 1;
             let keep = if p.is_chat() {
-                form.to_vec()
+                original[i..i + n].to_vec()
             } else {
                 r.portable.clone()
             };
-            (form.len(), keep, r.calls && r.logical == last.logical)
+            (n, keep, r.calls && r.logical == last.logical)
         } else {
             let v = &original[i];
             if v["role"] != "user" {

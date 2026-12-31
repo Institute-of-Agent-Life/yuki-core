@@ -7,6 +7,7 @@ mod card;
 mod credentials;
 mod early;
 mod frame;
+mod joining;
 pub(crate) fn native_id(v: &serde_json::Value) -> Option<String> {
     frame::id(v)
 }
@@ -14,6 +15,7 @@ mod projection;
 mod quote;
 mod recovery;
 mod snowluma;
+mod stages;
 mod takeover;
 
 use crate::{Result, store::Store};
@@ -174,6 +176,10 @@ struct Inner {
     designated: String,
     groups: HashMap<String, GroupPolicy>,
     bots: HashMap<String, Bot>,
+    /// The assignment each Bot speaks as now.
+    stages: Mutex<HashMap<String, String>>,
+    /// Held while the connections are written down, so the last to write says how things are.
+    publishing: tokio::sync::Mutex<()>,
     credentials: Credentials,
     shared: Option<Shared>,
     /// The Bot came from the database, not from `[qq]`.
@@ -250,10 +256,17 @@ impl Hub {
         };
         let inner = OnceLock::new();
         if let Some(config) = config {
-            let _ = inner.set(Arc::new(Inner::build(store, config, data, adopted).await?));
+            let built = Arc::new(Inner::build(store, config, data, adopted).await?);
+            if adopted {
+                stages::follow(&built);
+            }
+            let _ = inner.set(built);
         } else {
             store
                 .write(crate::store::Mutation::ParticipationQq(vec![], vec![]))
+                .await?;
+            store
+                .write(crate::store::Mutation::QqConnections(vec![]))
                 .await?;
         }
         Ok(Self(Arc::new(Gateway { inner, adoption })))
@@ -367,43 +380,22 @@ impl Inner {
             groups: configured,
             ..config
         };
-        let receivers = bots.values().map(|bot| bot.stage.clone()).collect();
-        let groups = config
-            .groups
-            .iter()
-            .map(|(group, policy)| {
-                (
-                    config.namespace.clone(),
-                    group.clone(),
-                    bots[&config.designated_ingress].stage.clone(),
-                    !matches!(policy, GroupPolicy::Paused),
-                )
-            })
-            .collect();
-        store
-            .write(crate::store::Mutation::ParticipationQq(receivers, groups))
-            .await?;
-        for (group, policy) in &config.groups {
-            if matches!(policy, GroupPolicy::Paused) {
-                store
-                    .write(crate::store::Mutation::SeedPausedGroup(
-                        config.namespace.clone(),
-                        group.clone(),
-                        bots[&config.designated_ingress].stage.clone(),
-                    ))
-                    .await?;
-            }
-        }
         let first: i64 = sqlx::query_scalar("SELECT abs(random() % 4611686018427387904)+1")
             .fetch_one(store.readers())
             .await?;
-        Ok(Self {
+        let inner = Self {
             monitor: snowluma::Monitor::new(),
             reply: config.reply,
             store,
             namespace: config.namespace,
             designated: config.designated_ingress,
             groups: config.groups,
+            stages: Mutex::new(
+                bots.iter()
+                    .map(|(id, bot)| (id.clone(), bot.stage.clone()))
+                    .collect(),
+            ),
+            publishing: tokio::sync::Mutex::new(()),
             bots,
             credentials,
             shared,
@@ -413,7 +405,22 @@ impl Inner {
             active: Mutex::new(HashMap::new()),
             retired: Mutex::new(HashMap::new()),
             next: AtomicU64::new(first as u64),
-        })
+        };
+        inner.store.write(inner.participation()).await?;
+        inner.publish().await?;
+        for (group, policy) in &inner.groups {
+            if matches!(policy, GroupPolicy::Paused) {
+                inner
+                    .store
+                    .write(crate::store::Mutation::SeedPausedGroup(
+                        inner.namespace.clone(),
+                        group.clone(),
+                        inner.stage(&inner.designated),
+                    ))
+                    .await?;
+            }
+        }
+        Ok(inner)
     }
 }
 
@@ -666,6 +673,7 @@ async fn connection(
             tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
         return;
     };
+    inner.published().await;
     takeover::changed(&inner);
     // Receipts and writes stop on their own: a write the peer never takes does not keep the
     // reader from settling a receipt that has arrived. At the drain deadline both stop, whatever
@@ -689,15 +697,19 @@ async fn connection(
     };
     let _ = tokio::time::timeout_at(farewell, sink.send(Message::Close(None))).await;
     drop((sink, stream));
-    let _unregister = inner.topology.write().await;
-    let mut active = inner.active.lock().unwrap();
-    if active.get(&bot).is_some_and(|p| p.session == session)
-        && let Some(peer) = active.remove(&bot)
+    let unregister = inner.topology.write().await;
     {
-        inner.monitor.lost(&bot, &peer.health);
-        takeover::changed(&inner);
+        let mut active = inner.active.lock().unwrap();
+        if active.get(&bot).is_some_and(|p| p.session == session)
+            && let Some(peer) = active.remove(&bot)
+        {
+            inner.monitor.lost(&bot, &peer.health);
+            takeover::changed(&inner);
+        }
+        inner.retired.lock().unwrap().remove(&session);
     }
-    inner.retired.lock().unwrap().remove(&session);
+    drop(unregister);
+    inner.published().await;
 }
 
 /// What is queued goes out while the connection is live. Once replaced it writes nothing more: what
@@ -792,7 +804,7 @@ async fn inbound(
                             controls.spawn(async move { let _=received.await; });
                             continue;
                         }
-                        match frame::receive(inner,bot,&packet).await {
+                        match frame::receive(inner,bot,&packet,true).await {
                             Err(_) => break,
                             Ok(Some(_)) => {}
                             Ok(None) if frame::ignored(&packet) => {}
@@ -807,11 +819,11 @@ async fn inbound(
                     }else if let Some(echo)=packet["echo"].as_str(){
                         if let Some(child)=echo.strip_prefix("social:") && packet["retcode"].as_i64().is_some() {
                             // Commit the original physical receipt even if its in-memory waiter timed out.
-                            let change=crate::social::Change::GatewayReply(inner.bots[bot].stage.clone(),session,child.to_owned(),packet.clone());
+                            let change=crate::social::Change::GatewayReply(inner.stage(bot),session,child.to_owned(),packet.clone());
                             let _=inner.store.write(crate::store::Mutation::Social(Box::new(change))).await;
                         }
                         if let Some(child)=echo.strip_prefix("social-recall:") && packet["retcode"].as_i64().is_some(){
-                            let change=crate::social::Change::GatewayRecall(inner.bots[bot].stage.clone(),session,child.to_owned(),packet.clone());
+                            let change=crate::social::Change::GatewayRecall(inner.stage(bot),session,child.to_owned(),packet.clone());
                             let _=inner.store.write(crate::store::Mutation::Social(Box::new(change))).await;
                         }
                         if packet.get("retcode").is_some(){
