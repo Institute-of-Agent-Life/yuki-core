@@ -610,7 +610,17 @@ def work_scope(ctx):
             reply(q, calls=[call("wait", "wait", wait_args)])
             o.until(lambda: o.rows("SELECT id FROM work_waits WHERE state='armed'"))
             next_event = o.human("wake the original Work")
-            resumed, q = o.wire(http)
+            # The message has its own turn, and the Work that waited sees it.
+            resumed = own = None
+            while not (resumed and own):
+                body, asked = o.wire(http)
+                if "wait_signal" in str(body):
+                    resumed, q = body, asked
+                elif body["messages"][-1]["content"].startswith("[Host 会话上下文压缩要求]"):
+                    reply(asked, "public context")
+                else:
+                    own = body
+                    reply(asked, "")
             ctx.check(
                 "new Work activation carries the private checkpoint, without a previously observed pair",
                 "own private Work checkpoint" in str(resumed)
