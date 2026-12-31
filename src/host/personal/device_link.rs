@@ -37,8 +37,12 @@ pub(crate) async fn linked(db: &mut SqliteConnection, device: &str) -> Result<bo
             .is_ok())
 }
 
-/// The computer a command was started on, from the receipt of the call that started it.
+/// The computer a command was started on, from its record, or for an older one from the receipt of the call
+/// that started it.
 pub(crate) async fn run_device(db: &mut SqliteConnection, run: &str) -> Result<Option<String>> {
+    if let Some(device) = crate::host::terminal_work::device(db, run).await? {
+        return Ok(Some(device));
+    }
     Ok(
         sqlx::query_scalar("SELECT device FROM agent_runs WHERE run=? LIMIT 1")
             .bind(run)
@@ -112,6 +116,7 @@ pub(crate) async fn carry(
             json!({"ok":false,"error":code,"data":{"message":message}}),
             false,
         ),
+        Ok(Outcome::Failed(code, data)) => (json!({"ok":false,"error":code,"data":data}), false),
         // Whatever broke after dispatch, the other side may have acted.
         Ok(Outcome::Unknown) | Err(_) => {
             (json!({"code":-32010,"message":"the answer was lost"}), true)
@@ -132,14 +137,17 @@ pub(crate) async fn carry(
 
 pub(crate) enum Outcome {
     Done(Value),
+    /// Refused before anything ran.
     Refused(String, String),
+    /// It ran, and ended or goes on with this error: the answer still names its run.
+    Failed(String, Value),
     Unknown,
 }
 pub(crate) fn refused(code: &str, message: &str) -> Outcome {
     Outcome::Refused(code.into(), message.into())
 }
 
-enum Answer {
+pub(crate) enum Answer {
     Said(Value),
     /// The command never left this Host.
     Unsent,
@@ -195,6 +203,37 @@ fn features(args: &Value) -> Vec<&str> {
     needed
 }
 
+/// One command to the computer's Connector, whose journal answers a repeated `id` with the original
+/// receipt.
+pub(crate) async fn ask(
+    store: &Store,
+    device: &str,
+    id: String,
+    mut command: Value,
+    seconds: f64,
+) -> Result<Answer> {
+    let connection: Option<String> =
+        sqlx::query_scalar("SELECT connection FROM agent_links WHERE device=?")
+            .bind(device)
+            .fetch_optional(store.readers())
+            .await?;
+    let Some(sender) = connection.as_deref().and_then(devices_api::sender) else {
+        return Ok(Answer::Unsent);
+    };
+    command["type"] = json!("command");
+    command["id"] = json!(id);
+    let (tx, rx) = oneshot::channel();
+    if sender.try_send((command, tx)).is_err() {
+        return Ok(Answer::Unsent);
+    }
+    Ok(
+        match timeout(Duration::from_secs_f64(seconds.min(86_400.0)), rx).await {
+            Ok(Ok(value)) => Answer::Said(value),
+            _ => Answer::Lost,
+        },
+    )
+}
+
 struct Call<'a> {
     store: &'a Store,
     request: &'a calls::Request,
@@ -221,35 +260,8 @@ impl Call<'_> {
         }
     }
 
-    /// One command to the computer's Connector, whose journal answers a repeated `id` with the
-    /// original receipt.
-    async fn ask(
-        &self,
-        device: &str,
-        id: String,
-        mut command: Value,
-        seconds: f64,
-    ) -> Result<Answer> {
-        let connection: Option<String> =
-            sqlx::query_scalar("SELECT connection FROM agent_links WHERE device=?")
-                .bind(device)
-                .fetch_optional(self.store.readers())
-                .await?;
-        let Some(sender) = connection.as_deref().and_then(devices_api::sender) else {
-            return Ok(Answer::Unsent);
-        };
-        command["type"] = json!("command");
-        command["id"] = json!(id);
-        let (tx, rx) = oneshot::channel();
-        if sender.try_send((command, tx)).is_err() {
-            return Ok(Answer::Unsent);
-        }
-        Ok(
-            match timeout(Duration::from_secs_f64(seconds.min(86_400.0)), rx).await {
-                Ok(Ok(value)) => Answer::Said(value),
-                _ => Answer::Lost,
-            },
-        )
+    async fn ask(&self, device: &str, id: String, command: Value, seconds: f64) -> Result<Answer> {
+        ask(self.store, device, id, command, seconds).await
     }
 
     /// The model's own arguments for the Connector, without what named the computer.
@@ -283,13 +295,8 @@ impl Call<'_> {
     }
 
     async fn exec(&self, device: &str) -> Result<Outcome> {
-        if self.request.args["on_finish"] == "close" {
-            return Ok(refused(
-                "close_on_finish_requires_work",
-                "这里还不能随任务关闭命令，本次没有执行；不要用 on_finish=close，用完以 control_command 关闭",
-            ));
-        }
-        // The handle is the original request and names its one run.
+        // The handle is the original request and names its one run. What becomes of it when its Work
+        // finishes is the Host's to keep, not the Connector's.
         let run = self.handle;
         let command = json!({"resource":"terminal","action":"exec","run_id":run,
             "arguments":self.arguments(&["on_finish"])});
@@ -310,8 +317,11 @@ impl Call<'_> {
                 }
             }
         };
+        let ran =
+            value["admitted"] == true || value["admitted"] != false && value["exit_code"].is_i64();
         if let Some((code, message)) = error_of(&value)
             && value["pending"] != true
+            && !ran
         {
             return Ok(Outcome::Refused(code, message));
         }

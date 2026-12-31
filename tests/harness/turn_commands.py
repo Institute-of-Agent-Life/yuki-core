@@ -32,11 +32,18 @@ class Jobs:
 
     def __init__(self):
         self.lock, self.frames, self.outbox, self.sequence = threading.Lock(), [], [], 0
+        # What the Manager knows of each original request, how a private command ends, and whether it forgets an exit.
+        self.known, self.private, self.forgets = {}, {}, True
 
-    def end(self, request, run, status="succeeded", code=0):
+    def start(self, request, run):
+        with self.lock:
+            self.known[request] = {"run_id": run, "status": "running", "pending": True}
+
+    def end(self, request, run, status="succeeded", code=0, **facts):
         with self.lock:
             self.sequence += 1
-            result = {"run_id": run, "status": status, "pending": False, "exit_code": code}
+            result = {"run_id": run, "status": status, "pending": False, "exit_code": code, **facts}
+            self.known[request] = result
             self.outbox.append((self.sequence, {"run_id": run, "request_id": request, "result": result}))
 
     def sent(self, method):
@@ -50,11 +57,15 @@ class Jobs:
             match frame["method"]:
                 case "terminal_exec_private":
                     return {"run_id": "private-" + frame["request_id"], "status": "succeeded", "pending": False,
-                            "exit_code": 0, "output": "token [REDACTED]\n", "cursor": 0, "next_cursor": 17}
+                            "exit_code": 0, "output": "token [REDACTED]\n", "cursor": 0, "next_cursor": 17, **self.private}
+                case "get_code_run_by_request":
+                    return self.known.get(args["request_id"], {"error": "unknown_request"})
                 case "list_code_completions":
                     events = [(n, e) for n, e in self.outbox if n > args["after"]]
                     return {"events": [e for _, e in events], "has_more": False,
                             "next_cursor": events[-1][0] if events else args["after"]}
+                case "ack_code_completion" if not self.forgets:
+                    return {"acknowledged": False, "run_id": args["run_id"]}
                 case "ack_code_completion":
                     self.outbox = [(n, e) for n, e in self.outbox if e["run_id"] != args["run_id"]]
                     return {"acknowledged": True, "run_id": args["run_id"]}
@@ -112,6 +123,7 @@ def exercise(ctx, manager):
             frame = peer.take()
             handle = frame["params"]["handle"]
             scope = peer.rpc("terminal.scope", {"handle": handle})["result"]
+            jobs.start(handle, run)
             peer.rpc("terminal.bind", {"handle": handle, "request_id": handle, "run_id": run})
             peer.answer(frame, {"run_id": run, "status": "running", "pending": True, "next_cursor": 0})
             wire, answer = owner.wire(model)
