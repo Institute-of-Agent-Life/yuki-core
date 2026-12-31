@@ -1,4 +1,5 @@
 """A T number is reported only when every node of it has its own passing assertions."""
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -7,7 +8,7 @@ import unittest
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
 from source import digest
 from tests.harness import CaseFailure, Context
-from upstream_nodes import collect, reference, select
+from upstream_nodes import UPSTREAM, chat, collect, reference, select
 
 ONE, TWO = "tests/a.py::test_x[1]", "tests/a.py::test_x[2]"
 
@@ -49,6 +50,32 @@ class UpstreamNodesTest(unittest.TestCase):
         for change in ({"minimum_variants": 3}, {"reference_nodes": [digest(b"other")]}):
             self.assertRaises(ValueError, select, {"T0001": [ONE, TWO]}, {"T0001": row(ONE, **change)})
         self.assertRaises(ValueError, reference, b"{}", b"{}")
+
+    def test_the_scenes_with_both_repositories_count_for_their_own_commit(self):
+        source = {"commit": "c", "files": {"ci/w17_chat.py": "d"}}
+        summary = dict(upstream=UPSTREAM, candidate=dict(CORE="c", EXT="e", DESK="k"), driver_sha256="d", failures={},
+                       upstream_nodes={ONE: dict(scene="first", fetched=1), TWO: dict(scene="second")})
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "chat-summary.json"
+
+            def read(**change):
+                file.write_text(json.dumps(summary | change))
+                return chat(Path(folder), source)
+
+            candidate, proof = read()
+            self.assertEqual(candidate, summary["candidate"])
+            results, unfinished = collect(self.tests, [proof])
+            self.assertEqual(unfinished, {})
+            self.assertEqual(results["T0001"]["variants"][ONE], dict(
+                status="passed", file=Path(folder).name + "/chat-summary.json", sha256=digest(file.read_bytes()),
+                assertions=["first"]))
+            # One scene is no proof of two parameters.
+            _, proof = read(upstream_nodes={ONE: dict(scene="first"), TWO: dict(scene="first")})
+            self.assertEqual(collect(self.tests, [proof])[1]["T0001"]["witnessed"], 1)
+            for change in (dict(upstream="other"), dict(candidate=dict(CORE="b")), dict(driver_sha256="b"),
+                           dict(failures={"stickers": {}}), dict(upstream_nodes={ONE: dict(scene=None)})):
+                with self.subTest(change):
+                    self.assertRaises(ValueError, read, **change)
 
     def test_a_case_witnesses_only_what_it_passed(self):
         with tempfile.TemporaryDirectory() as folder:
