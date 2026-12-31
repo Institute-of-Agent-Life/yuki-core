@@ -310,11 +310,13 @@ pub fn model_payload(tool: &str, receipt: &Value) -> Value {
         && let Some(detail) = data.get_mut("data").and_then(Value::as_object_mut)
     {
         detail.remove("admitted");
+        detail.remove("manager");
     }
     data
 }
 /// Command receipt bookkeeping the model never reads (upstream _COMMAND_INTERNAL).
-const COMMAND_INTERNAL: [&str; 11] = [
+const COMMAND_INTERNAL: [&str; 12] = [
+    "manager",
     "run_id",
     "request_id",
     "state_sequence",

@@ -86,31 +86,33 @@ async fn perform(store: &Store, request: &calls::Request, handle: &str) -> Resul
     if let Some(work) = work {
         args["env"] = json!({"YUKI_WORK_ID":work});
     }
-    if let Some(manager) = devices_api::manager().await {
+    let manager = devices_api::manager().await;
+    if let Some(manager) = manager.clone() {
         let handle = handle.to_owned();
         let towards = super::terminal_work::Found::Towards { handle, manager };
         write(store, Change::CommandFound(towards)).await?;
     }
     let mut lost = false;
-    let mut answer = match devices_api::submit_private(&args, &values, handle).await {
-        Submitted::Answer(answer) => answer,
-        Submitted::Unsent => {
-            return Ok(refused(
-                "sandbox_unavailable",
-                "Yuki 的环境暂时连不上，本次没有执行",
-            ));
-        }
-        // Looked up under its original request, never sent again.
-        Submitted::Lost => {
-            lost = true;
-            devices_api::rpc(
-                "get_code_run_by_request",
-                json!({"request_id":handle}),
-                handle,
-            )
-            .await?
-        }
-    };
+    let mut answer =
+        match devices_api::submit_private(&args, &values, handle, manager.as_deref()).await {
+            Submitted::Answer(answer) => answer,
+            Submitted::Unsent => {
+                return Ok(refused(
+                    "sandbox_unavailable",
+                    "Yuki 的环境暂时连不上，本次没有执行",
+                ));
+            }
+            // Looked up under its original request, never sent again.
+            Submitted::Lost => {
+                lost = true;
+                devices_api::rpc(
+                    "get_code_run_by_request",
+                    json!({"request_id":handle}),
+                    handle,
+                )
+                .await?
+            }
+        };
     let run = answer["run_id"].as_str().map(str::to_owned);
     if let Some(run) = &run {
         // The Host handed it over itself, so its record does not depend on the plugin that names it.
@@ -136,10 +138,14 @@ async fn perform(store: &Store, request: &calls::Request, handle: &str) -> Resul
     if let Some(error) = &error
         && run.is_none()
     {
+        if error == "environment_replaced" {
+            devices_api::forget_manager();
+        }
         let message = answer["message"]
             .as_str()
             .unwrap_or(match error.as_str() {
                 "environment_unavailable" => "Yuki 的环境没有就绪，本次没有执行",
+                "environment_replaced" => "Yuki 的环境刚换过，本次没有执行；可以重新执行",
                 _ => "命令没有执行",
             })
             .to_owned();

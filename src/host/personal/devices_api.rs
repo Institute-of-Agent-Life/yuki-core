@@ -693,11 +693,11 @@ async fn runs(
     if let Some(device) = &q.device_id {
         link(db, who, device, false).await?;
     }
-    let rows=sqlx::query("WITH known AS(SELECT t.handle AS request_id,coalesce(t.run,t.handle) AS run,t.device,c.result,c.execution,x.source
-          FROM terminal_work_calls t JOIN host_calls c USING(handle) JOIN executions x ON x.id=c.execution
+    let rows=sqlx::query("WITH known AS(SELECT t.handle AS request_id,coalesce(t.run,t.handle) AS run,t.device,c.result,c.execution,t.work
+          FROM terminal_work_calls t JOIN host_calls c USING(handle)
           WHERE t.device IS NOT NULL AND t.stage IN('sent','bound','ended','unknown') AND c.state NOT IN('queued','not_dispatched')
           AND (t.run IS NOT NULL OR t.stage='unknown' OR t.settled=0)
-         UNION ALL SELECT request_id,run,device,result,execution,source FROM agent_runs o
+         UNION ALL SELECT o.request_id,o.run,o.device,o.result,o.execution,x.work_id FROM agent_runs o JOIN executions x ON x.id=o.execution
           WHERE NOT EXISTS(SELECT 1 FROM terminal_work_calls WHERE handle=o.request_id AND stage IS NOT NULL))
         SELECT a.* FROM known a JOIN personal_devices d ON d.id=a.device AND d.revoked IS NULL
         JOIN device_origins o ON o.device_id=d.id JOIN persons p ON p.id=o.original_person AND p.enabled
@@ -712,7 +712,7 @@ async fn runs(
         if crate::host::devices::recheck(db, exec, &args)
             .await
             .is_err()
-            || crate::privacy::source::execution_erased(db, exec, row.get("source")).await?
+            || crate::host::terminal_work::forgotten(db, exec, row.get("work")).await?
         {
             continue;
         }
@@ -921,7 +921,12 @@ async fn socket() -> Result<Channel> {
 /// The Manager's store, as it was last named on this socket. A Manager that starts again makes its socket
 /// anew, so the name holds for as long as the socket is the same one and answers.
 static NAMED: LazyLock<Mutex<Option<Named>>> = LazyLock::new(Mutex::default);
-type Named = (Place, Option<String>);
+#[derive(Clone)]
+struct Named {
+    place: Place,
+    /// None for a Manager without a name.
+    name: Option<String>,
+}
 type Place = (u64, u64, i64, i64);
 #[cfg(unix)]
 fn place() -> Option<Place> {
@@ -940,10 +945,11 @@ async fn open(method: &str, args: Value, key: Option<&str>) -> Result<(Value, Ch
     match &answer {
         Ok((header, _)) => {
             if let (Some(place), Some(name)) = (asked, header["manager"].as_str()) {
-                *NAMED.lock().unwrap() = Some((place, Some(name.to_owned())));
+                let name = Some(name.to_owned());
+                *NAMED.lock().unwrap() = Some(Named { place, name });
             }
         }
-        Err(_) => *NAMED.lock().unwrap() = None,
+        Err(_) => forget_manager(),
     }
     answer
 }
@@ -1052,16 +1058,25 @@ pub(crate) enum Submitted {
     Lost,
 }
 /// One command with its private values, on the only method that takes them.
-pub(crate) async fn submit_private(args: &Value, values: &Value, key: &str) -> Submitted {
-    let frame =
+/// `manager` is the store it is meant for, where that is known: another one does not take it.
+pub(crate) async fn submit_private(
+    args: &Value,
+    values: &Value,
+    key: &str,
+    manager: Option<&str>,
+) -> Submitted {
+    let mut frame =
         json!({"method":"terminal_exec_private","args":args,"request_id":key,"secret_env":values});
+    if let Some(manager) = manager {
+        frame["manager"] = json!(manager);
+    }
     let data = format!("{frame}\n");
     if data.len() > 262144 {
         return Submitted::Answer(json!({"error":"request_too_large","admitted":false}));
     }
     let limit = Duration::from_secs(7);
     let Ok(Ok(mut stream)) = timeout(limit, socket()).await else {
-        *NAMED.lock().unwrap() = None;
+        forget_manager();
         return Submitted::Unsent;
     };
     let answer = timeout(limit, async {
@@ -1077,7 +1092,7 @@ pub(crate) async fn submit_private(args: &Value, values: &Value, key: &str) -> S
     match answer {
         Ok(Ok(value)) if value.is_object() => Submitted::Answer(value),
         _ => {
-            *NAMED.lock().unwrap() = None;
+            forget_manager();
             Submitted::Lost
         }
     }
@@ -1089,17 +1104,22 @@ pub(crate) async fn rpc(method: &str, args: Value, key: &str) -> Result<Value> {
 pub(crate) async fn manager() -> Option<String> {
     let place = place()?;
     let named = NAMED.lock().unwrap().clone();
-    if let Some((known, name)) = named
-        && known == place
-    {
-        return name;
+    if let Some(named) = named.filter(|named| named.place == place) {
+        return named.name;
     }
     let answer = rpc("manager_identity", json!({}), "manager-identity")
         .await
         .ok()?;
     let name = answer["manager"].as_str().map(str::to_owned);
-    *NAMED.lock().unwrap() = Some((place, name.clone()));
+    *NAMED.lock().unwrap() = Some(Named {
+        place,
+        name: name.clone(),
+    });
     name
+}
+/// The next command asks for the name again.
+pub(crate) fn forget_manager() {
+    *NAMED.lock().unwrap() = None;
 }
 pub(super) async fn read_manager(method: &str) -> Result<Value> {
     let v = rpc(method, json!({}), &credentials::random::<24>()?).await?;

@@ -1580,10 +1580,36 @@ pub async fn defer(
     .bind(work)
     .bind(exec)
     .bind(op)
-    .bind(summary)
+    .bind(kept(conn, exec, work, summary).await?)
     .execute(conn)
     .await?;
     Ok(true)
+}
+/// The words of a finish, or none when a source of the turn that wrote them or of its Work is gone.
+async fn kept<'a>(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    work: &str,
+    summary: &'a str,
+) -> Result<&'a str> {
+    let forgotten = crate::host::terminal_work::forgotten(conn, exec, Some(work)).await?;
+    Ok(if forgotten { "" } else { summary })
+}
+/// The Works whose accepted finish waits for nothing any more, once the turn that finished them is over.
+pub(super) async fn releasable(conn: &mut SqliteConnection) -> Result<Vec<String>> {
+    let waiting: Vec<String> = sqlx::query_scalar(
+        "SELECT c.work FROM work_deferred_completions c JOIN work_nodes w ON w.id=c.work JOIN executions x ON x.id=c.execution
+         WHERE w.status IN('active','need_input','queued') AND x.state NOT IN('pending','running')",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut free = vec![];
+    for work in waiting {
+        if !holds(conn, &work).await? {
+            free.push(work);
+        }
+    }
+    Ok(free)
 }
 /// #712: the accepted completions above `id` commit, nearest first, once nothing under each still
 /// holds a native session. They commit as accepted: no model request is made.
@@ -1613,7 +1639,9 @@ async fn release_chain(conn: &mut SqliteConnection, mut next: Option<String>) ->
         .fetch_optional(&mut *conn)
         .await?;
         if let Some((exec, op, summary)) = waited {
-            tree::terminal(conn, &work, &exec, &op, "completed", &summary).await?;
+            // Looked at again here: the source may have been forgotten in a way that left the words.
+            let summary = kept(conn, &exec, &work, &summary).await?;
+            tree::terminal(conn, &work, &exec, &op, "completed", summary).await?;
         }
         next = sqlx::query_scalar("SELECT parent FROM work_nodes WHERE id=?")
             .bind(&work)

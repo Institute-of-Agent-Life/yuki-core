@@ -456,7 +456,8 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             };
             // What came of a command is a fact of it, whether or not anybody may still be told, or in time.
             if valid && method == "tool.call" {
-                super::terminal_work::observed(conn, handle, body).await?;
+                let delivered = publish && original_state != "unknown";
+                super::terminal_work::observed(conn, handle, body, delivered).await?;
             }
             if original_state == "unknown" {
                 let saved = if publish && valid {
