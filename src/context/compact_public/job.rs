@@ -1,8 +1,9 @@
 use super::{INSTRUCTION, checkpoint, hash, history, input_budget, scan, wire};
 use crate::{
     Result,
+    context::protocol_objects::{self as objects, Round},
     identity::new_id,
-    model::{ask::Ask, attempt, chat},
+    model::{ask::Ask, attempt, chat, wire::Protocol},
     runtime::{execution, main::Config},
 };
 use serde_json::{Value, json};
@@ -12,6 +13,31 @@ async fn permitted(conn: &mut SqliteConnection, event: i64) -> Result<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM events e JOIN entries d ON d.id=e.entry_id JOIN persons p ON p.id=e.raw_actor JOIN persons root ON root.id=coalesce(p.current_root,p.id) WHERE e.id=? AND p.enabled AND root.enabled AND (d.scope='private' OR root.admin))")
         .bind(event).fetch_one(conn).await?)
 }
+/// Someone asked for this compaction and may no longer have it. Its next step rejects it.
+#[derive(Debug)]
+pub(crate) struct Withdrawn;
+impl std::fmt::Display for Withdrawn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("compact_admin_required")
+    }
+}
+impl std::error::Error for Withdrawn {}
+
+/// Read the right of whoever asked for the compaction `logical` belongs to once more, with its first dispatch.
+pub(crate) async fn may_send(conn: &mut SqliteConnection, logical: &str) -> Result<()> {
+    let asked: Option<i64> = sqlx::query_scalar(
+        "SELECT coalesce(m.event,j.asked) FROM compact_jobs j LEFT JOIN compact_manual m ON m.execution=j.execution
+         WHERE j.logical=?1 AND coalesce(m.event,j.asked) IS NOT NULL AND NOT EXISTS(SELECT 1 FROM model_attempts WHERE logical=?1)",
+    )
+    .bind(logical)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match asked {
+        Some(event) if !permitted(conn, event).await? => Err(Box::new(Withdrawn)),
+        _ => Ok(()),
+    }
+}
+
 pub async fn manual(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -143,12 +169,32 @@ pub async fn recover(
     exec: &str,
     actor: &str,
 ) -> Result<Option<Value>> {
-    let row=sqlx::query("SELECT j.id,j.logical,j.entry,j.generation,j.prior_checkpoint,p.state,p.response,p.diagnostic,p.hop FROM compact_jobs j LEFT JOIN model_attempts p ON p.logical=j.logical WHERE j.execution=? AND j.state='pending' ORDER BY j.rowid DESC,p.ordinal DESC LIMIT 1").bind(exec).fetch_optional(&mut *conn).await?;
+    let row=sqlx::query("SELECT j.id,j.logical,j.entry,j.generation,j.prior_checkpoint,j.asked,p.state,p.response,p.diagnostic,p.hop FROM compact_jobs j LEFT JOIN model_attempts p ON p.logical=j.logical WHERE j.execution=? AND j.state='pending' ORDER BY j.rowid DESC,p.ordinal DESC LIMIT 1").bind(exec).fetch_optional(&mut *conn).await?;
     let Some(row) = row else { return Ok(None) };
     let id: String = row.try_get("id")?;
     let logical: String = row.try_get("logical")?;
     let state: Option<String> = row.try_get("state")?;
+    let manual_event: Option<i64> =
+        sqlx::query_scalar("SELECT event FROM compact_manual WHERE execution=?")
+            .bind(exec)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let authorized = match manual_event.or(row.try_get("asked")?) {
+        Some(event) => permitted(conn, event).await?,
+        None => true,
+    };
     let Some(state) = state else {
+        if !authorized {
+            sqlx::query("UPDATE compact_jobs SET state='rejected',diagnostic='compact_admin_required' WHERE id=? AND state='pending'")
+                .bind(&id)
+                .execute(&mut *conn)
+                .await?;
+            if manual_event.is_some() {
+                crate::runtime::main::hold_original(conn, exec, "compact_admin_required").await?;
+                return Ok(Some(Value::Null));
+            }
+            return Ok(Some(json!({"compact_committed":true})));
+        }
         return Ok(Some(
             json!({"compact":true,"logical":logical,"actor":actor,"task":null}),
         ));
@@ -175,15 +221,6 @@ pub async fn recover(
     let previous = current_published(conn, &entry, generation)
         .await?
         .map(|h| h.0);
-    let manual_event: Option<i64> =
-        sqlx::query_scalar("SELECT event FROM compact_manual WHERE execution=?")
-            .bind(exec)
-            .fetch_optional(&mut *conn)
-            .await?;
-    let authorized = match manual_event {
-        Some(event) => permitted(conn, event).await?,
-        None => true,
-    };
     let published = authorized
         && summary.is_some()
         && generation_ok
@@ -315,12 +352,40 @@ pub async fn consider(
         .iter()
         .map(|r| serde_json::from_str(r.get("message")))
         .collect::<std::result::Result<_, _>>()?;
-    let opaque = wire::opaque(shape.protocol, body);
-    if usable && latest != prior.as_deref() && !opaque {
+    let p = shape.protocol;
+    let mut opaque = wire::opaque(p, body);
+    // What only its provider can read back never moves behind another prefix: as with a private compaction, the
+    // turn goes on from its recorded rounds.
+    let rounds = if opaque {
+        objects::history(conn, exec, cfg, shape).await?
+    } else {
+        Vec::new()
+    };
+    let mut actual = carried(
+        conn,
+        p,
+        body,
+        latest,
+        prior.as_deref(),
+        &original,
+        &fragments,
+    )
+    .await?;
+    if usable && latest != prior.as_deref() {
         let mut after = checkpoint_messages.clone();
         after.extend(items.clone());
-        if wire::replace(body, shape.protocol, &original, &after).is_err() {
-            wire::replace(body, shape.protocol, &after, &after)?;
+        if !opaque {
+            let before = actual.as_deref().ok_or("original public prefix changed")?;
+            wire::replace(body, p, before, &after)?;
+            actual = Some(after);
+        } else if made_by(conn, latest, exec).await?
+            && let Some(before) = actual.as_deref().filter(|before| *before != after)
+            && let Some(mut moved) = portable(p, body, before.len(), &rounds)?
+        {
+            wire::replace(&mut moved, p, before, &after)?;
+            *body = moved;
+            actual = Some(after);
+            opaque = false;
         }
     }
     let tokens = wire::estimate(shape, body);
@@ -337,8 +402,22 @@ pub async fn consider(
     leading.extend(checkpoint_messages);
     // Whether Main needs P is judged with the limits of the hop it is sent to; P's own prefix
     // with those of the hop P is sent to.
-    // A body that must stay as it is keeps its old prefix; what the wish leaves is for the next turn.
-    let chosen = if usable && (!opaque || wish.is_some()) && !structured {
+    // One stretch of history is bought once in a turn, whatever came back for it.
+    let bought: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM compact_jobs WHERE execution=? AND generation=? AND prior_checkpoint IS ?)",
+    )
+    .bind(exec)
+    .bind(generation)
+    .bind(latest)
+    .fetch_one(&mut *conn)
+    .await?;
+    // The body as the new chain would go on from it.
+    let next = match &actual {
+        Some(prefix) if opaque => portable(p, body, prefix.len(), &rounds)?,
+        _ if opaque => None,
+        _ => Some(body.clone()),
+    };
+    let chosen = if usable && next.is_some() && !bought && !structured {
         let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
         let mut frame = chat::frame(None, manifest.declarations());
         frame["stream"] = json!(false);
@@ -369,15 +448,18 @@ pub async fn consider(
         }
         return Ok(None);
     };
+    // An older installation's own limit asks for no such price, except where the new chain gives up what only the
+    // provider can read back: that is not worth a P that leaves the next request to E all the same.
+    let trigger = crate::context::trigger::watermark(cfg)
+        .or_else(|| cfg.compact_soft_tokens.filter(|_| opaque));
     if !asked
         && !hard
-        && let Some(trigger) = crate::context::trigger::watermark(cfg)
+        && let Some(trigger) = trigger
     {
         // Price the next normal request, including its actual private tail.
         // A cut that cannot fit even with an empty summary goes to E.
-        let mut following = body.clone();
-        let mut before = leading[1..].to_vec();
-        before.extend_from_slice(&items);
+        let mut following = next.unwrap_or_else(|| body.clone());
+        let before = actual.unwrap_or_default();
         let mut after = vec![checkpoint("", rows[cut - 1].try_get("item")?)];
         after.extend_from_slice(&items[cut..]);
         if wire::replace(&mut following, shape.protocol, &before, &after).is_err()
@@ -457,7 +539,7 @@ pub async fn consider(
         .max()
         .or(previous.as_ref().map(|h| h.2))
         .unwrap_or(0);
-    sqlx::query("INSERT INTO compact_jobs(id,execution,entry,generation,prior_checkpoint,source_hash,profile,coverage,last_item,logical,focus,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending')").bind(&id).bind(exec).bind(entry).bind(generation).bind(latest).bind(source_hash).bind(cfg.contract()).bind(coverage).bind(selected.last().unwrap().get::<i64,_>("item")).bind(&logical).bind(focus).execute(&mut *conn).await?;
+    sqlx::query("INSERT INTO compact_jobs(id,execution,entry,generation,prior_checkpoint,source_hash,profile,coverage,last_item,logical,focus,asked,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending')").bind(&id).bind(exec).bind(entry).bind(generation).bind(latest).bind(source_hash).bind(cfg.contract()).bind(coverage).bind(selected.last().unwrap().get::<i64,_>("item")).bind(&logical).bind(focus).bind(wish.as_ref().map(|(_, event, _)| *event)).execute(&mut *conn).await?;
     for (ord, r) in selected.iter().enumerate() {
         sqlx::query("INSERT INTO compact_fragments VALUES(?,?,?,?,?,?,?)")
             .bind(&id)
@@ -474,6 +556,109 @@ pub async fn consider(
         json!({"compact":true,"logical":logical,"actor":actor,"task":null}),
     ))
 }
+async fn made_by(conn: &mut SqliteConnection, id: Option<&str>, exec: &str) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM compact_jobs WHERE id=? AND execution=?)")
+            .bind(id)
+            .bind(exec)
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+/// The public prefix the body really has. A turn that compacted more than once was last sent the checkpoint
+/// before the latest, so it is looked for from the latest back to the one the turn `began` with.
+async fn carried(
+    conn: &mut SqliteConnection,
+    p: Protocol,
+    body: &Value,
+    latest: Option<&str>,
+    began: Option<&str>,
+    original: &[Value],
+    fragments: &[sqlx::sqlite::SqliteRow],
+) -> Result<Option<Vec<Value>>> {
+    let holds = |prefix: &[Value]| wire::replace(&mut body.clone(), p, prefix, prefix).is_ok();
+    let mut at = latest.map(str::to_owned);
+    while at.as_deref() != began {
+        let Some(id) = at else { break };
+        let row = sqlx::query(
+            "SELECT coverage,summary,last_item,prior_checkpoint FROM compact_jobs WHERE id=? AND summary IS NOT NULL",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(row) = row else { break };
+        let last: i64 = row.try_get("last_item")?;
+        let mut prefix = vec![checkpoint(
+            row.try_get("summary")?,
+            row.try_get("coverage")?,
+        )];
+        for item in fragments {
+            if item.try_get::<i64, _>("item")? > last {
+                prefix.push(serde_json::from_str(item.try_get("message")?)?);
+            }
+        }
+        if holds(&prefix) {
+            return Ok(Some(prefix));
+        }
+        at = row.try_get("prior_checkpoint")?;
+    }
+    Ok(holds(original).then(|| original.to_vec()))
+}
+
+/// The body with every recorded round behind its `public` first turns as the evidence a new chain carries. What
+/// people said and showed in between stays. None when it holds an answer that is on no record.
+fn portable(p: Protocol, body: &Value, public: usize, rounds: &[Round]) -> Result<Option<Value>> {
+    let parts = objects::parts(p, body)?;
+    let spoken = |part: &Value| {
+        part["role"] == "system"
+            || part["role"] == "user"
+                && part["block"]["type"] != "tool_result"
+                && part["parts"].as_array().is_none_or(|parts| {
+                    parts
+                        .iter()
+                        .all(|part| part.get("functionResponse").is_none())
+                })
+    };
+    let leading = if p.is_chat() {
+        parts
+            .iter()
+            .take_while(|part| part["role"] == "system")
+            .count()
+    } else {
+        0
+    };
+    let mut at = (leading + public).min(parts.len());
+    let mut out = parts[..at].to_vec();
+    let mut left = rounds;
+    while at < parts.len() {
+        let found = left.iter().enumerate().find_map(|(index, round)| {
+            // The images of a result follow it as something said, and are not part of the answer.
+            let end = round
+                .parts
+                .iter()
+                .rposition(|part| !spoken(part))
+                .map_or(0, |last| last + 1);
+            [&round.parts[..end], &round.portable[..]]
+                .into_iter()
+                .find(|form| !form.is_empty() && parts[at..].starts_with(form))
+                .map(|form| (index, form.len(), &round.portable))
+        });
+        if let Some((index, length, evidence)) = found {
+            out.extend_from_slice(evidence);
+            at += length;
+            left = &left[index + 1..];
+        } else if spoken(&parts[at]) {
+            out.push(parts[at].clone());
+            at += 1;
+        } else {
+            return Ok(None);
+        }
+    }
+    let moved = objects::body_with(p, body, &out)?;
+    Ok((!wire::opaque(p, &moved)).then_some(moved))
+}
+
 /// P's own logical request over its leading messages and public items, ending in its instruction.
 fn public_ask(cfg: &Config, frame: &Value, leading: &[Value], items: &[Value], focus: &str) -> Ask {
     let mut messages = leading.to_vec();
@@ -561,6 +746,100 @@ mod tests {
                         "default_max_output_tokens":100,"timeout_seconds":10.0}}})
         };
         serde_json::from_value(profile("head", vec![profile("backup", vec![])])).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_compaction_is_not_sent_once_its_sender_may_no_longer_have_it() {
+        crate::commands::tests::opened("compact-right", async |db| {
+            sqlx::raw_sql(
+                r#"UPDATE entries SET scope='group',actor_stage=NULL,bot_stage=NULL,space='["qq","qq","701"]' WHERE id='private';
+                 INSERT INTO compact_jobs(id,execution,entry,generation,source_hash,profile,coverage,last_item,logical,asked,state)
+                  VALUES('job','turn-3','private',1,'h','p',1,1,'compact:job',3,'pending');"#,
+            )
+            .execute(&mut *db)
+            .await?;
+            let cfg = head(None);
+            may_send(db, "compact:job").await?;
+            let step = recover(db, &cfg, "turn-3", "actor").await?.unwrap();
+            assert_eq!(step["logical"], "compact:job");
+            sqlx::query("UPDATE persons SET admin=0").execute(&mut *db).await?;
+            assert!(may_send(db, "compact:job").await.unwrap_err().is::<Withdrawn>());
+            let step = recover(db, &cfg, "turn-3", "actor").await?.unwrap();
+            assert_eq!(step, json!({"compact_committed":true}));
+            // Nothing is left to resume before the turn's next request.
+            let closed: Vec<String> = sqlx::query_scalar("SELECT logical FROM closed_local_compacts")
+                .fetch_all(&mut *db)
+                .await?;
+            assert_eq!(closed, ["compact:job"]);
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_checkpoint_a_body_really_has_is_found_after_a_second_one() {
+        crate::commands::tests::opened("compact-carried", async |db| {
+            let said = |text: &str| json!({"role":"user","content":text});
+            sqlx::raw_sql(
+                r#"INSERT INTO compact_jobs(id,execution,entry,generation,prior_checkpoint,source_hash,profile,coverage,last_item,logical,state,summary)
+                  VALUES('one','turn-3','private',1,NULL,'h1','p',1,1,'compact:one','published','first'),
+                   ('two','turn-3','private',1,'one','h2','p',2,2,'compact:two','published','second');
+                 INSERT INTO compact_view_items(execution,ordinal,item,revision,source_key,source_hash,message)
+                  SELECT 'turn-3',value,value,1,'event:'||value,'h',json_object('role','user','content','item '||value)
+                  FROM json_each('[1,2,3]');"#,
+            )
+            .execute(&mut *db)
+            .await?;
+            let items = sqlx::query("SELECT item,message FROM compact_view_items ORDER BY ordinal")
+                .fetch_all(&mut *db)
+                .await?;
+            let original = vec![said("item 1"), said("item 2"), said("item 3")];
+            let first = vec![checkpoint("first", 1), said("item 2"), said("item 3")];
+            let second = vec![checkpoint("second", 2), said("item 3")];
+            // What this turn was sent last, whatever has been published since.
+            for prefix in [&original, &first, &second] {
+                let mut messages = prefix.clone();
+                messages.push(said("now"));
+                let body = json!({"messages":messages});
+                let found = carried(db, Protocol::Chat, &body, Some("two"), None, &original, &items);
+                assert_eq!(found.await?.as_ref(), Some(prefix));
+            }
+            let changed = json!({"messages":[said("item 2")]});
+            let found = carried(db, Protocol::Chat, &changed, Some("two"), None, &original, &items);
+            assert_eq!(found.await?, None);
+            Ok(())
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_new_chain_goes_on_from_recorded_rounds_and_keeps_what_was_said() {
+        let said = |text: &str| json!({"role":"user","content":text});
+        let image = json!({"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]});
+        let call = json!({"type":"function_call","call_id":"one","name":"send","arguments":"{}"});
+        let output = json!({"type":"function_call_output","call_id":"one","output":"sent"});
+        let thought = json!({"type":"reasoning","id":"r","encrypted_content":"sealed"});
+        let evidence = said("evidence");
+        let round = Round {
+            logical: "1".into(),
+            parts: vec![thought.clone(), call.clone(), output.clone(), image.clone()],
+            portable: vec![evidence.clone()],
+            calls: true,
+        };
+        let native =
+            json!({"input":[said("public"),said("now"),thought,call,output,image,said("later")]});
+        let p = Protocol::OpenaiResponses;
+        let moved = portable(p, &native, 1, std::slice::from_ref(&round))
+            .unwrap()
+            .unwrap();
+        let expected = json!({"input":[said("public"),said("now"),evidence,image,said("later")]});
+        assert_eq!(moved, expected);
+        // It is the same the second time, and an answer nobody recorded is not left out silently.
+        assert_eq!(
+            portable(p, &moved, 1, std::slice::from_ref(&round)).unwrap(),
+            Some(expected)
+        );
+        assert_eq!(portable(p, &native, 1, &[]).unwrap(), None);
     }
 
     #[test]

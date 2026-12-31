@@ -336,6 +336,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         .as_str()
         .filter(|_| group && kind != Kind::Recall)
         .map(str::to_owned);
+    let message = kind == Kind::Message;
     let frame = Frame {
         source,
         native_id: Some(native),
@@ -371,14 +372,14 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         _ => {
             let mut reader = inner.store.readers().acquire().await?;
             addressed::is(&mut reader, &frame).await?
-                || kind == Kind::Message && reading::triggers(&mut reader, &frame).await?
+                || message && reading::triggers(&mut reader, &frame).await?
         }
     };
     // Upstream's OBSERVE_ENABLED_GROUPS=false: what nobody addressed to the Bot is not kept.
-    if group && kind == Kind::Message && !accept && !crate::settings::get().qq.observes {
+    if group && message && !accept && !crate::settings::get().qq.observes {
         return Ok(None);
     }
-    if inner.adopted && kind == Kind::Message {
+    if inner.adopted && message {
         super::adopt::meet(
             inner,
             &frame.account,

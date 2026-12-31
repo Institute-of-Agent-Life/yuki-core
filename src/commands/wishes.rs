@@ -4,6 +4,8 @@
 use super::{Caller, Change, Found, catalog, changes, said};
 use crate::{
     Result,
+    host::personal::credentials,
+    runtime::execution,
     store::{Mutation, Store},
 };
 use serde_json::{Value, json};
@@ -51,19 +53,29 @@ pub(super) async fn make(
     Ok(format!("本轮说完后将{done}。"))
 }
 
-/// Do what the turns that ended have left. One that cannot be done is given up, and holds nothing back.
+/// How often one is tried before it is given up. They are one, two, four and eight seconds apart, and other
+/// turns of the conversation wait no longer than that.
+const TRIES: i64 = 5;
+
+/// Do what the turns that ended have left. One that fails is tried again a few times and then given up, so
+/// that it never holds its conversation back for good.
 pub(crate) async fn settle(store: &Store) -> Result<()> {
     let ended: Vec<i64> = sqlx::query_scalar(
         "SELECT w.id FROM session_wishes w JOIN executions x ON x.id=w.execution
-         WHERE w.state='waiting' AND x.state NOT IN('pending','running') ORDER BY w.id LIMIT 16",
+         WHERE w.state='waiting' AND x.state NOT IN('pending','running') AND w.retry_at<=? ORDER BY w.id LIMIT 16",
     )
+    .bind(credentials::now()?)
     .fetch_all(store.readers())
     .await?;
     for id in ended {
-        let write =
-            |give_up| store.write(Mutation::Command(Box::new(Change::Session(id, give_up))));
-        if write(false).await.is_err() {
-            write(true).await?;
+        let write = |failed| store.write(Mutation::Command(Box::new(Change::Session(id, failed))));
+        if let Err(error) = write(None).await
+            && let Err(error) = write(Some(crate::said(error.as_ref()))).await
+        {
+            eprintln!(
+                "session wish {id} could not be put off: {}",
+                crate::said(error.as_ref())
+            );
         }
     }
     Ok(())
@@ -78,9 +90,66 @@ async fn end(conn: &mut SqliteConnection, id: i64, state: &str) -> Result<()> {
     Ok(())
 }
 
-/// Settle one in its own transaction. It is done for a turn that completed, while the session is still the one
-/// it was asked in, for someone who still may.
-pub(super) async fn apply(conn: &mut SqliteConnection, id: i64, give_up: bool) -> Result<()> {
+async fn give_up(conn: &mut SqliteConnection, id: i64, reason: &str) -> Result<()> {
+    eprintln!("session wish {id} not done: {reason}");
+    sqlx::query(
+        "UPDATE session_wishes SET state='dropped',reason=? WHERE id=? AND state='waiting'",
+    )
+    .bind(reason)
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn put_off(conn: &mut SqliteConnection, id: i64, reason: &str) -> Result<()> {
+    let tries: Option<i64> = sqlx::query_scalar(
+        "UPDATE session_wishes SET tries=tries+1,retry_at=?+(1<<tries),reason=? WHERE id=? AND state='waiting' RETURNING tries",
+    )
+    .bind(credentials::now()?)
+    .bind(reason)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if tries.is_some_and(|tries| tries >= TRIES) {
+        give_up(conn, id, reason).await?;
+    }
+    Ok(())
+}
+
+/// The store failed, which says nothing about the wish.
+fn passing(error: &super::Failure) -> bool {
+    error
+        .downcast_ref::<sqlx::Error>()
+        .is_some_and(|error| !matches!(error, sqlx::Error::RowNotFound))
+}
+
+/// End the ordinary turns a conversation has left in the sessions before this one. A typed compaction answers
+/// for itself that its session is over.
+pub(crate) async fn leave(conn: &mut SqliteConnection, entry: &str, generation: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE executions SET cancelled=1,state='held' WHERE NOT cancelled AND state IN('pending','running')
+          AND work_id IS NULL AND origin IS NULL
+          AND id IN(SELECT execution FROM main_turns WHERE conversation=? AND window<?)
+          AND NOT EXISTS(SELECT 1 FROM compact_manual WHERE execution=executions.id)",
+    )
+    .bind(entry)
+    .bind(generation)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Settle one in its own transaction, or put it off when it `failed`. It is done for a turn that completed,
+/// while the session is still the one it was asked in, for someone who still may.
+pub(super) async fn apply(
+    conn: &mut SqliteConnection,
+    id: i64,
+    failed: Option<&str>,
+) -> Result<()> {
+    if let Some(reason) = failed {
+        return put_off(conn, id, reason).await;
+    }
     let row = sqlx::query(
         "SELECT w.execution,w.call,w.action,w.conversation,w.generation,w.since,
           x.state='completed' AND NOT x.cancelled AND w.generation=(SELECT generation FROM main_windows
@@ -92,14 +161,28 @@ pub(super) async fn apply(conn: &mut SqliteConnection, id: i64, give_up: bool) -
     .await?;
     let Some(row) = row else { return Ok(()) };
     let action: &str = row.try_get("action")?;
-    let stands = row.try_get::<Option<bool>, _>("stands")? == Some(true);
-    // A compaction still waiting here found no request to go before.
-    if give_up || !stands || action == "compact" {
-        return end(conn, id, "dropped").await;
+    if row.try_get::<Option<bool>, _>("stands")? != Some(true) {
+        return give_up(
+            conn,
+            id,
+            "its turn did not complete, or its session is over",
+        )
+        .await;
     }
-    let who = super::model::caller(conn, row.try_get("execution")?, row.try_get("call")?).await?;
+    if action == "compact" {
+        return give_up(conn, id, "no request came after it").await;
+    }
+    // Their account, the Bot's and the conversation are still what they were when the turn was allowed.
+    let exec: &str = row.try_get("execution")?;
+    if let Err(error) = execution::eligible(conn, exec).await {
+        if passing(&error) {
+            return Err(error);
+        }
+        return give_up(conn, id, &crate::said(error.as_ref())).await;
+    }
+    let who = super::model::caller(conn, exec, row.try_get("call")?).await?;
     if who.actor.is_empty() || action == "new" && !who.private && !who.admin {
-        return end(conn, id, "dropped").await;
+        return give_up(conn, id, "whoever asked may no longer").await;
     }
     let entry: &str = row.try_get("conversation")?;
     let generation: i64 = row.try_get("generation")?;
@@ -114,11 +197,12 @@ pub(super) async fn apply(conn: &mut SqliteConnection, id: i64, give_up: bool) -
         .bind(entry)
         .fetch_one(&mut *conn)
         .await?;
-        // What was said since then waits for the new session, and is answered in it.
+        // A turn that has not started and holds something said since then goes to the new session as it is.
         sqlx::query(
             "UPDATE main_turns SET window=?1 WHERE conversation=?2 AND window=?3 AND execution IN(
-              SELECT x.id FROM executions x WHERE x.source>?4 AND x.state='pending' AND NOT x.cancelled
-               AND x.work_id IS NULL AND NOT EXISTS(SELECT 1 FROM compact_views v WHERE v.execution=x.id))",
+              SELECT x.id FROM executions x WHERE x.state='pending' AND NOT x.cancelled AND x.work_id IS NULL
+               AND max(x.source,coalesce((SELECT max(event) FROM main_inputs WHERE execution=x.id),0))>?4
+               AND NOT EXISTS(SELECT 1 FROM compact_views v WHERE v.execution=x.id))",
         )
         .bind(next)
         .bind(entry)
@@ -126,6 +210,7 @@ pub(super) async fn apply(conn: &mut SqliteConnection, id: i64, give_up: bool) -
         .bind(since)
         .execute(&mut *conn)
         .await?;
+        leave(conn, entry, next).await?;
         json!(next)
     } else {
         json!("停止任务")

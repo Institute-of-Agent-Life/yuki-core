@@ -87,12 +87,15 @@ pub(super) async fn caller(conn: &mut SqliteConnection, exec: &str, op: &str) ->
 }
 
 /// Who asks: the author of this turn's own message, or the owner of the schedule it runs. A quote, a
-/// forward, a Work, a plugin or Yuki herself carries no person's request.
+/// forward, a Work, a plugin or Yuki herself carries no person's request. The Work the Host made of a private
+/// message is that message's own turn, as long as it is the turn the message was read in.
 async fn turn(conn: &mut SqliteConnection, exec: &str) -> Result<Turn> {
     let row = sqlx::query(
         "SELECT x.origin,x.original_actor,x.source,x.source_occurrence,o.kind,s.owner,e.envelope,e.raw_actor,
           d.id AS entry,d.scope='private' AS private,
-          EXISTS(SELECT 1 FROM work_runs w WHERE w.execution=x.id) AS work
+          EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work WHERE r.execution=x.id AND NOT(
+           w.owner_execution=x.id AND w.parent IS NULL AND EXISTS(SELECT 1 FROM work_accept_sources a
+            WHERE a.work=w.id AND a.event=x.source AND a.admission='host'))) AS work
          FROM executions x LEFT JOIN main_origins o ON o.ref=x.origin LEFT JOIN events e ON e.id=x.source
          LEFT JOIN entries d ON d.id=coalesce(e.entry_id,o.conversation)
          LEFT JOIN schedule_occurrences t ON t.id=x.source_occurrence LEFT JOIN schedules s ON s.id=t.schedule
@@ -352,10 +355,14 @@ pub(crate) async fn execute(
             (prepared["affects"].as_str(), prepared["line"].as_str())
         {
             let event = who.event.ok_or("state_mismatch")?;
-            let seen = prepared["seen"].to_string();
-            wait(conn, exec, event, line, Some((line, &seen))).await?;
-            let shown = line.strip_prefix("admin ").unwrap_or(line);
-            return Ok(waiting(event, shown, affects));
+            let mut seen = prepared["seen"].clone();
+            seen["affects"] = json!(affects);
+            seen["asked"] = json!(super::written(&found.title(), &found.rest));
+            if let Some((line, affects)) = shown_before(conn, event, &seen["asked"]).await? {
+                return Ok(waiting(event, bare(&line), &affects));
+            }
+            wait(conn, exec, event, line, Some((line, &seen.to_string()))).await?;
+            return Ok(waiting(event, bare(line), affects));
         }
         let who = caller(conn, exec, op).await?;
         let text = local::apply(conn, &who, &found, "").await.map_err(undone)?;
@@ -423,6 +430,27 @@ async fn file(
         .to_owned())
 }
 
+fn bare(line: &str) -> &str {
+    line.strip_prefix("admin ").unwrap_or(line)
+}
+
+/// The line and the effect this message was already shown for the same request. That is what its number stands
+/// for, whatever has changed since: the confirmed command compares it with what is there then.
+async fn shown_before(
+    conn: &mut SqliteConnection,
+    event: i64,
+    asked: &Value,
+) -> Result<Option<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT line,json_extract(seen,'$.affects') FROM chat_commands WHERE event=? AND state='asked'
+         AND json_extract(seen,'$.asked')=?",
+    )
+    .bind(event)
+    .bind(asked.as_str())
+    .fetch_optional(conn)
+    .await?)
+}
+
 /// Leave the command under the person's message until they agree. One number stands for one thing.
 async fn wait(
     conn: &mut SqliteConnection,
@@ -446,7 +474,7 @@ async fn wait(
     }
     sqlx::query(
         "INSERT INTO chat_commands(event,execution,state,line,seen) VALUES(?,?,'asked',?,?)
-         ON CONFLICT(event) DO UPDATE SET seen=excluded.seen WHERE state='asked'",
+         ON CONFLICT(event) DO NOTHING",
     )
     .bind(event)
     .bind(exec)
@@ -491,6 +519,25 @@ async fn ask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn what_a_message_was_first_shown_is_what_its_number_stands_for() {
+        crate::commands::tests::opened("first-shown", async |db| {
+            let line = "admin x";
+            let asked = json!(line);
+            for affects in ["first", "second"] {
+                let seen = json!({"affects":affects,"asked":line}).to_string();
+                wait(db, "turn-3", 3, line, Some((line, &seen))).await?;
+                assert_eq!(
+                    shown_before(db, 3, &asked).await?,
+                    Some((line.to_owned(), "first".to_owned()))
+                );
+            }
+            assert!(shown_before(db, 3, &json!("admin y")).await?.is_none());
+            Ok(())
+        })
+        .await;
+    }
 
     #[test]
     fn a_person_is_needed_for_what_the_catalogue_reserves() {
