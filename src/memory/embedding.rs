@@ -63,8 +63,13 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         Change::Dispatch(p, id) => writer::dispatch(conn, p, id).await,
         Change::Settle(p, id, out) => writer::settle(conn, p, id, out).await,
         Change::Retry(profile) => {
-            let n=sqlx::query("UPDATE embedding_items SET state='released' WHERE state='missing' AND logical IN(SELECT logical FROM embedding_requests WHERE profile=? AND state IN('partial','failed','erased'))").bind(profile).execute(conn).await?.rows_affected();
-            Ok(json!({"released_missing":n}))
+            let n=sqlx::query("UPDATE embedding_items SET state='released' WHERE state='missing' AND logical IN(SELECT logical FROM embedding_requests WHERE profile=? AND state IN('partial','failed','erased'))").bind(profile).execute(&mut *conn).await?.rows_affected();
+            // Memories an upgrade took over wait for exactly this request.
+            let held = sqlx::query("DELETE FROM upgrade_vector_holds")
+                .execute(conn)
+                .await?
+                .rows_affected();
+            Ok(json!({"released_missing":n+held}))
         }
     }
 }

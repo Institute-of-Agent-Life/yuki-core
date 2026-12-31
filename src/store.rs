@@ -71,6 +71,28 @@ pub async fn name_character(data: &Path, name: &str) -> Result<serde_json::Value
     result
 }
 
+/// Take over what a Python Yuki knew, whole or not at all. The caller owns the data directory.
+pub(crate) async fn take_over(
+    data: &Path,
+    copy: &Path,
+    found: &crate::upgrade::Contents,
+    accepted: bool,
+    unchanged: &(dyn Fn() -> Result<()> + Sync),
+) -> Result<(Value, Vec<String>)> {
+    let mut connection =
+        SqliteConnection::connect_with(&options(data).synchronous(SqliteSynchronous::Full)).await?;
+    let result = async {
+        let mut tx = connection.begin().await?;
+        let taken = crate::upgrade::import(&mut tx, copy, found, accepted).await?;
+        unchanged()?;
+        tx.commit().await?;
+        Ok(taken)
+    }
+    .await;
+    connection.close().await?;
+    result
+}
+
 async fn read_pool(data: &Path) -> Result<SqlitePool> {
     Ok(SqlitePoolOptions::new()
         .max_connections(2)

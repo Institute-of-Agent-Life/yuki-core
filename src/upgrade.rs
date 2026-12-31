@@ -4,10 +4,15 @@
 //!
 //! The Python database, the model file, the persona and .env are read and never written, so the
 //! previous image still runs. New files: `data/handoff.sqlite` (the history importer's), a converted
-//! model file in `webui-config/yuki-core/`, and the receipt. The importer gives its rows no
-//! authority: the Host does not know those people, conversations or memories. An upgrade that has
-//! any is therefore refused by name until the operator accepts that in .env.
-use crate::{Result, config::Owner, handoff, media::blob::Root, model::profile_store::deployment};
+//! model file in `webui-config/yuki-core/`, the Host's own `data/core.sqlite` with the people,
+//! accounts, groups, chats, memories and schedules (`live`), and the receipt. Only what that cannot
+//! carry is refused by name, until the operator accepts in .env that it stays history.
+mod live;
+pub(crate) use live::import;
+
+use crate::{
+    Result, config::Owner, handoff, media::blob::Root, model::profile_store::deployment, store,
+};
 use serde_json::{Value, json};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
@@ -22,6 +27,11 @@ use std::{
 const SOURCE: &str = "yuki.db";
 const RECEIPT: &str = ".python-upgrade.json";
 const WORK: &str = ".python-upgrade";
+/// An unfinished upgrade: its id, and whether it has made `core.sqlite`. Without the second that file
+/// would look like a Host's own, and the next run would leave the Python database behind.
+const BEGUN: &str = ".python-upgrade.begun";
+/// The same id inside `WORK`. A directory without it is somebody else's and is never removed.
+const MARKER: &str = "operation";
 /// Where the converted model file goes, below the deployment root. start.sh names the same place.
 const MODELS: &str = "webui-config/yuki-core";
 const MODEL_FILE: &str = "model_profiles.toml";
@@ -104,17 +114,92 @@ fn stopped(source: &Path) -> Result<Option<File>> {
     }
 }
 
+/// One upgrade, from before its first file to after its receipt.
+struct Operation {
+    data: PathBuf,
+    id: String,
+    /// `core.sqlite` is this upgrade's, so the note stays until a receipt takes its place.
+    store: bool,
+}
+impl Operation {
+    fn unfinished(data: &Path) -> Result<Option<Self>> {
+        let bytes = match fs::read(data.join(BEGUN)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let note: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let id = note["operation"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or("data/.python-upgrade.begun is damaged")?;
+        Ok(Some(Self {
+            data: data.to_owned(),
+            id: id.to_owned(),
+            store: note["store"] == true,
+        }))
+    }
+    /// Go on with the unfinished one, or write down a new one before it makes anything.
+    fn begin(data: &Path) -> Result<Self> {
+        if let Some(unfinished) = Self::unfinished(data)? {
+            return Ok(unfinished);
+        }
+        let begun = Self {
+            data: data.to_owned(),
+            id: crate::host::personal::credentials::random::<24>()?,
+            store: false,
+        };
+        begun.note()?;
+        Ok(begun)
+    }
+    fn note(&self) -> Result<()> {
+        let note = json!({"operation":self.id,"store":self.store}).to_string();
+        publish(&self.data, &[(BEGUN, note.as_bytes())])
+    }
+    /// Remove the copy an earlier run left. A directory without this operation's id stays, whatever it
+    /// holds; an empty one holds nothing to lose.
+    fn clean(&self) -> Result<()> {
+        let directory = self.data.join(WORK);
+        match fs::symlink_metadata(&directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err("data/.python-upgrade is not this upgrade's; move it away".into()),
+        }
+        if self.owns() {
+            // The marker goes last, so that an interrupted removal can still be finished.
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let file = sidecar(&directory.join("source.sqlite"), suffix);
+                match fs::remove_file(file) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(error.into());
+                    }
+                    _ => {}
+                }
+            }
+            fs::remove_dir_all(&directory)?;
+            return Ok(());
+        }
+        fs::remove_dir(&directory)
+            .map_err(|_| "data/.python-upgrade is not this upgrade's; move it away".into())
+    }
+    fn owns(&self) -> bool {
+        fs::read(self.data.join(WORK).join(MARKER)).is_ok_and(|id| id == self.id.as_bytes())
+    }
+    fn finish(self) -> Result<()> {
+        Root::open(&self.data)?.unlink(BEGUN)
+    }
+}
+
 /// The private copy the importer reads. It holds every message, so it never outlives the run.
-struct Snapshot(PathBuf);
-impl Snapshot {
-    fn take(data: &Path, source: &Path) -> Result<Self> {
+struct Snapshot<'a>(&'a Operation);
+impl<'a> Snapshot<'a> {
+    fn take(operation: &'a Operation, source: &Path) -> Result<Self> {
         if sidecar(source, "-journal").try_exists()? {
             return Err("data/yuki.db has an unfinished transaction (yuki.db-journal); start and stop the previous image once".into());
         }
-        let directory = data.join(WORK);
-        if directory.try_exists()? {
-            fs::remove_dir_all(&directory)?;
-        }
+        operation.clean()?;
+        let directory = operation.data.join(WORK);
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -122,7 +207,8 @@ impl Snapshot {
             builder.mode(0o700);
         }
         builder.create(&directory)?;
-        let copy = Self(directory);
+        fs::write(directory.join(MARKER), &operation.id)?;
+        let copy = Self(operation);
         for suffix in ["", "-wal"] {
             let from = sidecar(source, suffix);
             if from.try_exists()? {
@@ -137,12 +223,12 @@ impl Snapshot {
         contents(&self.database()).await
     }
     fn database(&self) -> PathBuf {
-        self.0.join("source.sqlite")
+        self.0.data.join(WORK).join("source.sqlite")
     }
 }
-impl Drop for Snapshot {
+impl Drop for Snapshot<'_> {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = self.0.clean();
     }
 }
 
@@ -173,9 +259,12 @@ async fn settle(copy: &Path) -> Result<()> {
 }
 
 /// What the Python database holds.
-struct Contents {
+pub(crate) struct Contents {
     revision: String,
+    /// The newest message there ever was, not the newest there is: a forget may have removed that one.
     last_event: i64,
+    /// The highest number each table has given out. It never goes back, except in an older database.
+    marks: BTreeMap<String, i64>,
     character: Option<String>,
     /// Every table with rows, but for the indexes of virtual tables.
     rows: BTreeMap<String, i64>,
@@ -237,11 +326,27 @@ async fn read(db: &mut SqliteConnection) -> Result<Contents> {
     } else {
         None
     };
+    let numbered: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='sqlite_sequence')",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    let marks: BTreeMap<String, i64> = if numbered {
+        sqlx::query_as::<_, (String, i64)>("SELECT name,coalesce(seq,0) FROM sqlite_sequence")
+            .fetch_all(&mut *db)
+            .await?
+            .into_iter()
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    let newest: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM chat_events")
+        .fetch_one(&mut *db)
+        .await?;
     Ok(Contents {
         revision: revisions.join(","),
-        last_event: sqlx::query_scalar("SELECT coalesce(max(id),0) FROM chat_events")
-            .fetch_one(&mut *db)
-            .await?,
+        last_event: newest.max(marks.get("chat_events").copied().unwrap_or(0)),
+        marks,
         character,
         rows,
     })
@@ -255,8 +360,9 @@ fn list(rows: &BTreeMap<String, i64>, only: impl Fn(&str) -> bool) -> String {
         .join(", ")
 }
 
-/// Everything that stands in the way, so that one run names it all.
-fn refusals(found: &Contents, accepted: bool) -> Vec<String> {
+/// Everything that stands in the way, so that one run names it all. `missing` is what the live import
+/// would need and this database does not have.
+fn refusals(found: &Contents, missing: &[String], accepted: bool) -> Vec<String> {
     let mut refused = Vec::new();
     if !handoff::supported(&found.revision) {
         refused.push(format!(
@@ -264,7 +370,10 @@ fn refusals(found: &Contents, accepted: bool) -> Vec<String> {
             found.revision
         ));
     }
-    if !accepted && MISSED.iter().any(|table| found.rows.contains_key(*table)) {
+    if !missing.is_empty()
+        && !accepted
+        && MISSED.iter().any(|table| found.rows.contains_key(*table))
+    {
         refused.push(format!(
             "this version does not take over what Yuki knows. It would start without people, administrators, paired devices, conversations and memories. \
              Kept in data/handoff.sqlite as history the Host does not use: {}. Left in data/yuki.db only: {}. \
@@ -274,6 +383,19 @@ fn refusals(found: &Contents, accepted: bool) -> Vec<String> {
         ));
     }
     refused
+}
+
+/// Whether an older database took the place of the one already taken over.
+fn stale(earlier: &Value, found: &Contents) -> bool {
+    let before = earlier["history"]["watermark"].as_i64().unwrap_or(0);
+    // Another revision may have built a table anew. The messages keep their numbers through that.
+    let lower = earlier["revision"] == found.revision.as_str()
+        && earlier["marks"].as_object().is_some_and(|marks| {
+            marks.iter().any(|(table, mark)| {
+                mark.as_i64().unwrap_or(0) > found.marks.get(table).copied().unwrap_or(0)
+            })
+        });
+    found.last_event < before || lower
 }
 
 fn refusal(refused: &[String]) -> Box<dyn std::error::Error + Send + Sync> {
@@ -319,12 +441,26 @@ impl Models {
     fn converted(&self) -> Result<Option<deployment::Converted>> {
         if self.target().try_exists()? {
             deployment::verify(&self.target())
-                .map_err(|error| format!("{}: {error}", self.target().display()))?;
+                .map_err(|error| self.unnamed(&format!("{MODELS}/{MODEL_FILE}: {error}")))?;
             return Ok(None);
         }
-        let converted = deployment::convert(&self.source)
-            .map_err(|error| format!("the model file {}: {error}", self.source.display()))?;
+        let converted = deployment::convert(&self.source).map_err(|error| {
+            self.unnamed(&format!(
+                "the model file MODEL_PROFILES_FILE names: {error}"
+            ))
+        })?;
         Ok(Some(converted))
+    }
+    /// An error without the value of the setting: a path can say who runs this.
+    fn unnamed(&self, error: &str) -> String {
+        let mut text = error.to_owned();
+        let value = env::var("MODEL_PROFILES_FILE").unwrap_or_default();
+        for path in [self.source.display().to_string(), value.trim().to_owned()] {
+            if !path.is_empty() {
+                text = text.replace(&path, "MODEL_PROFILES_FILE");
+            }
+        }
+        text
     }
     fn install(&self, converted: &deployment::Converted) -> Result<()> {
         fs::create_dir_all(&self.directory)?;
@@ -344,6 +480,10 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
     let source = data.join(SOURCE);
     let before = state(&source)?;
     if before.is_null() {
+        // A killed run's copy of a database that has been moved away since.
+        if let Some(unfinished) = Operation::unfinished(data)? {
+            unfinished.clean()?;
+        }
         // Python Yuki was set up here and never started: only its model file needs a new form.
         let mut left_out = Vec::new();
         if let Some(converted) = models.converted()? {
@@ -354,19 +494,31 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
     }
     let earlier = receipt(data)?;
     match &earlier {
-        Some(receipt) if receipt["source"] == before && models.target().try_exists()? => {
+        // One without this mark was written before there was a live import.
+        Some(receipt)
+            if receipt["source"] == before
+                && receipt["imported"].is_boolean()
+                && models.target().try_exists()? =>
+        {
+            // A run killed after its receipt may have left the copy of every message behind.
+            if let Some(unfinished) = Operation::unfinished(data)? {
+                unfinished.clean()?;
+                unfinished.finish()?;
+            }
             return Ok(json!({"status":"complete","replayed":true}));
         }
         // A Host already owns this directory, and did not get there by an upgrade.
-        None if data.join("core.sqlite").try_exists()? => {
+        None if data.join("core.sqlite").try_exists()?
+            && !Operation::unfinished(data)?.is_some_and(|unfinished| unfinished.store) =>
+        {
             return Ok(json!({"status":"host_present"}));
         }
         _ => {}
     }
-    let accepted = earlier.is_some()
-        || env::var(ACCEPT).is_ok_and(|value| {
-            ["yes", "true", "1"].contains(&value.trim().to_ascii_lowercase().as_str())
-        });
+    let accepted_now = env::var(ACCEPT).is_ok_and(|value| {
+        ["yes", "true", "1"].contains(&value.trim().to_ascii_lowercase().as_str())
+    });
+    let accepted = accepted_now || earlier.is_some();
     let mut refused = Vec::new();
     let converted = models.converted().unwrap_or_else(|error| {
         refused.push(error.to_string());
@@ -378,50 +530,172 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
         .unwrap_or_default();
     let soul = setting(&root, "SOUL_FILE", "character/SOUL.md");
     if !soul.is_file() {
-        refused.push(format!("the persona {} is missing", soul.display()));
+        refused.push("SOUL_FILE: the persona in place of character/SOUL.md is missing".into());
     }
-    let mut examined = |contents: Result<Contents>| -> Result<Contents> {
-        let found = match contents {
-            Ok(found) => found,
+    let Some(_python) = stopped(&source)? else {
+        // Nothing is read or written beside a running Bot. start.sh stops at this answer.
+        if !accepted {
+            refused.push(format!(
+                "the Python Bot still runs, so data/yuki.db was not opened; stop it and run this again. \
+                 {ACCEPT}=yes would let this wait for it, and keep as history only whatever cannot be taken over"
+            ));
+        }
+        if !refused.is_empty() {
+            return Err(refusal(&refused));
+        }
+        return Ok(json!({"status":"waiting_for_the_python_bot_to_stop","left_out":left_out}));
+    };
+    let mut operation = Operation::begin(data)?;
+    let taking = Taking {
+        source: &source,
+        before: &before,
+        earlier: earlier.as_ref(),
+        models: &models,
+        converted: converted.as_ref(),
+        accepted,
+        accepted_now,
+    };
+    match taking.run(&mut operation, refused).await {
+        Ok(mut report) => {
+            operation.finish()?;
+            report["status"] = json!("complete");
+            Ok(report)
+        }
+        Err(error) => {
+            // The note outlives a refusal only beside a store, or a copy, that this upgrade made.
+            if !operation.store && !operation.owns() {
+                operation.finish()?;
+            }
+            Err(error)
+        }
+    }
+}
+
+/// A stopped Python deployment, and what was decided about it before it was opened.
+struct Taking<'a> {
+    source: &'a Path,
+    before: &'a Value,
+    earlier: Option<&'a Value>,
+    models: &'a Models,
+    converted: Option<&'a deployment::Converted>,
+    accepted: bool,
+    accepted_now: bool,
+}
+impl Taking<'_> {
+    /// Asked right before each store commits what was read.
+    fn unchanged(&self) -> Result<()> {
+        if state(self.source)? != *self.before {
+            return Err("data/yuki.db changed while it was read; stop whatever writes it".into());
+        }
+        Ok(())
+    }
+
+    /// What the copy holds, and whether the live import can read it.
+    async fn examine(
+        &self,
+        copy: &Snapshot<'_>,
+        mut refused: Vec<String>,
+    ) -> Result<(Contents, bool)> {
+        let read: Result<(Contents, Vec<String>)> = async {
+            let found = copy.contents().await?;
+            Ok((found, live::missing(&copy.database()).await?))
+        }
+        .await;
+        let (found, missing) = match read {
+            Ok(read) => read,
             Err(error) => {
                 refused.push(error.to_string());
                 return Err(refusal(&refused));
             }
         };
-        refused.extend(refusals(&found, accepted));
+        refused.extend(refusals(&found, &missing, self.accepted));
+        if self.earlier.is_some_and(|earlier| stale(earlier, &found)) {
+            refused.push(
+                "data/yuki.db is older than the one already taken over; put the newer one back"
+                    .into(),
+            );
+        }
         if refused.is_empty() {
-            Ok(found)
+            Ok((found, missing.is_empty()))
         } else {
             Err(refusal(&refused))
         }
-    };
-    let Some(_python) = stopped(&source)? else {
-        // Nothing is written beside a running Bot. Its replacement comes back here.
-        examined(contents(&source).await)?;
-        return Ok(json!({"status":"waiting_for_the_python_bot_to_stop","left_out":left_out}));
-    };
-    let copy = Snapshot::take(data, &source)?;
-    let found = examined(copy.contents().await)?;
-    let owner = Owner::acquire(data)?;
-    let history = handoff::import_upgrade(&owner, copy.database(), found.last_event).await?;
-    if state(&source)? != before {
-        return Err("data/yuki.db changed while it was read; stop whatever writes it".into());
     }
-    if let Some(converted) = &converted {
-        models.install(converted)?;
+
+    async fn run(&self, operation: &mut Operation, refused: Vec<String>) -> Result<Value> {
+        let data = operation.data.clone();
+        // The note says so before the store is made. An earlier receipt already says it.
+        let mut store = operation.store;
+        let result = {
+            let copy = Snapshot::take(operation, self.source)?;
+            self.carry(&data, &copy, refused, &mut store).await
+        };
+        operation.store = store;
+        // Gone before the receipt: after it the next run has nothing more to do.
+        operation.clean()?;
+        let report = result?;
+        let bytes = serde_json::to_vec(&report)?;
+        publish(&data, &[(RECEIPT, bytes.as_slice())])?;
+        Ok(report)
     }
-    let only_there: BTreeMap<_, _> = found
-        .rows
-        .iter()
-        .filter(|(name, _)| !handoff::reads(name))
-        .collect();
-    let report = json!({"version":1,"source":before,"revision":found.revision,
-        "character":found.character,"history":history,"only_in_python_database":only_there,
-        "model_profiles":format!("{MODELS}/{MODEL_FILE}"),"left_out":left_out});
-    // Written last: without it the next run does all of this again.
-    let bytes = serde_json::to_vec(&report)?;
-    publish(&owner.data, &[(RECEIPT, bytes.as_slice())])?;
-    let mut report = report;
-    report["status"] = json!("complete");
-    Ok(report)
+
+    async fn carry(
+        &self,
+        data: &Path,
+        copy: &Snapshot<'_>,
+        refused: Vec<String>,
+        made: &mut bool,
+    ) -> Result<Value> {
+        let (found, whole) = self.examine(copy, refused).await?;
+        let owner = Owner::acquire(data)?;
+        // A database with nothing in it needs no store made for it here.
+        let carried = whole && MISSED.iter().any(|table| found.rows.contains_key(*table));
+        let unchanged = || self.unchanged();
+        let (memory, withheld) = if carried {
+            if self.earlier.is_none() && !*made {
+                *made = true;
+                Operation {
+                    data: data.to_owned(),
+                    id: copy.0.id.clone(),
+                    store: true,
+                }
+                .note()?;
+            }
+            store::bootstrap(&owner.data).await?;
+            let taken = store::take_over(
+                &owner.data,
+                &copy.database(),
+                &found,
+                self.accepted_now,
+                &unchanged,
+            );
+            taken.await.map_err(|error| refusal(&[error.to_string()]))?
+        } else {
+            (Value::Null, Vec::new())
+        };
+        let history = handoff::import_upgrade(
+            &owner,
+            copy.database(),
+            found.last_event,
+            withheld,
+            &unchanged,
+        )
+        .await?;
+        self.unchanged()?;
+        let mut left_out = Vec::new();
+        if let Some(converted) = self.converted {
+            self.models.install(converted)?;
+            left_out.clone_from(&converted.left_out);
+        }
+        let only_there: BTreeMap<_, _> = found
+            .rows
+            .iter()
+            .filter(|(name, _)| !handoff::reads(name))
+            .collect();
+        Ok(
+            json!({"version":2,"imported":carried,"live":memory,"source":self.before,"revision":found.revision,
+            "marks":found.marks,"character":found.character,"history":history,"only_in_python_database":only_there,
+            "model_profiles":format!("{MODELS}/{MODEL_FILE}"),"left_out":left_out}),
+        )
+    }
 }

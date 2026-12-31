@@ -89,6 +89,19 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
     }
 }
 
+/// Messages an upgrade took over name people who were forgotten here before: clear those names the way
+/// each forget cleared the ones it found.
+pub(crate) async fn scrub_imported(conn: &mut SqliteConnection) -> Result<()> {
+    let forgets: Vec<(String, i64)> =
+        sqlx::query_as("SELECT members,watermark FROM person_forgets ORDER BY watermark")
+            .fetch_all(&mut *conn)
+            .await?;
+    for (members, watermark) in forgets {
+        mentions::scrub(conn, &members, watermark).await?;
+    }
+    Ok(())
+}
+
 pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value> {
     match action {
         Action::Owner { id, enabled } => {
