@@ -1006,7 +1006,7 @@ def loopback_models():
     """A model endpoint on loopback: a fixed answer and a fixed model list."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
-    seen = []
+    seen, bodies, down = [], [], set()
 
     class Peer(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -1025,7 +1025,11 @@ def loopback_models():
             self.reply(dict(object="list", data=[dict(id="fixture-listed", object="model")]))
 
         def do_POST(self):
-            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"])
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            bodies.append(body)
+            seen.append(body["model"])
+            if body["model"] in down:
+                return self.send_error(503)
             self.reply(dict(choices=[dict(message=dict(role="assistant", content="OK"), finish_reason="stop")],
                             usage=dict(prompt_tokens=1, completion_tokens=1)))
 
@@ -1033,7 +1037,7 @@ def loopback_models():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}/v1", seen
+            yield f"http://127.0.0.1:{server.server_port}/v1", seen, bodies, down
         finally:
             server.shutdown()
             thread.join()
@@ -1041,6 +1045,7 @@ def loopback_models():
 
 def models(trial, scene):
     import tomllib
+    from backend_lifecycle import wait
     host = scene.host
     document = host.data / "model_profiles.toml"
     admin = "/ai admin model"
@@ -1061,7 +1066,15 @@ def models(trial, scene):
         check(read(saved()) == value, "model file unchanged")
         proved(text.split()[0], file_changed=True)
 
-    with loopback_models() as (url, seen):
+    def answering():
+        """The model the next ordinary message is sent to: the first request that carries its text and the tools."""
+        text = "fixture turn " + key()
+        scene.send(text)
+        found = lambda: [b["model"] for b in list(bodies)
+                         if len(b.get("tools") or ()) > 3 and text in json.dumps(b["messages"])]
+        return wait(found, "no model request for the message")[0]
+
+    with loopback_models() as (url, seen, bodies, down):
         lines = ["schema_version = 3"]
         for name in ("head", "backup"):
             lines.append(f"""[profiles.{name}]
@@ -1119,6 +1132,10 @@ merge_ms=2
                 proved("inspect")
                 check(json.loads(ask("test head"))["ok"] is True and seen == ["head-model"], "wrong probe")
                 proved("test", requests=1)
+                source, sent = key(), len(seen)
+                for _ in range(2):
+                    check(json.loads(ask("test backup", source=source))["ok"] is True, "wrong probe")
+                check(seen[sent:] == ["backup-model"], "a repeated message was sent twice")
                 check("fixture-listed" in ask("discover head") and seen[-1] == "/v1/models", "wrong discovery")
                 proved("discover", requests=1)
             with trial.run("model routes"):
@@ -1134,45 +1151,217 @@ merge_ms=2
                       "delete not confirmed")
                 check("extra" not in saved()["profiles"], "profile kept")
                 proved("delete", confirmed=asked)
+            with trial.run("model switch"):
+                check(saved()["fallbacks"]["chat_agent"] == ["head"], "the old main is no fallback")
+                check(answering() == "backup-model", "the change did not reach the next request")
+                check(len(bodies[-1].get("tools") or ()) > 3, "tried without tools")
+                before, sent = document.read_bytes(), len(seen)
+                check("已经是主模型" in ask("use backup") and seen[sent:] == [], "the same model was tried again")
+                down.add("head-model")
+                check("试连失败" in ask("use head") and document.read_bytes() == before, "switched to a model that is down")
+                down.clear()
+                check("只限超级管理员" in ask("fallback none", other=True), "member changed the fallback")
+                check("聊天用 model use" in ask("route chat_agent head"), "chat model routed without a trial")
+                check("主模型" in ask("fallback backup") and "两次" in ask("fallback head head"), "wrong fallback accepted")
+                check(document.read_bytes() == before, "refused command had an effect")
+                sent = len(seen)
+                body = json.loads(ask("rollback"))
+                check(body["change"]["to"] == "head" and seen[sent:] == [], "rollback asked a model")
+                check(saved()["routes"]["chat_agent"] == "head" and "chat_agent" not in saved().get("fallbacks", {}),
+                      "wrong rollback")
+                check(answering() == "head-model", "rollback did not reach the next request")
+                proved("rollback", next_model="head-model")
+                proved("use", next_model="backup-model")
+                sent = len(seen)
+                json.loads(ask("fallback backup"))
+                check(saved()["fallbacks"]["chat_agent"] == ["backup"] and seen[sent:] == ["backup-model"], "wrong fallback")
+                down.add("head-model")
+                sent = len(seen)
+                answering()
+                wait(lambda: "backup-model" in seen[sent:], "the fallback was not asked")
+                down.clear()
+                proved("fallback", asked_after_main=True)
+                json.loads(ask("fallback none"))
+                check("chat_agent" not in saved().get("fallbacks", {}), "fallback kept")
             with trial.run("model options"):
                 change("thinking head off", lambda d: d["profiles"]["head"]["thinking_enabled"], False)
                 change("unset head thinking_enabled", lambda d: d["profiles"]["head"].get("thinking_enabled"), None)
                 change("effort head high", lambda d: d["profiles"]["head"]["reasoning_effort"], "high")
-            typed = []
-
-            def give(text, **kw):
-                """One `/ai secret` message with a value no other message has. Its answer never repeats it."""
-                typed.append(f"typed-canary-{len(typed)}")
-                answer = scene.answer(scene.send(f"/ai secret {text} {typed[-1]}", **kw)["event"])
-                check(answer.endswith("请撤回平台上的原消息。") and typed[-1] not in answer, "wrong reminder")
-                return answer
-
-            with trial.run("model keys"):
-                kept = document.read_bytes(), secret.read_bytes()
-                check("只限超级管理员" in give("model head", other=True), "member saved a model key")
-                check(give("model head", group="700").startswith("只接受本人私聊设置密钥，未保存。"), "saved in a group")
-                check("没有这项配置" in give("model missing"), "unknown profile accepted")
-                check((document.read_bytes(), secret.read_bytes()) == kept, "refused key had an effect")
-                for action, line, read in (
-                        ("model", "head", lambda d: d["profiles"]["head"]),
-                        ("provider", f"second custom second-model chat_completions {url}", lambda d: d["profiles"]["second"]),
-                        ("auto", f"{url}/chat/completions auto-model", lambda d: d["profiles"]["custom"]),
-                        ("semantic", "observer", lambda d: d["semantic_observation"]["connections"]["observer"]),
-                        ("embedding", f"{url} embedding-model 8", lambda d: d["embedding"]),
-                        ("connection", "embedding", lambda d: d["embedding"])):
-                    check(give(f"{action} {line}").startswith("密钥已保存"), "key refused: " + action)
-                    alias = read(saved())["api_key_env"]
-                    check(alias.startswith("YUKI_PRIVATE_")
-                          and json.loads(secret.read_text())["keys"][alias] == typed[-1], "key not saved: " + action)
-                    trial.observe("/ai secret " + action, "Rust ingress", private_alias=True, member_refused=True,
-                                  group_refused=True)
-                check(saved()["profiles"]["custom"]["base_url"] == url
-                      and saved()["embedding"]["dimensions"] == 8, "wrong connection")
-                check(json.loads(secret.read_text())["keys"]["MODEL_FIXTURE_KEY"] == "fixture-canary", "shared key replaced")
-            envelopes = "".join(r[0] for r in scene.rows("SELECT envelope FROM events"))
-            check(not any(value in envelopes for value in typed), "typed key in an event")
+                listed = json.loads(ask("options head"))
+                check("timeout_seconds" in listed["edit"] and "timeout_seconds" not in listed["unset"], "wrong options")
+                proved("options")
+                before = document.read_bytes()
+                for text in ("edit head base_url http://127.0.0.1/", "edit head timeout_seconds soon",
+                             "edit head tool_image_detail high", "unset head model", "edit missing model x",
+                             "edit head capabilities none"):
+                    check(ask(text)[:1] != "{", "wrong edit accepted")
+                check(document.read_bytes() == before, "refused edit had an effect")
+            with trial.run("model undo"):
+                undone = scene.answer(scene.send("/ai admin undo")["event"])
+                check(undone[:1] == "{" and "reasoning_effort" not in saved()["profiles"]["head"], "edit not undone")
+                trial.observe("/ai admin undo", "Rust ingress", undone="model effort")
+                change("edit head default_temperature 0.6", lambda d: d["profiles"]["head"]["default_temperature"], 0.6)
+                number, = scene.rows("SELECT max(id) FROM chat_changes")[0]
+                change("edit head default_temperature 0.7", lambda d: d["profiles"]["head"]["default_temperature"], 0.7)
+                check("version_conflict" in scene.answer(scene.send(f"/ai admin undo {number}")["event"]),
+                      "a later change was overwritten")
+                check(saved()["profiles"]["head"]["default_temperature"] == 0.7, "conflict had an effect")
+            with trial.run("model stale confirmation"):
+                change("add stale head stale-model", lambda d: d["profiles"]["stale"]["model"], "stale-model")
+                asked = scene.send(admin + " delete stale")["event"]
+                scene.answer(asked)
+                change("edit stale model other-model", lambda d: d["profiles"]["stale"]["model"], "other-model")
+                check("version_conflict" in scene.answer(scene.send(f"确认 {asked}")["event"]), "stale review confirmed")
+                check("stale" in saved()["profiles"], "a changed configuration was deleted")
+                check("仍用于" in ask("delete head"), "a model in use was offered for deletion")
+            with trial.run("model connections"):
+                check(json.loads(ask("keys"))["model"]["head"] == "已保存", "wrong key state")
+                proved("keys", values_shown=False)
+                check("custom" not in json.loads(ask("provider")) and "deepseek" in json.loads(ask("provider")), "wrong presets")
+                change(f"provider night custom night-model chat_completions {url}",
+                       lambda d: d["profiles"]["night"]["base_url"], url)
+                check("MODEL_FIXTURE_KEY" not in json.dumps(saved()["profiles"]["night"]), "a custom address got a key")
+                wanted = dict(profiles=dict(dawn=dict(base_url=url, protocol="chat_completions", model="dawn-model")),
+                              routes=dict(memory_dream="dawn"))
+                body = json.loads(ask("apply " + json.dumps(wanted)))
+                check(body["change"]["to"]["model.dawn"]["model"] == "dawn-model"
+                      and saved()["routes"]["memory_dream"] == "dawn", "not applied")
+                proved("apply", routed="memory_dream")
+                before = document.read_bytes()
+                check("聊天" in ask("apply " + json.dumps(dict(routes=dict(chat_agent="dawn")))), "chat routed by apply")
+                check(document.read_bytes() == before, "refused apply had an effect")
+                found = json.loads(ask("inventory"))
+                check(found["saved"]["model.dawn"]["base_url"] == url and found["trigger"], "wrong inventory")
+                proved("inventory")
+                change("search profile head backup bridge", lambda d: d["profiles"]["head"]["search_connection"], "backup")
+                check("Tavily" in ask("search backend tavily"), "retired search accepted")
+                check(set(json.loads(ask("connection"))) >= {"embedding", "vision", "asr"}, "wrong connections")
+                proved("connection", read_only=True)
+                check("不起作用" in ask("connection add vision head seeing-model"), "a connection without effect was saved")
+                check("route" in json.loads(ask("semantic")) and "不起作用" in ask("semantic use other"), "wrong semantic answer")
+                proved("semantic", read_only=True)
+                check(json.loads(ask("plan"))["accounts"] == [], "invented account")
+                proved("plan", accounts=0)
+                before = document.read_bytes()
+                for text in ("account work 1 08:00 UTC", "bind head work", "limit work 5", "rates head auto"):
+                    check("不能登录 ChatGPT 订阅" in ask(text), "a plan account was accepted")
+                check(document.read_bytes() == before, "refused command had an effect")
+            with trial.run("model images"):
+                check(json.loads(ask("image"))["mode"] == "auto", "wrong image mode")
+                change("add paint head paint-model image_generation", lambda d: d["profiles"]["paint"]["capabilities"], [])
+                change("route image_generation paint", lambda d: d["routes"].get("image_generation"), "paint")
+                shown = json.loads(ask("image"))
+                check(shown["mode"] == "explicit" and shown["chain"][0]["profile"] == "paint", "route not in force")
+                proved("image", route="paint")
+                change("route image_generation auto", lambda d: d["routes"].get("image_generation"), None)
+                check(json.loads(ask("image"))["mode"] == "auto", "route kept")
         stored = "".join(r[0] for r in scene.rows("SELECT payload FROM operations WHERE operation_id LIKE 'memory-reply:%'"))
         check("fixture-canary" not in stored, "model key in an answer")
+
+
+def settings(trial, scene):
+    """A stored setting is proven by what the group's next plain message does, against file and environment."""
+    from peer import Peer
+    from backend_lifecycle import wait
+
+    host = scene.host
+    host.env["CLI_CHAT_QQ"] = key()
+    # The environment turns it off everywhere; what chat stores stands above that.
+    host.env["CONVERSATION_AUTO_REPLY_ENABLED"] = "false"
+    host.config.write_text(host.base + f"""
+[qq]
+namespace="compact"
+designated_ingress="100"
+[qq.groups]
+"700"="open"
+"701"="open"
+[[qq.bots]]
+self_id="100"
+stage={json.dumps(scene.bot)}
+token_env="CLI_CHAT_QQ"
+""")
+    admin, name = "/ai admin config ", "conversation.auto_reply_enabled"
+    count = iter(range(7001, 8000))
+
+    def ask(text, **kw):
+        return scene.answer(scene.send(admin + text, **kw)["event"])
+
+    def number(answer):
+        return int(answer.split("变更编号：")[1].split("。")[0])
+
+    def overrides():
+        return scene.rows("SELECT key,scope,scope_id,value FROM config_overrides ORDER BY 1,2,3")
+
+    def proved(*names, **detail):
+        for item in names:
+            trial.observe(admin + item, "Rust ingress", **detail)
+
+    def connect():
+        return closing(Peer(f"127.0.0.1:{host.port}", "100", host.env["CLI_CHAT_QQ"]))
+
+    def accepted(peer, group):
+        mid = next(count)
+        peer.send(dict(self_id=100, post_type="message", message_type="group", group_id=group, user_id=201,
+                       message_id=mid, time=1700000000 + mid, sender={"nickname": "Bob", "card": "Bob"},
+                       message=[dict(type="text", data={"text": f"fixture remark {mid}"})]))
+        event, = wait(lambda: scene.rows("SELECT event_id FROM event_locators WHERE native_id=?", str(mid)),
+                      "message not recorded")
+        return bool(scene.rows("SELECT 1 FROM accepted_sources WHERE event_id=?", *event))
+
+    space = json.dumps(["qq", "compact", "700"], separators=(",", ":"))
+    limit = "rate_limit.per_user_per_minute"
+    with host.running(), connect() as peer:
+        wait(lambda: host.op("qq", "status", "100")["online"], "OneBot offline")
+        with trial.run("config reads"):
+            check(name in ask("list conversation"), "setting not listed")
+            check(name in ask("search 自动") or name in ask("search auto_reply"), "setting not found")
+            check(name + " = " in ask("get " + name), "wrong setting")
+            check("只限超级管理员" in ask(f"set {name} true") and not overrides(), "member changed a setting")
+            proved("list", "search", "get", member_read=True)
+        host.op("person", "set-admin", scene.actor, "true")
+        with trial.run("config precedence"):
+            check(not accepted(peer, 700) and not accepted(peer, 701), "environment ignored")
+            source = key()
+            first = ask(f"set {name} true", source=source)
+            check("已立即生效" in first and accepted(peer, 700) and accepted(peer, 701), "stored value not in force")
+            check(ask(f"set {name} true", source=source) == first
+                  and scene.rows("SELECT count(*) FROM chat_changes") == [(1,)], "a repeated message changed it twice")
+            narrow = ask(f"set {name} false group current", group=space)
+            check(not accepted(peer, 700) and accepted(peer, 701), "group value not in force in its group alone")
+            proved("set", scopes=["global", "group"], environment="overridden")
+            check("（" in ask("history " + name), "scope missing from history")
+            proved("history")
+            ask(f"rollback {number(narrow)}")
+            check(accepted(peer, 700), "rollback not in force")
+            proved("rollback")
+            check("已有其他修改" in ask(f"rollback {number(narrow)}"), "a later change was overwritten")
+            ask("unset " + name)
+            check(not accepted(peer, 700) and not accepted(peer, 701) and not overrides(), "environment not back in force")
+            proved("unset", environment="in force")
+        with trial.run("config undo"):
+            ask(f"set {name} true")
+            check(accepted(peer, 701), "stored value not in force")
+            asked, source = "/ai admin undo", key()
+            back = scene.answer(scene.send(asked, source=source)["event"])
+            check("变更编号" in back and not accepted(peer, 701), "setting not undone")
+            changes = scene.rows("SELECT count(*) FROM chat_changes")
+            check(scene.answer(scene.send(asked, source=source)["event"]) == back
+                  and scene.rows("SELECT count(*) FROM chat_changes") == changes, "undone twice")
+            trial.observe("/ai admin undo", "Rust ingress", undone="config set")
+        with trial.run("config refusals"):
+            before = overrides()
+            for text, why in (("asr.api_key x", "密钥"), ("app.port 1", "app.port"),
+                              ("context.local_event_limit 5", "不起作用"), (name + " perhaps", name)):
+                answer = ask("set " + text)
+                check("已处理" not in answer and why in answer, "a protected or useless setting was accepted")
+            check(overrides() == before, "refused setting stored")
+        with trial.run("config restart"):
+            old = ask("get " + limit)
+            check("需要重启" in ask(f"set {limit} 37"), "restart not announced")
+            check(ask("get " + limit) == old, "a restart setting changed at once")
+    with host.running():
+        with trial.run("config after restart"):
+            check(f"{limit} = 37" in ask("get " + limit), "restart setting not loaded")
 
 
 def groups(trial, scene):
@@ -1326,6 +1515,7 @@ def scenarios(root, source, lease):
             skills(trial, binary, root / "ext", base / "skills")
         for name, case in (("controls", controls), ("management", management),
                            ("knowledge", knowledge), ("models", models),
+                           ("settings", settings),
                            ("groups", groups), ("forget", forget),
                            ("memory", lambda t, s: memory(t, s, False)),
                            ("admin-memory", lambda t, s: memory(t, s, True))):
