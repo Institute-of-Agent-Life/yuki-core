@@ -37,6 +37,26 @@ def select(nodes, items):
             if items[key]["expected"] == "passed" and "native_agent" not in items[key]}
 
 
+def distinct(candidates):
+    """{node: proof}, no two on the same assertions: parameters are separate inputs, so one set of assertions cannot
+    stand for two of them. Several cards may witness one node, so a taken proof moves its holder to another if it can."""
+    held = {}
+
+    def place(node, tried):
+        for proof in candidates[node]:
+            rest = proof["file"], *proof["assertions"]
+            if rest not in tried:
+                tried.add(rest)
+                if rest not in held or place(held[rest][0], tried):
+                    held[rest] = node, proof
+                    return True
+        return False
+
+    for node in sorted(candidates):
+        place(node, set())
+    return dict(sorted(held.values(), key=lambda pair: pair[0]))
+
+
 def collect(tests, proofs):
     """proofs: (manifest path, its digest, {node: assertion names}) of cards whose assertions all passed."""
     owner = {name: key for key, (_, names) in tests.items() for name in names}
@@ -44,15 +64,12 @@ def collect(tests, proofs):
     for file, sha, nodes in proofs:
         for node, names in nodes.items():
             require(node in owner, f"{file}: {node} is not a node a witness can answer")
-            require(names, f"{file}: {node} names no assertion")
-            found.setdefault(owner[node], {}).setdefault(
-                node, dict(status="passed", file=file, sha256=sha, assertions=sorted(names)))
+            require(names and len(set(names)) == len(names), f"{file}: {node} names no assertion, or one twice")
+            found.setdefault(owner[node], {}).setdefault(node, []).append(
+                dict(status="passed", file=file, sha256=sha, assertions=sorted(names)))
     results, unfinished = {}, {}
     for key, (row, names) in sorted(tests.items()):
-        seen = found.get(key, {})
-        # Parameters are separate inputs, so one assertion alone cannot stand for two of them.
-        distinct = {tuple(proof["assertions"]) for proof in seen.values()}
-        require(len(distinct) == len(seen), key + ": two parameters rest on the same assertions")
+        seen = distinct(found.get(key, {}))
         if len(seen) == len(names):
             results[key] = dict(owner=row["owner"], status="passed", variants=seen)
         else:
@@ -82,8 +99,10 @@ def main():
     parser.add_argument("suite", type=Path)
     parser.add_argument("--collection", type=Path, required=True)
     args = parser.parse_args()
+    # A snapshot file would answer for Git here, as in local_matrix.main.
+    require(not (ROOT / ".yuki-source.json").exists(), "a source snapshot cannot stand for a checkout")
     source = source_identity(ROOT)
-    require(source["dirty"] is False, "needs the clean checkout the suite ran")
+    require(source["dirty"] is False and source["commit"], "needs the clean checkout the suite ran")
     verified = verify_suite(args.suite, source, *rules_of(ROOT))
     tests = reference(args.collection.read_bytes(), (AUDIT / "source-map.json").read_bytes())
     results, unfinished = collect(tests, proofs(args.suite, verified))

@@ -55,7 +55,7 @@ class Context:
         failed = {a["name"] for a in self.assertions if not a["passed"]}
         passed = {a["name"] for a in self.assertions} - failed
         absent = [name for name in names if name not in passed]
-        if not names or absent or node in self.upstream:
+        if not names or absent or len(set(names)) != len(names) or node in self.upstream:
             raise CaseFailure(f"no fresh passing assertion for {node}: {absent}")
         self.upstream[node] = list(names)
 

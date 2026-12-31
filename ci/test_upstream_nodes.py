@@ -31,9 +31,19 @@ class UpstreamNodesTest(unittest.TestCase):
         results, unfinished = self.collect({ONE: ["a"]}, {TWO: ["b"]})
         self.assertEqual((set(results["T0001"]["variants"]), unfinished), ({ONE, TWO}, {}))
 
+    def test_parameters_need_their_own_assertions(self):
+        self.assertEqual(self.collect({ONE: ["a"], TWO: ["a"]})[1]["T0001"]["witnessed"], 1)
+        self.assertEqual(self.collect({ONE: ["a", "b"], TWO: ["b", "a"]})[1]["T0001"]["witnessed"], 1)
+        # Another card's proof of the first parameter must not take the only proof of the second.
+        shared, own = ("0.json", "0", {ONE: ["a"], TWO: ["a"]}), ("1.json", "1", {ONE: ["b"]})
+        for order in ([shared, own], [own, shared]):
+            results, unfinished = collect(self.tests, order)
+            self.assertEqual({n: v["file"] for n, v in results["T0001"]["variants"].items()}, {ONE: "1.json", TWO: "0.json"})
+            self.assertEqual(unfinished, {})
+
     def test_refusals(self):
         for name, nodes in (("unknown", {"tests/a.py::test_y": ["a"]}), ("native", {"native": ["a"]}),
-                            ("empty", {ONE: []}), ("shared", {ONE: ["a"], TWO: ["a"]})):
+                            ("empty", {ONE: []}), ("twice", {ONE: ["a", "a"]})):
             with self.subTest(name):
                 self.assertRaises(ValueError, self.collect, nodes)
         for change in ({"minimum_variants": 3}, {"reference_nodes": [digest(b"other")]}):
@@ -45,7 +55,7 @@ class UpstreamNodesTest(unittest.TestCase):
             ctx = Context(Path(folder), Path(folder), {"seed": 1, "clock": "2026-01-01T00:00:00Z"})
         ctx.check("kept", True)
         ctx.witness(ONE, "kept")
-        for node, names in ((ONE, ["kept"]), (TWO, []), (TWO, ["later"])):
+        for node, names in ((ONE, ["kept"]), (TWO, []), (TWO, ["later"]), (TWO, ["kept", "kept"])):
             self.assertRaises(CaseFailure, ctx.witness, node, *names)
         self.assertRaises(CaseFailure, ctx.check, "kept", False)
         self.assertRaises(CaseFailure, ctx.witness, TWO, "kept")
