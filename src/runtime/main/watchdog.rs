@@ -433,7 +433,7 @@ impl Attempt {
         let busy: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM main_turns t JOIN executions x ON x.id=t.execution JOIN main_work_lanes l ON l.execution=x.id
               WHERE t.conversation=?1 AND l.lane='entry:'||?1 AND x.state IN('pending','running') AND NOT x.cancelled
-               AND NOT EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=x.work_id))",
+               AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id))",
         )
         .bind(&entry)
         .fetch_one(&mut *db)

@@ -40,7 +40,7 @@ pub async fn input(
     if matches!(state.as_str(), "cancelled" | "completed" | "failed") {
         return Err("precondition_failed".into());
     }
-    crate::runtime::execution::eligible(conn, manager).await?;
+    crate::runtime::effects::authorize_resume(conn, manager).await?;
     let mail = mailbox::put(conn, id, manager, key, "human_answer", text, None).await?;
     super::questions::bind_answer(conn, id, mail, event).await?;
     sqlx::query("INSERT OR IGNORE INTO work_sources VALUES(?,?)")

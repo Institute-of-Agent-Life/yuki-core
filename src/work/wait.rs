@@ -344,6 +344,13 @@ fn asks(hit: &Value) -> bool {
     hit.as_str()
         .is_some_and(|h| h.starts_with("request:") || h.starts_with("mail:request:"))
 }
+/// What the wait of a paused Work still takes: a time that comes, and a run it watches that ends. A message is
+/// left to the chat, where the person may ask for the resume.
+fn meanwhile(hit: &str) -> bool {
+    ["time:", "child:", "run:"]
+        .iter()
+        .any(|kind| hit.starts_with(kind))
+}
 /// Whether a delegation the wait watches has a question for this Work still open, whatever hit its
 /// term first: a control's result may have hit it before the question came. A question goes to the
 /// Work that owns the delegation now; one that only watches it goes on waiting.
@@ -356,10 +363,11 @@ async fn asked(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
         .bind(id).fetch_one(conn).await?)
 }
 pub async fn ready(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bool> {
-    let row=sqlx::query("SELECT w.work,w.execution,w.mode,w.deadline FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.id=? AND w.state='armed' AND n.goal IS NOT NULL AND n.status IN('active','need_input') AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work)").bind(id).fetch_optional(&mut *conn).await?;
+    let row=sqlx::query("SELECT w.work,w.execution,w.mode,w.deadline,EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work) AS paused FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.id=? AND w.state='armed' AND n.goal IS NOT NULL AND n.status IN('active','need_input')").bind(id).fetch_optional(&mut *conn).await?;
     let Some(row) = row else { return Ok(false) };
     let exec: String = row.try_get("execution")?;
-    if crate::runtime::execution::eligible(conn, &exec)
+    let paused: bool = row.try_get("paused")?;
+    if crate::runtime::effects::authorize_resume(conn, &exec)
         .await
         .is_err()
     {
@@ -371,7 +379,7 @@ pub async fn ready(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bo
     {
         return Ok(true);
     }
-    if asked(conn, id).await? {
+    if !paused && asked(conn, id).await? {
         return Ok(true);
     }
     let work: String = row.try_get("work")?;
@@ -379,7 +387,8 @@ pub async fn ready(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bo
     let mut hits = 0;
     for term in &conditions {
         if term["hit"].is_null() {
-            if candidate(conn, id, &work, term, now).await?.0.is_some() {
+            let (hit, _) = candidate(conn, id, &work, term, now).await?;
+            if hit.is_some_and(|hit| !paused || meanwhile(&hit)) {
                 return Ok(true);
             }
         } else if asks(&term["hit"]) {
@@ -429,13 +438,19 @@ async fn record_input(conn: &mut SqliteConnection, id: &str, work: &str, event: 
         .await?;
     Ok(())
 }
-async fn refresh(conn: &mut SqliteConnection, id: &str, work: &str, now: i64) -> Result<()> {
+async fn refresh(
+    conn: &mut SqliteConnection,
+    id: &str,
+    work: &str,
+    now: i64,
+    paused: bool,
+) -> Result<()> {
     for term in terms(conn, id).await? {
         if !term["hit"].is_null() {
             continue;
         }
         let (hit, event) = candidate(conn, id, work, &term, now).await?;
-        if let Some(hit) = hit {
+        if let Some(hit) = hit.filter(|hit| !paused || meanwhile(hit)) {
             if let Some(event) = event {
                 record_input(conn, id, work, event).await?;
             }
@@ -445,19 +460,20 @@ async fn refresh(conn: &mut SqliteConnection, id: &str, work: &str, now: i64) ->
     Ok(())
 }
 pub async fn reconcile(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bool> {
-    let row=sqlx::query("SELECT w.work,w.execution,w.mode,w.deadline FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.id=? AND w.state='armed' AND n.goal IS NOT NULL AND n.status IN('active','need_input') AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work)").bind(id).fetch_optional(&mut *conn).await?;
+    let row=sqlx::query("SELECT w.work,w.execution,w.mode,w.deadline,EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work) AS paused FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.id=? AND w.state='armed' AND n.goal IS NOT NULL AND n.status IN('active','need_input')").bind(id).fetch_optional(&mut *conn).await?;
     let Some(row) = row else { return Ok(false) };
     let work: String = row.try_get("work")?;
     let exec: String = row.try_get("execution")?;
-    crate::runtime::execution::eligible(conn, &exec).await?;
-    refresh(conn, id, &work, now).await?;
+    let paused: bool = row.try_get("paused")?;
+    crate::runtime::effects::authorize_resume(conn, &exec).await?;
+    refresh(conn, id, &work, now, paused).await?;
     let conditions = terms(conn, id).await?;
     let hit = conditions.iter().filter(|c| !c["hit"].is_null()).count();
     let complete = if row.try_get::<String, _>("mode")? == "any" {
         hit > 0
     } else {
         hit == conditions.len() || conditions.iter().any(|c| asks(&c["hit"]))
-    } || asked(conn, id).await?;
+    } || (!paused && asked(conn, id).await?);
     let expired = row
         .try_get::<Option<i64>, _>("deadline")?
         .is_some_and(|n| n <= now);
@@ -478,6 +494,22 @@ pub async fn reconcile(conn: &mut SqliteConnection, id: &str, now: i64) -> Resul
         None,
     )
     .await?;
+    if paused {
+        // The signal is kept for the resume, which starts the run that reads it.
+        for event in events {
+            sqlx::query("INSERT OR IGNORE INTO work_sources(work,event) VALUES(?,?)")
+                .bind(&work)
+                .bind(event)
+                .execute(&mut *conn)
+                .await?;
+        }
+        sqlx::query("UPDATE work_waits SET state=? WHERE id=?")
+            .bind(state)
+            .bind(id)
+            .execute(conn)
+            .await?;
+        return Ok(true);
+    }
     let wake = tree::wake(conn, &work, &exec, &key).await?;
     for event in events {
         sqlx::query("INSERT OR IGNORE INTO main_dependencies VALUES(?,?)")
@@ -565,7 +597,7 @@ pub async fn route_event(conn: &mut SqliteConnection, event: i64) -> Result<bool
     for r in rows {
         let id: String = r.try_get("id")?;
         let work: String = r.try_get("work")?;
-        refresh(conn, &id, &work, clock()?).await?;
+        refresh(conn, &id, &work, clock()?, false).await?;
         let matched: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM work_wait_terms WHERE wait=? AND event=?)",
         )
