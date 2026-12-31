@@ -257,6 +257,8 @@ pub(crate) struct Kept {
 }
 /// A whole skill from another deployment.
 pub(crate) struct Import {
+    /// Its number there, which people and other rows still name.
+    pub id: i64,
     pub name: String,
     pub retired: bool,
     pub common: bool,
@@ -297,9 +299,10 @@ pub(crate) async fn import(conn: &mut SqliteConnection, old: &Import) -> Result<
         };
     }
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO skills(name,status,common,pinned,version,teacher,source_url,last_used,uses,created,updated)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+        "INSERT INTO skills(id,name,status,common,pinned,version,teacher,source_url,last_used,uses,created,updated)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
     )
+    .bind(old.id)
     .bind(&old.name)
     .bind(if old.retired { "retired" } else { "active" })
     .bind(old.common)

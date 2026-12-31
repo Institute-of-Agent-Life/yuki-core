@@ -130,6 +130,10 @@ impl Import {
             let id = row.string("id");
             let Some(stages) = history.remove(&id) else {
                 // What a forget leaves behind: a number that belongs to nobody.
+                let platform = row.string("platform");
+                let number = row.string("external_account_id");
+                let number = crate::identity::native(&platform, &number).to_owned();
+                self.abandoned.insert((platform, number));
                 self.count("accounts", "left_out_belongs_to_nobody");
                 continue;
             };
@@ -175,8 +179,13 @@ impl Import {
                 .await?;
             self.count("accounts", "added");
             let mut previous = None;
-            for stage in &stages {
-                previous = self.stage(db, &account, stage, previous).await?;
+            for (index, stage) in stages.iter().enumerate() {
+                // The one name an account has is the one it has now, so only who holds it now went by it.
+                let name = (index + 1 == stages.len() && stage.string("status") != "ended")
+                    .then_some(account.display_name.as_str());
+                previous = self
+                    .stage(db, &account, stage, name.unwrap_or_default(), previous)
+                    .await?;
             }
         }
         Ok(())
@@ -188,6 +197,7 @@ impl Import {
         db: &mut SqliteConnection,
         account: &Account,
         row: &Row,
+        name: &str,
         previous: Option<String>,
     ) -> Result<Option<String>> {
         let id = row.string("id");
@@ -227,7 +237,7 @@ impl Import {
         .bind(ended)
         .bind(&previous)
         .bind(row.is("ingest_eligible") || !self.has("account_assignments", "ingest_eligible"))
-        .bind(&account.display_name)
+        .bind(name)
         .execute(&mut *db)
         .await?;
         let mut states = vec![(begun, "active")];
@@ -270,27 +280,34 @@ impl Import {
         Ok(if ended.is_some() { Some(id) } else { previous })
     }
 
-    /// The one of these periods a moment lies in. The first sight of an account can be written down after
-    /// the message that showed it, so a moment before the only candidate is that one's too. Anything
-    /// else that is not in exactly one stays open.
+    /// The one of these periods a moment lies in, if it is whom it should be. All of them count for that: a
+    /// moment in somebody else's, in two or in none stays open. Only when the row itself says who it was
+    /// (`proven`) may the moment lie before their only period, because upstream writes an account down just
+    /// after the message that showed it.
     pub(super) fn period(
         &self,
         candidates: &[String],
         at: i64,
+        proven: bool,
         fits: impl Fn(&Stage) -> bool,
     ) -> Option<&Stage> {
-        let candidates: Vec<_> = candidates
+        let all: Vec<_> = candidates
             .iter()
             .filter_map(|id| self.stages.get(id))
-            .filter(|stage| fits(stage))
             .collect();
-        let mut then = candidates
+        let mut then = all
             .iter()
             .copied()
             .filter(|stage| stage.begun <= at && stage.ended.is_none_or(|ended| at < ended));
-        match (then.next(), then.next(), candidates.as_slice()) {
-            (Some(one), None, _) => Some(one),
-            (None, _, [only]) if at < only.begun => Some(*only),
+        match (then.next(), then.next()) {
+            (Some(one), None) => Some(one).filter(|stage| fits(stage)),
+            (None, _) if proven => {
+                let mut theirs = all.iter().copied().filter(|stage| fits(stage));
+                match (theirs.next(), theirs.next()) {
+                    (Some(only), None) if at < only.begun => Some(only),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }

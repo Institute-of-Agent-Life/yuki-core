@@ -25,8 +25,11 @@ pub(crate) async fn taken_over(
     )
     .fetch_all(&mut *db)
     .await?;
-    let found = facts::all(db, &brought).await?;
-    facts::checkpoint(db, found.values()).await?;
+    // Some at a time: together they can be more text than there is memory for.
+    for some in brought.chunks(500) {
+        let found = facts::all(db, some).await?;
+        facts::checkpoint(db, found.values()).await?;
+    }
     sqlx::query("DELETE FROM memory_distill_unread WHERE fact IN(SELECT h.fact FROM upgrade_vector_holds h JOIN memory_facts f ON f.id=h.fact AND f.revision=h.revision)")
         .execute(&mut *db)
         .await?;

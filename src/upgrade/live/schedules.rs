@@ -22,6 +22,54 @@ struct Standing {
     note: Option<&'static str>,
 }
 
+/// What becomes of a task whose time came while nothing ran: a single one is over, and a recurring one goes on
+/// at its next time. The same holds when it was paused. Answers with the state and the next time.
+fn missed(
+    trigger: &Trigger,
+    status: &'static str,
+    planned: i64,
+    zone: &str,
+    clock: i64,
+) -> (&'static str, Option<i64>) {
+    if matches!(trigger, Trigger::Once { .. } | Trigger::After { .. }) {
+        return ("failed", None);
+    }
+    match trigger.after_completion(planned, clock, zone) {
+        Ok(Some(due)) => (status, Some(due)),
+        _ if status == "active" => ("blocked", None),
+        _ => (status, None),
+    }
+}
+
+/// Settle once more, when the Host first opens this store: between the upgrade and now a time can have come.
+pub(crate) async fn overdue(db: &mut SqliteConnection, clock: i64) -> Result<()> {
+    let tasks: Vec<(i64, String, i64, String, String)> = sqlx::query_as(
+        "SELECT s.id,s.status,s.next_due,v.trigger_json,v.zone FROM schedules s JOIN schedule_versions v ON v.schedule=s.id AND v.version=s.version
+         WHERE s.status IN('active','paused') AND s.next_due<=?",
+    )
+    .bind(clock)
+    .fetch_all(&mut *db)
+    .await?;
+    for (id, status, planned, trigger, zone) in tasks {
+        let status = if status == "paused" {
+            "paused"
+        } else {
+            "active"
+        };
+        let (status, due) = match serde_json::from_str::<Trigger>(&trigger) {
+            Ok(trigger) => missed(&trigger, status, planned, &zone, clock),
+            Err(_) => ("blocked", None),
+        };
+        sqlx::query("UPDATE schedules SET status=?,next_due=? WHERE id=?")
+            .bind(status)
+            .bind(due)
+            .bind(id)
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
+
 fn standing(row: &Row, trigger: &Trigger, begun: &Begun, zone: &str, clock: i64) -> Standing {
     let planned = row.time("next_run_at");
     let limit = row.number("max_runs");
@@ -60,10 +108,7 @@ fn standing(row: &Row, trigger: &Trigger, begun: &Begun, zone: &str, clock: i64)
     }
     // A recurring run nobody made while Yuki was stopped is missed, as it was before.
     if let Some(planned) = planned.filter(|planned| begun_next || *planned <= clock) {
-        now.due = trigger
-            .after_completion(planned, clock, zone)
-            .ok()
-            .flatten();
+        (now.status, now.due) = missed(trigger, now.status, planned, zone, clock);
     }
     if limit.is_some_and(|limit| now.runs >= limit) {
         now.status = "completed";
@@ -75,6 +120,57 @@ fn standing(row: &Row, trigger: &Trigger, begun: &Begun, zone: &str, clock: i64)
 }
 
 impl Import {
+    /// Whether the version that runs still says where and for whom, as it was allowed then. The previous image
+    /// refused to run one that did not, and the message that asked for it proves less than that.
+    fn authorized(&self, row: &Row, version: &Row, owner: &str, place: u32) -> bool {
+        let Some(scene) = version
+            .json("authority_snapshot_json")
+            .filter(Value::is_object)
+        else {
+            return false;
+        };
+        let bot = version.text("canonical_presence_id");
+        let here = &self.places[place as usize];
+        let account = |id: &str| {
+            self.stages
+                .get(id)
+                .filter(|stage| stage.person.is_none())
+                .map(|stage| stage.account.as_str())
+        };
+        let agrees = |name: &str, wanted: &dyn Fn(&str) -> bool| match &scene[name] {
+            Value::Null => true,
+            Value::String(value) => wanted(value),
+            _ => false,
+        };
+        let conversation = scene["canonical_conversation_id"]
+            .as_str()
+            .or(row.text("canonical_conversation_id"));
+        conversation.is_some_and(|id| self.conversations.get(id) == Some(&place))
+            && row
+                .text("canonical_conversation_id")
+                .is_none_or(|id| Some(id) == conversation)
+            && bot.is_some_and(|bot| {
+                account(bot).is_some_and(|bot_account| {
+                    [row.text("canonical_presence_id"), here.bot.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .all(|other| account(other) == Some(bot_account))
+                        && agrees("canonical_presence_id", &|id| {
+                            account(id) == Some(bot_account)
+                        })
+                })
+            })
+            && agrees("canonical_creator_person_id", &|id| self.same(id, owner))
+            && agrees("principal_kind", &|kind| kind == "person")
+            && agrees("canonical_space_id", &|space| {
+                here.group.as_ref().is_some_and(|group| {
+                    self.spaces
+                        .get(space)
+                        .is_some_and(|groups| groups.contains(group))
+                })
+            })
+    }
+
     pub(super) async fn schedules(&mut self, db: &mut SqliteConnection) -> Result<()> {
         let mut begun = HashMap::<i64, Begun>::new();
         for row in self
@@ -171,13 +267,22 @@ impl Import {
                 .filter(|zone| zone.parse::<chrono_tz::Tz>().is_ok())
                 .unwrap_or(&self.zone)
                 .to_owned();
-            let now = standing(
+            let mut now = standing(
                 &row,
                 &trigger,
                 begun.get(&id).unwrap_or(&Begun::default()),
                 &zone,
                 clock,
             );
+            if matches!(now.status, "active" | "paused")
+                && !version
+                    .first()
+                    .is_some_and(|version| self.authorized(&row, version, &owner, said.place))
+            {
+                now.status = "blocked";
+                now.due = None;
+                now.note = Some("also_stopped_nothing_proves_its_authority");
+            }
             if let Some(note) = now.note {
                 self.leave("automations", note, id);
             }
