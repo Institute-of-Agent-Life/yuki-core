@@ -214,7 +214,7 @@ async fn asked(
         .chain(pictures.iter().map(|picture| picture.event))
         .collect();
     for id in &sources {
-        source::acquire(conn, plugin, &item, *id).await?;
+        source::notify(conn, plugin, &item, *id).await?;
     }
     if let Some(exec) = &call {
         depend(conn, exec, &sources).await?;
