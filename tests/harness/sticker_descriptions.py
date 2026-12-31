@@ -265,6 +265,9 @@ def crowded(ctx, gallery, telegram):
     # The Telegram sender is the person who sent the first pictures: their minute is over.
     sticker_previews.change(gallery.stage, "UPDATE sticker_description_limits SET at=at-120000")
     folder, still = telegram.folder, picture((31, 4, 160))
+    other, _ = sticker_previews.give(telegram, "let-go")
+    gallery.collected(other)
+    gallery.ended(other)
     for name in ("full-crowded", "full-still-crowded"):
         (folder / name).touch()
     event, _ = sticker_previews.give(telegram, "crowded", still)
@@ -273,7 +276,12 @@ def crowded(ctx, gallery, telegram):
     (folder / "full-crowded").unlink()
     states = gallery.collected(event)
     waits = gallery.silent(), gallery.bought(event)
+    (folder / "hold-forget").touch()
+    gallery.forget(other)
     (folder / "full-still-crowded").unlink()
+    ctx.equal("a still picture also waits for a gateway that is busy with a forgetting",
+              (gallery.silent(5), gallery.bought(event)), (True, ("queued", None)))
+    (folder / "hold-forget").unlink()
     _, _, answer = gallery.asked()
     answer.put(seen(["拥挤"]))
     ctx.equal("a sticker and its still picture wait for a gateway that has no room, and nothing is given up",

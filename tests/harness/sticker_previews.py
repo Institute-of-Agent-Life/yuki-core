@@ -141,6 +141,11 @@ def underway(ctx, stage, telegram):
             said = f"a sticker whose message was {'edited away' if what == 'edit' else 'forgotten'} on the way is not collected"
             ctx.equal(said, (o.rows("SELECT state,summary FROM sticker_sources WHERE event=?", event),
                              kept(stage, data)), ([("erased", "")], False))
+            if what == "forget":
+                ctx.check("a gateway asked for a picture is told when its message is forgotten, also before it answered",
+                          o.until(lambda: o.rows(
+                              "SELECT 1 FROM owner_erasures WHERE owner='telegram-stand-in' AND proof IS NOT NULL "
+                              "AND EXISTS(SELECT 1 FROM json_each(sources) WHERE value=?)", event)))
         ctx.witness(SOURCES + f"test_native_sticker_collection_keeps_only_the_actual_original_source[{what}]", said)
 
 

@@ -271,12 +271,16 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 super::gateway_mentions::project(&mut params)?;
             }
             super::gateway_text::project(&r.method, &mut params)?;
+            grants::schema(&r.method, "host_to_plugin", &params)?;
+            if r.method=="media.process" || (matches!(r.method.as_str(),"gateway.dispatch_part" | "gateway.prepare_part") && r.args.get("media").is_some()) || (r.method=="tool.call" && r.args.get("media").is_some() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM host_installations i,json_each(i.grants) g WHERE i.plugin=? AND g.value='media.open')").bind(&r.plugin).fetch_one(&mut *conn).await?) {
+                super::media::select(conn,r,&handle,&who).await?;
+            }
             if matches!(
                 r.method.as_str(),
                 "gateway.dispatch_part" | "gateway.recall"
             ) {
                 // For the gateway to end what depends on a forgotten message and nothing else. It is no part of the
-                // call's own record, and too many go unsaid.
+                // call's own record, and too many go unsaid. What the chosen media depend on is bound by now.
                 let sources: Vec<i64> = sqlx::query_scalar(
                     "SELECT source FROM executions WHERE id=?1 AND source IS NOT NULL
                      UNION SELECT event FROM main_dependencies WHERE execution=?1 LIMIT 1025",
@@ -286,11 +290,8 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .await?;
                 if sources.len() <= 1024 {
                     params["arguments"]["sources"] = json!(sources);
+                    grants::schema(&r.method, "host_to_plugin", &params)?;
                 }
-            }
-            grants::schema(&r.method, "host_to_plugin", &params)?;
-            if r.method=="media.process" || (matches!(r.method.as_str(),"gateway.dispatch_part" | "gateway.prepare_part") && r.args.get("media").is_some()) || (r.method=="tool.call" && r.args.get("media").is_some() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM host_installations i,json_each(i.grants) g WHERE i.plugin=? AND g.value='media.open')").bind(&r.plugin).fetch_one(&mut *conn).await?) {
-                super::media::select(conn,r,&handle,&who).await?;
             }
             Ok(
                 json!({"handle":handle,"generation":generation,"params":params,"state":"queued","send":true}),
