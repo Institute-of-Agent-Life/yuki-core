@@ -471,7 +471,14 @@ pub async fn settle(
             (false, vec![])
         }
         Outcome::Unknown => {
-            attempt::apply(conn, &attempt::Action::Unknown { attempt }).await?;
+            attempt::apply(
+                conn,
+                &attempt::Action::Unknown {
+                    attempt,
+                    diagnostic: None,
+                },
+            )
+            .await?;
             (false, vec![])
         }
     };

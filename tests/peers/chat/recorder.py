@@ -31,6 +31,8 @@ class Recorder:
                 })
                 if "x-goog-api-key" in self.headers:
                     recorder.header_shapes[-1]["google_key"] = True
+                if "x-client-label" in self.headers:
+                    recorder.header_shapes[-1]["client_label"] = self.headers["x-client-label"]
                 status = 200
                 if self.path == "/binding":
                     status = binding_status

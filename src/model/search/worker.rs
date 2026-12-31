@@ -155,6 +155,7 @@ async fn finish(
                 conn,
                 &attempt::Action::Unknown {
                     attempt: physical.clone(),
+                    diagnostic: None,
                 },
             )
             .await?;
@@ -341,6 +342,7 @@ pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> 
             status,
             bytes,
             complete,
+            ..
         } => Reply::Response(status, bytes, complete),
         chain::Exchange::NotSent(refusal, _) => Reply::NotSent(refusal),
         chain::Exchange::Unknown(_) => Reply::Unknown,

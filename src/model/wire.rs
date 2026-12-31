@@ -203,8 +203,11 @@ impl Protocol {
             return messages::replay(body, original);
         }
         if self.is_chat() {
-            self.items(body)?
-                .push(original["choices"][0]["message"].clone());
+            let mut message = original["choices"][0]["message"].clone();
+            if message["role"].is_null() {
+                message["role"] = json!("assistant");
+            }
+            self.items(body)?.push(message);
         } else {
             self.items(body)?.extend(
                 original["output"]
