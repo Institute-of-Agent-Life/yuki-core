@@ -422,10 +422,10 @@ def install(ctx, c, site):
               ["没有等你确认的这一项。", count, True, 1, "写每周总结时", True, 1, 1, True])
     shown, changed = c.yuki("member", "照着做", ["skill show weekly"], ["config set reply.hard_max_messages 9"])
     ctx.equal("skills: an installed text names its source and gives its reader no right to change a setting",
-              [link in out(shown), "不增加" in out(shown), errors([changed]), c.skill("weekly")["uses"],
+              ["权限" in view["affects"], link in out(shown), "不增加" in out(shown), errors([changed]), c.skill("weekly")["uses"],
                c.o.rows("SELECT count(*) FROM config_overrides")[0][0],
                c.o.rows("SELECT count(*) FROM chat_changes WHERE before||after||detail LIKE '%本周日历%'")[0][0]],
-              [True, True, ["superuser_required"], 1, 0, 0])
+              [True, True, True, ["superuser_required"], 1, 0, 0])
     ctx.witness(NODE + "install_uses_only_the_exact_text_the_owner_was_shown",
                 "skills: a member installs and exports nothing, and a private address is not fetched",
                 "skills: an install shows its source and its whole text first",
