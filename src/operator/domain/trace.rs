@@ -132,7 +132,7 @@ async fn ended(db: &mut SqliteConnection, execution: &str) -> Result<Value> {
     let row = sqlx::query(
         "SELECT t.result,coalesce((SELECT work FROM work_runs WHERE execution=x.id),x.work_id) AS work,
           (SELECT p.kind FROM work_proposals p WHERE p.execution=x.id AND p.logical=(SELECT m.id FROM model_requests m
-            JOIN activations a ON a.id=m.activation WHERE a.execution=x.id ORDER BY m.ordinal DESC LIMIT 1)
+            JOIN activations a ON a.id=m.activation WHERE a.execution=x.id ORDER BY m.rowid DESC LIMIT 1)
             ORDER BY p.rowid DESC LIMIT 1) AS proposed,
           x.work_id IS NOT NULL OR EXISTS(SELECT 1 FROM work_runs w WHERE w.execution=x.id) AS worked,
           (SELECT count(*) FROM model_requests m JOIN activations a ON a.id=m.activation WHERE a.execution=x.id) AS requests,
@@ -166,7 +166,7 @@ async fn ended(db: &mut SqliteConnection, execution: &str) -> Result<Value> {
         let answers: Vec<(String, bool)> = sqlx::query_as(
             "SELECT p.response,m.native_tools FROM model_attempts p JOIN model_requests m ON m.id=p.logical
              JOIN activations a ON a.id=m.activation
-             WHERE a.execution=? AND p.response IS NOT NULL AND p.state IN('response','paired') ORDER BY m.ordinal,p.ordinal",
+             WHERE a.execution=? AND p.response IS NOT NULL AND p.state IN('response','paired') ORDER BY m.rowid,p.ordinal",
         )
         .bind(execution)
         .fetch_all(db)

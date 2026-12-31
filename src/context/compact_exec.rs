@@ -114,9 +114,6 @@ pub async fn recover(
     .await?;
     Ok(Some(json!({"compact_committed":true})))
 }
-/// `target` is the hop the Main request goes to: `continuation`, the one holding its provider
-/// state, or the head. The body is in its protocol and must fit its limits. E's own request is
-/// sent wherever its own body may go (`own`).
 /// Whose request it is, in the words of upstream's `turn_execution.py`: the Work of the turn, or none, and what the
 /// turn answers. A Work that waits beside the turn is not named, so its goal is not taken for the turn's.
 async fn purpose(conn: &mut SqliteConnection, exec: &str) -> Result<String> {
@@ -142,6 +139,9 @@ async fn purpose(conn: &mut SqliteConnection, exec: &str) -> Result<String> {
         json!(source)
     ))
 }
+/// `target` is the hop the Main request goes to: `continuation`, the one holding its provider
+/// state, or the head. The body is in its protocol and must fit its limits. E's own request is
+/// sent wherever its own body may go (`own`).
 #[allow(clippy::too_many_arguments)]
 pub async fn consider(
     conn: &mut SqliteConnection,
