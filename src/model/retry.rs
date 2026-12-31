@@ -96,17 +96,17 @@ pub(crate) async fn due(conn: &mut SqliteConnection, logical: &str) -> Result<Op
 }
 
 /// When a Work whose refused request no profile but one could take may begin a new chain, whose first request
-/// carries no provider's own state and so may take any profile of the route. Only a certain refusal of a
-/// chained route is one, and only where the provider's own search was not at stake.
+/// carries no provider's own state and so may take any profile of the route. Every attempt has to be a certain
+/// refusal, for any other may have been answered and paid for, and the provider's own search was not at stake.
 pub(crate) async fn renewal(conn: &mut SqliteConnection, logical: &str) -> Result<Option<Due>> {
     let row = sqlx::query(
         "SELECT t.refusal,coalesce(t.retry_after,0.0) AS retry_after,(CAST(strftime('%s',t.received_at) AS INTEGER)+1)*1000 AS since,
          (SELECT count(*) FROM work_runs w WHERE w.work=x.work_id AND w.occurrence LIKE 'chain:%') AS before
          FROM model_attempts t JOIN model_requests r ON r.id=t.logical JOIN activations a ON a.id=r.activation
          JOIN executions x ON x.id=a.execution
-         WHERE r.id=? AND r.ask_json IS NULL AND t.state='rejected' AND NOT t.ever_unknown
-          AND t.not_accepted AND t.refusal NOT IN('not_sent','credential_missing')
-          AND NOT(r.native_tools AND t.refusal IN('unavailable','connect_failed','rate_limited'))
+         WHERE r.id=? AND r.ask_json IS NULL AND coalesce(t.refusal,'') NOT IN('not_sent','credential_missing')
+          AND NOT EXISTS(SELECT 1 FROM model_attempts o WHERE o.logical=r.id AND (o.state!='rejected' OR o.ever_unknown
+           OR NOT o.not_accepted OR r.native_tools AND coalesce(o.refusal,'') IN('unavailable','connect_failed','rate_limited')))
          ORDER BY t.ordinal DESC LIMIT 1",
     )
     .bind(logical)
@@ -117,13 +117,13 @@ pub(crate) async fn renewal(conn: &mut SqliteConnection, logical: &str) -> Resul
     };
     let before = usize::try_from(row.try_get::<i64, _>("before")?)?.min(WAITS.len() - 1);
     let wait = WAITS[before].max(row.try_get("retry_after")?);
-    let reason = match row.try_get::<&str, _>("refusal")? {
-        "rate_limited" => "rate_limited",
-        "unavailable" | "connect_failed" => "unavailable",
-        "authentication" => "authentication",
-        "quota_exhausted" => "quota_exhausted",
-        "model_unavailable" => "model_unavailable",
-        "invalid_request" => "invalid_request",
+    let reason = match row.try_get::<Option<&str>, _>("refusal")? {
+        Some("rate_limited") => "rate_limited",
+        Some("unavailable" | "connect_failed") => "unavailable",
+        Some("authentication") => "authentication",
+        Some("quota_exhausted") => "quota_exhausted",
+        Some("model_unavailable") => "model_unavailable",
+        Some("invalid_request") => "invalid_request",
         _ => "rejected",
     };
     let since: Option<i64> = row.try_get("since")?;
@@ -198,6 +198,50 @@ pub(crate) fn asked(headers: &reqwest::header::HeaderMap) -> Option<f64> {
 mod tests {
     use super::asked;
     use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+
+    #[tokio::test]
+    async fn a_new_chain_begins_only_when_every_attempt_was_certainly_refused() {
+        crate::commands::tests::opened("new-chain", async |db| {
+            sqlx::raw_sql(
+                "INSERT INTO activations(id,execution,profile_contract) VALUES('main:turn-3','turn-3','fixture');
+                 INSERT INTO root_budgets(root,max_requests,max_units) VALUES('turn-3',4,100000);
+                 INSERT INTO model_requests(id,activation,ordinal,root,estimated_input,max_output,retry_unbilled,native_tools,request_json)
+                  VALUES('request','main:turn-3',0,'turn-3',1,128,0,0,'{}');
+                 INSERT INTO model_attempts(id,logical,ordinal,state,refusal,not_accepted,received_at)
+                  VALUES('first','request',0,'rejected','unavailable',1,'2026-01-01 00:00:00');",
+            )
+            .execute(&mut *db)
+            .await?;
+            let first = super::renewal(db, "request").await?.map(|due| due.reason);
+            assert_eq!(first, Some("unavailable"));
+            sqlx::raw_sql(
+                "INSERT INTO model_attempts(id,logical,ordinal,state,refusal,not_accepted,received_at)
+                  VALUES('second','request',1,'rejected','authentication',1,'2026-01-01 00:00:01');",
+            )
+            .execute(&mut *db)
+            .await?;
+            let last = super::renewal(db, "request").await?.map(|due| due.reason);
+            assert_eq!(last, Some("authentication"));
+            for (state, unknown, not_accepted) in [
+                ("unknown", true, false),
+                ("dispatched", false, false),
+                ("response_held", false, false),
+                ("rejected", true, false),
+                ("rejected", false, false),
+            ] {
+                sqlx::query("UPDATE model_attempts SET state=?,ever_unknown=?,not_accepted=? WHERE id='second'")
+                    .bind(state)
+                    .bind(unknown)
+                    .bind(not_accepted)
+                    .execute(&mut *db)
+                    .await?;
+                let due = super::renewal(db, "request").await?;
+                assert!(due.is_none(), "{state} {unknown} {not_accepted}");
+            }
+            Ok(())
+        })
+        .await;
+    }
 
     #[test]
     fn a_wait_is_a_number_of_seconds_within_a_day() {
