@@ -6,7 +6,6 @@ use sqlx::SqliteConnection;
 /// Everything an import brought counts as handled: its messages (those with an id greater than `first_event`), its
 /// facts, and the nights and hours the earlier installation used up. What was said here before the import stays as it
 /// was. Called once in the import's transaction, after all of its rows are in.
-#[allow(dead_code)] // The import calls it from a branch of its own.
 pub(crate) async fn taken_over(
     db: &mut SqliteConnection,
     first_event: i64,
