@@ -139,6 +139,7 @@ def snapshot(root, stream, *, focused=False):
             put(name, data)
         put(".yuki-source.json", json.dumps(source).encode())
         if not focused and "ci/released_host.py" in source["files"]:
+            import plugin_api10
             from released_host import linux_inputs
             if any(n.split("/")[0] == ".yuki-releases" for n in source["files"]):
                 raise ValueError("reserved release input path")
@@ -146,6 +147,8 @@ def snapshot(root, stream, *, focused=False):
             # along with the snapshot, outside the checkout used by the suite.
             for name, data in linux_inputs(root):
                 put(".yuki-releases/" + name, data)
+            for name, data in plugin_api10.wheels(root):
+                put(f".yuki-releases/{plugin_api10.CARRIED}/{name}", data)
     stream.seek(0)
     return source
 
