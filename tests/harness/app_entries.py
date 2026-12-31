@@ -173,8 +173,8 @@ def groups(ctx, e):
                   ("confirmed", [(entries["801"],)]))
         e.app.answered(event, answer)
     nowhere = "ffffffff-ffff-4fff-8fff-ffffffffffff"
-    for name, target, error in (("paused-group", dict(space_id=spaces["802"]), "route_paused"),
-                                ("unreceived-group", dict(space_id=spaces["803"]), "group_unavailable"),
+    for name, target, error in (("paused-group", dict(space_id=spaces["802"]), "space_not_allowed"),
+                                ("unreceived-group", dict(space_id=spaces["803"]), "space_not_allowed"),
                                 ("unknown-group", dict(space_id=nowhere), "space_not_allowed"),
                                 ("unknown-conversation", dict(conversation_id=nowhere), "target_not_found"),
                                 ("unknown-binding", dict(binding_id=nowhere), "binding_unavailable"),

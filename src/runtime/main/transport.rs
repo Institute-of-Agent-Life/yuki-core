@@ -259,9 +259,7 @@ impl Dispatch {
                 let delivery: Result<()> = async {
                     crate::media::freeze_send_path(store, exec, actor, id, &t.payload).await?;
                     use crate::host::personal;
-                    let moved =
-                        personal::delivery::route(&mut *store.readers().acquire().await?, exec, id)
-                            .await?;
+                    let moved = personal::delivery::settled(store, exec, actor, id).await?;
                     if moved.is_some_and(|d| matches!(d.platform.as_str(), "app" | "acp")) {
                         personal::write(
                             store,

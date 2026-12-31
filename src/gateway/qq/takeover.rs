@@ -166,5 +166,5 @@ pub(super) async fn late(inner: Arc<Inner>, bot: String, packet: Value) {
     {
         let _ = space(&inner, &group).await;
     }
-    let _ = frame::receive(&inner, &bot, &packet).await;
+    let _ = frame::receive(&inner, &bot, &packet, false).await;
 }

@@ -14,11 +14,8 @@ mod projection;
 mod quote;
 mod recovery;
 mod snowluma;
-<<<<<<< HEAD
 mod stages;
-=======
 mod takeover;
->>>>>>> codex/main-release-next
 
 use crate::{Result, store::Store};
 use axum::{
@@ -675,11 +672,8 @@ async fn connection(
             tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
         return;
     };
-<<<<<<< HEAD
     inner.published().await;
-=======
     takeover::changed(&inner);
->>>>>>> codex/main-release-next
     // Receipts and writes stop on their own: a write the peer never takes does not keep the
     // reader from settling a receipt that has arrived. At the drain deadline both stop, whatever
     // they are waiting on.
@@ -704,18 +698,14 @@ async fn connection(
     drop((sink, stream));
     let unregister = inner.topology.write().await;
     {
-<<<<<<< HEAD
         let mut active = inner.active.lock().unwrap();
         if active.get(&bot).is_some_and(|p| p.session == session)
             && let Some(peer) = active.remove(&bot)
         {
             inner.monitor.lost(&bot, &peer.health);
+            takeover::changed(&inner);
         }
         inner.retired.lock().unwrap().remove(&session);
-=======
-        inner.monitor.lost(&bot, &peer.health);
-        takeover::changed(&inner);
->>>>>>> codex/main-release-next
     }
     drop(unregister);
     inner.published().await;
@@ -802,9 +792,6 @@ async fn inbound(
                             }
                             continue;
                         }
-<<<<<<< HEAD
-                        match frame::receive(inner,bot,&packet,true).await {
-=======
                         if controls.len()<32 && quote::unknown(inner,bot,&packet).await {
                             let hub=inner.clone();
                             let name=bot.to_owned();
@@ -816,8 +803,7 @@ async fn inbound(
                             controls.spawn(async move { let _=received.await; });
                             continue;
                         }
-                        match frame::receive(inner,bot,&packet).await {
->>>>>>> codex/main-release-next
+                        match frame::receive(inner,bot,&packet,true).await {
                             Err(_) => break,
                             Ok(Some(_)) => {}
                             Ok(None) if frame::ignored(&packet) => {}

@@ -71,7 +71,7 @@ pub(super) async fn received(inner: Arc<Inner>, bot: String, session: u64, mut p
         data["text"] = json!(words);
         data["ours"] = json!(ours);
     }
-    if let Ok(None) = frame::receive(&inner, &bot, &packet).await
+    if let Ok(None) = frame::receive(&inner, &bot, &packet, true).await
         && takeover::orphan(&inner, &bot, &packet).await
     {
         takeover::late(inner, bot, packet).await;

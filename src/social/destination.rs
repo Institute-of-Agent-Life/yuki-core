@@ -4,7 +4,7 @@ use super::{
     send::{self, Route},
 };
 use crate::{Result, history::query, tools::contract::Target};
-use sqlx::{Row, SqliteConnection};
+use sqlx::SqliteConnection;
 
 #[derive(Debug)]
 pub(crate) struct Refused(pub &'static str);
@@ -75,17 +75,14 @@ impl Canonical {
                 c
             }
             Target::Binding(id) => {
-                let row: Option<(String, String)> = sqlx::query_as(
-                    "SELECT 'person',original_person FROM assignments WHERE id=lower(?1) AND kind='person'
-                     UNION ALL SELECT 'space',subject FROM contact_space_bindings WHERE id=lower(?1) LIMIT 1",
+                // Only a person has bindings to send by (upstream `send_target`).
+                let person: Option<String> = sqlx::query_scalar(
+                    "SELECT original_person FROM assignments WHERE id=lower(?) AND kind='person'",
                 )
                 .bind(&id)
                 .fetch_optional(&mut *db)
                 .await?;
-                let Some((kind, subject)) = row else {
-                    return Err(Refused("binding_unavailable").into());
-                };
-                let mut c = pinned(&kind, subject);
+                let mut c = pinned("person", person.ok_or(Refused("binding_unavailable"))?);
                 c.binding_id = Some(id);
                 c
             }
@@ -141,6 +138,7 @@ pub(crate) async fn select(
         if dest.platform != "qq" {
             return Err(Refused("work_destination_unavailable").into());
         }
+        let known = dest.known;
         return Ok((
             Route {
                 entry: dest.entry,
@@ -151,10 +149,10 @@ pub(crate) async fn select(
                 window: dest.generation,
                 revision: dest.revision,
             },
-            None,
+            known,
         ));
     }
-    let mut home = send::route(db, exec, actor).await?;
+    let home = send::route(db, exec, actor).await?;
     let raw:Option<String>=sqlx::query_scalar("SELECT json_extract(payload,'$.target') FROM operations WHERE namespace=? AND operation_id=? AND action='external' AND target='send'").bind(exec).bind(op).fetch_one(&mut *db).await?;
     let Some(raw) = raw else {
         return Ok((home, None));
@@ -189,90 +187,6 @@ pub(crate) async fn select(
     if target.matches(db, &home.entry).await? {
         return Ok((home, None));
     }
-    if actor.starts_with("proactive:") {
-        return Err("permission_denied".into());
-    }
-    // The directory is bounded to this original human; delegated Work cannot expand its home.
-    let scope = query::members::scope(db, exec, actor).await?;
-    if target.kind == "space" {
-        return group(db, home, &scope, &target).await;
-    }
-    let rows=sqlx::query("SELECT d.id,d.actor_stage,a.native,coalesce(w.generation,1) AS generation,max(e.id) AS observation
-        FROM entries d JOIN assignments p ON p.id=d.actor_stage AND p.status='active' JOIN accounts a ON a.id=p.account_id AND a.platform='qq'
-        JOIN persons person ON person.id=p.original_person JOIN persons root ON root.id=coalesce(person.current_root,person.id) AND root.enabled
-        JOIN persons target ON target.id=lower(?5) AND coalesce(target.current_root,target.id)=root.id
-        JOIN events e ON e.entry_id=d.id AND e.actor_stage=p.id AND e.bot_stage=d.bot_stage AND json_extract(e.envelope,'$.kind')='message'
-        LEFT JOIN main_windows w ON w.conversation=d.id
-        WHERE d.scope='private' AND d.closed_at IS NULL AND d.bot_stage=?1 AND d.id IN(SELECT value FROM json_each(?2))
-          AND (?3 IS NULL OR d.id=lower(?3)) AND (?4 IS NULL OR p.id=lower(?4))
-          AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
-        GROUP BY d.id ORDER BY d.id LIMIT 2")
-        .bind(&home.stage).bind(serde_json::to_string(&scope.entries)?).bind(&target.conversation_id)
-        .bind(target.binding_id.as_ref().filter(|_|target.conversation_id.is_none())).bind(&target.target_id).fetch_all(&mut *db).await?;
-    let row = match rows.as_slice() {
-        [row] => row,
-        [] => return Err(Refused("target_entry_mismatch").into()),
-        _ => return Err(Refused("binding_required").into()),
-    };
-    home.entry = row.get("id");
-    home.private_stage = Some(row.get("actor_stage"));
-    home.target = row.get::<&str, _>("native").parse()?;
-    home.window = row.get("generation");
-    home.group = false;
-    home.revision = None;
-    Ok((home, Some(row.get("observation"))))
-}
-
-/// Use the gateway's persisted configuration/recovery decision. Never route via
-/// a guessed group number, an old inbound bot, or an offline substitute.
-async fn group(
-    db: &mut SqliteConnection,
-    mut home: Route,
-    scope: &query::Scope,
-    target: &Canonical,
-) -> Result<(Route, Option<i64>)> {
-    let rows=sqlx::query("SELECT d.id,d.space,coalesce(w.generation,1) AS generation,max(e.id) AS observation
-         FROM contact_spaces s JOIN entries d ON s.space_key=d.space OR s.id=lower(d.space)
-         JOIN events e ON e.entry_id=d.id AND json_extract(e.envelope,'$.kind')='message'
-         JOIN persons witness ON witness.id=e.raw_actor AND witness.enabled JOIN persons origin ON origin.id=?4
-            AND coalesce(witness.current_root,witness.id)=coalesce(origin.current_root,origin.id)
-         LEFT JOIN main_windows w ON w.conversation=d.id
-         WHERE s.id=lower(?1) AND d.id IN(SELECT value FROM json_each(?2)) AND (?3 IS NULL OR d.id=lower(?3))
-           AND d.closed_at IS NULL AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
-         GROUP BY d.id ORDER BY d.id")
-        .bind(&target.target_id).bind(serde_json::to_string(&scope.entries)?).bind(&target.conversation_id).bind(&scope.subject).fetch_all(&mut *db).await?;
-    let mut chosen = None;
-    for row in rows {
-        if !target.matches(db, row.get("id")).await? {
-            continue;
-        }
-        let Ok((platform, ns, native)) =
-            serde_json::from_str::<(String, String, String)>(row.get("space"))
-        else {
-            continue;
-        };
-        if platform != "qq" {
-            continue;
-        }
-        let Some((stage, revision, true)) =
-            crate::host::participation::qq_route(db, &ns, &native).await?
-        else {
-            continue;
-        };
-        if stage != home.stage {
-            continue;
-        }
-        if chosen.is_some() {
-            return Err(Refused("conversation_required").into());
-        }
-        chosen = Some((row, native.parse::<i64>()?, revision));
-    }
-    let (row, native, rev) = chosen.ok_or(Refused("target_entry_mismatch"))?;
-    home.entry = row.get("id");
-    home.group = true;
-    home.target = native;
-    home.window = row.get("generation");
-    home.private_stage = None;
-    home.revision = Some(rev);
-    Ok((home, Some(row.get("observation"))))
+    // `delivery::route` has settled every other conversation a turn may write to.
+    Err(Refused("target_entry_mismatch").into())
 }

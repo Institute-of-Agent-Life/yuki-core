@@ -19,10 +19,10 @@ class Plugin:
         self.folder = ctx.working / name
         self.folder.mkdir()
 
-    def declare(self, **more):
+    def declare(self, *, peer="aux-model", **more):
         """Install it for the next start."""
         declared = dict(id=self.name, namespace=self.name, program=sys.executable, args=[
-            str(self.ctx.root / "tests/peers/aux-model/peer.py"), str(self.folder), str(self.ctx.root / "sdk/python")], **more)
+            str(self.ctx.root / "tests/peers" / peer / "peer.py"), str(self.folder), str(self.ctx.root / "sdk/python")], **more)
         with (self.o.svc.data / "yuki.toml").open("a", encoding="utf-8") as config:
             config.write("\n[[plugins]]\n" + "".join("%s=%s\n" % (name, toml(value)) for name, value in declared.items()))
 

@@ -11,10 +11,7 @@ use super::{Action, Change, Config, domain};
 use crate::{
     Result,
     identity::new_id,
-    social::{
-        content::{Canonical, Stored, stored_target},
-        send::Route,
-    },
+    social::{content::stored_target, send::Route},
     store::Store,
 };
 pub(crate) use checks::stopped;
@@ -1055,15 +1052,10 @@ pub(super) async fn refusal(
 ) -> Result<Option<&'static str>> {
     let denied = match name {
         "send" => {
+            // It speaks only in its own private conversation, however the target spells it
+            // (upstream `social/agent_adapter.py`).
             let material: Value = serde_json::from_str(payload)?;
-            let home = route(db, exec).await?;
-            let target = match stored_target(material.get("target"))? {
-                None => return Ok(None),
-                Some(Stored::Target(target)) => Canonical::resolve(db, target).await?,
-                Some(Stored::Canonical(target)) => target,
-                Some(Stored::Legacy { .. }) => return Ok(Some("permission_denied")),
-            };
-            if target.matches(db, &home.entry).await? {
+            if stored_target(material.get("target"))?.is_none() {
                 return Ok(None);
             }
             "permission_denied"

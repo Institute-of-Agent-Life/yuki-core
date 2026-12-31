@@ -4,9 +4,11 @@ import hashlib
 import importlib.util
 import json
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
+from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
 from tests.harness.crash import kill_writer
 from tests.harness.person_claims import key
@@ -17,6 +19,7 @@ from tests.peers.onebot.peer import Peer
 LOCAL = "tests/unit/test_notification_local_delivery.py::"
 SOURCES = "tests/unit/test_notification_preparation_sources.py::"
 SECRET = "fixture-person-notices"
+ROOM = json.dumps(["telegram", "letters.fixture", "-10076"], separators=(",", ":"))
 STATE = "SELECT state FROM notification_deliveries WHERE publication=? ORDER BY ordinal"
 SAID = "SELECT count(*) FROM social_outbound o JOIN notification_deliveries d ON d.execution=o.namespace AND d.operation=o.child WHERE d.publication=?"
 
@@ -41,6 +44,17 @@ class Notices(Plugin):
                         code_direct=False, schema=dict(type="object", properties={}, additionalProperties=False))],
             notifications=dict(agent=False, targets={entry: self.o.rows("SELECT bot_stage FROM entries WHERE id=?", entry)[0][0]
                                                      for entry in targets}))
+
+        self.letters = Plugin(ctx, app.o, "letters.fixture")
+        bot = app.account("76100", None, "telegram", "letters.fixture")
+        self.far = {}
+        for number, (name, space) in enumerate((("in private", None), ("only in a group", ROOM))):
+            who = app.person("Heard " + name)
+            account = app.account("7611%d" % number, who, "telegram", "letters.fixture")
+            event = app.hears(account, bot, "hello", accept=False, **(dict(space=space) if space else {}))["event"]
+            self.far[name] = account, None if space else self.o.rows("SELECT entry_id FROM events WHERE id=?", event)[0][0]
+        self.carrier = bot["assignment"]
+        self.letters.declare(peer="host", platform="telegram", bot_stage=self.carrier, grants=["gateway.send"])
 
     def person(self, name, native):
         who = self.app.person(name)
@@ -108,13 +122,35 @@ def told(ctx, n, picture):
         ctx.witness(LOCAL + "test_local_notification_is_visible_in_client_history_and_files[%s]" % media, once, shown)
 
 
+def letters(ctx, n):
+    """From the App Yuki writes to somebody on a platform that a plugin carries, whether or not they have a private conversation with
+    her there: it stands in their conversation, by that platform's Bot, with whose turn it was."""
+    app, o = n.app, n.o
+    o.until(lambda: o.rows("SELECT 1 FROM host_installations WHERE plugin=? AND online", n.letters.name))
+    for case, (account, entry) in n.far.items():
+        event = app.says(n.device, "write to somebody heard " + case)[1]["event_id"]
+        reply(o.wire(app.model)[1], calls=[call("write", "send", dict(target=dict(binding_id=account["assignment"]), text="a letter"))])
+        body, answer = o.wire(app.model)
+        value = json.loads(next(m["content"] for m in body["messages"] if m.get("tool_call_id") == "write"))
+        there, = o.rows("SELECT id FROM entries WHERE actor_stage=? AND scope='private' AND closed_at IS NULL", account["assignment"])
+        wire = json.loads((n.letters.folder / "deliveries.jsonl").read_text(encoding="utf-8").splitlines()[-1])["arguments"]
+        ctx.equal("a letter from the App goes to the conversation the binding means: " + case,
+                  (outcome.settled(o, "write", value), entry in (None, there[0]), wire["route"]["entry"], wire["part"]["text"]),
+                  ("confirmed", True, there[0], "a letter"))
+        kept = o.rows("SELECT p.entry,p.stage,p.original_actor,p.locator LIKE 'native-%' FROM personal_live_deliveries p"
+                      " JOIN executions x ON x.id=p.namespace WHERE x.source=?", event)
+        ctx.equal("the letter is kept once, in that conversation and with who it was written for: " + case, kept,
+                  [(there[0], n.carrier, n.reader, 1)])
+        app.answered(event, answer)
+
+
 def ended(ctx, n, peer):
     """While the picture of a notification is on its way to QQ, its reader changes: whether the text follows is judged by who they are now."""
     app, o = n.app, n.o
 
     def leaves(name):
-        who, account, _ = n.known[name]
-        app.o.op("account", "transfer", account["assignment"], n.other, 2, "2")
+        moved = int(time.time() * 1000)
+        o.op("account", "transfer", n.known[name][1]["assignment"], moved, moved, "--person", n.other)
 
     def pauses(name):
         app.enabled(n.known[name][0], False)
@@ -145,7 +181,7 @@ def ended(ctx, n, peer):
             o.until(lambda: n.states(publication) == ["confirmed"] * 2)
             ctx.equal("a person who was paused and merged is still written to, at the account the notification names",
                       (second["action"], second["params"]["user_id"], second["params"]["message"]),
-                      ("send_private_msg", int(account["native"]) if "native" in account else 76003,
+                      ("send_private_msg", 76003,
                        [dict(type="text", data=dict(text="the text after it"))]))
             continue
         o.until(lambda: n.states(publication) == ["confirmed", "failed"])
@@ -172,6 +208,7 @@ def run(ctx, make):
             n.ready()
             picture = n.drawn(lambda: n.app.says(n.device, "draw me something")[1]["event_id"])
             told(ctx, n, picture)
+            letters(ctx, n)
             ended(ctx, n, peer)
 
         def killed(phase, before=None):
