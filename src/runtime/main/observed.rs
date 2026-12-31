@@ -41,6 +41,8 @@ pub(super) async fn join(conn: &mut SqliteConnection, exec: &str) -> Result<()> 
           AND NOT EXISTS(SELECT 1 FROM compact_manual WHERE execution=x.id)
           AND NOT EXISTS(SELECT 1 FROM main_inputs i JOIN exec_public_tails o
            ON o.execution=?4 AND o.first_event=i.event AND o.last_event=i.event WHERE i.execution=x.id)
+          AND NOT EXISTS(SELECT 1 FROM main_inputs i JOIN history_items h ON h.source_event=i.event
+           JOIN compact_view_items v ON v.item=h.id AND v.execution=?4 WHERE i.execution=x.id)
          ORDER BY t.rowid",
     )
     .bind(&entry)
@@ -100,8 +102,9 @@ async fn ordinary(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
     Ok(!events.is_empty())
 }
 
-/// What was said in the group since the turn's own message and is not in it yet, as (event, line). What came after a
-/// stop that has not been carried out is left out. Nothing is marked: the request that carries it may not go out.
+/// What was said in the group, to Yuki or not, since the turn's own message and is not in it yet, as (event, line):
+/// the messages its history would show it. What came after a stop that has not been carried out is left out. Nothing is
+/// marked: the request that carries it may not go out.
 pub(super) async fn read(
     conn: &mut SqliteConnection,
     exec: &str,
@@ -111,11 +114,12 @@ pub(super) async fn read(
         "SELECT e.id FROM main_turns t JOIN executions x ON x.id=t.execution
          JOIN entries d ON d.id=t.conversation AND d.scope='group'
          JOIN main_windows w ON w.conversation=t.conversation AND w.generation=t.window
-         JOIN events e ON e.entry_id=t.conversation AND e.id>x.source JOIN accepted_sources a ON a.event_id=e.id
+         JOIN events e ON e.entry_id=t.conversation AND e.id>x.source
          JOIN history_items h ON h.source_event=e.id AND h.visible
          WHERE x.id=?1 AND x.origin IS NULL AND json_extract(e.envelope,'$.kind')='message'
           AND NOT EXISTS(SELECT 1 FROM main_inputs WHERE execution=x.id AND event=e.id)
           AND NOT EXISTS(SELECT 1 FROM exec_public_tails WHERE execution=x.id AND first_event=e.id AND last_event=e.id)
+          AND NOT EXISTS(SELECT 1 FROM compact_view_items v WHERE v.execution=x.id AND v.item=h.id)
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
           AND NOT EXISTS(SELECT 1 FROM stops_waiting s WHERE s.entry=t.conversation AND s.event<e.id)
           AND NOT {} ORDER BY e.id",
@@ -138,7 +142,8 @@ pub(super) async fn sent(
     said: &[(i64, String)],
 ) -> Result<()> {
     for (event, line) in said {
-        sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
+        // The turn acts for nobody by what was not said to Yuki, so it does not depend on it.
+        sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,event_id FROM accepted_sources WHERE event_id=?2")
             .bind(exec)
             .bind(event)
             .execute(&mut *conn)

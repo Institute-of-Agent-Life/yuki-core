@@ -354,6 +354,9 @@ pub(super) async fn redact_memory_reads(db: &mut SqliteConnection) -> Result<()>
         "WITH RECURSIVE shown(execution) AS (
            SELECT r.execution FROM memory_reads r JOIN memory_facts f ON f.id=r.fact WHERE f.status='erased'
            UNION
+           SELECT t.execution FROM invalidated_sources i JOIN exec_public_tails t ON t.first_event=i.source AND t.last_event=i.source
+            WHERE NOT EXISTS(SELECT 1 FROM main_dependencies d WHERE d.execution=t.execution AND d.event=i.source)
+           UNION
            SELECT child.id FROM shown s JOIN main_origins o ON o.parent=s.execution JOIN executions child ON child.origin=o.ref
          )
          SELECT execution FROM shown WHERE execution NOT IN(SELECT execution FROM memory_read_redactions) ORDER BY execution",

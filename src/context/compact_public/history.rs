@@ -298,9 +298,12 @@ pub async fn prepare(
             sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,d.event FROM compact_jobs j JOIN main_dependencies d ON d.execution=j.execution WHERE j.id=?").bind(exec).bind(prior).execute(&mut *conn).await?;
         }
         let ceiling: i64 = sqlx::query_scalar(
-            "SELECT coalesce((SELECT id FROM history_items WHERE source_event=?),0)",
+            // A group's turn is shown what was said up to now (upstream `prepare_prompt_snapshot`).
+            "SELECT coalesce((SELECT CASE WHEN d.scope='group' AND x.source IS NOT NULL THEN (SELECT max(id)+1 FROM history_items) ELSE h.id END
+              FROM history_items h JOIN entries d ON d.id=h.entry LEFT JOIN executions x ON x.id=?2 WHERE h.source_event=?1),0)",
         )
         .bind(asked)
+        .bind(exec)
         .fetch_one(&mut *conn)
         .await?;
         let ids:Vec<i64>=sqlx::query_scalar(&format!("SELECT h.id FROM history_items h LEFT JOIN events e ON e.id=h.source_event LEFT JOIN social_outbound o ON o.id=h.outbound LEFT JOIN main_turns t ON t.execution=o.namespace
@@ -309,9 +312,21 @@ pub async fn prepare(
             AND NOT {})
            OR (o.id IS NOT NULL AND (t.window=?4 OR EXISTS(SELECT 1 FROM notification_publications p WHERE p.delivery_execution=o.namespace AND p.window=?4)))) ORDER BY h.id",crate::context::event::command("e.id")))
             .bind(&entry).bind(since).bind(ceiling).bind(generation).fetch_all(&mut *conn).await?;
+        // The turn's own messages come after its history; what was said after a stop still to be carried out
+        // belongs to nobody yet.
+        let apart: Vec<i64> = sqlx::query_scalar(
+            "SELECT h.id FROM history_items h WHERE h.entry=?1 AND h.source_event>=?2 AND (
+              EXISTS(SELECT 1 FROM main_inputs i WHERE i.execution=?3 AND i.event=h.source_event)
+              OR EXISTS(SELECT 1 FROM stops_waiting s WHERE s.entry=?1 AND s.event<h.source_event))",
+        )
+        .bind(&entry)
+        .bind(asked)
+        .bind(exec)
+        .fetch_all(&mut *conn)
+        .await?;
         let earlier = sent(conn, exec, &entry, generation).await?;
         let mut open: Option<Open> = None;
-        for item in ids {
+        for item in ids.into_iter().filter(|id| !apart.contains(id)) {
             if let Some(mut f) = current(conn, item, zone).await? {
                 bind(conn, exec, &f).await?;
                 if let Some(old) = earlier.get(&item).filter(|old| {
