@@ -121,7 +121,9 @@ async fn line_with_audio(
                     .as_ref()
                     .is_some_and(|r| r.get::<&str, _>("state") == "external")
             {
-                quote = Some(serde_json::to_value(snapshot)?);
+                let mut words = snapshot.clone();
+                words.author = None;
+                quote = Some(serde_json::to_value(words)?);
             }
         }
     }

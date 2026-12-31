@@ -65,11 +65,12 @@ async fn known(inner: &Inner, bot: &str, quoted: &str, own: &str) -> Result<bool
 pub(super) async fn received(inner: Arc<Inner>, bot: String, session: u64, mut packet: Value) {
     if let Some((position, quoted)) = bare(&packet)
         && let Ok(message) = asked(&inner, &bot, session, &quoted).await
-        && let Ok(Some((words, ours))) = said(&inner, &message).await
+        && let Ok(Some((words, ours, author))) = said(&inner, &message).await
     {
         let data = &mut packet["message"][position]["data"];
         data["text"] = json!(words);
         data["ours"] = json!(ours);
+        data["author"] = json!(author);
     }
     if let Ok(None) = frame::receive(&inner, &bot, &packet, true).await
         && takeover::orphan(&inner, &bot, &packet).await
@@ -118,9 +119,9 @@ async fn asked(inner: &Inner, bot: &str, session: u64, quoted: &str) -> Result<V
     Ok(answer["data"].take())
 }
 
-/// The words of a quoted message, and whether a Bot of this deployment said them. None when it has none, or when
+/// The words of a quoted message, whether a Bot of this deployment said them, and who wrote them. None when it has none, or when
 /// somebody forgotten wrote it or is mentioned in it.
-async fn said(inner: &Inner, message: &Value) -> Result<Option<(String, bool)>> {
+async fn said(inner: &Inner, message: &Value) -> Result<Option<(String, bool, Option<String>)>> {
     let author = frame::user(&message["sender"]["user_id"]);
     let (mut parts, names): (Vec<Segment>, Vec<Option<String>>) =
         match message["message"].as_array() {
@@ -165,8 +166,10 @@ async fn said(inner: &Inner, message: &Value) -> Result<Option<(String, bool)>> 
     let bots = inner.bots.keys().map(String::as_str).collect();
     let text = super::projection::render(&mut parts, &names, &bots);
     let text = shown(&text, &parts);
-    let ours = author.is_some_and(|author| inner.bots.contains_key(&author));
-    Ok((!text.is_empty()).then(|| (text.chars().take(8000).collect(), ours)))
+    let ours = author
+        .as_ref()
+        .is_some_and(|author| inner.bots.contains_key(author));
+    Ok((!text.is_empty()).then(|| (text.chars().take(8000).collect(), ours, author)))
 }
 
 /// The text with each mention that has a name under it.

@@ -120,6 +120,7 @@ pub(super) fn segment(index: usize, item: &Value) -> Result<Option<Named>> {
                     text: text.into(),
                     segments: vec![],
                     attachments: vec![],
+                    author: id(&data["author"]),
                 }
             }),
         },
