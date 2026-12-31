@@ -188,6 +188,11 @@ pub async fn wake(
         if delegated { "child" } else { "resume" },
     )
     .await?;
+    // Why it had failed is over with that.
+    sqlx::query("UPDATE work_admin_metadata SET reason=NULL WHERE work=?1 AND EXISTS(SELECT 1 FROM work_nodes WHERE id=?1 AND status='failed')")
+        .bind(work)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("UPDATE work_nodes SET status='active',updated=? WHERE id=?")
         .bind(tick()?)
         .bind(work)

@@ -129,8 +129,13 @@ async fn view(
     let sent:i64=sqlx::query_scalar("SELECT count(*) FROM social_outbound o JOIN work_runs r ON r.execution=o.namespace WHERE r.work=? AND o.observed_at IS NOT NULL").bind(id).fetch_one(&mut *db).await?;
     let active:Option<i64>=sqlx::query_scalar("SELECT CASE WHEN count(*)=count(a.active_ms) THEN sum(a.active_ms+CASE WHEN a.running_since IS NULL THEN 0 ELSE max(0,CAST(unixepoch('subsec')*1000 AS INTEGER)-a.running_since) END) END FROM work_runs r LEFT JOIN work_run_activity a ON a.execution=r.execution WHERE r.work=?")
         .bind(id).fetch_one(&mut *db).await?;
-    let reason = row
-        .try_get::<Option<&str>, _>("suspension")?
+    let failed = if status == "failed" {
+        row.try_get::<Option<&str>, _>("management_reason")?
+    } else {
+        None
+    };
+    let reason = failed
+        .or(row.try_get::<Option<&str>, _>("suspension")?)
         .or(
             if row.try_get::<Option<&str>, _>("run_state")? == Some("held") {
                 row.try_get::<Option<&str>, _>("diagnostic")?

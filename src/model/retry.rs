@@ -90,6 +90,44 @@ pub(crate) async fn due(conn: &mut SqliteConnection, logical: &str) -> Result<Op
     }))
 }
 
+/// When a Work whose refused request no profile but one could take may begin a new chain, whose first request
+/// carries no provider's own state and so may take any profile of the route. Only a certain refusal of a
+/// chained route is one, and only where the provider's own search was not at stake.
+pub(crate) async fn renewal(conn: &mut SqliteConnection, logical: &str) -> Result<Option<Due>> {
+    let row = sqlx::query(
+        "SELECT t.refusal,coalesce(t.retry_after,0.0) AS retry_after,(CAST(strftime('%s',t.received_at) AS INTEGER)+1)*1000 AS since,
+         (SELECT count(*) FROM work_runs w WHERE w.work=x.work_id AND w.occurrence LIKE 'chain:%') AS before
+         FROM model_attempts t JOIN model_requests r ON r.id=t.logical JOIN activations a ON a.id=r.activation
+         JOIN executions x ON x.id=a.execution
+         WHERE r.id=? AND r.ask_json IS NULL AND t.state='rejected' AND NOT t.ever_unknown
+          AND t.refusal NOT IN('gateway_timeout','not_sent','credential_missing')
+          AND NOT(r.native_tools AND t.refusal IN('unavailable','connect_failed','rate_limited'))
+         ORDER BY t.ordinal DESC LIMIT 1",
+    )
+    .bind(logical)
+    .fetch_optional(conn)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let before = usize::try_from(row.try_get::<i64, _>("before")?)?.min(WAITS.len() - 1);
+    let wait = WAITS[before].max(row.try_get("retry_after")?);
+    let reason = match row.try_get::<&str, _>("refusal")? {
+        "rate_limited" => "rate_limited",
+        "unavailable" | "connect_failed" => "unavailable",
+        "authentication" => "authentication",
+        "quota_exhausted" => "quota_exhausted",
+        "model_unavailable" => "model_unavailable",
+        "invalid_request" => "invalid_request",
+        _ => "rejected",
+    };
+    let since: Option<i64> = row.try_get("since")?;
+    Ok(since.map(|since| Due {
+        at: since + (wait * 1000.0).ceil() as i64,
+        reason,
+    }))
+}
+
 /// Reserves the request `logical` once more as `again`. False when its root cannot pay for it.
 pub(crate) async fn reserve(
     conn: &mut SqliteConnection,

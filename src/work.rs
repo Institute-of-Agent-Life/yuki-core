@@ -2,6 +2,7 @@ mod abandon;
 mod control;
 pub mod delegation;
 mod evidence;
+pub(crate) mod failed;
 pub mod legacy;
 mod mailbox;
 pub(crate) mod management;
