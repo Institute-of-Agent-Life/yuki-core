@@ -526,7 +526,7 @@ impl Hub {
                     code(&error, "bot_unavailable")
                 };
                 let over = since.is_some_and(|at| at.elapsed() >= PATIENCE);
-                (over.then(|| ("failed", Some(otherwise))), true)
+                (over.then_some(("failed", Some(otherwise))), true)
             }
         };
         if let Some((state, error)) = outcome {

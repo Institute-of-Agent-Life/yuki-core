@@ -4,7 +4,8 @@ use crate::{
     identity::new_id,
     runtime::{execution, main::Config},
 };
-use serde_json::json;
+use chrono::{DateTime, Datelike, FixedOffset, Utc};
+use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
 /// Schedules with an occurrence to settle, and, where tasks may start, one that is due.
@@ -135,7 +136,8 @@ pub async fn reconcile(conn: &mut SqliteConnection, cfg: &Config, id: i64, now: 
     .execute(&mut *conn)
     .await?;
     let window = crate::runtime::main::window(conn, &entry).await?;
-    let input = json!({"text":s.get::<String,_>("goal"),"context":[{"schedule_id":id,"occurrence":occurrence,"planned_utc_ms":planned,"definition_version":version,"owner":owner}]});
+    let told = activation(conn, occurrence, now).await?;
+    let input = json!({"text":s.get::<String,_>("goal"),"context":[told]});
     sqlx::query("INSERT INTO main_turns(execution,conversation,window,origin,occurrence,material,ready_after) VALUES(?,?,?,?,?,?,0)")
         .bind(&exec).bind(&entry).bind(window).bind(&origin).bind(planned.to_string()).bind(input.to_string()).execute(&mut *conn).await?;
     sqlx::query("INSERT INTO main_dependencies SELECT ?,event FROM schedule_sources WHERE schedule=? AND version=?").bind(&exec).bind(id).bind(version).execute(&mut *conn).await?;
@@ -156,6 +158,53 @@ pub async fn reconcile(conn: &mut SqliteConnection, cfg: &Config, id: i64, now: 
         .await?;
     }
     Ok(())
+}
+
+/// What the run is told of the schedule it came from (upstream AutomationTaskSource): who made it, where and
+/// when, the planned time and that it has come, so that "in an hour" in the request is not waited for again.
+async fn activation(conn: &mut SqliteConnection, occurrence: i64, now: i64) -> Result<Value> {
+    let run = sqlx::query(
+        "SELECT o.schedule,o.version,o.planned_utc,o.owner,o.entry,s.created,EXISTS(SELECT 1 FROM persons WHERE id=o.owner) AS person,
+          CASE WHEN e.scope='private' THEN a.platform WHEN json_valid(e.space) THEN json_extract(e.space,'$[0]') END AS platform
+         FROM schedule_occurrences o JOIN schedules s ON s.id=o.schedule JOIN entries e ON e.id=o.entry
+         LEFT JOIN assignments b ON b.id=e.bot_stage LEFT JOIN accounts a ON a.id=b.account_id WHERE o.id=?",
+    )
+    .bind(occurrence)
+    .fetch_one(conn)
+    .await?;
+    let owner: String = run.try_get("owner")?;
+    let planned: i64 = run.try_get("planned_utc")?;
+    let created: Option<i64> = run.try_get("created")?;
+    let creator = if run.try_get("person")? {
+        json!({"kind":"person","person_id":owner})
+    } else {
+        json!({"kind":"self","person_id":null})
+    };
+    Ok(
+        json!({"origin":"scheduled_automation","schedule_id":run.try_get::<i64,_>("schedule")?,"occurrence":occurrence,
+        "planned_utc_ms":planned,"definition_version":run.try_get::<i64,_>("version")?,"owner":owner,"creator":creator,
+        "source":{"conversation_id":run.try_get::<String,_>("entry")?,"platform":run.try_get::<Option<String>,_>("platform")?},
+        "created_at":created.map(instant).transpose()?,"scheduled_for":instant(planned)?,"current_time":clock(now)?,
+        "instruction":"本次安排已经到期，继续完成这次发生尚未完成的工作；原话中的相对时间属于原安排。"}),
+    )
+}
+fn instant(millis: i64) -> Result<String> {
+    Ok(DateTime::<Utc>::from_timestamp_millis(millis)
+        .ok_or("invalid instant")?
+        .to_rfc3339())
+}
+/// The wall clock as upstream's runtime context writes it.
+fn clock(now: i64) -> Result<String> {
+    let zone = FixedOffset::east_opt(8 * 3600).ok_or("invalid offset")?;
+    let wall = DateTime::<Utc>::from_timestamp_millis(now)
+        .ok_or("invalid instant")?
+        .with_timezone(&zone);
+    let day =
+        ["一", "二", "三", "四", "五", "六", "日"][wall.weekday().num_days_from_monday() as usize];
+    Ok(format!(
+        "{} 星期{day} (UTC+8)",
+        wall.format("%Y-%m-%d %H:%M:%S")
+    ))
 }
 
 /// The QQ group a group entry names, however it was spelled. An older bare value names a group of
