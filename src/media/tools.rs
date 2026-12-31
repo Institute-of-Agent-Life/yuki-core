@@ -234,7 +234,11 @@ pub async fn perform(
     {
         Ok(None) => return Ok(()),
         Ok(Some((out, proof))) => (out, proof, true),
-        Err(e) => (json!({"error":e.to_string()}), None, false),
+        Err(e) => {
+            let refused = e.downcast_ref::<crate::tools::contract::Refusal>();
+            let told = refused.map_or_else(|| json!({"error":e.to_string()}), |r| r.result());
+            (told, None, false)
+        }
     };
     write(
         store,

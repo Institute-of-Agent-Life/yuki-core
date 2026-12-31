@@ -63,7 +63,8 @@ pub async fn original(
     let r=sqlx::query("SELECT s.*,e.entry_id,h.slot AS handle FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
         JOIN events e ON e.id=s.event JOIN events current ON current.id=h.event JOIN assignments stage ON stage.id=s.stage
         WHERE h.event=?1 AND h.slot=?2 AND stage.status='active' AND s.state!='erased' AND current.entry_id=e.entry_id
-        AND e.entry_id IN(SELECT value FROM json_each(?3)) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source IN(h.event,s.event))").bind(event).bind(slot).bind(serde_json::to_string(&scope.entries)?).fetch_one(&mut *conn).await?;
+        AND e.entry_id IN(SELECT value FROM json_each(?3)) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source IN(h.event,s.event))").bind(event).bind(slot).bind(serde_json::to_string(&scope.entries)?).fetch_optional(&mut *conn).await?
+        .ok_or_else(crate::tools::copy::no_attachment)?;
     if r.get::<Option<&str>, _>("acquired_via") == Some("gateway.media") {
         crate::host::gateway_media::cached_authority(conn, r.get("event")).await?;
     }

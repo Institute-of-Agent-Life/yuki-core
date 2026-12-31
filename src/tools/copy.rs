@@ -10,6 +10,14 @@ fn choose_one() -> Refusal {
     )
 }
 
+/// The message has no such attachment, or there is no such message for who asks.
+pub(crate) fn no_attachment() -> Refusal {
+    Refusal::new(
+        "attachment_not_found",
+        "这条消息没有该附件；先读聊天记录，用真实 event_id 与从 0 开始的 attachment",
+    )
+}
+
 /// Where a file comes from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
@@ -43,10 +51,7 @@ pub fn source(args: &Value) -> Result<Source, Refusal> {
     let number = |key: &str| {
         args[key].as_i64().ok_or_else(|| {
             if args[key].is_number() {
-                Refusal::new(
-                    "attachment_not_found",
-                    "这条消息没有该附件；先读聊天记录，用真实 event_id 与从 0 开始的 attachment",
-                )
+                no_attachment()
             } else {
                 choose_one()
             }
