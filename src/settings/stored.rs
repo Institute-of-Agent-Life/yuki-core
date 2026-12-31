@@ -454,12 +454,38 @@ pub(crate) async fn rows(conn: &mut SqliteConnection) -> Result<Vec<Stored>> {
         .collect()
 }
 
+/// The switches this Host had on before upstream's default turned them off. Until the store is migrated, that is read
+/// as the migration will.
+async fn kept(conn: &mut SqliteConnection) -> Result<Vec<String>> {
+    const MIGRATION: &str = include_str!("../../migrations/0251_kept_switches.sql");
+    let before: bool =
+        sqlx::query_scalar("SELECT coalesce(max(version),0)<251 FROM _sqlx_migrations")
+            .fetch_one(&mut *conn)
+            .await?;
+    let marks: Vec<(String, String)> = if before {
+        let found = MIGRATION
+            .split_once("INSERT INTO core_meta(key,value)")
+            .ok_or("invalid migration")?
+            .1;
+        sqlx::query_as(found).fetch_all(conn).await?
+    } else {
+        sqlx::query_as("SELECT key,value FROM core_meta WHERE key LIKE 'setting-kept:%'")
+            .fetch_all(conn)
+            .await?
+    };
+    Ok(marks
+        .iter()
+        .filter_map(|(key, _)| key.strip_prefix("setting-kept:"))
+        .map(str::to_owned)
+        .collect())
+}
+
 /// Read what is stored before the configuration is, so what needs a restart takes effect. Returns
 /// a notice for each value that no longer reads and is left out: refusing the start over one would
 /// leave no chat to correct it in.
 pub(crate) async fn start(data: &Path) -> Result<Vec<String>> {
     let database = data.join("core.sqlite");
-    let mut stored = Vec::new();
+    let (mut stored, mut on) = (Vec::new(), Vec::new());
     if database.is_file() {
         let options = SqliteConnectOptions::new()
             .filename(&database)
@@ -473,11 +499,20 @@ pub(crate) async fn start(data: &Path) -> Result<Vec<String>> {
         .await?;
         if known {
             stored = rows(&mut conn).await?;
+            on = kept(&mut conn).await?;
         }
         conn.close().await?;
     }
     let mut guard = LAYER.write().unwrap();
     let layer = guard.as_mut().ok_or("settings are not loaded")?;
+    on.retain(|name| matches!(layer.base.text(name), Ok(None)));
+    if !on.is_empty() {
+        layer.base = layer
+            .base
+            .with(on.iter().map(|name| (name.as_str(), "true")));
+        // What this Host reads is known by reading it.
+        Settings::read(&layer.base)?;
+    }
     let mut notices = Vec::new();
     stored.retain(|row| {
         let reads = spec(&row.key).is_some_and(|spec| spec.variable().is_some())
@@ -694,6 +729,40 @@ pub(crate) fn objection(spec: &Spec, next: &[Stored], changed: &Stored) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_host_that_had_plugins_on_keeps_them_on() {
+        crate::commands::tests::opened("kept-switches", async |db| {
+            assert_eq!(kept(db).await?, [] as [String; 0]);
+            // The store of a start before the switch was off by default, before it is migrated and after.
+            sqlx::raw_sql(
+                r#"DELETE FROM _sqlx_migrations WHERE version>=251;
+                 INSERT INTO core_meta(key,value) VALUES('plugin-install:env','{"namespace":"official.env"}')"#,
+            )
+            .execute(&mut *db)
+            .await?;
+            assert_eq!(kept(db).await?, [] as [String; 0]);
+            sqlx::raw_sql(
+                r#"INSERT INTO core_meta(key,value) VALUES('plugin-install:joins','{"namespace":"mine","participation":{}}')"#,
+            )
+            .execute(&mut *db)
+            .await?;
+            let both = [
+                "PLUGIN_SYSTEM_ENABLED",
+                "CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED",
+            ];
+            assert_eq!(kept(db).await?, both);
+            sqlx::raw_sql(include_str!("../../migrations/0251_kept_switches.sql"))
+                .execute(&mut *db)
+                .await?;
+            sqlx::raw_sql("DELETE FROM core_meta WHERE key LIKE 'plugin-install:%'")
+                .execute(&mut *db)
+                .await?;
+            assert_eq!(kept(db).await?.len(), 2);
+            Ok(())
+        })
+        .await;
+    }
 
     fn stored(key: &str, scope: &str, id: &str, value: &str) -> Stored {
         Stored {

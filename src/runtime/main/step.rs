@@ -309,7 +309,10 @@ pub async fn prepare(
                             &mut parsed.result,
                         )
                         .await?;
-                        if let Some(most) = crate::settings::get().limits.output_characters {
+                        // What a worker ends with is its result, and is kept whole (upstream bounds it in `ChatService` only).
+                        if let Some(most) = crate::settings::get().limits.output_characters
+                            && !child(conn, exec).await?
+                        {
                             for field in ["content", "text"] {
                                 if let Some(text) = parsed.result[field].as_str()
                                     && text.chars().count() > most
@@ -648,6 +651,16 @@ fn retool(
         };
     }
     Ok(())
+}
+
+/// Whether the turn is a worker's.
+async fn child(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work WHERE r.execution=? AND w.parent IS NOT NULL)",
+    )
+    .bind(exec)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Whether an ordinary turn belongs to a session that is over. Work ends by its own state.
