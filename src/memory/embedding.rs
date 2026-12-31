@@ -200,18 +200,27 @@ pub async fn start(store: &mut Store, cfg: Config) -> Result<Option<tokio::task:
         let mut tick = tokio::time::interval(Duration::from_millis(300));
         loop {
             tick.tick().await;
-            let step = async {
-                if writer::needs(&store, &profile).await? {
-                    let job = write(&store, Change::Documents(profile.clone())).await?;
-                    if let Some(id) = job["logical"].as_str() {
-                        run(&store, id).await?;
+            // Ready batches drain without waiting for the next poll; the first one that does not
+            // finish leaves the rest to it.
+            loop {
+                let step = async {
+                    if writer::needs(&store, &profile).await? {
+                        let job = write(&store, Change::Documents(profile.clone())).await?;
+                        if let Some(id) = job["logical"].as_str() {
+                            return Ok(run(&store, id).await?["state"] == "done");
+                        }
+                    }
+                    Ok::<bool, Box<dyn std::error::Error + Send + Sync>>(false)
+                }
+                .await;
+                match step {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) => {
+                        eprintln!("Embedding worker: {e}");
+                        break;
                     }
                 }
-                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-            }
-            .await;
-            if let Err(e) = step {
-                eprintln!("Embedding worker: {e}");
             }
         }
     })))

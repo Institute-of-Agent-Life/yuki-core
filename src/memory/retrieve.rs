@@ -3,7 +3,7 @@ use super::{
     rank::{self, Hit},
     scope::{self, Reader},
 };
-use crate::{Result, store::Store};
+use crate::{Result, store::Store, tools::contract::Refusal};
 use chrono::DateTime;
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
@@ -68,13 +68,10 @@ async fn authorized(
     let reader = Reader::at(conn, &q.execution, &q.actor, false, false).await?;
     let ids = scope::visible(conn, &reader, None, "", i64::MAX).await?;
     let ids = serde_json::to_string(&ids)?;
-    match target {
-        Some(t) => t.select(conn, &reader, &q.execution, &ids).await,
-        None => Ok(ids),
-    }
+    super::search_tool::within(conn, target, &reader, &q.execution, ids).await
 }
-/// search_memory without a query: the memories in scope, newest first, in the shape a search
-/// returns.
+/// search_memory without a query: the memories in scope, most important first, in the shape a
+/// search returns.
 pub(super) async fn recent(
     store: &Store,
     q: &Query,
@@ -95,7 +92,7 @@ pub(super) async fn recent(
         .bind(end)
         .fetch_one(&mut *tx)
         .await?;
-    let rows = sqlx::query(&format!("{ELIGIBLE} ORDER BY d.number DESC LIMIT ?4"))
+    let rows = sqlx::query(&format!("{ELIGIBLE} ORDER BY d.importance DESC,coalesce(d.confidence,0) DESC,d.created_at DESC,d.number LIMIT ?4"))
         .bind(&ids)
         .bind(start)
         .bind(end)
@@ -106,12 +103,12 @@ pub(super) async fn recent(
         .iter()
         .map(|r| {
             let h = hit(r)?;
-            Ok(json!({"fact_id":h.number,"revision":h.revision,"fact":h.id,"text":h.text,"conflict_state":h.conflict,"key":h.key,"selection_reason":"recent"}))
+            Ok(json!({"fact_id":h.number,"revision":h.revision,"fact":h.id,"text":h.text,"conflict_state":h.conflict,"key":h.key,"selection_reason":"listed"}))
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(
         json!({"items":items,"mode":"list","authorized":count,"stale_count":0,"approximate":false,
-        "truncated":count>i64::try_from(items.len())?,"partial_failure":false}),
+        "candidate_truncated":false,"truncated":count>i64::try_from(items.len())?,"partial_failure":false}),
     )
 }
 pub async fn retrieve(store: &Store, q: &Query) -> Result<Value> {
@@ -124,7 +121,6 @@ pub(super) async fn scoped(
 ) -> Result<Value> {
     let text = rank::normalize(&q.text);
     if text.is_empty()
-        || text.chars().count() > 8192
         || q.operation.trim().is_empty()
         || !(1..=200).contains(&q.candidates)
         || q.limit == 0
@@ -171,7 +167,14 @@ pub(super) async fn scoped(
     let mut tx = store.readers().begin().await?;
     let ids = authorized(&mut tx, q, target).await?;
     let eligible = format!("WITH eligible AS MATERIALIZED ({ELIGIBLE})");
-    let (count,lexical_missing):(i64,i64)=sqlx::query_as(&format!("{eligible} SELECT count(*),count(*)-count(f.rowid) FROM eligible d LEFT JOIN memory_retrieval_fts f ON f.rowid=d.number")).bind(&ids).bind(start).bind(end).fetch_one(&mut *tx).await?;
+    // A search without its index is refused by one stable code; it never falls back to a scan.
+    let (count,lexical_missing):(i64,i64)=sqlx::query_as(&format!("{eligible} SELECT count(*),count(*)-count(f.rowid) FROM eligible d LEFT JOIN memory_retrieval_fts f ON f.rowid=d.number")).bind(&ids).bind(start).bind(end).fetch_one(&mut *tx).await.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+        if e.to_string().contains("memory_retrieval_fts") {
+            Refusal::new("memory_index_unavailable", "记忆索引暂不可用").into()
+        } else {
+            e.into()
+        }
+    })?;
     let mut flags = Flags {
         eligible: count,
         covered: 0,
@@ -302,9 +305,10 @@ pub(super) async fn scoped(
         h.lexical = scores.get(id).copied();
         h.lexical.is_some() || h.semantic.is_some()
     });
+    let candidate_truncated = flags.truncated;
     flags.truncated |= hits.len() > q.limit;
     let items = rank::global(hits, &text, q.limit);
-    let mut result = json!({"items":items,"mode":if index.is_some(){"hybrid"}else{"lexical-only"},"authorized":flags.eligible,"covered":if index.is_some(){Some(flags.covered)}else{None},"stale":flags.stale>0,"stale_count":flags.stale,"lexical_missing":flags.lexical_missing,"backend":if index.is_none(){"lexical"}else if q.backend==Backend::Vec1{"vec1"}else{"exact"},"approximate":flags.approximate,"truncated":flags.truncated,"partial_failure":flags.lexical_missing>0||index.is_some()&&(flags.provider_failed||flags.covered<flags.eligible),"provider_failure":flags.provider_failed});
+    let mut result = json!({"items":items,"mode":if index.is_some(){"hybrid"}else{"lexical-only"},"authorized":flags.eligible,"covered":if index.is_some(){Some(flags.covered)}else{None},"stale":flags.stale>0,"stale_count":flags.stale,"lexical_missing":flags.lexical_missing,"backend":if index.is_none(){"lexical"}else if q.backend==Backend::Vec1{"vec1"}else{"exact"},"approximate":flags.approximate,"candidate_truncated":candidate_truncated,"truncated":flags.truncated,"partial_failure":flags.lexical_missing>0||index.is_some()&&(flags.provider_failed||flags.covered<flags.eligible),"provider_failure":flags.provider_failed});
     if q.explain
         && count > 0
         && let Some(index) = &index

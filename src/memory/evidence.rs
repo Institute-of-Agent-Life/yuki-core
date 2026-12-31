@@ -66,7 +66,12 @@ pub async fn event_proof(conn: &mut SqliteConnection, id: i64, quote: &str) -> R
         .filter_map(|s| s["text"].as_str())
         .collect();
     let text = texts.join("");
-    let source = if raw["text"].as_str().is_some_and(|s| s.contains(quote)) || text.contains(quote)
+    let source = if raw["text"].as_str().is_some_and(|s| s.contains(quote))
+        || text.contains(quote)
+        || (raw["text"].is_string()
+            && crate::context::event::shown_text(conn, id, row.try_get("envelope")?)
+                .await?
+                .contains(quote))
     {
         raw
     } else {

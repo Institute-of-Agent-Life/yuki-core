@@ -1,7 +1,9 @@
 """Exercise the original-author proof and item-level staging boundaries."""
 
 import json
-from tests.harness.compact import Owner
+from tests.harness.compact import Owner, call, reply
+from tests.harness.memory_recall import World, group
+from tests.peers.chat.recorder import Recorder
 
 
 def run(ctx):
@@ -60,4 +62,91 @@ def run(ctx):
         ctx.equal("input validation and retries never start model purchases", o.rows("SELECT count(*) FROM model_attempts"), [(0,)])
     ctx.write("reviewed-quality-plan.json", {"stale": old_review, "applied": current_review})
     ctx.write("schema-retry-bounds.json", {"mode": "operator", "model_attempts": 0})
-    return {"dry_run": plan, "created": accepted, "corrected": change}
+    basis = provenance(ctx)
+    return {"dry_run": plan, "created": accepted, "corrected": change, "basis": basis}
+
+
+def provenance(ctx):
+    """What a saved memory rests on: a statement or a request, the message behind it, and the words quoted."""
+    w = World(ctx, "distill-basis")
+    o = w.o
+    with o.svc.running():
+        # The gateway stores Yuki's own mention as a marker with its range; the model reads "@Agent".
+        o.seq += 1
+        called = o.op("ingress", "record", json.dumps({
+            "source": "mention-1", "account": o.user["account"], "bot_stage": o.bot["assignment"], "reply_bot": "100",
+            "kind": "message", "occurred": 100 * o.seq, "observed": 100 * o.seq, "space": group(720),
+            "text": "[提及Agent] 叫我宝宝", "segments": [
+                {"type": "mention", "account": o.bot["account"], "native": "100", "label": "Agent",
+                 "span": {"segment": 0, "start": 0, "end": 9}}, {"type": "text", "text": " 叫我宝宝"}]}, ensure_ascii=False),
+            "--accept")["event"]
+        typed = w.say("me", "[提及Agent] 叫我宝宝", group(720))
+        ex = o.op("ingress", "claim", called)["execution"]
+
+        def quoted(key, event, quote, ok=True):
+            return o.svc.command("operator", "memory", "edit", ex, o.actor, key, json.dumps({
+                "action": "add", "subject": {"kind": "person", "person": o.actor}, "fact_key": key, "body": "希望被叫宝宝",
+                "evidence": [{"kind": "event", "id": event, "quote": quote}]}), accepted=ok)
+        for key, quote in (("as-read", "@Agent 叫我宝宝"), ("as-stored", "[提及Agent] 叫我宝宝"), ("words", "叫我宝宝")):
+            quoted(key, called, quote)
+        quoted("other-words", called, "@Agent 叫你宝宝", ok=False)
+        quoted("typed-marker", typed, "@Agent 叫我宝宝", ok=False)
+        ctx.equal("a quote may use Yuki's mention as the model read it or as stored, never a typed marker or other words",
+                  o.rows("SELECT f.fact_key,e.quote FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact ORDER BY f.number"),
+                  [("as-read", "@Agent 叫我宝宝"), ("as-stored", "[提及Agent] 叫我宝宝"), ("words", "叫我宝宝")])
+        counts = "SELECT (SELECT count(*) FROM memory_facts),(SELECT count(*) FROM memory_versions),(SELECT count(*) FROM memory_operations)"
+        before = o.rows(counts)
+        for action, extra in (("correct", {"body": "改"}), ("retract", {}),
+                              ("restore", {"evidence": [{"kind": "event", "id": called, "quote": "叫我宝宝"}]})):
+            o.svc.command("operator", "memory", "edit", ex, o.actor, "missing-" + action, json.dumps({
+                "action": action, "fact": "no-such-fact", "revision": 1, "proof": "0", **extra}), accepted=False)
+        ctx.equal("correcting, withdrawing or restoring a missing fact writes nothing", o.rows(counts), before)
+
+    with Recorder() as model:
+        o.config(model, binding=False)
+
+        def turn(text, *calls, read=None):
+            """One turn that makes these calls at once; an edit follows a read of its fact in the same turn."""
+            event = w.say("me", text, accept=True)
+            _, q = o.wire(model)
+            if read is not None:
+                reply(q, calls=[call("read-%d" % event, "search_memory", {"fact_id": read})])
+                _, q = o.wire(model)
+            reply(q, calls=[call("%d-%d" % (event, i), name, args) for i, (name, args) in enumerate(calls)])
+            wire, q = o.wire(model)
+            results = {m["tool_call_id"]: json.loads(m["content"]) for m in wire["messages"] if m.get("tool_call_id")}
+            reply(q, "")
+            o.finished(event)
+            return [results["%d-%d" % (event, i)] for i in range(len(calls))]
+
+        def basis(number):
+            """The fact's text, whether it rests on a request, and each message behind it with its own basis."""
+            return (o.rows("SELECT v.body,(SELECT a.authority FROM memory_attributions a WHERE a.fact=f.id) FROM memory_facts f"
+                           " JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision WHERE f.number=?", number)[0],
+                    o.rows("SELECT e.quote,e.attribution FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact"
+                           " WHERE f.number=? ORDER BY e.id", number))
+        me = {"target": {"person_id": o.actor}}
+        kept = {}
+        with o.svc.running():
+            text = "我在杭州工作，周末去爬山。请记住我喝茶不加糖。"
+            saved = turn(text, ("save_memory", {**me, "content": "在杭州工作"}),
+                         ("save_memory", {**me, "content": "周末去爬山", "user_requested": False}),
+                         ("save_memory", {**me, "content": "喝茶不加糖", "user_requested": True}))
+            ctx.equal("one message gives observations and a request, each with its own basis",
+                      [basis(r.get("fact_id")) for r in saved],
+                      [(("在杭州工作", None), [(text, None)]), (("周末去爬山", None), [(text, None)]),
+                       (("喝茶不加糖", "explicit"), [(text, "explicit")])])
+            for update, asked in (("我已经搬回上海了。", False), ("请把我的住址改为上海。", True)):
+                original = "我住杭州。" if asked else "请记住我住杭州。"
+                first, last = (None, "explicit") if asked else ("explicit", None)
+                (created,) = turn(original, ("save_memory", {**me, "content": "住杭州", "user_requested": not asked}))
+                number = created["fact_id"]
+                edit = {"action": "correct", "fact_id": number, "content": "住上海", **({"user_requested": True} if asked else {})}
+                turn(update, ("edit_memory", edit), read=number)
+                kept[update] = basis(number)
+                ctx.equal("a correction keeps the old evidence and adds its own message: " + update,
+                          kept[update], (("住上海", last), [(original, first), (update, last)]))
+                turn("请忘了我的住址。", ("edit_memory", {"fact_id": number, "action": "invalidate"}), read=number)
+                ctx.equal("a withdrawal follows the correction: " + update,
+                          o.rows("SELECT status FROM memory_facts WHERE number=?", number), [("retracted",)])
+    return kept

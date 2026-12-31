@@ -11,7 +11,8 @@ pub struct Reader {
     pub admin: bool,
     pub delegated: bool,
     /// A SELF turn: Yuki herself in the one conversation the operator registered it for. It reads
-    /// and writes only SELF memory and cites only its own tool results.
+    /// SELF memory and, in a group, that group's memories and its members' memories of that group;
+    /// it writes only SELF memory and cites only its own tool results.
     pub myself: bool,
 }
 impl Reader {
@@ -91,9 +92,11 @@ pub async fn visible(
        (f.kind='person' AND (owner.id=?3 OR owner.id IN(SELECT person FROM peers)))
        OR (f.kind='group' AND f.space IN(SELECT space FROM spaces))
        OR (f.kind='person_group' AND f.space IN(SELECT space FROM spaces) AND (owner.id,f.space) IN(SELECT person,space FROM relations))
+       OR (?8 AND f.kind IN('group','person_group') AND f.space=(SELECT space FROM entries WHERE id=?4)
+         AND (f.kind='group' OR (owner.id,f.space) IN(SELECT person,space FROM relations)))
        OR (f.kind='self' AND (f.visibility='global' OR f.visibility_entry=?4))
        OR (?5 AND f.kind!='self' AND EXISTS(SELECT 1 FROM memory_evidence original WHERE original.fact=f.id AND original.entry=?4 AND original.quote IS NOT NULL)))
-     ORDER BY f.id LIMIT ?7").bind(id).bind(cursor).bind(&r.root).bind(&r.base.home).bind(r.admin).bind(r.delegated).bind(limit).fetch_all(conn).await?;
+     ORDER BY f.id LIMIT ?7").bind(id).bind(cursor).bind(&r.root).bind(&r.base.home).bind(r.admin).bind(r.delegated).bind(limit).bind(r.myself).fetch_all(conn).await?;
     Ok(rows)
 }
 pub async fn writable(conn: &mut SqliteConnection, r: &Reader, id: &str) -> Result<()> {

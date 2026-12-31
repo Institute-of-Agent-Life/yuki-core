@@ -333,6 +333,9 @@ async fn save(
         matches!(s.about, About::Person(_)) && requested(conn, r, exec, s.user_requested).await?;
     commit(conn, r, exec, op, &edit, explicit).await
 }
+fn worded(source: &Source) -> bool {
+    matches!(source, Source::Event { quote, .. } if !quote.trim().is_empty())
+}
 async fn commit(
     conn: &mut SqliteConnection,
     r: &Reader,
@@ -341,6 +344,9 @@ async fn commit(
     edit: &Edit,
     explicit: bool,
 ) -> Result<Value> {
+    let last: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM memory_evidence")
+        .fetch_one(&mut *conn)
+        .await?;
     let mut receipt = facts::edit(conn, r, exec, &r.actor, op, edit, false).await?;
     let id = receipt["fact"].as_str().ok_or("fact receipt missing")?;
     // A correction changes the current basis without rewriting the author's past evidence.
@@ -352,12 +358,11 @@ async fn commit(
         .bind(id)
         .execute(&mut *conn)
         .await?;
-        if matches!(edit, Edit::Add { .. }) {
-            sqlx::query("UPDATE memory_evidence SET attribution='explicit' WHERE fact=?")
-                .bind(id)
-                .execute(&mut *conn)
-                .await?;
-        }
+        sqlx::query("UPDATE memory_evidence SET attribution='explicit' WHERE fact=? AND id>?")
+            .bind(id)
+            .bind(last)
+            .execute(&mut *conn)
+            .await?;
     } else if matches!(edit, Edit::Correct { .. }) {
         sqlx::query("DELETE FROM memory_attributions WHERE fact=? AND authority='explicit' AND supersedes IS NULL")
             .bind(id)
@@ -420,10 +425,12 @@ async fn act(
             body: content.clone(),
             confidence: None,
             metadata: Some(super::metadata::Patch::default()),
-            evidence: if evidence.given() {
-                vec![original_event(conn, exec, op, evidence).await?]
-            } else {
-                vec![]
+            // Omitted evidence is the current message, as for a new memory; a turn with no message
+            // of its own, or one without words, corrects without adding any.
+            evidence: match original_event(conn, exec, op, evidence).await {
+                Ok(source) if evidence.given() || worded(&source) => vec![source],
+                Err(e) if evidence.given() => return Err(e),
+                _ => vec![],
             },
         },
         _ => Edit::Retract {

@@ -298,7 +298,8 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     .as_object()
                     .is_some_and(|o| o.iter().any(|(k, v)| k != "fact_id" && !v.is_null()));
                 if others {
-                    return Err(invalid(
+                    return Err(Refusal::new(
+                        "invalid_arguments",
                         "fact_id 读取单条记忆时不要再给 query、target、limit 或时间范围",
                     ));
                 }
@@ -324,7 +325,10 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     }
                 };
                 Request::SearchMemory(search_tool::Request {
-                    query: text(args, "query"),
+                    // A blank query asks for the listing, as no query does.
+                    query: text(args, "query")
+                        .map(|q| q.trim().to_owned())
+                        .filter(|q| !q.is_empty()),
                     target,
                     limit: args["limit"].as_u64().map(|n| n as usize),
                     purpose: None,
@@ -831,18 +835,21 @@ mod tests {
             lower(Builtin::SearchMemory, &json!({"fact_id":3,"query":null})),
             Ok(Request::Memory(memory::Request::Read(3)))
         ));
-        for args in [
-            json!({"fact_id":3,"query":"q"}),
-            json!({"fact_id":3,"limit":5}),
-            json!({"fact_id":3,"target":{"self":true}}),
-            json!({"fact_id":0}),
+        for (args, code) in [
+            (json!({"fact_id":3,"query":"q"}), "invalid_arguments"),
+            (json!({"fact_id":3,"limit":5}), "invalid_arguments"),
+            (
+                json!({"fact_id":3,"target":{"self":true}}),
+                "invalid_arguments",
+            ),
+            (json!({"fact_id":0}), "tool_input_validation_failed"),
         ] {
             assert_eq!(
                 lower(Builtin::SearchMemory, &args)
                     .err()
                     .map(|r| r.error)
                     .as_deref(),
-                Some("tool_input_validation_failed")
+                Some(code)
             );
         }
     }

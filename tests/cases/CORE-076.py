@@ -1,7 +1,9 @@
 """A later explicit approval, never a model/tool/quote, authorizes own erasure."""
 
 import json
+import sqlite3
 import uuid
+from contextlib import closing
 from tests.harness.compact import Owner
 
 
@@ -56,6 +58,28 @@ def run(ctx):
         o.svc.command("operator", "privacy", "acquire", "sleeping", "late-preview", str(original), accepted=False)
         ctx.equal("late attempt cannot read an erased event", o.rows(
             "SELECT count(*) FROM events e WHERE id=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)", original), [(0,)])
+    # An administrative receipt an older release left half written: the erasure must read every one to redact it.
+    kept = ("SELECT (SELECT enabled FROM persons WHERE id=?1),(SELECT group_concat(envelope) FROM events WHERE raw_actor=?1),"
+            "(SELECT count(*) FROM forgotten_people),(SELECT count(*) FROM source_erasure_requests)")
+
+    def receipts(sql, *args):
+        with closing(sqlite3.connect(o.svc.data / "core.sqlite")) as db:
+            db.execute(sql, args)
+            db.commit()
+    receipts("INSERT INTO core_meta(key,value) VALUES('control-receipt:legacy',?)", '{"source_person":"' + outsider)
+    before = o.rows(kept, outsider)
+    with o.svc.running():
+        o.svc.command("operator", "privacy", "forget", "forget-outsider", outsider, accepted=False)
+        ctx.equal("a stored receipt that is not JSON rolls the whole erasure back", o.rows(kept, outsider), before)
+        ctx.check("the person is still there after the refused erasure", before[0][0] == 1 and "确认" in before[0][1])
+    receipts("DELETE FROM core_meta WHERE key='control-receipt:legacy'")
+    with o.svc.running():
+        o.op("privacy", "forget", "forget-outsider", outsider)
+        ctx.equal("the same erasure succeeds once the receipt is readable", o.rows("SELECT enabled FROM persons WHERE id=?", outsider), [(0,)])
+    ctx.witness("tests/unit/test_privacy_preparation.py::test_invalid_legacy_json_rolls_back_entire_privacy_transaction",
+                "a stored receipt that is not JSON rolls the whole erasure back",
+                "the person is still there after the refused erasure",
+                "the same erasure succeeds once the receipt is readable")
     ctx.write("offline-owner-obligations.json", {"pending": report["owners_pending"]})
     ctx.write("late-callback-denials.json", {"revoked_event": original, "watermark": report["watermark"]})
     return report
