@@ -565,6 +565,8 @@ pub async fn launch(
                     callbacks.spawn(async move{
                         let r=if matches!(method.as_str(),"llm.complete"|"llm.result") {
                             super::aux_model::callback(&s,&l.plugin,&l.generation,&method,msg["params"].clone()).await
+                        } else if method=="vision.analyze" {
+                            super::vision::plugins::callback(&s,&l.plugin,&l.generation,msg["params"].clone()).await
                         } else if method.starts_with("notification.") {
                             super::notification::callback(&s,&l.plugin,&l.generation,&method,msg["params"].clone()).await
                         } else if method.starts_with("control.") {

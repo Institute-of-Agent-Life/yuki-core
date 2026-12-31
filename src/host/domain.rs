@@ -330,9 +330,10 @@ async fn inbound(
     )
     .await?;
     if created && let Some(event) = result["event"].as_i64() {
-        crate::media::previews::record(conn, event, &previews).await?;
         if p["kind"] == "edit" {
-            crate::media::previews::edited(conn, event).await?;
+            crate::media::previews::edited(conn, event, &previews).await?;
+        } else {
+            crate::media::previews::record(conn, event, &previews).await?;
         }
     }
     if let Some(identity) = media {
@@ -372,6 +373,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             Ok(Value::Null)
         }
         Change::Sticker(change) => super::stickers::apply(conn, change).await,
+        Change::Vision(change) => super::vision::plugins::apply(conn, change).await,
         Change::CommandDone(event, state) => {
             sqlx::query("UPDATE host_command_events SET state=? WHERE event=? AND state='queued'")
                 .bind(state)

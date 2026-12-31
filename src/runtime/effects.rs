@@ -134,6 +134,16 @@ pub(crate) async fn authorize_resume(
     authorize_run(conn, execution, &actor, true, true).await
 }
 
+/// The execution's Work is paused: nothing more goes out for it, and the run is kept for the resume.
+#[derive(Debug)]
+pub(crate) struct Suspended;
+impl std::fmt::Display for Suspended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Work independently suspended")
+    }
+}
+impl std::error::Error for Suspended {}
+
 async fn authorize_run(
     conn: &mut SqliteConnection,
     execution: &str,
@@ -147,7 +157,7 @@ async fn authorize_run(
         crate::host::plugin_sessions::authorize(conn, execution).await?;
         crate::host::notification::authorize(conn, execution).await?;
     }
-    if dispatch && !resuming && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM executions x JOIN work_suspensions s ON s.work=x.work_id WHERE x.id=?)").bind(execution).fetch_one(&mut *conn).await?{return Err("Work independently suspended".into());}
+    if dispatch && !resuming && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM executions x JOIN work_suspensions s ON s.work=x.work_id WHERE x.id=?)").bind(execution).fetch_one(&mut *conn).await?{return Err(Suspended.into());}
     let erased = crate::privacy::source::execution_erased(conn, execution, None).await?;
     if erased {
         return Err("execution source erased".into());

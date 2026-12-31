@@ -38,6 +38,8 @@ const RECORD: &str = "operation.json";
 /// The first file of such a directory. One that holds anything without it was not made by a run.
 const BEGUN: &str = "begun.json";
 /// What a conversion of the model file is about to install, beside it until both files are there.
+/// The names of the model settings a conversion without a database left out. It has no receipt that says them.
+const LEFT_OUT: &str = "model-settings-left-out.json";
 const CONVERSION: &str = ".python-upgrade-models.json";
 /// What a run makes there, each SQLite file with whatever SQLite puts beside it.
 const DATABASES: [&str; 3] = ["source.sqlite", CORE, HISTORY];
@@ -953,12 +955,17 @@ impl Models {
         converted.fits(&self.source, &self.directory)?;
         Ok(Some(converted))
     }
-    /// Convert and install the file unless its new form is there; what that left out.
-    fn bring(&self) -> Result<Vec<String>> {
+    /// Convert and install the file unless its new form is there; what that left out. The names are written in
+    /// `data` first: once the new form is there, nobody can tell them any more.
+    fn bring(&self, data: &Path) -> Result<Vec<String>> {
         self.recover()?;
         let Some(converted) = self.converted()? else {
             return Ok(Vec::new());
         };
+        if !converted.left_out.is_empty() {
+            let names = serde_json::to_vec_pretty(&json!({"left_out":converted.left_out}))?;
+            publish(data, "new", &[(LEFT_OUT, names.as_slice())])?;
+        }
         self.install(
             &converted,
             &crate::host::personal::credentials::random::<24>()?,
@@ -1039,13 +1046,25 @@ pub(crate) struct Mark<'a> {
     pub accepted: bool,
 }
 
+/// Say which file of the data directory has the names of what was left out, if there are any.
+fn name_file(report: &mut Value, file: &str) {
+    if report["left_out"]
+        .as_array()
+        .is_some_and(|names| !names.is_empty())
+    {
+        report["left_out_in"] = json!(format!("data/{file}"));
+    }
+}
+
 /// No Python database is here. One that was set up and never started has only a model file for a new form.
-fn nothing_there(models: &Models) -> Result<Value> {
+fn nothing_there(data: &Path, models: &Models) -> Result<Value> {
     let mut left_out = Vec::new();
     if deployment::needed(&models.source) {
-        left_out = models.bring()?;
+        left_out = models.bring(data)?;
     }
-    Ok(json!({"status":"no_python_database","left_out":left_out}))
+    let mut report = json!({"status":"no_python_database","left_out":left_out});
+    name_file(&mut report, LEFT_OUT);
+    Ok(report)
 }
 
 /// One order for everything that writes here: the directory's lock, the Python Bot's lock, and only then what
@@ -1057,7 +1076,7 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
     // would otherwise convert the same model file.
     if !data.try_exists()? {
         if !deployment::needed(&models.source) {
-            return nothing_there(&models);
+            return nothing_there(data, &models);
         }
         match fs::create_dir(data) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
@@ -1106,7 +1125,7 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
             // A Host already owned this directory, and did not get there by an upgrade.
             return Ok(json!({"status":"host_present"}));
         }
-        return nothing_there(&models);
+        return nothing_there(data, &models);
     }
     let accepted = env::var(ACCEPT).is_ok_and(|value| {
         ["yes", "true", "1"].contains(&value.trim().to_ascii_lowercase().as_str())
@@ -1174,6 +1193,7 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
     }
     let mut report = operation.place(&source, &models).await?;
     report["status"] = json!("complete");
+    name_file(&mut report, RECEIPT);
     Ok(report)
 }
 
@@ -1188,6 +1208,7 @@ async fn finished(
     models: &Models,
 ) -> Result<Value> {
     let mut left_out = json!([]);
+    let mut names = RECEIPT;
     let mut receipt = match (receipt, unfinished) {
         (Some(receipt), None) => receipt,
         (Some(receipt), Some(operation)) => {
@@ -1238,9 +1259,11 @@ async fn finished(
     }
     models.recover()?;
     if !models.target().try_exists()? {
-        left_out = json!(models.bring()?);
+        left_out = json!(models.bring(data)?);
+        names = LEFT_OUT;
     }
     let mut report = json!({"status":"complete","replayed":true,"left_out":left_out});
+    name_file(&mut report, names);
     if touched {
         report["the_previous_image_opened_its_database_again"] = json!(true);
     }

@@ -70,6 +70,7 @@ pub async fn prepare(
     let prior=sqlx::query("SELECT r.id,r.ordinal,r.request_json,p.id AS attempt,p.state,p.response,p.diagnostic,p.hop,p.usage_json,r.request_chain,r.continuation,
       coalesce(p.hop_request,r.request_json) AS sent FROM model_requests r LEFT JOIN model_attempts p ON p.logical=r.id WHERE r.activation=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1")
         .bind(&activation).fetch_optional(&mut *conn).await?;
+    super::observed::join(conn, exec).await?;
     let fresh: Vec<i64> = sqlx::query_scalar(
         "SELECT event FROM main_inputs WHERE execution=? AND NOT consumed ORDER BY event",
     )
@@ -92,6 +93,7 @@ pub async fn prepare(
     let mut original_logical = None;
     let mut refused = None;
     let mut private = None;
+    let mut observed = Vec::new();
     // The hop whose protocol the conversation is held in: the one that answered the previous
     // request, or the head for a first request.
     let mut shape = (0, cfg.clone());
@@ -261,7 +263,10 @@ pub async fn prepare(
                     if fresh.is_empty() && crate::work::pause(conn, exec, &logical).await? {
                         return Ok(Value::Null);
                     }
-                    if crate::work::wait::settle(conn, exec, &logical).await? {
+                    if !fresh.is_empty() {
+                        // What was said while it chose to wait is read first, and it may wait again.
+                        crate::work::wait::forgo(conn, exec, &logical).await?;
+                    } else if crate::work::wait::settle(conn, exec, &logical).await? {
                         return Ok(Value::Null);
                     }
                     if !continue_turn && crate::work::settle(conn, exec, &logical, None).await? {
@@ -347,6 +352,10 @@ pub async fn prepare(
                 &format!("\n\n<runtime_context>\n{state}\n</runtime_context>\n\n"),
             )?;
         }
+        observed = super::observed::read(conn, exec, zone).await?;
+        for (_, line) in &observed {
+            p.user(&mut body, line)?;
+        }
         if !fresh.is_empty() {
             p.user(&mut body, &material.text)?;
         }
@@ -376,6 +385,9 @@ pub async fn prepare(
         private = last;
         if !inbox.is_empty() {
             work["private_inbox"] = json!(inbox);
+        }
+        if let Some(first) = crate::work::original_request(conn, exec).await? {
+            work["original_request"] = first;
         }
         material.context.push(work);
         // Child agents, plugin and extraction turns carry no layers. A layer that fails to render
@@ -566,6 +578,7 @@ pub async fn prepare(
     if let Some(last) = private {
         crate::work::private_sent(conn, exec, last).await?;
     }
+    super::observed::sent(conn, exec, &observed).await?;
     sqlx::query("UPDATE main_inputs SET consumed=1 WHERE execution=?")
         .bind(exec)
         .execute(&mut *conn)
@@ -623,8 +636,10 @@ async fn left(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
     .await?)
 }
 
-/// Whether the Host admits this private request into a Work before the batch is paired: its first
-/// batch holding a call that is neither send nor a Work control, unless the model starts a Work in it. Group chat, children, Work runs and automation are never admitted.
+/// Whether the Host admits this request into a Work before the batch is paired: its first batch
+/// holding a call that is neither send nor a Work control, unless the model starts a Work in it.
+/// In a group only what was said to the Bot is admitted (upstream `admit_business_segment`);
+/// children, Work runs and automation never are.
 async fn admit(
     conn: &mut SqliteConnection,
     cfg: &Config,
@@ -635,13 +650,16 @@ async fn admit(
     if crate::work::bound(conn, exec).await?.is_some() {
         return Ok(false);
     }
-    let event: Option<i64> = sqlx::query_scalar("SELECT x.source FROM executions x JOIN events e ON e.id=x.source JOIN entries d ON d.id=e.entry_id WHERE x.id=? AND x.origin IS NULL AND x.work_id IS NULL AND d.scope='private'")
+    let said: Option<(i64, bool, String)> = sqlx::query_as("SELECT x.source,d.scope='private',e.envelope FROM executions x JOIN events e ON e.id=x.source JOIN entries d ON d.id=e.entry_id WHERE x.id=? AND x.origin IS NULL AND x.work_id IS NULL")
         .bind(exec)
         .fetch_optional(&mut *conn)
         .await?;
-    let Some(event) = event else {
+    let Some((event, private, envelope)) = said else {
         return Ok(false);
     };
+    if !private && !crate::ingress::addressed::stored(conn, &envelope).await? {
+        return Ok(false);
+    }
     let calls: Vec<(String, String)> = sqlx::query_as("SELECT CASE WHEN o.action='external' THEN o.target ELSE o.action END,o.payload FROM model_tool_intents i JOIN operations o ON o.namespace=i.execution AND o.operation_id=i.operation_id WHERE i.logical=? AND i.paired_receipt IS NULL")
         .bind(logical)
         .fetch_all(&mut *conn)
