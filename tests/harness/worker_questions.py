@@ -1,11 +1,13 @@
 """CORE-064: a worker's question, report and end against a parent that is live, waiting or over. Each scene's calls are
-those of the upstream test it witnesses in test_subagent_lifecycle.py; the case passes its Bench and helpers in."""
+those of the upstream test it witnesses in test_subagent_lifecycle.py or test_work_settlement_writer.py; the case passes
+its Bench and helpers in."""
 
 import time
 
 from tests.harness.compact import call, reply
 
 NODE = "tests/unit/test_subagent_lifecycle.py::test_"
+SETTLED = "tests/unit/test_work_settlement_writer.py::test_"
 
 
 def finish(id, result=None):
@@ -88,8 +90,8 @@ def scenes(Bench, results, texts, armed):
             return self.o.rows("SELECT * FROM work_nodes WHERE id=?", work), self.o.rows(
                 "SELECT execution FROM work_runs WHERE work=?", work)
 
-        def witness(self, node, *whats):
-            self.ctx.witness(NODE + node, *(f"{self.s.name} behaviour: {what}" for what in whats))
+        def witness(self, node, *whats, file=NODE):
+            self.ctx.witness(file + node, *(f"{self.s.name} behaviour: {what}" for what in whats))
 
     def staged(path, *parts):
         def scenario(ctx, s):
@@ -224,6 +226,50 @@ def scenes(Bench, results, texts, armed):
         reply(theirs[0][1], "晚到的回复")
         t.witness("child_question_wakes_parent_from_owned_wait_then_answer_resumes_original_child", woke, goes)
 
-    return [("worker-questions", staged("workers", dispatched_beside_the_end, worker_ends_with_everything,
+    def sent(t, text):
+        """A Work that sent `text` and is asked again: its open request."""
+        q, before = t.begin(), len(t.model.deliveries)
+        _, q, _ = t.b.ask(q, call(t.id("send"), "send", {"text": text}))
+        return q, t.equal("the message went out and the Work goes on",
+                          (len(t.model.deliveries) - before, t.confirmed("send"), t.status(t.P)[0]),
+                          (1, [[("confirmed",)]], "active"))
+
+    def ended(t, summary):
+        t.ends(t.P, "completed")
+        return t.equal("the Work completes with its own result", t.status(t.P), ("completed", summary))
+
+    def answered_then_final(t):
+        q, goes = sent(t, "已经完成分析。")
+        reply(q, "analysis complete")
+        t.witness("answer_completion_does_not_require_send_classification[True]", goes, ended(t, "analysis complete"), file=SETTLED)
+
+    def answered_then_finish(t):
+        q, goes = sent(t, "已经完成分析。")
+        reply(q, calls=[finish(t.id("done"), "analysis complete")])
+        t.witness("answer_completion_does_not_require_send_classification[False]", goes, ended(t, "analysis complete"), file=SETTLED)
+
+    def said_it_was_saved(t):
+        q, goes = sent(t, "保存好了。")
+        reply(q, calls=[finish(t.id("done"), "saved")])
+        t.witness("successful_send_keeps_work_open_until_explicit_completion", goes, ended(t, "saved"), file=SETTLED)
+
+    def empty_final(t):
+        reply(t.begin(), "")
+        t.witness("empty_final_can_complete_answer_without_send_or_result_gate[True]", ended(t, ""), file=SETTLED)
+
+    def empty_final_to_the_caller(t):
+        q, cq = t.pair()
+        reply(q, calls=[call(t.id("wait"), "wait", {"for": [{"seconds": 3600}]})])
+        t.until("the parent waits", lambda: t.o.rows(armed, t.P))
+        reply(cq, "")
+        t.ends(t.C, "completed")
+        returned = t.equal("a worker's empty final completes it with an empty result, returned to its parent",
+                           (t.status(t.C), t.o.rows("SELECT kind,body FROM work_mail WHERE work=?", t.P)),
+                           (("completed", ""), [("child_terminal", "")]))
+        t.witness("empty_final_can_complete_answer_without_send_or_result_gate[False]", returned, file=SETTLED)
+
+    return [("work-endings", staged("endings", answered_then_final, answered_then_finish, said_it_was_saved, empty_final,
+                                    empty_final_to_the_caller)),
+            ("worker-questions", staged("workers", dispatched_beside_the_end, worker_ends_with_everything,
                                         question_before_the_parents_end, question_to_a_closed_parent, end_then_question_live,
                                         end_then_question_closed, question_wakes_a_waiting_parent))]
