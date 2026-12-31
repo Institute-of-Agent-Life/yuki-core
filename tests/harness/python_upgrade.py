@@ -92,7 +92,7 @@ class Deployment(Container):
 
     def interrupted(self):
         """What a killed upgrade leaves: its note, and its copy in a directory that carries the note's id."""
-        (self.data / ".python-upgrade.begun").write_text('{"operation": "killed-run", "store": false}')
+        (self.data / ".python-upgrade.begun").write_text('{"operation": "killed-run", "stage": "reading"}')
         (self.data / ".python-upgrade").mkdir()
         (self.data / ".python-upgrade/operation").write_text("killed-run")
         (self.data / ".python-upgrade/source.sqlite").write_bytes(b"half a copy")
@@ -164,8 +164,9 @@ def taken_over(ctx, database):
               ("complete", {"automation_jobs": 1, "character_profile": 1, "legacy_group_scores": 1,
                             "memory_jobs": 1, "memory_rebuild_runs": 1},
                ["capability video_input of model profile primary_agent"]))
-    # An interrupted run: its private copy is still there and its receipt is not.
-    (python.data / ".python-upgrade.json").unlink()
+    # An interrupted run: its private copy is still there, and neither its stores nor its receipt are.
+    for path in [*python.data.glob("core.sqlite*"), python.data / "handoff.sqlite", python.data / ".python-upgrade.json"]:
+        path.unlink()
     python.interrupted()
     python.converted.unlink()
     code, calls, errors = python.start(**ACCEPT)
@@ -206,11 +207,21 @@ def taken_over(ctx, database):
     ctx.equal("a later start needs no acceptance and takes nothing over again", python.start()[0], 0)
     ctx.equal("a later start changes no file", python.files(), before)
 
-    # Back to the previous image for one message, then forward again.
+    # Back to the previous image for one message.
+    whole = python.database.with_name("yuki.db-wal").read_bytes()
     append(python.database, 5)
+    before = python.files()
+    code, calls, errors = python.start()
+    ctx.equal("a start after a return to the previous image stops before the Host and says both ways out",
+              (code, len(calls), [text for text in ("Put the data/yuki.db back", "to start over") if text not in errors]),
+              (1, 1, []))
+    ctx.equal("that start changes no file", python.files(), before)
+    # The first way out. The WAL is part of the database.
+    python.database.write_bytes(kept["data/yuki.db"])
+    python.database.with_name("yuki.db-wal").write_bytes(whole)
+    python.database.with_name("yuki.db-shm").unlink(missing_ok=True)
     code, _, errors = python.start()
-    ctx.equal("an upgrade after a return to the previous image succeeds", (code, errors), (0, ""))
-    ctx.equal("it brings the history up to date", (python.history("4"), python.history("5")), (1, 1))
+    ctx.equal("the start goes on with the database that was taken over", (code, errors), (0, ""))
     ctx.check("it keeps the model file the new version has changed since",
               python.converted.read_text().endswith("# edited in the new version\n"))
 
@@ -257,15 +268,37 @@ def guarded(ctx, database):
 
     older = python.database.read_bytes()
     append(python.database, 6)
-    ctx.equal("a newer message is taken over", (python.upgrade(**ACCEPT)[0], python.history("6")), (0, 1))
+    kept = (python.data / "handoff.sqlite").read_bytes()
+    code, _, errors = python.upgrade(**ACCEPT)
+    ctx.equal("a database with a newer message is refused and the history stays",
+              (code, "has changed since it was taken over" in errors,
+               (python.data / "handoff.sqlite").read_bytes() == kept), (1, True, True))
+    # The second way out starts over, and what it left cannot be taken for somebody's history.
+    (python.data / ".python-upgrade.json").unlink()
+    for path in python.data.glob("core.sqlite*"):
+        path.unlink()
+    code, _, errors = python.upgrade(**ACCEPT)
+    ctx.equal("a history file without its store stops a new start by name",
+              (code, "data/handoff.sqlite is there without the store" in errors), (1, True))
+    (python.data / "handoff.sqlite").unlink()
+    wal = python.database.with_name("yuki.db-wal")
+    messages = wal.read_bytes()
+    for name, content in (("missing", None), ("cut short", messages[:len(messages) // 2])):
+        wal.unlink(missing_ok=True)
+        if content is not None:
+            wal.write_bytes(content)
+        before = python.files()
+        code, _, errors = python.upgrade(**ACCEPT)
+        ctx.equal(f"a WAL that is {name} stops the upgrade, because messages were only there",
+                  (code, "yuki.db-wal" in errors, python.files() == before), (1, True, True))
+    wal.write_bytes(messages)
+    ctx.equal("with the WAL back every message is taken over", (python.upgrade(**ACCEPT)[0], python.history("6")), (0, 1))
     for suffix in ("-wal", "-shm"):
         python.database.with_name("yuki.db" + suffix).unlink(missing_ok=True)
     python.database.write_bytes(older)
-    kept = (python.data / "handoff.sqlite").read_bytes()
     code, _, errors = python.upgrade(**ACCEPT)
     ctx.equal("an older database is refused and the newer history stays",
-              (code, "older than the one already taken over" in errors,
-               (python.data / "handoff.sqlite").read_bytes() == kept), (1, True, True))
+              (code, "has changed since it was taken over" in errors, python.history("6")), (1, True, 1))
 
 
 def never_started(ctx, database):

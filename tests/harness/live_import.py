@@ -1,9 +1,11 @@
 """A Python Yuki 4.2.1 deployment with people, groups, chats and memories in it, upgraded in place and then used by
 the Host. The database has the schema upstream's own migrations leave (tests/fixtures/import/python-0187.sql)."""
+import fcntl
+import hashlib
 import json
 import queue
-import shutil
 import sqlite3
+import subprocess
 import time
 from contextlib import closing
 
@@ -134,6 +136,8 @@ def lived_in(ctx, path, revision="0187"):
                                 "display_name": name, "status": "active"}),
             ("space_binding_ingest_routes", {"space_binding_id": address, "ingest_presence_id": BOT,
                                              "route_generation": 1}))],
+        *[("memberships", {"canonical_person_id": who, "canonical_space_id": space})
+          for who, space in ((ALICE, RED), (BOB, RED), (DORA, RED), (OTHER_ALICE, BLUE))],
         *conversation(DM[ALICE], 81, kind="private", person_id=ALICE, identity_binding_id=PERIOD[ALICE],
                       entry_presence_id=BOT),
         *conversation(DM[BOB], 82, kind="private", person_id=BOB, identity_binding_id=PERIOD[BOB], entry_presence_id=BOT),
@@ -290,8 +294,8 @@ def taken_over(ctx, live):
     idle = {"an extraction": "SELECT count(*) FROM extraction_events", "a model request": "SELECT count(*) FROM model_attempts",
             "a vector": "SELECT count(*) FROM embedding_requests",
             "an unread episode": "SELECT count(*) FROM memory_distill_pending",
-            "a message to reflect on": "SELECT count(*) FROM events e LEFT JOIN memory_upkeep_cursors c ON c.entry=e.entry_id "
-                                       "WHERE e.entry_id IS NOT NULL AND e.id>coalesce(c.through,0)",
+            "a message to reflect on": "SELECT count(*) FROM events e WHERE e.entry_id IS NOT NULL AND NOT EXISTS("
+                                       "SELECT 1 FROM memory_upkeep_taken t WHERE e.id>t.after AND e.id<=t.through)",
             "an unfinished execution": "SELECT count(*) FROM executions WHERE state<>'completed'",
             "an unanswered message": "SELECT count(*) FROM main_inputs WHERE consumed=0",
             "an unsent reply": "SELECT count(*) FROM operations WHERE state<>'confirmed'"}
@@ -303,11 +307,23 @@ def taken_over(ctx, live):
               and not any("journal-canary" in line for line in dump(live)))
     ctx.equal("a daily task goes on at a time still to come",
               live.rows("SELECT id,status,run_count,next_due>? FROM schedules", int(time.time() * 1000)), [(1, "active", 2, 1)])
+    ctx.equal("a group's memories are for its members as Python had them",
+              live.rows("SELECT person,space FROM memory_group_relations ORDER BY space,person"),
+              [(who, f'["qq","qq","{group}"]') for who, group in ((ALICE, "700"), (BOB, "700"), (DORA, "700"), (ALICE, "701"))])
+    ctx.equal("the history file keeps the states of old work and no word anybody wrote", (
+        [row[0] for row in stored(live, "handoff.sqlite", "SELECT DISTINCT domain FROM history ORDER BY domain")],
+        [text for text in dump(live, "handoff.sqlite") if "canary" in text or "stamps" in text]),
+        (["runtime_delivery_intents", "runtime_work", "runtime_work_journal"], []))
     ctx.write("live-import-tables.json", tables)
 
 
-def dump(live):
-    with closing(sqlite3.connect((live.data / "core.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+def stored(live, name, sql):
+    with closing(sqlite3.connect((live.data / name).as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute(sql).fetchall()
+
+
+def dump(live, name="core.sqlite"):
+    with closing(sqlite3.connect((live.data / name).as_uri() + "?mode=ro", uri=True)) as db:
         return list(db.iterdump())
 
 
@@ -316,14 +332,56 @@ def traces(live):
     return [line[:120] for line in dump(live) if "canary" in line and "dora" in line.lower()]
 
 
+RECEIPT, NOTE, WORK = ".python-upgrade.json", ".python-upgrade.begun", ".python-upgrade"
+STORES = ("core.sqlite", "handoff.sqlite")
+
+
 def again(ctx, live):
+    """A run after a finished upgrade, one that was killed on its last step, and stores that are not the upgrade's."""
+    whole, receipt = dump(live), (live.data / RECEIPT).read_bytes()
     counted = {name: live.rows(sql)[0][0] for name, sql in COUNTS.items()}
-    (live.data / ".python-upgrade.json").unlink()
-    # The receipt is gone and the store is not: only the note of an unfinished upgrade allows this.
-    (live.data / ".python-upgrade.begun").write_text('{"operation": "once-more", "store": true}')
-    live.report("an upgrade that lost its receipt runs again")
+
+    def runs(name):
+        code, output, errors = live.upgrade()
+        ctx.equal(name, (code, errors, json.loads(output or "{}").get("replayed"), dump(live) == whole), (0, "", True, True))
+
+    def refuses(name, *named):
+        code, output, errors = live.upgrade()
+        ctx.equal(name, (code, output, [text for text in (*named, "to start over") if text not in errors]), (1, "", []))
+
+    runs("an upgrade of the same database again changes nothing")
     ctx.equal("taking the same database over twice adds nothing",
               {name: live.rows(sql)[0][0] for name, sql in COUNTS.items()}, counted)
+    for name, placed in (("both stores were", STORES), ("only the second store was", STORES[:1])):
+        (live.data / WORK).mkdir()
+        (live.data / WORK / "operation").write_text("killed-run")
+        (live.data / RECEIPT).unlink()
+        for store in placed:
+            (live.data / store).rename(live.data / WORK / store)
+        (live.data / NOTE).write_text(json.dumps({"operation": "killed-run", "stage": "placing",
+                                                  "receipt": json.loads(receipt)}))
+        runs(f"an upgrade killed when {name} still to be moved is finished")
+        ctx.equal(f"nothing of it stays behind when {name} moved",
+                  (json.loads((live.data / RECEIPT).read_bytes()), (live.data / WORK).exists(), (live.data / NOTE).exists()),
+                  (json.loads(receipt), False, False))
+    for store in STORES:
+        kept = live.data / f"{store}.kept"
+        (live.data / store).rename(kept)
+        refuses(f"a receipt without {store} is not called complete", f"data/{store}", "is missing")
+        ctx.equal(f"no {store} is made in its place", (live.data / store).exists(), False)
+        kept.rename(live.data / store)
+    with closing(sqlite3.connect(live.data / "core.sqlite")) as db, db:
+        mark = db.execute("SELECT operation FROM upgrade_imports").fetchone()
+        db.execute("UPDATE upgrade_imports SET operation='another'")
+    refuses("the store of another upgrade is not called complete", "data/core.sqlite", "older one")
+    with closing(sqlite3.connect(live.data / "core.sqlite")) as db, db:
+        db.execute("UPDATE upgrade_imports SET operation=?", mark)
+
+    with live.lock.open("rb") as running:
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, output, _ = live.upgrade()
+        ctx.equal("a finished upgrade also waits for a Python Bot that runs again",
+                  (code, json.loads(output)["status"]), (0, "waiting_for_the_python_bot_to_stop"))
 
 
 def used(ctx, live):
@@ -332,6 +390,17 @@ def used(ctx, live):
     ctx.equal("the container starts the upgraded Host", (code, errors), (0, ""))
     with live.host() as host, closing(Peer(host.address, "100", KEY, path=PATH)) as peer:
         live.silent("nothing is asked of a model because of an upgrade")
+        with live.lock.open("rb") as other:
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held = True
+            else:
+                held = False
+        ctx.check("the Host holds the lock a Python Bot would need", held)
+        code, output, errors = live.upgrade()
+        ctx.equal("an upgrade beside the Host leaves it alone",
+                  (code, json.loads(output)["host_running"], errors), (0, True, ""))
         prompt, found = live.asks(peer, "what do you know about me", ALICE)
         ctx.check("the first private turn has the earlier conversation in it",
                   "I collect tangerine stamps" in prompt and "Tangerine stamps, noted" in prompt)
@@ -353,36 +422,219 @@ def used(ctx, live):
     ctx.equal("nothing a forgotten person said or was called is left", traces(live), [])
 
 
-def returned(ctx, live):
-    """Back to the previous image, which goes on for a while, and then an upgrade again."""
+def changed(ctx, live, original):
+    """The previous image ran again after the upgrade. Its database is not merged; there are two ways out."""
     kept = live.rows("SELECT id,source_key FROM events WHERE id>11 ORDER BY id")
     ctx.check("the Host has written messages of its own", len(kept) >= 2)
-    live.source.write(
-        *person(ERIN, 75),
-        message(12, DM[BOB], BOB, "Written in the old version"),
-        message(13, DM[DORA], DORA, "dora-later-canary is new"),
-        message(14, ROOM[RED], ERIN, "Erin joined later"),
-        *memory(10, 12, "Written in the old version", "person", canonical_subject_person_id=BOB),
-        "UPDATE memory_facts SET content='I collect lemon stamps',title='Lemons' WHERE id=1")
-    tables = live.report("an upgrade after a return to the previous image succeeds")
-    ctx.equal("only what is new is added", [tables[name]["taken_over"].get("added") for name in
-                                            ("persons", "chat_events", "memory_facts")], [1, 2, 1])
-    ctx.equal("what the Host wrote in between is still there",
-              [row for row in live.rows("SELECT id,source_key FROM events WHERE id>11 ORDER BY id") if row in kept], kept)
-    ctx.equal("what only the previous image changed is changed here", live.rows(
-        "SELECT f.revision,v.body FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision "
-        "WHERE f.number=1"), [(2, "I collect lemon stamps")])
-    ctx.check("somebody forgotten here does not come back with the old database",
-              not traces(live) and live.rows("SELECT count(*) FROM persons WHERE id=? AND name='Dora-canary'", DORA) == [(0,)])
+    with live.lock.open("rb") as running:
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        done = subprocess.run([live.binary, "--data", str(live.data), "migrate"], env=live.environment,
+                              capture_output=True, text=True, timeout=30)
+        ctx.equal("no Host starts beside a running Python Bot", (done.returncode, "still runs" in done.stderr), (1, True))
+    live.source.write(message(12, DM[BOB], BOB, "Written in the old version"),
+                      "UPDATE memory_facts SET content='changed-canary' WHERE id=1")
+    whole, before = dump(live), live.files()
+    code, output, errors = live.upgrade()
+    ctx.equal("a database that changed since it was taken over is refused with both ways out",
+              (code, output, [text for text in ("data/yuki.db has changed", "Put the data/yuki.db back", "data/core.sqlite",
+                                                "data/handoff.sqlite", RECEIPT) if text not in errors]), (1, "", []))
+    ctx.check("the refusal changes nothing and repeats no word",
+              dump(live) == whole and live.files() == before and "canary" not in errors)
+    done = subprocess.run([live.binary, "--data", str(live.data), "migrate"], env=live.environment,
+                          capture_output=True, text=True, timeout=30)
+    ctx.equal("no Host starts beside it either", (done.returncode, "yuki-core upgrade" in done.stderr), (1, True))
 
-    live.source.write(f"UPDATE persons SET display_name='Bob by Python' WHERE id='{BOB}'")
-    with closing(sqlite3.connect(live.data / "core.sqlite")) as db, db:
-        db.execute("UPDATE persons SET name='Bob by the Host' WHERE id=?", (BOB,))
-    whole = dump(live)
+    newer = live.database.read_bytes()
+    live.database.write_bytes(original)
+    code, output, errors = live.upgrade()
+    ctx.equal("the first way out: with the old database back the upgrade is complete again",
+              (code, errors, json.loads(output)["status"], dump(live) == whole), (0, "", "complete", True))
+
+    live.database.write_bytes(newer)
+    aside = ctx.working / "moved-away"
+    aside.mkdir()
+    for path in [*live.data.glob("core.sqlite*"), live.data / "handoff.sqlite", live.data / RECEIPT]:
+        path.rename(aside / path.name)
+    (live.data / "core.sqlite-wal").write_bytes(b"left of the store that was moved away")
+    code, output, errors = live.upgrade()
+    ctx.equal("a WAL left of the store that was moved away is never read into the new one",
+              (code, output, "data/core.sqlite-wal" in errors), (1, "", True))
+    (live.data / "core.sqlite-wal").unlink()
+    live.report("the second way out: without the stores the changed database is taken over")
+    ctx.equal("that is a new start from the changed database", (
+        live.rows("SELECT id FROM events ORDER BY id DESC LIMIT 1"),
+        live.rows("SELECT v.body FROM memory_versions v JOIN memory_facts f ON f.id=v.fact WHERE f.number=1")),
+        ([(12,)], [("changed-canary",)]))
+
+
+SHARED = uid(27), uid(28)
+
+
+def recall(event, where, target, **columns):
+    """What upstream keeps of a message Yuki took back: a digest with the message's number in it."""
+    kind = "space" if where in ROOM.values() else "person"
+    text = json.dumps({"action": "recall_own_message", "target": {"kind": kind, "id": target},
+                       "payload": {"event_id": event}, "source_conversation_id": where}, sort_keys=True, separators=(",", ":"))
+    return ("social_operation_receipts", {
+        "id": uid(2000 + event), "source_turn_id": "turn", "tool_call_id": f"call-{event}", "source_conversation_id": where,
+        "action": "recall_own_message", "payload_hash": hashlib.sha256(text.encode()).hexdigest(), "target_kind": kind,
+        "target_id": target, "presence_id": BOT, "status": "succeeded", "created_at": moment(event + 1), **columns})
+
+
+def task(number, trigger, due, **columns):
+    return [("automations", {"id": number, "creator_kind": "person", "creator_user_id": "200", "bot_user_id": "100",
+                             "status": "active", "canonical_creator_person_id": ALICE, "canonical_presence_id": BOT,
+                             "canonical_conversation_id": DM[ALICE], "source_event_id": 1, "run_count": 0,
+                             "next_run_at": due, "created_from_message_id": "9001", **columns}),
+            ("automation_versions", {"id": number, "automation_id": number, "version": 1, "script_json": json.dumps(
+                {"version": 1, "goal": f"task {number}", "timezone": "Asia/Shanghai", "trigger": trigger})})]
+
+
+def left_behind(ctx):
+    """One row for every reason to stay behind, each with a word that must be nowhere afterwards."""
+    daily, due = {"type": "daily", "hour": 9, "minute": 0}, "2099-05-02 01:00:00.000000"
+    source = lived_in(ctx, ctx.working / "left-behind.db")
+    at = [{"type": "at", "data": {"qq": "300"}}]
+    snapshot = [{"type": "mention", "data": {"kind": "person", "display_name": "Bob", "person_id": BOB,
+                                             "account_id": uid(78), "assignment_id": SHARED[0], "text_start": 0,
+                                             "text_end": 4, "source": at[0]}}]
+    recording = [{"type": "record", "data": {"file": "voice"}}]
+    rests = {"canonical_subject_person_id": ALICE}
+    tool = {"event_id": None, "relation": "confirmation", "excerpt": "tool", "authority": "self_report", "confidence": 0.9}
+
+    def told(text, *numbers):
+        return json.dumps([{"text": text, "fact_ids": numbers, "section": "facts"}])
+
+    source.write(
+        # Taken back, and what was made from it.
+        message(19, DM[ALICE], ALICE, "The first with this number", native_message_id="9020"),
+        message(20, DM[ALICE], None, "recalled-canary", native_message_id="9020", caused_by_event_id=1),
+        recall(20, DM[ALICE], ALICE),
+        message(21, DM[ALICE], ALICE, "What did you just say", reply_to_event_id=20, reply_to_message_id="9020"),
+        *memory(20, 20, "recalled-memory-canary", "person", **rests),
+        # Withdrawn, and under review.
+        *memory(21, 11, "withdrawn-canary", "person", title="withdrawn-title-canary", category="withdrawn-category-canary",
+                status="invalidated", invalidated_reason="retracted", **rests),
+        *memory(22, 1, "review-canary", "person", review_state="quarantined", **rests),
+        # Made by a tool, from a message that came and from one that did not.
+        ("memory_tool_receipts", {"id": 1, "trigger_event_id": 1, "success": 1, "canonical_person_id": ALICE, "source_event_ids_json": "[6]"}),
+        ("memory_tool_receipts", {"id": 2, "trigger_event_id": 1, "success": 1, "canonical_person_id": ALICE, "source_event_ids_json": "[1,20]"}),
+        *memory(23, 1, "Red picnic from a tool", "person", **rests)[:1],
+        ("memory_evidence", {"id": 23, "fact_id": 23, "tool_receipt_id": 1, **tool}),
+        *memory(24, 1, "tool-canary", "person", **rests)[:1],
+        ("memory_evidence", {"id": 24, "fact_id": 24, "tool_receipt_id": 2, **tool}),
+        # A line of a profile that cited the withdrawn one, and the reason that still repeats it.
+        ("memory_profiles", {"id": 1, "person_id": ALICE, "audience": "private", "current_version": 2}),
+        ("memory_profile_versions", {"id": 1, "profile_id": 1, "version": 1, "source": "dream", "reason": "first",
+                                     "topics_json": "[]", "entries_json": told("Collects stamps", 1)}),
+        ("memory_profile_versions", {"id": 2, "profile_id": 1, "version": 2, "source": "dream", "reason": "reason-canary",
+                                     "topics_json": "[]", "entries_json": told("line-canary", 21)}),
+        # A recording somebody answered.
+        message(22, ROOM[RED], BOB, "", segments_json=json.dumps(recording)),
+        message(23, ROOM[RED], ALICE, "I heard it", reply_to_event_id=22, reply_to_message_id="9022",
+                audio_transcript=json.dumps([{"source": "reply", "segment_index": 0, "text": "Bob's own voice"},
+                                             {"source": "current", "segment_index": 0, "text": "stray-voice-canary"}])),
+        # One account, Bob's until minute 25 and Dora's from then on.
+        ("accounts", {"id": uid(78), "platform": "qq", "external_account_id": "300"}),
+        *[("account_assignments", {"id": SHARED[n], "account_id": uid(78), "kind": "person", "person_id": who,
+                                   "started_at": moment(n * 25), "first_seen_at": moment(n * 25), **rest})
+          for n, (who, rest) in enumerate(((BOB, {"status": "ended", "ended_at": moment(25)}), (DORA, {"status": "active"})))],
+        message(24, ROOM[RED], BOB, "From the other phone", sender_user_id="300"),
+        message(26, ROOM[RED], ALICE, "@300", segments_json=json.dumps(at)),
+        message(27, ROOM[RED], ALICE, "@Bob", segments_json=json.dumps(snapshot)),
+        # Erin wrote in the group once and is in it no longer.
+        *person(ERIN, 75), message(28, ROOM[RED], ERIN, "Bye"),
+        *task(2, {"type": "once", "local_datetime": "2026-05-02T09:00:00+08:00"}, "2026-05-02 01:00:00.000000"),
+        *task(3, {"type": "once", "local_datetime": "2099-05-02T09:00:00+08:00"}, due),
+        ("automation_runs", {"id": 3, "automation_id": 3, "scheduled_for": due, "status": "running", "idempotency_key": "3"}),
+        *task(4, daily, due, run_count=1, max_runs=2),
+        ("automation_runs", {"id": 4, "automation_id": 4, "scheduled_for": due, "status": "running", "idempotency_key": "4"}),
+        ("skills", {"id": 1, "name": "weekly-report", "status": "active", "version": 2, "teacher_person_id": ALICE}),
+        ("skill_versions", {"id": 1, "skill_id": 1, "version": 1, "purpose": "Report", "body": "skill-version-canary",
+                            "author_person_id": ALICE, "source_event_id": 20}),
+        ("skill_versions", {"id": 2, "skill_id": 1, "version": 2, "purpose": "Report", "body": "List what was done",
+                            "author_person_id": ALICE, "source_event_id": 1}),
+        ("skills", {"id": 2, "name": "gone", "status": "active", "version": 1, "teacher_person_id": ALICE}),
+        ("skill_versions", {"id": 3, "skill_id": 2, "version": 1, "purpose": "Gone", "body": "skill-canary",
+                            "author_person_id": ALICE, "source_event_id": 20}),
+        f"DELETE FROM space_binding_ingest_routes WHERE space_binding_id='{BLUE_ADDRESS}'")
+    # Numbers that were given out and are not there any more.
+    source.write(message(40, DM[BOB], BOB, "deleted"), *memory(40, 5, "deleted", "person", canonical_subject_person_id=BOB),
+                 *task(40, daily, due))
+    source.write("DELETE FROM memory_facts WHERE id=40", "DELETE FROM automation_versions WHERE automation_id=40",
+                 "DELETE FROM automations WHERE id=40", "DELETE FROM chat_events WHERE id=40",
+                 "INSERT INTO memory_dream_runs(%s) SELECT %s FROM memory_dream_runs WHERE id=1" % dream_copy(source))
+    live = Live(ctx, "upgrade-left-behind", source)
+    live.interrupted()
+    code, output, errors = live.upgrade()
+    ctx.equal("an upgrade that was killed while it read starts again", (code, errors), (0, ""))
+    report, receipt = json.loads(output)["live"]["tables"], (live.data / RECEIPT).read_text()
+
+    gone = ("recalled-canary", "recalled-memory-canary", "withdrawn-canary", "withdrawn-title-canary",
+            "withdrawn-category-canary", "review-canary", "tool-canary", "reason-canary", "line-canary",
+            "stray-voice-canary", "skill-version-canary", "skill-canary")
+    stores = [line for name in STORES for line in dump(live, name)]
+    ctx.equal("nothing that stays behind is in a stored row or the output",
+              [word for word in gone if any(word in text for text in (*stores, output, receipt))], [])
+    ctx.equal("a message Yuki took back stays behind and is listed",
+              (live.rows("SELECT count(*) FROM events WHERE id=20"), report["chat_events"]["first"]["left_out_taken_back"]),
+              ([(0,)], ["20"]))
+    ctx.equal("memories whose sources are not all here, or that were under review, are listed", (
+        report["memory_facts"]["first"]["left_out_a_source_is_not_here"],
+        report["memory_facts"]["first"]["left_out_under_review_there"]), (["20", "24"], ["22"]))
+    ctx.equal("a withdrawn memory keeps no word in any version", live.rows(
+        "SELECT f.status,f.title,v.revision,v.body FROM memory_facts f JOIN memory_versions v ON v.fact=f.id "
+        "WHERE f.number=21 ORDER BY v.revision"), [("retracted", None, 1, None), ("retracted", None, 2, None)])
+    ctx.equal("a tool's memory leaves with every message it was made from", live.rows(
+        "SELECT d.event FROM main_dependencies d JOIN memory_facts f ON f.created_execution=d.execution "
+        "WHERE f.number=23 ORDER BY d.event"), [(1,), (6,)])
+    ctx.equal("a profile loses the line and every reason from there on", live.rows(
+        "SELECT version,json_array_length(entries),reason FROM memory_profile_versions ORDER BY version"),
+        [(1, 1, "first"), (2, 0, "python-upgrade")])
+    ctx.equal("what was heard belongs to the recording, not to its answer",
+              live.rows("SELECT source,segment,text FROM history_transcripts"), [(22, 0, "Bob's own voice")])
+    ctx.equal("an answer never moves to another message with the same number",
+              live.rows("SELECT target,state FROM event_reply_links WHERE event=21"), [(None, "external")])
+    ctx.equal("a message belongs to whoever had the account then",
+              live.rows("SELECT raw_actor,actor_stage FROM events WHERE id=24"), [(BOB, SHARED[0])])
+    ctx.equal("a mention names who was meant then, by its own record first", live.rows(
+        "SELECT json_extract(mentions,'$[0].original'),json_extract(mentions,'$[0].assignment') FROM events "
+        "WHERE id IN(26,27) ORDER BY id"), [(DORA, SHARED[1]), (BOB, SHARED[0])])
+    ctx.equal("an old message in a group makes nobody a member",
+              live.rows("SELECT space FROM memory_group_relations WHERE person=?", ERIN), [])
+    ctx.equal("single tasks that are past or began are over, and a run that began counts",
+              live.rows("SELECT id,status,next_due,run_count FROM schedules WHERE id>1 ORDER BY id"),
+              [(2, "failed", None, 0), (3, "failed", None, 1), (4, "completed", None, 2)])
+    ctx.equal("every version of a memory waits for an operator before a vector is bought", live.rows(
+        "SELECT count(*) FROM memory_versions v WHERE NOT EXISTS(SELECT 1 FROM upgrade_vector_holds h "
+        "WHERE h.fact=v.fact AND h.revision=v.revision)"), [(0,)])
+    ctx.equal("a skill comes with the versions whose source is here, or not at all", live.rows(
+        "SELECT s.name,v.version FROM skills s JOIN skill_versions v ON v.skill=s.id"), [("weekly-report", 2)])
+    numbers = dict(live.rows("SELECT name,seq FROM sqlite_sequence WHERE name IN('events','memory_facts','schedules')"))
+    ctx.equal("no number that was ever given out is given again", numbers,
+              {"events": 40, "memory_facts": 40, "schedules": 40})
+    ctx.equal("a report names a group by its internal id, and no account or group by its number", (
+        report["space_bindings"]["first"]["switched_off_its_bot_is_unknown"],
+        [number for number in (*NUMBER.values(), *GROUP.values(), "300") if f'"{number}"' in output + receipt]),
+        ([BLUE_ADDRESS], []))
+
+
+def dream_copy(source):
+    """The columns of a second Dream that had seen memory 40, and their values."""
+    with closing(source.open()) as db:
+        names = [row[0] for row in db.execute("SELECT name FROM pragma_table_info('memory_dream_runs')")]
+    values = {"id": "2", "public_id": "'second'", "snapshot_max_fact_id": "40", "scheduled_slot": "NULL"}
+    return ",".join(names), ",".join(values.get(name, name) for name in names)
+
+
+def merged_in_a_circle(ctx):
+    source = lived_in(ctx, ctx.working / "circle.db")
+    source.write(f"UPDATE persons SET merged_into_person_id='{OTHER_ALICE}' WHERE id='{ALICE}'")
+    live = Live(ctx, "upgrade-circle", source)
     code, _, errors = live.upgrade()
-    ctx.equal("a name both sides changed stops the upgrade and says whose", (code, f"person {BOB}" in errors), (1, True))
-    ctx.check("the stopped upgrade changed nothing and repeats no name",
-              dump(live) == whole and "Bob by" not in errors)
+    ctx.equal("people merged into each other stop the upgrade by name, not by a crash",
+              (code, "merged into each other" in errors, "panicked" in errors, (live.data / "core.sqlite").exists()),
+              (1, True, False, False))
 
 
 def unproven(ctx):
@@ -397,7 +649,7 @@ def unproven(ctx):
     code, _, errors = live.upgrade()
     ctx.equal("a conversation neither of two Bots is proven for stops the upgrade and is named",
               (code, uid(54) in errors), (1, True))
-    ctx.equal("a stopped upgrade takes nobody over", live.rows("SELECT count(*) FROM persons"), [(0,)])
+    ctx.equal("a stopped upgrade takes nobody over", [name for name in STORES if (live.data / name).exists()], [])
     live.source.write("DELETE FROM canonical_conversations WHERE id='%s'" % uid(54),
                       "DELETE FROM conversation_legacy_aliases WHERE conversation_id='%s'" % uid(54))
     live.report("the upgrade goes on once the conversation is settled")
@@ -417,9 +669,12 @@ def scenes(ctx):
     source = lived_in(ctx, ctx.working / "lived-in.db")
     with Recorder() as model:
         live = Live(ctx, "upgrade-live", source, model)
+        original = live.database.read_bytes()
         taken_over(ctx, live)
         again(ctx, live)
         used(ctx, live)
-        returned(ctx, live)
+        changed(ctx, live, original)
+    left_behind(ctx)
+    merged_in_a_circle(ctx)
     unproven(ctx)
     oldest(ctx)
