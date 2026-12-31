@@ -66,8 +66,16 @@ struct Catalog {
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../protocol/admin/chat-commands.json"))
-        .expect("fixed chat command catalogue")
+    let mut catalog: Catalog =
+        serde_json::from_str(include_str!("../../protocol/admin/chat-commands.json"))
+            .expect("fixed chat command catalogue");
+    // Upstream's catalogue says that it costs money. Here its sender also confirms it.
+    for family in catalog.families.iter_mut().filter(|f| f.name == "memory") {
+        for command in &mut family.commands {
+            command.irreversible |= command.name == "embedding rebuild";
+        }
+    }
+    catalog
 });
 
 pub(super) fn families() -> &'static [Family] {

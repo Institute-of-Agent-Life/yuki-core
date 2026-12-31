@@ -142,6 +142,15 @@ pub(super) async fn impact(
         return Ok((affects, Some(line)));
     }
     let affects = match title.as_str() {
+        "memory embedding rebuild" => {
+            if store.vectors.is_none() {
+                return Err(unavailable());
+            }
+            let (facts, calls, left) = crate::memory::embedding::rebuild_cost(store).await?;
+            format!(
+                "会丢弃当前 Profile 的向量，为 {facts} 条记忆重新请求，至少 {calls} 次付费调用。完成前这些记忆只按文字检索。\n另有 {left} 条的请求还没有结果或结果未知，不会重发。"
+            )
+        }
         "environment restore" => super::ops::restore_impact(&call, &found.rest).await?,
         "person forget" => {
             if first.is_empty() {
@@ -931,6 +940,26 @@ async fn memory(call: &Call<'_>, name: &str, rest: &str) -> Result<String> {
                 return Err(unavailable());
             }
             return pretty(&embedding::retry_missing(call.store).await?);
+        }
+        "embedding rebuild" => {
+            if call.store.vectors.is_none() {
+                return Err(unavailable());
+            }
+            let done = embedding::rebuild(call.store, call.who.request()).await?;
+            return Ok(format!(
+                "已为当前 Profile 重新排队 {} 条 active facts。",
+                done["queued"]
+            ));
+        }
+        "embedding purge-old" => {
+            if call.store.vectors.is_none() {
+                return Err(unavailable());
+            }
+            let done = embedding::purge_old(call.store).await?;
+            return Ok(format!(
+                "已清理 {} 个非当前 Embedding Profile。",
+                done["purged"]
+            ));
         }
         // Both read what this conversation's own next turn is given.
         "resident status" if rest.is_empty() => {

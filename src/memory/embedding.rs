@@ -57,6 +57,10 @@ pub enum Change {
     Dispatch(Arc<Profile>, String),
     Settle(Arc<Profile>, String, Outcome),
     Retry(String),
+    /// Ask for every vector of the profile again, once for each request.
+    Rebuild(String, String),
+    /// Drop the vectors of every profile that nothing uses.
+    Purge(String),
 }
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
@@ -77,6 +81,8 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .rows_affected();
             Ok(json!({"released_missing":n+held}))
         }
+        Change::Rebuild(profile, request) => writer::rebuild(conn, profile, request).await,
+        Change::Purge(profile) => writer::purge(conn, profile).await,
     }
 }
 /// End the requests an erasure fenced, in the erasure's own transaction.
@@ -107,6 +113,23 @@ pub async fn status(store: &Store) -> Result<Value> {
 }
 pub async fn retry_missing(store: &Store) -> Result<Value> {
     write(store, Change::Retry(engine(store)?.profile.identity())).await
+}
+/// What asking for every vector again comes to: memories, requests at least, and those left alone.
+pub(crate) async fn rebuild_cost(store: &Store) -> Result<(i64, i64, i64)> {
+    let p = &engine(store)?.profile;
+    let (all, left) = writer::rebuildable(store, &p.identity()).await?;
+    let batch = i64::try_from(p.batch_size)?.max(1);
+    Ok((all, (all + batch - 1) / batch, left))
+}
+pub(crate) async fn rebuild(store: &Store, request: String) -> Result<Value> {
+    write(
+        store,
+        Change::Rebuild(engine(store)?.profile.identity(), request),
+    )
+    .await
+}
+pub(crate) async fn purge_old(store: &Store) -> Result<Value> {
+    write(store, Change::Purge(engine(store)?.profile.identity())).await
 }
 pub async fn query(store: &Store, exec: &str, actor: &str, op: &str, text: &str) -> Result<Value> {
     let engine = engine(store)?;

@@ -114,6 +114,20 @@ async fn status(db: &mut SqliteConnection, c: &Change, p: &Profile) -> Result<Va
     }
     Ok(result)
 }
+/// The profiles the installed maintenance policies name. Their vectors are in use.
+pub(crate) async fn profiles(db: &mut SqliteConnection) -> Result<Vec<String>> {
+    let bodies: Vec<String> = sqlx::query_scalar(
+        "SELECT m.body FROM host_maintenance m JOIN host_installations i ON i.plugin=m.plugin AND i.revision=m.revision",
+    )
+        .fetch_all(db)
+        .await?;
+    let mut found = vec![];
+    for body in bodies {
+        let policy: Policy = serde_json::from_str(&body)?;
+        found.extend(policy.embedding_routes.values().map(Profile::identity));
+    }
+    Ok(found)
+}
 pub(super) async fn profile(store: &Store, plugin: &str, logical: &str) -> Result<Profile> {
     let (body,route):(String,String)=sqlx::query_as("SELECT p.body,e.route FROM maintenance_embeddings e JOIN host_maintenance p ON p.plugin=e.plugin AND p.revision=e.revision WHERE e.plugin=? AND e.logical=?")
         .bind(plugin).bind(logical).fetch_one(store.readers()).await?;

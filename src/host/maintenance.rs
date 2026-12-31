@@ -16,6 +16,7 @@ use serde_json::Value;
 use sqlx::SqliteConnection;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) use reembed::profiles as embedding_profiles;
 pub(crate) use reflection_budget::ReflectionBudget;
 pub(crate) use upkeep::ready as upkeep_ready;
 
