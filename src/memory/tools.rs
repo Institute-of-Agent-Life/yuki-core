@@ -8,6 +8,7 @@ use crate::{
     Result,
     runtime::effects,
     store::{Mutation, Store},
+    tools::contract::Refusal,
 };
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -77,6 +78,22 @@ async fn fact(conn: &mut SqliteConnection, number: i64) -> Result<String> {
             .fetch_one(conn)
             .await?,
     )
+}
+/// The fact a read names, if this reader may read it. One that does not exist and one out of reach are
+/// refused alike, by upstream's code.
+async fn readable(conn: &mut SqliteConnection, r: &Reader, number: i64) -> Result<String> {
+    let id: Option<String> = sqlx::query_scalar("SELECT id FROM memory_facts WHERE number=?")
+        .bind(number)
+        .fetch_optional(&mut *conn)
+        .await?;
+    if let Some(id) = id
+        && !super::scope::visible(conn, r, Some(&id), "", 1)
+            .await?
+            .is_empty()
+    {
+        return Ok(id);
+    }
+    Err(Refusal::new("memory_not_found", "没有这条记忆，或你无权读取它").into())
 }
 pub(super) async fn original_event(
     conn: &mut SqliteConnection,
@@ -364,7 +381,7 @@ async fn act(
 ) -> Result<Value> {
     let (number, edit) = match change {
         Request::Read(number) => {
-            let id = fact(conn, *number).await?;
+            let id = readable(conn, r, *number).await?;
             let value = facts::read(conn, r, Some(&id), "", 1, false, false).await?;
             let mut row = value["items"][0].clone();
             sqlx::query("INSERT INTO memory_paid_reads VALUES(?,?,?,?) ON CONFLICT(execution,fact) DO UPDATE SET revision=excluded.revision,proof=excluded.proof").bind(exec).bind(&id).bind(row["revision"].as_i64()).bind(row["proof"].as_str()).execute(&mut *conn).await?;
@@ -574,7 +591,11 @@ pub async fn apply(
             sqlx::query("ROLLBACK TO memory_tool")
                 .execute(&mut *conn)
                 .await?;
-            ("failed", json!({"error":e.to_string()}))
+            let out = match e.downcast_ref::<Refusal>() {
+                Some(refusal) => json!({"error":refusal.error,"message":refusal.message}),
+                None => json!({"error":e.to_string()}),
+            };
+            ("failed", out)
         }
     };
     sqlx::query("RELEASE memory_tool")

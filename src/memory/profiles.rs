@@ -1532,19 +1532,26 @@ pub(crate) async fn write(
         "memory.profile.pin" => {
             let a: Pin = body(value)?;
             known_space(conn, &a.space).await?;
-            // The whole list is checked before the old one goes: one to five persons, each a current root
-            // who has spoken in that group.
+            // The whole list is checked before the old one goes: one to five persons, each taken as its
+            // current root (upstream pin_members), no root twice, each having spoken in that group.
             if a.persons.is_empty() {
                 return Err(refused("no_members", ""));
             }
             if a.persons.len() > MAX_MEMBERS {
                 return Err(refused("too_many_members", a.persons.len()));
             }
-            if a.persons.iter().collect::<HashSet<_>>().len() != a.persons.len() {
+            let mut roots = vec![];
+            for p in &a.persons {
+                let owner = Owner::of(conn, p).await?;
+                if owner.forgotten {
+                    return Err(refused("unknown_person", p));
+                }
+                roots.push(owner.root);
+            }
+            if roots.iter().collect::<HashSet<_>>().len() != roots.len() {
                 return Err(refused("duplicate_member", ""));
             }
-            for p in &a.persons {
-                Owner::of(conn, p).await?.writable()?;
+            for p in &roots {
                 let active: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM memory_group_relations WHERE person=? AND space=?)",
                 )
@@ -1569,11 +1576,11 @@ pub(crate) async fn write(
                 .execute(&mut *conn)
                 .await?;
             let at = layers::now();
-            for (i, p) in a.persons.iter().enumerate() {
+            for (i, p) in roots.iter().enumerate() {
                 sqlx::query("INSERT INTO memory_space_members(space,position,person,source,run,updated_at) VALUES(?,?,?,'owner',NULL,?)")
                     .bind(&a.space).bind(i as i64 + 1).bind(p).bind(&at).execute(&mut *conn).await?;
             }
-            Ok(json!({"space":a.space,"members":a.persons,"source":"owner"}))
+            Ok(json!({"space":a.space,"members":roots,"source":"owner"}))
         }
         "memory.profile.unpin" => {
             let a: Unpin = body(value)?;
