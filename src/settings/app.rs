@@ -2,6 +2,7 @@
 use super::{Env, Family};
 use crate::{Result, config::Config};
 use std::{
+    ffi::OsStr,
     net::{IpAddr, Ipv4Addr},
     path::{Path, PathBuf},
 };
@@ -33,6 +34,15 @@ impl Family for Settings {
                 && !path.contains(":memory:"))
             .then(|| PathBuf::from(path))
         });
+        // Upstream's own file, whose content this Host takes over, or this Host's. Any other name is a
+        // database that would stay unread.
+        if let Some(Some(database)) = &database
+            && !["yuki.db", "core.sqlite"]
+                .iter()
+                .any(|name| database.file_name() == Some(OsStr::new(name)))
+        {
+            return Err("DATABASE_URL must name yuki.db or core.sqlite".into());
+        }
         Ok(Self {
             host: host.transpose()?,
             port: env
@@ -84,10 +94,16 @@ mod tests {
             ("APP_PORT", ""),
             ("DATABASE_URL", "postgresql://private.example/yuki"),
             ("DATABASE_URL", "sqlite+aiosqlite:///:memory:"),
+            ("DATABASE_URL", "sqlite+aiosqlite:///data/private.db"),
+            ("DATABASE_URL", "sqlite+aiosqlite:///data/private/"),
         ] {
             let error = given(&[(name, value)]).err().unwrap().to_string();
             assert!(error.contains(name) && !error.contains("private"), "{name}");
         }
         assert!(given(&[("APP_HOST", "::1"), ("APP_PORT", "8080")]).is_ok());
+        for name in ["yuki.db", "core.sqlite", "yuki.db?timeout=30"] {
+            let url = format!("sqlite+aiosqlite:///data/{name}");
+            assert!(given(&[("DATABASE_URL", &url)]).is_ok(), "{name}");
+        }
     }
 }
