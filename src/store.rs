@@ -131,6 +131,8 @@ pub enum Mutation {
         Box<crate::model::profile_store::Request>,
     ),
     ParticipationQq(Vec<String>, Vec<(String, String, String, bool)>),
+    /// The QQ accounts of Yuki's that are connected now.
+    QqConnections(Vec<String>),
     ToolBudget(String, String, String),
     Personal(Box<crate::host::personal::Request>),
     Host(Box<crate::host::Change>),
@@ -152,6 +154,9 @@ pub enum Mutation {
     SeedPausedGroup(String, String, String),
     RecoverGroup(Box<crate::ingress::group_recovery::Recovery>),
     DisableGroup(Box<crate::ingress::group_recovery::Disable>),
+    /// The stages, as a JSON list, of the Bots online.
+    TakeContacts(String),
+    TakeGroup(Box<crate::ingress::takeover::Takeover>),
     LimitSwitch(Box<crate::ingress::limits::Switch>),
     Privacy(crate::privacy::Action),
     /// Deleted saves that are in no file, if these are all the used places.
@@ -292,11 +297,24 @@ impl Driver for SqliteDriver {
                 }
                 return Ok(Value::Null);
             }
+            Mutation::QqConnections(stages) => {
+                sqlx::query("DELETE FROM qq_connections")
+                    .execute(self.connection())
+                    .await?;
+                for stage in stages {
+                    sqlx::query("INSERT INTO qq_connections(stage) VALUES(?)")
+                        .bind(stage)
+                        .execute(self.connection())
+                        .await?;
+                }
+                return Ok(Value::Null);
+            }
             Mutation::ToolBudget(exec, actor, op) => {
                 return crate::tools::budget::charge(self.connection(), exec, actor, op).await;
             }
             Mutation::SeedPausedGroup(namespace, group, stage) => {
-                sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES(?,?,?,0,1) ON CONFLICT DO NOTHING")
+                sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision,paused) VALUES(?,?,?,0,1,1)
+                    ON CONFLICT(namespace,native_group) DO UPDATE SET paused=1 WHERE NOT enabled AND revision=1")
                     .bind(namespace).bind(group).bind(stage).execute(self.connection()).await?;
                 return Ok(Value::Null);
             }
@@ -349,6 +367,12 @@ impl Driver for SqliteDriver {
             }
             Mutation::RecoverGroup(request) => {
                 return crate::ingress::group_recovery::apply(self.connection(), request).await;
+            }
+            Mutation::TakeContacts(online) => {
+                return crate::ingress::takeover::contact(self.connection(), online).await;
+            }
+            Mutation::TakeGroup(request) => {
+                return crate::ingress::takeover::group(self.connection(), request).await;
             }
             Mutation::LimitSwitch(request) => {
                 return crate::ingress::limits::switch(self.connection(), request).await;

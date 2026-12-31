@@ -275,16 +275,21 @@ async fn prepared(
         .await
         .map_err(|_| unavailable)?;
     let vision = &crate::settings::get().vision;
-    if original.data.len() > vision.max_download_bytes {
+    if original.size > vision.max_download_bytes {
         return Err("too_large".into());
     }
     let most = vision.prepared_bytes();
-    let digest = original.digest.clone();
-    let ready =
-        tokio::task::spawn_blocking(move || drawing::readable_picture(&original.data, most))
-            .await
-            .map_err(|_| unavailable)??;
-    Ok((digest, ready))
+    let data = original
+        .part(store, 0, original.size)
+        .await
+        .ok()
+        .flatten()
+        .filter(|data| format!("{:x}", Sha256::digest(data)) == original.digest)
+        .ok_or(unavailable)?;
+    let ready = tokio::task::spawn_blocking(move || drawing::readable_picture(&data, most))
+        .await
+        .map_err(|_| unavailable)??;
+    Ok((original.digest, ready))
 }
 
 /// The same look by several at once: the first buys it and all are told what came of it.

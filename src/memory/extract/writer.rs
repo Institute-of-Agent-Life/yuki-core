@@ -376,7 +376,7 @@ async fn commit(conn: &mut SqliteConnection, id: &str, zone: &str, result: &Valu
 // A zero wait is the explicit immediate compatibility mode. No elapsed-time sweep.
 const READY:&str="SELECT q.owner,count(*) AS count,sum(q.characters) AS chars,min(q.arrived) AS first FROM extraction_events q WHERE q.state='queued' AND NOT EXISTS(SELECT 1 FROM extraction_batches b WHERE b.owner=q.owner AND b.state IN('prepared','held')) GROUP BY q.owner
           HAVING count(*)>=?1 OR sum(q.characters)>=?2 OR ?3=0 ORDER BY min(q.arrived),min(q.event) LIMIT 1";
-const BUSY: &str = "SELECT EXISTS(SELECT 1 FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.state IN('pending','running') AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions w WHERE w.work=x.work_id)) OR EXISTS(SELECT 1 FROM accepted_sources s WHERE NOT EXISTS(SELECT 1 FROM main_inputs i WHERE i.event=s.event_id) AND NOT EXISTS(SELECT 1 FROM executions x WHERE x.source=s.event_id AND x.state NOT IN('pending','running')) AND NOT EXISTS(SELECT 1 FROM invalidated_sources f WHERE f.source=s.event_id))";
+const BUSY: &str = "SELECT EXISTS(SELECT 1 FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.state IN('pending','running') AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id)) OR EXISTS(SELECT 1 FROM accepted_sources s WHERE NOT EXISTS(SELECT 1 FROM main_inputs i WHERE i.event=s.event_id) AND NOT EXISTS(SELECT 1 FROM executions x WHERE x.source=s.event_id AND x.state NOT IN('pending','running')) AND NOT EXISTS(SELECT 1 FROM invalidated_sources f WHERE f.source=s.event_id))";
 async fn ready_owner(
     conn: &mut SqliteConnection,
     cfg: &Config,

@@ -374,7 +374,7 @@ impl Target {
 async fn targets(inner: &Inner, bot: &str, until: i64) -> Result<Vec<Target>> {
     use crate::ingress::group_recovery::Group;
     use sqlx::Row;
-    let stage = &inner.bots[bot].stage;
+    let stage = &inner.stage(bot);
     let lost = inner
         .monitor
         .activity
@@ -563,7 +563,7 @@ impl Place {
         let spaces = if group {
             let mut reader = inner.store.readers().acquire().await?;
             let named = json!(["qq", inner.namespace, id]).to_string();
-            let group = group_recovery::group(&mut reader, &named, &inner.bots[bot].stage)
+            let group = group_recovery::group(&mut reader, &named, &inner.stage(bot))
                 .await?
                 .ok_or("no QQ group")?;
             let mut spaces = group_recovery::spellings(&mut reader, &group).await?;
@@ -622,14 +622,14 @@ async fn take(
               ELSE json_extract(e.envelope,'$.space') IN(SELECT value FROM json_each(?7)) END)
           AND CASE WHEN ?1 IS NOT NULL THEN EXISTS(SELECT 1 FROM entries d LEFT JOIN main_windows w ON w.conversation=d.id
                WHERE d.id=?1 AND d.closed_at IS NULL AND coalesce(w.generation,1)=?2
-               AND NOT EXISTS(SELECT 1 FROM recovered_groups WHERE ?7 IS NOT NULL AND namespace=?5 AND native_group=?6))
+               AND NOT EXISTS(SELECT 1 FROM recovered_groups WHERE ?7 IS NOT NULL AND namespace=?5 AND native_group=?6 AND switched))
             ELSE NOT EXISTS(SELECT 1 FROM here WHERE closed_at>=?8)
              AND NOT EXISTS(SELECT 1 FROM main_controls c JOIN events x ON x.id=c.event JOIN here ON here.id=x.entry_id
                WHERE c.command='/ai new' AND coalesce(x.occurred_at,x.observed_at)>?8) END",
     )
     .bind(&target.entry)
     .bind(target.generation)
-    .bind(&inner.bots[bot].stage)
+    .bind(inner.stage(bot))
     .bind(frame::id(&item["message_id"]))
     .bind(&inner.namespace)
     .bind(&place.number)
@@ -641,7 +641,7 @@ async fn take(
         return Ok(None);
     }
     let _handling = observe(inner, bot, session, &item);
-    let receipt = frame::receive(inner, bot, &item).await?;
+    let receipt = frame::receive(inner, bot, &item, false).await?;
     Ok(receipt.map(|receipt| receipt["accepted"] == true))
 }
 
@@ -791,7 +791,7 @@ async fn fetched(
 
 async fn switched(inner: &Inner, group: i64) -> Result<bool> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM recovered_groups WHERE namespace=? AND native_group=?)",
+        "SELECT EXISTS(SELECT 1 FROM recovered_groups WHERE namespace=? AND native_group=? AND switched)",
     )
     .bind(&inner.namespace)
     .bind(group.to_string())

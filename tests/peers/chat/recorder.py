@@ -1,5 +1,6 @@
 """Loopback Chat Completions. Exposes the exact serialized request and explicit transport faults."""
 
+import hashlib
 import json
 import queue
 import threading
@@ -18,6 +19,8 @@ class Recorder:
         self.header_shapes = []
         # Whose request each one says it is, in order: x-session-id, or None.
         self.sessions = []
+        # The digest of the key each one brought, in order, whichever header its protocol keeps it in.
+        self.key_digests = []
         recorder = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -36,6 +39,9 @@ class Recorder:
                 if "x-client-label" in self.headers:
                     recorder.header_shapes[-1]["client_label"] = self.headers["x-client-label"]
                 recorder.sessions.append(self.headers.get("x-session-id"))
+                key = (self.headers.get("x-api-key") or self.headers.get("x-goog-api-key")
+                       or (self.headers.get("Authorization") or "").removeprefix("Bearer "))
+                recorder.key_digests.append(hashlib.sha256(key.encode()).hexdigest())
                 status, told = 200, {}
                 if self.path == "/binding":
                     status = binding_status

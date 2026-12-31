@@ -79,6 +79,9 @@ pub enum Segment {
         onebot: Option<Box<OneBotFile>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sticker: Option<Sticker>,
+        /// What the sender's file was called.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     Opaque {
         kind: String,
@@ -169,13 +172,70 @@ impl Frame {
     fn unmark_stickers(&mut self, stored: &Self) -> bool {
         let mut unmarked = false;
         for (mine, theirs) in self.segments.iter_mut().zip(&stored.segments) {
-            if let (Segment::Media { sticker, .. }, Segment::Media { sticker: None, .. }) =
-                (mine, theirs)
+            if let (
+                Segment::Media { sticker, name, .. },
+                Segment::Media {
+                    sticker: marked,
+                    name: named,
+                    ..
+                },
+            ) = (mine, theirs)
             {
-                unmarked |= sticker.take().is_some();
+                if marked.is_none() {
+                    unmarked |= sticker.take().is_some();
+                }
+                // Nor did it store what a file was called.
+                if named.is_none() {
+                    unmarked |= name.take().is_some();
+                }
             }
         }
         unmarked
+    }
+
+    /// What was read from elsewhere when the event was stored is not read again when it arrives again: the names of
+    /// whom it mentions, the message it quotes, and the file names an earlier version wrote into the text. Says
+    /// whether anything was taken from the stored event.
+    fn as_stored(&mut self, stored: &Self) -> bool {
+        let mut taken = self.unmark_stickers(stored);
+        for (mine, theirs) in self.segments.iter_mut().zip(&stored.segments) {
+            match (mine, theirs) {
+                (Segment::Mention { label: mine, .. }, Segment::Mention { label: theirs, .. })
+                    if mine.is_empty() && !theirs.is_empty() =>
+                {
+                    mine.clone_from(theirs);
+                    taken = true;
+                }
+                (
+                    Segment::Reply { snapshot: mine, .. },
+                    Segment::Reply {
+                        snapshot: Some(theirs),
+                        ..
+                    },
+                ) if mine.is_none() => {
+                    *mine = Some(theirs.clone());
+                    taken = true;
+                }
+                _ => {}
+            }
+        }
+        if let (Some(mine), Some(theirs)) = (&self.text, &stored.text)
+            && mine != theirs
+            && *mine == unnamed_files(theirs)
+        {
+            self.text = Some(theirs.clone());
+            for (mine, theirs) in self.segments.iter_mut().zip(&stored.segments) {
+                if let (
+                    Segment::Mention { span: mine, .. },
+                    Segment::Mention { span: theirs, .. },
+                ) = (mine, theirs)
+                {
+                    mine.clone_from(theirs);
+                }
+            }
+            taken = true;
+        }
+        taken
     }
 
     fn without_reply_snapshot(&self) -> Self {
@@ -221,6 +281,17 @@ impl Frame {
         }
         Ok(serde_json::to_string(self)?)
     }
+}
+
+/// A text whose attachment markers name no file.
+fn unnamed_files(text: &str) -> String {
+    static NAMED: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    NAMED
+        .get_or_init(|| {
+            regex::Regex::new(r"\[(图片|视频|文件)附件(\d+)：[^\]\n]*\]").expect("a fixed pattern")
+        })
+        .replace_all(text, "[$1附件$2]")
+        .into_owned()
 }
 
 impl Frame {
@@ -746,7 +817,7 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         }
         // A person it mentions may have been forgotten since; the stored copy no longer names them.
         let mut again = f.clone();
-        let unmarked = again.unmark_stickers(&original);
+        let unmarked = again.as_stored(&original);
         let replayed =
             original != again && mentions::replay(conn, row.try_get("id")?, &mut again).await?;
         if unmarked || replayed {
@@ -784,12 +855,19 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         } else {
             &verified
         };
+        if let Some(known) = from_forgotten(conn, f, &scope, facts).await? {
+            return Ok((known, false));
+        }
+        let entry = entry_for(conn, f, facts, &older).await?;
+        let named = super::seen::named(conn, entry.as_deref(), f, &facts.mentions).await?;
+        let (f, mentions) = named
+            .as_ref()
+            .map_or((f, &facts.mentions), |(frame, mentions)| (frame, mentions));
         // It may name somebody forgotten since it was sent: what is stored, indexed and shown never does.
-        let arrival = mentions::arrive(conn, f, &facts.mentions).await?;
+        let arrival = mentions::arrive(conn, f, mentions).await?;
         let (f, mentions) = arrival
             .as_ref()
-            .map_or((f, &facts.mentions), |a| (&a.frame, &a.mentions));
-        let entry = entry_for(conn, f, facts, &older).await?;
+            .map_or((f, mentions), |a| (&a.frame, &a.mentions));
         let envelope = f.admitted_envelope(conn, entry.as_deref()).await?;
         let id:i64=sqlx::query_scalar("INSERT INTO events(source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,
             bot_stage,occurred_at,observed_at,envelope,mentions,observed_generation)
@@ -876,6 +954,46 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
         if state=="preview"{receipt["forgetme"]["number"]=json!(id);}
     }
     Ok((receipt, created))
+}
+
+/// A message somebody sent before they were forgotten, and that arrives after: only its key stays, already erased, so
+/// that the same message again is the same event and nobody reads its words or takes over its names.
+async fn from_forgotten(
+    conn: &mut SqliteConnection,
+    f: &Frame,
+    scope: &str,
+    facts: &Facts,
+) -> Result<Option<Value>> {
+    let Some((person, watermark)) = sqlx::query_as::<_, (String, i64)>(
+        "SELECT person,watermark FROM forgotten_people WHERE person=?",
+    )
+    .bind(&facts.actor)
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO events(source_scope,source_key,account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,envelope,mentions)
+         VALUES(?,?,?,?,?,?,?,?,'{}','[]') RETURNING id",
+    )
+    .bind(scope)
+    .bind(&f.source)
+    .bind(&f.account)
+    .bind(&person)
+    .bind(&facts.stage)
+    .bind(&f.bot_stage)
+    .bind(f.occurred)
+    .bind(f.observed)
+    .fetch_one(&mut *conn)
+    .await?;
+    sqlx::query("INSERT INTO invalidated_sources(source,subject,watermark) VALUES(?,?,?)")
+        .bind(id)
+        .bind(&person)
+        .bind(watermark)
+        .execute(conn)
+        .await?;
+    Ok(Some(json!({"event":id,"accepted":false,"erased":true})))
 }
 
 async fn accept_source(conn: &mut SqliteConnection, event: i64, frame: &Frame) -> Result<bool> {

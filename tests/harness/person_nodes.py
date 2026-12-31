@@ -11,7 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-from tests.harness import app_entries, person_claims, person_forget, person_ingress, person_material
+from tests.harness import app_entries, person_claims, person_cold, person_forget, person_ingress, person_material, person_notices, person_schedules
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -21,6 +21,7 @@ LIFECYCLE = "tests/unit/test_assignment_admin_lifecycle.py::"
 CLIENT = "tests/integration/test_client_person_identity.py::"
 AUDIT = "tests/integration/test_audit_identity_contracts.py::"
 ENTRIES = "tests/unit/test_personal_entry_contract.py::"
+RUNTIME = "tests/integration/test_person_runtime_merge.py::"
 GROUP = json.dumps(["qq", "compact", "700"], separators=(",", ":"))
 FORMER_SUPERUSER = "unbound-old-admin-account"
 
@@ -69,9 +70,9 @@ class People:
             body.setdefault("request_id", key())
         return self.o.op("control", kind, method, json.dumps(body), name="control " + method)
 
-    def hears(self, account, bot, text, at=100, accept=True):
+    def hears(self, account, bot, text, at=100, accept=True, **more):
         frame = dict(source="N-" + key(), account=account["account"], bot_stage=bot["assignment"], occurred=at, observed=at,
-                     kind="message", segments=[dict(type="text", text=text)])
+                     kind="message", segments=[dict(type="text", text=text)], **more)
         return self.o.op("ingress", "record", json.dumps(frame), *(["--accept"] if accept else []), name="a message is recorded")
 
 
@@ -544,6 +545,36 @@ def works(ctx, app):
     paused_entry(ctx, app, (a, me_a), (b, me_b), (accepted, first), (paused, given))
 
 
+def warm(ctx, app):
+    """Whoever a person becomes while the model is still answering, the Work it answers for is the one that was begun."""
+    o = app.o
+    for change in ("merge", "rename", "merge_disabled"):
+        who, other = app.person("Asker by " + change), app.person("Other by " + change)
+        device, _ = app.pair(who)
+        before = app.bought()
+        event = app.says(device, "complete this internal task")[1]["event_id"]
+        reply(o.wire(app.model)[1], calls=[call("original-1", "manage_task", dict(action="start", goal="original internal task"))])
+        _, answer = o.wire(app.model)
+        (work,), = o.rows("SELECT w.id FROM work_nodes w JOIN executions x ON x.id=w.owner_execution WHERE x.source=?", event)
+        source, spent, bought = app.source(work), app.spent(work), app.bought()
+        paused = change == "merge_disabled"
+        if change != "rename":
+            app.merge(who, other)
+            if paused:
+                app.enabled(other, False)
+        else:
+            app.control("write", "person.rename", id=who, display_name="new independent name")
+        reply(answer, calls=[call("original-2", "manage_task", dict(action="update", goal="original internal task") if paused else
+                                  dict(action="finish", result="original internal task"))])
+        o.until(lambda: o.rows("SELECT 1 FROM work_nodes WHERE id=? AND status IN('completed','failed')", work))
+        done = "a Work whose person changes while the model answers ends with that answer, and nothing is asked again: " + change
+        ctx.equal(done, (o.rows("SELECT status,parent FROM work_nodes WHERE id=?", work), bought - before, app.bought()),
+                  ([("failed" if paused else "completed", None)], 2, bought))
+        kept = "it keeps its person and source, and has paid for no more requests: " + change
+        ctx.equal(kept, (app.source(work), app.source(work)[0][0], app.spent(work)[0]), (source, who, spent[0]))
+        ctx.witness(RUNTIME + "test_warm_work_retains_paid_request_source_and_budget[%s]" % change, done, kept)
+
+
 def paused_entry(ctx, app, first, second, message, task):
     """The first App binding is paused: it takes nothing new, and what it took and the Work itself go on."""
     o, (a, me_a), (b, me_b), (accepted, said), (work, given) = app.o, first, second, message, task
@@ -603,8 +634,8 @@ def settings(ctx, app):
     o.user = member
 
 
-def run(ctx):
-    operator(ctx)
+def together(ctx):
+    """The scenes that share one store."""
     o = Owner(ctx, "person-nodes", 72)
     with Recorder() as model:
         o.config(model, binding=False)
@@ -615,7 +646,15 @@ def run(ctx):
             settings(ctx, app)
             person_claims.run(ctx, app)
             works(ctx, app)
-    app_entries.run(ctx, App)
-    person_material.run(ctx, App)
-    person_forget.run(ctx, App)
-    person_ingress.run(ctx)
+            warm(ctx, app)
+
+
+def run(ctx):
+    operator(ctx)
+    # Each has a store, a Yuki and a model of its own and mostly waits for them, so they run side by side.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for done in [pool.submit(together, ctx), pool.submit(person_material.run, ctx, App), pool.submit(person_forget.run, ctx, App),
+                     pool.submit(person_notices.run, ctx, App), pool.submit(app_entries.run, ctx, App),
+                     pool.submit(person_ingress.run, ctx), pool.submit(person_cold.run, ctx, App),
+                     pool.submit(person_schedules.run, ctx)]:
+            done.result()

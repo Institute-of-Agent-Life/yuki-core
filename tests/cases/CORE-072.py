@@ -7,7 +7,6 @@ and new sends. The later sections turn each blocking finding of the first review
 import http.client
 import json
 import os
-import select
 import sqlite3
 import stat
 import struct
@@ -20,9 +19,8 @@ from contextlib import ExitStack, closing
 from itertools import count
 
 from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, group_recovery,
-                           message_views, outcome, plugin_vision, separate_pictures, sticker_descriptions,
-                           sticker_platforms, sticker_recovery,
-                           tool_settings)
+                           media_rounds, message_views, outcome, plugin_vision, route_takeover, separate_pictures,
+                           social_delivery, sticker_descriptions, sticker_platforms, sticker_recovery, tool_settings)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -94,7 +92,7 @@ def expect(peer, action):
 
 
 def quiet(peer, seconds=0.4):
-    return select.select([peer.socket], [], [], seconds)[0] == []
+    return peer.idle(seconds)
 
 
 def layout(frames):
@@ -446,11 +444,13 @@ def images(s):
                   s.rows("SELECT file_id FROM social_outbound WHERE namespace=? AND child=?", execution,
                          group_receipt["parts"][0]["child"]), [("/core072-group-file",)])
 
-        # S1: a quote asked of a file and its caption, whose first part cannot carry it.
-        s.intent(execution, "file-quote", {"text": "文件说明", "file": {"artifact_id": "doc-g"}, "reply_to": event})
+        # S1: a quote of a message from another conversation. One asked of a file and its caption goes with the caption,
+        # as upstream has it (adapters/onebot/social.py:65); separate_pictures sends that.
+        _, elsewhere, _ = s.trigger(peer, "a line of another group", group="703")
+        s.intent(execution, "file-quote", {"text": "文件说明", "file": {"artifact_id": "doc-g"}, "reply_to": elsewhere})
         unquotable = s.refuse("a quote the first part cannot carry is refused", "social", "deliver", execution,
                               "file-quote", o.actor)
-        ctx.equal("the refusal has its own kind", kind(unquotable), "reply_target_unquotable")
+        ctx.equal("the refusal has its own kind", kind(unquotable), "reply_event_unavailable")
         ctx.check("the refused quote sends nothing", quiet(peer))
         stack.callback(separate_pictures.scenes(ctx, s, peer, pool, execution, event, trigger, ack, expect, quiet).close)
     upstream = separate_pictures.UPSTREAM
@@ -465,7 +465,7 @@ def images(s):
             "private_file": {"action": file["action"], "locator": private_receipt["parts"][0]["locator"]},
             "group_file": {"action": upload["action"], "file_id": "/core072-group-file"},
             "whole_batch_replay": {"children": 3, "sends_added": 0},
-            "file_caption_quote": kind(unquotable)}
+            "quote_from_elsewhere": kind(unquotable)}
 
 
 def disabled(s):
@@ -513,6 +513,9 @@ def disabled(s):
         s.intent(execution, "after-off", {"text": "关群后的新消息"})
         s.refuse("a new send to the closed group is refused", "social", "deliver", execution, "after-off", o.actor)
         ctx.check("nothing reaches the closed group's wire", quiet(peer))
+        ctx.witness("tests/unit/test_social_concurrency.py::"
+                    "test_explicit_group_send_does_not_require_autonomous_participation[False]",
+                    "a new send to the closed group is refused", "nothing reaches the closed group's wire")
         ctx.equal("the refused send never left its intent",
                   s.rows("SELECT state FROM operations WHERE namespace=? AND operation_id='after-off'", execution),
                   [("intent",)])
@@ -1331,6 +1334,28 @@ def model(s):
                     ctx.equal("a file with no caption reads back as a file with its own receipt",
                               evidence["as_file_alone"], {"attachment_kind": "file", "parts": [("pic-z", "")]})
 
+                def named_text():
+                    """What the model is told of a text that mentions somebody: the words as sent, and whom they name."""
+                    message = s.packet("say my name", private=True)
+                    peer.send(message)
+                    _, q = o.wire(http)
+                    event = s.event(message["message_id"])[0][0]
+                    reply(q, calls=[call("named-text", "send", {"text": "@ Alice 收到 @{account:%s}" % MEMBER})])
+                    sent = expect(peer, "send_private_msg")
+                    ack(peer, sent, {"message_id": 8330})
+                    wire, q = o.wire(http)
+                    data = json.loads(next(m["content"] for m in wire["messages"]
+                                           if m.get("tool_call_id") == "named-text")).get("data") or {}
+                    reply(q, "done")
+                    o.finished(event)
+                    account = o.user["account"]
+                    ctx.equal("the model reads whom its text mentioned, and which account it named is none here",
+                              (sent["params"]["message"][0], data.get("delivered_text"), data.get("mentioned_accounts"),
+                               data.get("unresolved_mentions")),
+                              ({"type": "at", "data": {"qq": "200"}}, "@ Alice 收到 @{account:%s}" % MEMBER,
+                               [{"account_id": account, "display_name": "Alice", "reference": "@{account:%s}" % account}],
+                               [{"text": "@{account:%s}" % MEMBER, "error": "account_unavailable"}]))
+
                 def inbound(source, occurred):
                     """A message from the relay's own room, accepted under the relay's own application."""
                     (s.relay / "probed.json").unlink(missing_ok=True)
@@ -1547,7 +1572,7 @@ def model(s):
                               evidence["gateway"]["dispatched"],
                               [{"text": "selected result", "media": None}, {"text": None, "media": picture}])
 
-                steps(as_file, as_file_lines, as_file_alone, gateway, image_text, uploaded, legacy_plan,
+                steps(as_file, as_file_lines, as_file_alone, named_text, gateway, image_text, uploaded, legacy_plan,
                       legacy_picture)
     finally:
         # The sections after this one start from the configuration without QQ or Main.
@@ -1668,6 +1693,8 @@ def snowluma(s):
         s.until(lambda: not state()["connected"])
         with closing(Peer(service.address, BOT, key, path=path + "/")) as peer:
             s.until(lambda: state()["online"])
+            ctx.equal("the account connects again when its first connection is gone, by the path with a slash",
+                      state()["connected"], True)
             target = s.packet("missed while reconnecting", private=True)
             target["time"] = packet["time"]
             old = s.packet("beyond maximum replay age", private=True)
@@ -1690,6 +1717,9 @@ def snowluma(s):
                     "a rejected socket receives a close", "authentication precedes duplicate-account checks")
         ctx.witness(upstream + "test_closing_unauthenticated_socket_does_not_hold_the_account",
                     "a refused socket that is still closing does not hold the account")
+        ctx.witness("tests/unit/test_gateway_providers.py::test_snowluma_registers_dedicated_websocket_routes",
+                    "a refused socket that is still closing does not hold the account",
+                    "the account connects again when its first connection is gone, by the path with a slash")
         return {"initial": offline, "live": live, "busy": busy, "closed": state(), "conflict": "provider_conflict",
                 "catchup": target["message_id"]}
 
@@ -1698,45 +1728,55 @@ def run(ctx):
     s = Scene(ctx)
     source = review(ctx)
     ctx.write("domain-source-review.json", source)
+    # Each fail condition and each review finding runs on its own groups; a red run reports every
+    # section's first failure. These share one owner and one store, so they run one after another. The model
+    # section runs first, before other sections leave messages waiting for Main.
+    shared = (("B10-B11", model, "model-send-receipts.json"),
+              (2, namespace, "qq-native-namespace.json"), (3, images, "image-part-effects.json"),
+              (4, disabled, "disabled-group-denials.json"), (1, credentials, "credential-switch-races.json"),
+              ("B3", keyfile, "key-file-writes.json"), ("B4", rotations, "rotate-identities.json"),
+              ("B5", bare, "bare-group-spaces.json"), ("B6", closed, "closed-group-commands.json"),
+              ("B7", two_bots, "two-bot-group-switch.json"), ("B8", notices, "closed-group-notifications.json"),
+              ("B9", control_replay, "group-control-replays.json"),
+              ("r2-B3", restarted_notice, "restarted-group-notification.json"),
+              ("r3-B2-B4", spellings, "group-spellings.json"), ("r3-rows", older_rows, "older-group-rows.json"),
+              ("snowluma", snowluma, "snowluma-lifecycle.json"), ("deployment", lifecycle, "snowluma-deployment.json"))
+    # Each of these has its own data directory, owner process, loopback port, peers and recorder, and changes no
+    # state of this process, so they run beside the ones above and one another.
+    apart = (("recovery", group_recovery.scenes, "group-recovery.json"),
+             ("takeover", route_takeover.scenes, "route-takeover.json"),
+             ("delivery", social_delivery.scenes, "social-delivery.json"),
+             ("views", message_views.scenes, "message-view-counts.json"),
+             ("names", group_names.messages, "group-names.json"),
+             ("adoption", adopted_bot.scenes, "adopted-bot.json"),
+             ("called", adopted_bot.called, "called-by-name.json"),
+             ("limits", adopted_bot.limits, "deployment-limits.json"),
+             ("conversation", conversation_settings.scenes, "conversation-settings.json"),
+             ("tools", tool_settings.scenes, "tool-settings.json"),
+             ("drawing", lambda ctx: drawing.delivery(ctx, ack, expect), "drawing-delivery.json"),
+             ("stickers", sticker_recovery.scenes, "sticker-delivery.json"),
+             ("platform-stickers", sticker_platforms.scenes, "platform-stickers.json"),
+             ("described-stickers", sticker_descriptions.scenes, "described-stickers.json"),
+             ("plugin-vision", plugin_vision.scenes, "plugin-vision.json"),
+             ("media-rounds", media_rounds.scenes, "media-rounds.json"))
+
+    def ran(section, on):
+        try:
+            return section(on), None
+        except Exception as error:
+            return None, error
+
     evidence = {}
     failures = []
-    # Each fail condition and each review finding runs on its own groups; a red run reports every
-    # section's first failure. The model section runs first, before other sections leave messages
-    # waiting for Main.
-    for name, section, artifact in (("B10-B11", model, "model-send-receipts.json"),
-                                    (2, namespace, "qq-native-namespace.json"), (3, images, "image-part-effects.json"),
-                                    (4, disabled, "disabled-group-denials.json"),
-                                    (1, credentials, "credential-switch-races.json"),
-                                    ("B3", keyfile, "key-file-writes.json"), ("B4", rotations, "rotate-identities.json"),
-                                    ("B5", bare, "bare-group-spaces.json"), ("B6", closed, "closed-group-commands.json"),
-                                    ("B7", two_bots, "two-bot-group-switch.json"),
-                                    ("B8", notices, "closed-group-notifications.json"),
-                                    ("B9", control_replay, "group-control-replays.json"),
-                                    ("r2-B3", restarted_notice, "restarted-group-notification.json"),
-                                    ("r3-B2-B4", spellings, "group-spellings.json"),
-                                    ("r3-rows", older_rows, "older-group-rows.json"),
-                                    ("snowluma", snowluma, "snowluma-lifecycle.json"),
-                                    ("recovery", lambda _: group_recovery.scenes(ctx), "group-recovery.json"),
-                                    ("views", lambda _: message_views.scenes(ctx), "message-view-counts.json"),
-                                    ("names", lambda _: group_names.messages(ctx), "group-names.json"),
-                                    ("adoption", lambda _: adopted_bot.scenes(ctx), "adopted-bot.json"),
-                                    ("called", lambda _: adopted_bot.called(ctx), "called-by-name.json"),
-                                    ("limits", lambda _: adopted_bot.limits(ctx), "deployment-limits.json"),
-                                    ("conversation", lambda _: conversation_settings.scenes(ctx),
-                                     "conversation-settings.json"),
-                                    ("tools", lambda _: tool_settings.scenes(ctx), "tool-settings.json"),
-                                    ("drawing", lambda _: drawing.delivery(ctx, ack, expect), "drawing-delivery.json"),
-                                    ("stickers", lambda _: sticker_recovery.scenes(ctx), "sticker-delivery.json"),
-                                    ("platform-stickers", lambda _: sticker_platforms.scenes(ctx),
-                                     "platform-stickers.json"),
-                                    ("described-stickers", lambda _: sticker_descriptions.scenes(ctx),
-                                     "described-stickers.json"),
-                                    ("plugin-vision", lambda _: plugin_vision.scenes(ctx), "plugin-vision.json"),
-                                    ("deployment", lifecycle, "snowluma-deployment.json")):
-        try:
-            evidence[artifact] = section(s)
-            ctx.write(artifact, evidence[artifact])
-        except Exception as error:
+    with ThreadPoolExecutor(4) as pool:
+        in_turn = pool.submit(lambda: [ran(section, s) for _, section, _ in shared])
+        beside = [pool.submit(ran, section, ctx) for _, section, _ in apart]
+        outcomes = in_turn.result() + [one.result() for one in beside]
+    for (name, _, artifact), (found, error) in zip(shared + apart, outcomes, strict=True):
+        if error is None:
+            evidence[artifact] = found
+            ctx.write(artifact, found)
+        else:
             failures.append(f"fail {name}: {type(error).__name__}: {error}")
     if failures:
         ctx.write("section-failures.json", failures)

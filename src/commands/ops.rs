@@ -225,7 +225,7 @@ pub(super) async fn logs(call: &Call<'_>, rest: &str) -> Result<String> {
           FROM model_attempts a LEFT JOIN model_usage_dimensions d ON d.logical=a.logical
           WHERE a.state IN('rejected','unknown') AND unixepoch(coalesce(a.received_at,a.dispatched_at))>=?1
          UNION ALL SELECT o.planned_utc/1000,'定时任务 #'||o.schedule||' '||coalesce(o.diagnostic,o.status)
-          FROM schedule_occurrences o WHERE o.status IN('failed','blocked') AND o.planned_utc/1000>=?1
+          FROM schedule_occurrences o WHERE o.status IN('failed','uncertain','blocked') AND o.planned_utc/1000>=?1
          UNION ALL SELECT unixepoch(json_extract(m.value,'$.created_at')),
            '管理操作 '||json_extract(m.value,'$.method')||' '||coalesce(json_extract(m.value,'$.error_category'),'失败')
           FROM core_meta m WHERE m.key LIKE 'control-receipt:%' AND json_extract(m.value,'$.status')='failed'

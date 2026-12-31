@@ -289,12 +289,54 @@ pub(crate) async fn save(db: &mut SqliteConnection, args: &Value) -> Result<Valu
     public(&definition, &manifest, &next, plugin, &kind, &owner)
 }
 
+/// The scope of a value that a plugin names during a call: everybody's, or that of the person or group the call is
+/// from. A person's other name is theirs; anybody else is outside the call.
+async fn during(
+    db: &mut SqliteConnection,
+    instance: (&str, &str),
+    args: &Value,
+) -> Result<(String, Option<String>)> {
+    let kind = args["scope_type"].as_str().unwrap_or("global");
+    let named = args["scope_id"].as_str().map(str::to_ascii_lowercase);
+    if kind == "global" {
+        return if named.is_none() {
+            Ok((kind.into(), None))
+        } else {
+            Err("forbidden".into())
+        };
+    }
+    let handle = args["handle"].as_str().ok_or("forbidden")?;
+    let caller = super::storage::caller(db, instance, handle).await?;
+    let own = if kind == "user" {
+        Some(caller.root.clone())
+    } else {
+        caller.space
+    }
+    .ok_or("forbidden")?;
+    let same = match named {
+        None => true,
+        Some(id) if kind == "user" => sqlx::query_scalar::<_, String>(
+            "SELECT coalesce(current_root,id) FROM persons WHERE id=?",
+        )
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .is_some_and(|root| root == own),
+        Some(id) => id == own,
+    };
+    if !same {
+        return Err("forbidden".into());
+    }
+    Ok((kind.into(), Some(own)))
+}
+
 pub(crate) async fn callback(
     db: &mut SqliteConnection,
-    plugin: &str,
+    instance: (&str, &str),
     method: &str,
     args: &Value,
 ) -> Result<Value> {
+    let plugin = instance.0;
     let (definition, _) = definition(db, plugin).await?;
     let field = args["key"].as_str().ok_or("validation_error")?;
     if definition.schema["properties"].get(field).is_none()
@@ -302,10 +344,52 @@ pub(crate) async fn callback(
     {
         return Err("forbidden".into());
     }
-    let state = get(db, &key(plugin, "global", &None))
+    let (kind, owner) = during(db, instance, args).await?;
+    let state = get(db, &key(plugin, &kind, &owner))
         .await?
         .unwrap_or(json!({"values":{}}));
     Ok(json!({"value":state["values"][field]}))
+}
+
+/// One value a plugin sets itself. As with upstream's `BoundConfigFacade.set`, it is held to its own field's rules
+/// alone: what the fields have to be together is for whoever saves the whole object.
+pub(crate) async fn set(
+    db: &mut SqliteConnection,
+    instance: (&str, &str),
+    args: &Value,
+) -> Result<Value> {
+    let plugin = instance.0;
+    let (definition, _) = definition(db, plugin).await?;
+    let field = args["key"].as_str().ok_or("validation_error")?;
+    if definition.secret_fields.contains(field) {
+        return Err("forbidden".into());
+    }
+    let (kind, owner) = during(db, instance, args).await?;
+    let Some(rules) = definition.schema["properties"].get(field) else {
+        return Ok(json!({"refused":"unknown_key"}));
+    };
+    let mut alone = json!({"properties":{"value":rules}});
+    for shared in ["$schema", "$defs", "definitions"] {
+        if let Some(part) = definition.schema.get(shared) {
+            alone[shared] = part.clone();
+        }
+    }
+    let value = &args["value"];
+    if !jsonschema::validator_for(&alone)?.is_valid(&json!({"value":value})) {
+        return Ok(json!({"refused":"invalid_value"}));
+    }
+    let key = key(plugin, &kind, &owner);
+    let mut state = get(db, &key)
+        .await?
+        .unwrap_or(json!({"scope_type":kind,"owner_id":owner,"values":{},"version":0}));
+    let version = state["version"]
+        .as_u64()
+        .and_then(|version| version.checked_add(1))
+        .ok_or("invalid_configuration_revision")?;
+    state["version"] = json!(version);
+    state["values"][field] = value.clone();
+    put(db, &key, &state).await?;
+    Ok(json!({"refused":null}))
 }
 
 pub(crate) async fn status(db: &mut SqliteConnection, args: &Value) -> Result<Value> {

@@ -259,9 +259,7 @@ impl Dispatch {
                 let delivery: Result<()> = async {
                     crate::media::freeze_send_path(store, exec, actor, id, &t.payload).await?;
                     use crate::host::personal;
-                    let moved =
-                        personal::delivery::route(&mut *store.readers().acquire().await?, exec, id)
-                            .await?;
+                    let moved = personal::delivery::settled(store, exec, actor, id).await?;
                     if moved.is_some_and(|d| matches!(d.platform.as_str(), "app" | "acp")) {
                         personal::write(
                             store,
@@ -294,11 +292,10 @@ impl Dispatch {
                     let refusal =
                         if let Some(r) = err.downcast_ref::<crate::tools::contract::Refusal>() {
                             r.clone()
-                        } else if err.is::<crate::social::destination::Refused>() {
-                            crate::tools::contract::Refusal::new(
-                                &err.to_string(),
-                                "无法送达这个目标，未发送。",
-                            )
+                        } else if let Some(refused) =
+                            err.downcast_ref::<crate::social::destination::Refused>()
+                        {
+                            crate::tools::contract::Refusal::new(refused.0, refused.told())
                         } else {
                             return Err(err);
                         };
@@ -729,7 +726,9 @@ pub async fn run(
             None
         };
         let soul = std::fs::read_to_string(&soul_file)?;
-        let step = write(store, cfg, Change::Prepare(exec.to_owned(), soul, audio)).await?;
+        let changed = crate::media::changed_files(store, exec).await?;
+        let next = Change::Prepare(exec.to_owned(), soul, audio, changed);
+        let step = write(store, cfg, next).await?;
         if step["audio_input_changed"] == true {
             continue;
         }
@@ -931,15 +930,18 @@ pub async fn run(
             )
             .await?;
             // The watchdog reads this row, so it looks once the answer is stored.
-            let replaced: bool = sqlx::query_scalar(
+            let replaced: std::result::Result<bool, sqlx::Error> = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM model_attempts a JOIN model_attempts head ON head.logical=a.logical AND head.hop=0
                   WHERE a.id=? AND a.hop>0 AND head.refusal IN('model_unavailable','authentication'))",
             )
             .bind(answered)
             .fetch_one(store.readers())
-            .await?;
-            if replaced {
-                store.active_turns.watchdog.check();
+            .await;
+            match replaced {
+                Ok(true) => store.active_turns.watchdog.check(),
+                Ok(false) => {}
+                // The answer is stored and paid for: this only asks for an earlier look.
+                Err(_) => eprintln!("Whether a fallback answered could not be read"),
             }
             #[cfg(test)]
             crate::store::tests::commit_barrier("profile-paid-response").await;

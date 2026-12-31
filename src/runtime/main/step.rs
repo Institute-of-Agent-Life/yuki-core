@@ -18,6 +18,7 @@ pub async fn prepare(
     exec: &str,
     soul: &str,
     audio: Option<&std::collections::BTreeSet<i64>>,
+    changed: &std::collections::HashMap<String, String>,
 ) -> Result<Value> {
     crate::model::profile_store::runtime::pin(conn, exec, cfg).await?;
     let actor = execution::eligible(conn, exec).await?;
@@ -41,7 +42,7 @@ pub async fn prepare(
         }
     }
     if crate::social::model_receipt::stale(conn, exec, &actor).await? {
-        return hold(conn, exec, crate::social::model_receipt::CHANGED).await;
+        return stop(conn, exec, crate::social::model_receipt::CHANGED).await;
     }
     // A Work an earlier segment limit queued continues under the same Work, root and occurrence.
     sqlx::query("UPDATE work_nodes SET status='active' WHERE status='queued' AND id IN(SELECT work FROM work_runs WHERE execution=?)")
@@ -63,13 +64,14 @@ pub async fn prepare(
         return Ok(next);
     }
     if crate::context::compact_public::history::stale(conn, exec).await? {
-        return hold(conn, exec, "public_source_changed").await;
+        return stop(conn, exec, PUBLIC_CHANGED).await;
     }
     let activation = format!("main:{exec}");
     execution::activate(conn, exec, &activation, &cfg.contract()).await?;
     let prior=sqlx::query("SELECT r.id,r.ordinal,r.request_json,p.id AS attempt,p.state,p.response,p.diagnostic,p.hop,p.usage_json,r.request_chain,r.continuation,
       coalesce(p.hop_request,r.request_json) AS sent FROM model_requests r LEFT JOIN model_attempts p ON p.logical=r.id WHERE r.activation=? ORDER BY r.ordinal DESC,p.ordinal DESC LIMIT 1")
         .bind(&activation).fetch_optional(&mut *conn).await?;
+    let first = prior.is_none();
     super::observed::join(conn, exec).await?;
     let fresh: Vec<i64> = sqlx::query_scalar(
         "SELECT event FROM main_inputs WHERE execution=? AND NOT consumed ORDER BY event",
@@ -148,13 +150,16 @@ pub async fn prepare(
                 && let Some(due) = crate::model::retry::renewal(conn, &logical).await?
             {
                 hold(conn, exec, state).await?;
-                crate::work::failed::renew(conn, exec, &work, &logical, &due).await?;
+                crate::work::failed::renew(conn, exec, &work, &format!("chain:{logical}"), &due)
+                    .await?;
                 return Ok(Value::Null);
             }
             // With something new to say the request is made again with it, whatever became of this one.
             if fresh.is_empty() && !crate::work::has_mail(conn, exec).await? {
-                if due.is_some() {
+                let unread = due.is_none() && crate::model::retry::unread(conn, &logical).await?;
+                if due.is_some() || unread {
                     // A Work waits out an outage; nothing was bought, so it asks again (oracle work_supervisor).
+                    // Words that came with a refused request are not read yet, and are said once more.
                     let again = format!("{exec}:logical:{}", row.try_get::<i64, _>("ordinal")? + 1);
                     if crate::model::retry::reserve(conn, &logical, &again).await? {
                         sqlx::query("UPDATE main_turns SET diagnostic=NULL WHERE execution=?")
@@ -165,7 +170,10 @@ pub async fn prepare(
                             json!({"logical":again,"actor":actor,"task":material.structured}),
                         );
                     }
-                } else if let Some(reason) = crate::model::ended::reason(conn, &logical).await? {
+                }
+                if due.is_none()
+                    && let Some(reason) = crate::model::ended::reason(conn, &logical).await?
+                {
                     return fail(conn, exec, state, reason).await;
                 }
                 return hold(conn, exec, state).await;
@@ -246,7 +254,7 @@ pub async fn prepare(
                         )?;
                     }
                     for t in tools {
-                        media.fresh.insert(crate::context::request_media::header(
+                        media.fresh.insert(crate::context::request_media::identity(
                             t.try_get("call_id")?,
                             t.try_get("operation_id")?,
                         ));
@@ -455,6 +463,7 @@ pub async fn prepare(
             crate::context::compact_exec::adopt(conn, target, exec, logical, &mut body).await?;
         }
         loop {
+            crate::media::withhold(conn, exec, target.protocol, &mut body, changed).await?;
             if !media.carry(target, &mut body)? {
                 return hold(conn, exec, "media_request_budget_exceeded").await;
             }
@@ -479,6 +488,7 @@ pub async fn prepare(
             }
             break;
         }
+        crate::media::withhold(conn, exec, target.protocol, &mut body, changed).await?;
         if !media.carry(target, &mut body)? {
             return hold(conn, exec, "media_request_budget_exceeded").await;
         }
@@ -586,8 +596,12 @@ pub async fn prepare(
     if let Some(last) = private {
         crate::work::private_sent(conn, exec, last).await?;
     }
+    if first {
+        super::observed::woken(conn, exec).await?;
+    }
     super::observed::sent(conn, exec, &observed).await?;
-    sqlx::query("UPDATE main_inputs SET consumed=1 WHERE execution=?")
+    sqlx::query("UPDATE main_inputs SET asked=?,consumed=1 WHERE execution=? AND NOT consumed")
+        .bind(&logical)
         .bind(exec)
         .execute(&mut *conn)
         .await?;
@@ -726,6 +740,35 @@ async fn fail(
     Ok(Value::Null)
 }
 
+const PUBLIC_CHANGED: &str = "public_source_changed";
+
+/// Holds a turn that something other than its model request stopped. Its Work, if it has one, then ends as the
+/// oracle ends it (`activation_outcome`): with a changed source it goes on by itself in a new run, and an error of
+/// the program or a profile that cannot be used fails it. A turn without a Work stays held.
+pub(super) async fn stop(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    diagnostic: &str,
+) -> Result<Value> {
+    let stands = crate::work::failed::stands(conn, exec).await?;
+    hold(conn, exec, diagnostic).await?;
+    if stands {
+        match diagnostic {
+            PUBLIC_CHANGED | crate::social::model_receipt::CHANGED => {
+                crate::work::failed::changed(conn, exec).await?;
+            }
+            "runner_failed" | "runner_interrupted" => {
+                crate::work::failed::fail(conn, exec, diagnostic).await?;
+            }
+            "original_profile_unavailable" => {
+                crate::work::failed::fail(conn, exec, crate::model::ended::UNCONFIGURED).await?;
+            }
+            _ => {}
+        }
+    }
+    Ok(Value::Null)
+}
+
 pub async fn hold(conn: &mut SqliteConnection, exec: &str, diagnostic: &str) -> Result<Value> {
     let stopped = sqlx::query(
         "UPDATE executions SET state='held' WHERE id=? AND state IN ('pending','running')",
@@ -777,14 +820,14 @@ mod tests {
                 "model":"fixture","name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":100000,"max_output":128,
                 "max_input_tokens":20000}))?;
             const READ: &str = "SELECT count(*) FROM work_consumption WHERE work='work-3' AND watermark=(SELECT max(id) FROM work_mail)";
-            assert_eq!(prepare(db, &cfg, "turn-3", "", None).await?, Value::Null);
+            assert_eq!(prepare(db, &cfg, "turn-3", "", None, &Default::default()).await?, Value::Null);
             assert_eq!(sqlx::query_scalar::<_, i64>(READ).fetch_one(&mut *db).await?, 0);
             // Once it fits, the instruction is still in it.
             sqlx::raw_sql(r#"UPDATE model_requests SET request_json='{"messages":[{"role":"user","content":"x"}]}';
                  UPDATE executions SET state='running' WHERE id='turn-3';"#)
                 .execute(&mut *db)
                 .await?;
-            let step = prepare(db, &cfg, "turn-3", "", None).await?;
+            let step = prepare(db, &cfg, "turn-3", "", None, &Default::default()).await?;
             let sent: String = sqlx::query_scalar("SELECT request_json FROM model_requests WHERE id=?")
                 .bind(step["logical"].as_str())
                 .fetch_one(&mut *db)
@@ -802,12 +845,12 @@ mod tests {
             sqlx::raw_sql(ANSWERED).execute(&mut *db).await?;
             let cfg: Config = serde_json::from_value(json!({"endpoint":"http://127.0.0.1:9/v1/chat/completions",
                 "model":"fixture","name":"Yuki","merge_ms":0,"root_slots":4,"max_input_units":100000,"max_output":128}))?;
-            let step = prepare(db, &cfg, "turn-3", "", None).await?;
+            let step = prepare(db, &cfg, "turn-3", "", None, &Default::default()).await?;
             assert_eq!(step["pair"], "request");
             sqlx::query("UPDATE main_windows SET generation=2")
                 .execute(&mut *db)
                 .await?;
-            assert_eq!(prepare(db, &cfg, "turn-3", "", None).await?, Value::Null);
+            assert_eq!(prepare(db, &cfg, "turn-3", "", None, &Default::default()).await?, Value::Null);
             let turn: (String, String) = sqlx::query_as(
                 "SELECT x.state,t.diagnostic FROM executions x JOIN main_turns t ON t.execution=x.id WHERE x.id='turn-3'",
             )

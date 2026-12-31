@@ -115,19 +115,40 @@ async fn prepare(
         .reply_to
         .filter(|_| !parts.is_empty() || msg.sticker.is_none())
     {
-        let locator:String=sqlx::query_scalar("SELECT l.native_id FROM event_locators l JOIN events e ON e.id=l.event_id WHERE e.id=? AND l.receiver=? AND e.entry_id=?
-          AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(source).bind(&r.stage).bind(&r.entry).fetch_one(&mut *conn).await?;
-        let first = parts
+        // Only the account that received the message can quote it by its number; any other sends without a quote.
+        let locator: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT (SELECT l.native_id FROM event_locators l JOIN assignments heard ON heard.id=l.receiver
+               JOIN assignments sender ON sender.account_id=heard.account_id WHERE l.event_id=e.id AND sender.id=?2
+               ORDER BY l.receiver<>?2 LIMIT 1)
+             FROM events e WHERE e.id=?1 AND e.entry_id=?3 AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)",
+        )
+        .bind(source)
+        .bind(&r.stage)
+        .bind(&r.entry)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(locator) = locator else {
+            return Err(crate::tools::contract::Refusal::new(
+                "reply_event_unavailable",
+                "要引用的消息不在这个会话里或已不可用，未发送。",
+            )
+            .into());
+        };
+        // A file is no message that can carry a quote: the ledger keeps what it answers, and its caption has the quote.
+        if let Some(first) = parts
             .first_mut()
-            .filter(|p| p.quotable)
-            .and_then(|p| p.params["message"].as_array_mut())
-            .ok_or_else(|| {
-                crate::tools::contract::Refusal::new(
-                    "reply_target_unquotable",
-                    "第一条消息不能引用，未发送。",
-                )
-            })?;
-        first.insert(0, json!({"type":"reply","data":{"id":locator}}));
+            .filter(|part| !part.quotable || locator.is_none())
+        {
+            first.params["answers"] = json!(source);
+        }
+        if let Some(locator) = locator
+            && let Some(message) = parts
+                .iter_mut()
+                .find(|part| part.quotable)
+                .and_then(|part| part.params["message"].as_array_mut())
+        {
+            message.insert(0, json!({"type":"reply","data":{"id":locator}}));
+        }
     }
     sqlx::query("INSERT INTO social_plans(namespace,operation_id,actor,entry,stage,recipient_stage,native_target,scope,window,route_revision) VALUES(?,?,?,?,?,?,?,?,?,?)")
         .bind(exec).bind(id).bind(actor).bind(&r.entry).bind(&r.stage).bind(&r.private_stage).bind(r.target.to_string())
@@ -135,7 +156,7 @@ async fn prepare(
     for (i, p) in parts.iter().enumerate() {
         let child = crate::identity::new_id(conn).await?;
         sqlx::query("INSERT INTO operations(namespace,operation_id,action,target,payload,parent,ordinal,state) VALUES(?,?,'external',?,?,?,?,'intent')")
-            .bind(exec).bind(&child).bind(&p.action).bind(p.params.to_string()).bind(id).bind(i as i64).execute(&mut *conn).await?;
+            .bind(exec).bind(&child).bind(&p.action).bind(content::wire(p.params.clone()).to_string()).bind(id).bind(i as i64).execute(&mut *conn).await?;
         sqlx::query("INSERT INTO social_parts(namespace,operation_id,ordinal,child,wire_action,params,state) VALUES(?,?,?,?,?,?,'prepared')")
             .bind(exec).bind(id).bind(i as i64).bind(&child).bind(&p.action).bind(p.params.to_string()).execute(&mut *conn).await?;
         if let Some(version) = &p.version {
@@ -337,7 +358,7 @@ pub async fn next(
             .bind(session.map(|n|n as i64)).bind(exec).bind(id).bind(ordinal).execute(&mut *conn).await?;
         sqlx::query("UPDATE operations SET state='dispatched' WHERE namespace=? AND operation_id=? AND state='intent'").bind(exec).bind(&child).execute(&mut *conn).await?;
         Ok(
-            json!({"dispatch":true,"ordinal":ordinal,"child":child,"stage":route.stage,"action":row.try_get::<String,_>("wire_action")?,"params":serde_json::from_str::<Value>(row.try_get("params")?)?}),
+            json!({"dispatch":true,"ordinal":ordinal,"child":child,"stage":route.stage,"action":row.try_get::<String,_>("wire_action")?,"params":content::wire(serde_json::from_str(row.try_get("params")?)?)}),
         )
     } else {
         aggregate(conn, exec, id).await?;
@@ -419,6 +440,26 @@ pub async fn aggregate(conn: &mut SqliteConnection, exec: &str, id: &str) -> Res
     if let Some(sticker) = sticker(conn, exec, id).await? {
         result["sticker"] = sticker;
     }
+    let sent: Vec<(bool, String)> = sqlx::query_as(
+        "SELECT state='confirmed',params FROM social_parts WHERE namespace=? AND operation_id=? ORDER BY ordinal",
+    )
+    .bind(exec)
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let sent = sent
+        .into_iter()
+        .map(|(arrived, params)| Ok((arrived, serde_json::from_str(&params)?)))
+        .collect::<Result<Vec<(bool, Value)>>>()?;
+    let (accounts, unknown) = content::mentioned(&sent);
+    for (field, found) in [
+        ("mentioned_accounts", accounts),
+        ("unresolved_mentions", unknown),
+    ] {
+        if !found.is_empty() {
+            result[field] = json!(found);
+        }
+    }
     sqlx::query("UPDATE operations SET state=?,result=? WHERE namespace=? AND operation_id=?")
         .bind(state)
         .bind(result.to_string())
@@ -440,11 +481,21 @@ pub async fn settle(
         JOIN executions x ON x.id=p.namespace WHERE p.namespace=? AND p.operation_id=? AND part.ordinal=?")
         .bind(exec).bind(id).bind(ordinal).fetch_one(&mut *conn).await?;
     let prior: String = row.try_get("state")?;
-    let reported_locator =
-        reply.and_then(|v| crate::gateway::qq::native_id(&v["data"]["message_id"]));
     let file = row
         .try_get::<String, _>("wire_action")?
         .starts_with("upload_");
+    // Upstream's `parse_onebot_send_receipt`: a message sent may be numbered by `id` alone.
+    let reported_locator = reply
+        .and_then(|v| {
+            let data = &v["data"];
+            crate::gateway::qq::native_id(if file || data.get("message_id").is_some() {
+                &data["message_id"]
+            } else {
+                &data["id"]
+            })
+        })
+        .map(|number| number.trim().to_owned())
+        .filter(|number| !number.is_empty());
     let state = match reply {
         Some(v)
             if v["status"] == "ok" && v["retcode"] == 0 && (file || reported_locator.is_some()) =>

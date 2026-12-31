@@ -14,6 +14,26 @@ pub struct Snapshot {
     pub data: Vec<u8>,
     pub digest: String,
 }
+/// Why a file cannot be read now, in upstream's words. Never what the system said of it.
+pub(crate) fn unreadable(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    use std::io::ErrorKind;
+    let kind = error
+        .downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind);
+    #[cfg(unix)]
+    let kind = kind.or_else(|| {
+        let errno = error.downcast_ref::<rustix::io::Errno>()?;
+        Some(std::io::Error::from(*errno).kind())
+    });
+    match kind {
+        Some(ErrorKind::NotFound) => "FileNotFoundError",
+        Some(ErrorKind::PermissionDenied) => "PermissionError",
+        Some(_) => "OSError",
+        None if error.to_string() == "sandbox_unavailable" => "sandbox_unavailable",
+        None => "source_file_unavailable",
+    }
+    .into()
+}
 impl Snapshot {
     pub fn new(data: Vec<u8>) -> Result<Self> {
         if data.len() > MAX_BYTES {
@@ -290,22 +310,42 @@ mod platform {
     /// Renames a file unless the name is taken: false.
     pub fn moved(parent: &File, staged: &str, destination: &str) -> Result<bool> {
         use rustix::{
-            fs::{AtFlags, RenameFlags, renameat_with, statat},
+            fs::{RenameFlags, renameat_with},
             io::Errno,
         };
         match renameat_with(parent, staged, parent, destination, RenameFlags::NOREPLACE) {
             Ok(()) => Ok(true),
             Err(Errno::EXIST) => Ok(false),
-            // A mount that cannot refuse to replace: the name is looked at first.
+            // A mount that cannot refuse to replace.
             Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => {
-                match statat(parent, destination, AtFlags::SYMLINK_NOFOLLOW) {
-                    Ok(_) => Ok(false),
-                    Err(Errno::NOENT) => rename(parent, staged, destination).map(|()| true),
-                    Err(e) => Err(e.into()),
-                }
+                copied(parent, staged, destination)
             }
             Err(e) => Err(e.into()),
         }
+    }
+    /// `moved` where a rename would replace: only who creates the name has it, and the bytes go into that file.
+    pub fn copied(parent: &File, staged: &str, destination: &str) -> Result<bool> {
+        let mut from = child(parent, staged, false)?;
+        let mut to = match create(parent, destination) {
+            Ok(file) => file,
+            Err(e) if e.downcast_ref() == Some(&rustix::io::Errno::EXIST) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let mut fill = || -> Result<()> {
+            std::io::copy(&mut from, &mut to)?;
+            to.set_permissions(from.metadata()?.permissions())?;
+            to.sync_all()?;
+            Ok(())
+        };
+        if let Err(error) = fill() {
+            // Half a file does not keep the name, unless another file has it by now.
+            if identity(&child(parent, destination, false)?)? == identity(&to)? {
+                remove(parent, destination)?;
+            }
+            return Err(error);
+        }
+        remove(parent, staged)?;
+        Ok(true)
     }
     pub fn identity(f: &File) -> Result<(u64, u64)> {
         let m = f.metadata()?;
@@ -599,6 +639,13 @@ mod tests {
         assert_eq!(
             ["one", "two", "free"].map(read),
             [None, Some("two".into()), Some("one".into())]
+        );
+        // The same on a mount where a rename would replace.
+        assert!(!platform::copied(&root.0, "free", "two").unwrap());
+        assert!(platform::copied(&root.0, "free", "one").unwrap());
+        assert_eq!(
+            ["one", "two", "free"].map(read),
+            [Some("one".into()), Some("two".into()), None]
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -88,7 +88,7 @@ def routes(ctx, app):
     for by in ("admin", "claim"):
         for number, (state, live) in enumerate(cases):
             if by == "claim" and not live:
-                # A paused person's message is not taken up here, so nothing they type can merge them.
+                # A paused person is heard only by the QQ gateway: tests/harness/person_ingress.py `places`.
                 continue
             case = "%s-%s-%s" % (by, state, live)
             source, source_account, source_entry = reachable(app, "route-%s-%d-s" % (by, number), "Source " + case)

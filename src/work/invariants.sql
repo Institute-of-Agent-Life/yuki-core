@@ -9,7 +9,7 @@ holding(top) AS(SELECT DISTINCT b.top FROM below b JOIN work_delegations d ON d.
  -- A worker below that is at a turn, or a Work below that reads a result its accepted finish had not seen.
  UNION SELECT b.top FROM below b JOIN work_nodes n ON n.id=b.id JOIN work_runs r ON r.work=b.id
  JOIN executions x ON x.id=r.execution
- WHERE b.id!=b.top AND n.status='active' AND NOT x.cancelled AND b.id NOT IN(SELECT work FROM work_suspensions)
+ WHERE b.id!=b.top AND n.status='active' AND NOT x.cancelled AND b.id NOT IN(SELECT work FROM work_held)
  AND (x.state='running' OR (x.state='pending' AND substr(r.occurrence,1,9)='resettle:'))),
 -- The records whose current turn holds an open question its parent (or the user) may answer.
 asks(work) AS(SELECT r.work FROM work_delegation_requests r JOIN work_delegations d ON d.work=r.work AND d.turn=r.turn

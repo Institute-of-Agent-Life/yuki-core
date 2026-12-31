@@ -306,9 +306,15 @@ pub(super) fn redact(frame: &mut Frame, hits: &BTreeSet<usize>, names: &mut BTre
                 mention += 1;
             }
             Segment::Media {
-                reference, sticker, ..
+                reference,
+                sticker,
+                name,
+                ..
             } => {
                 *reference = clean(reference, names);
+                if let Some(name) = name {
+                    *name = clean(name, names);
+                }
                 if let Some(sticker) = sticker {
                     sticker.summary = clean(&sticker.summary, names);
                 }
@@ -484,6 +490,9 @@ pub(super) fn redact_sent(body: &mut Value, names: &BTreeSet<String>, known: boo
             clean_run(&mut run, names);
             run.clear();
             part["data"] = json!({"qq":MARKER});
+            if let Some(part) = part.as_object_mut() {
+                part.remove("mention");
+            }
             continue;
         }
         let kind = part["type"].as_str().unwrap_or_default().to_owned();

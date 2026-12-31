@@ -165,11 +165,7 @@ async fn serve(
     let session = inner
         .next
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (follower, watched) = (inner.clone(), bot.clone());
-    tokio::select! {
-        () = connection(inner, bot, socket, held, (session, Join::Snow(generation))) => {}
-        () = super::activity::follow(&follower, &watched) => {}
-    }
+    connection(inner, bot, socket, held, (session, Join::Snow(generation))).await;
 }
 
 /// The configured gateway, set up for this Bot if no other was first. The caller still admits the
@@ -212,6 +208,7 @@ async fn configure(hub: &Hub, adoption: &Adoption, bot: &str) -> Result<Arc<Inne
     let mut inner = Inner::build(adoption.store.clone(), config, &adoption.data, true).await?;
     inner.monitor.missed = adoption.missed.clone();
     let inner = Arc::new(inner);
+    super::stages::follow(&inner);
     // The turn is held, so no other connection has set it.
     let _ = hub.0.inner.set(inner.clone());
     Ok(inner)

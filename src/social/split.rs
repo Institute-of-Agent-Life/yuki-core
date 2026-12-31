@@ -25,7 +25,7 @@ static FENCED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)(`{3}[^\n]*\n.*?\n`{3}|~~~[^\n]*\n.*?\n~~~)").unwrap());
 static PARAGRAPH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n\s*\n").unwrap());
 
-pub fn sections(text: &str, max: usize) -> Vec<String> {
+fn sections(text: &str, max: usize) -> Vec<String> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -145,11 +145,12 @@ fn fenced(block: &str, limit: usize) -> Vec<String> {
     }
     out
 }
+/// `hard_max_messages` is how many messages the lines of a chat are grouped into. A part cut at the length of a message
+/// is never joined back: a longer text takes more messages, as upstream's `services/message_splitter.py` has it.
 pub fn plain(text: &str, limits: Limits) -> Vec<String> {
-    let max = limits.hard_max_messages;
     let limit = limits.max_qq_message_chars;
     let mut chunks = Vec::new();
-    for s in sections(text, max) {
+    for s in sections(text, limits.hard_max_messages) {
         if s.chars().count() <= limit {
             chunks.push(s);
             continue;
@@ -161,10 +162,6 @@ pub fn plain(text: &str, limits: Limits) -> Vec<String> {
                 chunks.extend(paragraphs(part, limit));
             }
         }
-    }
-    if chunks.len() > max {
-        let tail = chunks.split_off(max - 1).join("\n");
-        chunks.push(tail);
     }
     chunks
 }

@@ -3,28 +3,14 @@ use super::{Env, Family, Unsupported};
 use crate::{
     Result,
     config::Config,
-    model::search::{self, FROM_MODELS, Mode, Strategy},
+    model::search::{self, Mode, Strategy},
 };
 use std::{path::Path, time::Duration};
 
-/// The bounds of a search that goes to the Agent's own model. Its address, model and key come from the model file at
-/// every start, so this address is one that nothing answers.
-const BASELINE: &str = r#"
-protocol = "openai_responses"
-endpoint = "http://127.0.0.1:9/v1/responses"
-model = "model-profiles"
-name = "Search"
-merge_ms = 0
-root_slots = 64
-max_input_units = 4000000
-max_output = 32768
-allow_remote = true
-native_web_search = true
-"#;
-
 pub(crate) struct Settings {
-    /// WEB_MODE, or the older WEB_ENABLED: whether the web is searched. None where neither is set.
-    searches: Option<bool>,
+    /// WEB_MODE, or the older WEB_ENABLED: whether the web is searched. It is where neither is set (oracle
+    /// config.py:286 and 472).
+    searches: bool,
     /// How long one search request may take.
     pub(crate) timeout: Duration,
     asked: bool,
@@ -46,13 +32,13 @@ impl Family for Settings {
     ];
     fn read(env: &Env) -> Result<Self> {
         let searches = match env.text("WEB_MODE")? {
-            Some(mode) => Some(match mode.to_ascii_lowercase().as_str() {
+            Some(mode) => match mode.to_ascii_lowercase().as_str() {
                 "native" | "both" => true,
                 // Tavily is retired.
                 "disabled" | "tavily" => false,
                 _ => return Err(crate::refused("WEB_MODE must be disabled or native")),
-            }),
-            None => env.boolean("WEB_ENABLED")?,
+            },
+            None => env.boolean("WEB_ENABLED")?.unwrap_or(true),
         };
         let seconds = env.number("WEB_TIMEOUT_SECONDS", "above 0", |number| number > 0.0)?;
         Ok(Self {
@@ -63,22 +49,25 @@ impl Family for Settings {
         })
     }
     fn apply(&self, config: &mut Config, _data: &Path) -> Result<()> {
-        let Some(searches) = self.searches else {
-            return Ok(());
-        };
         if let Some(own) = &mut config.search {
             // The section names a connection of its own, which only the switch takes away.
-            if !searches {
+            if !self.searches {
                 own.mode = Mode::Disabled;
             }
-        } else if searches && config.model_profiles_file.is_some() {
+        } else if config.model_profiles_file.is_some() {
+            // Without a connection each search is the main model's own. The model file's own mode still counts before
+            // this one (oracle container.py:171), so the policy is there also when it is off.
             config.search = Some(search::Config {
-                mode: Mode::Native,
+                mode: if self.searches {
+                    Mode::Native
+                } else {
+                    Mode::Disabled
+                },
                 // Which of them a profile uses is its search_mode.
                 strategy: Strategy::Both,
-                connection: Some(toml::from_str(BASELINE)?),
-                connection_id: Some(FROM_MODELS.into()),
-                credential_namespace: Some(FROM_MODELS.into()),
+                connection: None,
+                connection_id: None,
+                credential_namespace: None,
                 cache_seconds: 600,
                 max_results: search::DEFAULT_COUNT,
             });
@@ -108,12 +97,29 @@ mod tests {
             settings.apply(&mut config, Path::new("/unused")).unwrap();
             config.search
         };
-        assert!(applied(&[], file).is_none());
-        for on in [("WEB_MODE", "native"), ("WEB_ENABLED", "true")] {
-            let search = applied(&[on], file).unwrap();
+        // Upstream starts native, and a Host without a model file has no model to search with.
+        let on: [&[(&str, &str)]; 3] = [&[], &[("WEB_MODE", "native")], &[("WEB_ENABLED", "true")]];
+        for set in on {
+            let search = applied(set, file).unwrap();
             assert!(search.validate().is_ok() && search.bridge() && search.inline());
+            assert!(search.connection.is_none());
         }
-        assert!(applied(&[("WEB_MODE", "disabled"), ("WEB_ENABLED", "true")], file).is_none());
+        assert!(
+            applied(
+                &[],
+                &file.replace("model_profiles_file='models.toml'\n", "")
+            )
+            .is_none()
+        );
+        let off: [&[(&str, &str)]; 3] = [
+            &[("WEB_MODE", "disabled"), ("WEB_ENABLED", "true")],
+            &[("WEB_MODE", "tavily")],
+            &[("WEB_ENABLED", "false")],
+        ];
+        for set in off {
+            assert!(!applied(set, file).unwrap().bridge());
+        }
+        assert!(applied(&[], &own).unwrap().mode == crate::model::search::Mode::Tavily);
         let off = applied(&[("WEB_MODE", "disabled")], &own).unwrap();
         assert!(off.mode == crate::model::search::Mode::Disabled);
         assert!(given(&[("WEB_MODE", "somehow")]).is_err());

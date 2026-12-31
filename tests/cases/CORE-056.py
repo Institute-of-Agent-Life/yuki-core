@@ -2,7 +2,6 @@
 
 import importlib.util
 import os
-import select
 import sqlite3
 import time
 from contextlib import ExitStack, closing
@@ -162,6 +161,11 @@ def run(ctx):
                 "data": {"group_id": 999, "user_id": int(b)},
             }
         )
+        # The account in the answer is what counts, as upstream reads it (adapters/onebot/social.py:203).
+        expect(pa, "ambiguous")
+        send(pa, event(a, 910, 61))
+        probe(pa, a, 910, False)
+        probe(pb, b, 910, False)
         expect(pa, "unavailable")
         send(pa, event(a, 905, 7))
         probe(pa, a, 905)
@@ -201,7 +205,7 @@ def run(ctx):
         )
         probe(pb, b, 906, False)
         # Whoever may not switch a group that is not open here is told nothing, as upstream tells them nothing.
-        said_nothing = select.select([pa.socket, pb.socket], [], [], 0.5)[0]
+        said_nothing = [peer for peer in (pa, pb) if not peer.idle(0.3)]
         ctx.equal(
             "control response to originating native group", said_nothing, []
         )

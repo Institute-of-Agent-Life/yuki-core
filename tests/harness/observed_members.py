@@ -4,6 +4,7 @@ import subprocess
 import sys
 import json
 import os
+import time
 import uuid
 from tests.harness.compact import Owner, call, reply
 from tests.harness import outcome
@@ -108,6 +109,15 @@ def run(ctx):
             ctx.check('read result records actual member evidence',bool(owner.rows('SELECT event FROM main_dependencies WHERE execution=? AND event=?',execution,bob_source)))
             reply(q);owner.finished(event)
             owner.op('privacy','forget','member-bob-erasure',bob)
+            # The account has a new owner, and then a group message of the forgotten owner's time arrives, twice.
+            newcomer=str(uuid.uuid4());owner.op('person','create',newcomer)
+            began=int(time.time()*1000);owner.op('account','open','qq','compact','202',began,'--person',newcomer,'--start',began)
+            said={'source':'bob-late','account':peer['account'],'bot_stage':owner.bot['assignment'],'reply_bot':'100','kind':'message','space':space,'occurred':15,'observed':began,
+                  'segments':[{'type':'text','text':'late forgotten words'}],'sender':{'card':'Late forgotten card','nickname':'Late forgotten nick'}}
+            late=[owner.op('ingress','record',json.dumps(said)) for _ in range(2)]
+            ctx.equal('a late message of somebody forgotten is one erased event',(late[0]['event'],[x.get('erased') for x in late],[x['accepted'] for x in late]),(late[1]['event'],[True,True],[False,False]))
+            ctx.equal('nothing it said or called itself is kept',(owner.rows('SELECT envelope,mentions FROM events WHERE id=?',late[0]['event']),owner.rows('SELECT count(*) FROM history_items WHERE source_event=?',late[0]['event']),
+                owner.rows("SELECT count(*) FROM qq_social_names WHERE name LIKE 'Late forgotten%'"),owner.rows('SELECT name FROM persons WHERE id=?',newcomer)),([('{}','[]')],[(0,)],[(0,)],[('',)]))
         with owner.svc.running(environment=environment):
             ctx.equal('the group reopens after restart',switch('/ai admin group current enable',13003,True),'已启用当前群并恢复可用路由；会话和记忆保持不变。')
             fresh=owner.human('Read current observed directory after restart',group=space)
@@ -119,6 +129,7 @@ def run(ctx):
             wire,q=owner.wire(model)
             result=outcome.receipt(json.loads(next(m['content'] for m in wire['messages'] if m.get('tool_call_id')=='after-erasure')))
             ctx.equal('fresh original directory call succeeds after restart',result['state'],'confirmed')
+            ctx.check('the late words and names of somebody forgotten reach no later request','ate forgotten' not in json.dumps(wire,ensure_ascii=False))
             ctx.check('erased membership evidence does not reappear',peer['account'] not in [item['account_id'] for item in result['result']['items']])
             ctx.equal('no platform roster fallback after erasure',owner.rows('SELECT count(*) FROM social_outbound'),[(0,)])
             reply(q);owner.finished(fresh)

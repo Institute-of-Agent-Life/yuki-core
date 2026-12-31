@@ -637,7 +637,8 @@ mod receiver_tests {
             let saved = definition(&mut conn, id).await?;
             if denied {
                 assert_eq!(saved["run_count"], 0);
-                assert_eq!(saved["status"], "blocked");
+                // Paused by a person, it stays so (upstream automation/repository.py finish_run).
+                assert_eq!(saved["status"], "paused");
             } else {
                 assert_eq!(saved["run_count"], 1);
                 assert_eq!(saved["status"], "completed");
