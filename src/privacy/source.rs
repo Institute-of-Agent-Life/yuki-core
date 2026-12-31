@@ -80,11 +80,12 @@ pub async fn execution_erased(
         OR EXISTS(SELECT 1 FROM memory_read_redactions WHERE execution=?1)")
       .bind(exec).fetch_one(conn).await?)
 }
+/// Whether an owner may have a source. A person who was paused and then merged is who they became.
 async fn check(conn: &mut SqliteConnection, owner: &str, source: i64) -> Result<()> {
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM source_owners o JOIN events e ON e.id=?
          LEFT JOIN persons p ON p.id=e.raw_actor LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id)
-         WHERE o.id=? AND o.enabled AND ((p.enabled AND r.enabled) OR
+         WHERE o.id=? AND o.enabled AND (((p.enabled OR p.current_root IS NOT NULL) AND r.enabled) OR
            (e.raw_actor IS NULL AND EXISTS(SELECT 1 FROM notification_publications n
             JOIN notification_target_scope grant ON grant.plugin=n.plugin AND grant.entry=n.entry AND grant.receiver=n.receiver
             JOIN entries entry ON entry.id=n.entry AND entry.closed_at IS NULL

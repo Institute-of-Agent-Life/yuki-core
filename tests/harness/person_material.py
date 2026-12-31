@@ -2,8 +2,10 @@
 computers, as the original's own tests have it."""
 import json
 import sys
+from contextlib import contextmanager
 
 from tests.harness.compact import Owner, call, reply
+from tests.harness.json_file import read_json
 from tests.harness.person_claims import key, typed
 from tests.peers.chat.recorder import Recorder
 
@@ -11,7 +13,8 @@ MATERIAL = "tests/unit/test_person_material_consistency.py::"
 PLUGINS = "tests/unit/test_person_plugin_merge.py::"
 IDENTITY = "tests/unit/test_person_identity.py::"
 UPDATES = "tests/integration/test_managed_updates_e2e.py::"
-PLUGIN = "people.fixture"
+PLUGIN, STORE = "people.fixture", "people.store"
+GROUP = json.dumps(["qq", "compact", "700"], separators=(",", ":"))
 SECRET, BODY = "secret-that-must-never-reach-audit", "PRIVATE PROFILE BODY"
 ROLLBACK = "test_rollback_requires_original_configuration_row_not_equal_value_version"
 
@@ -315,6 +318,178 @@ def updates(ctx, app):
     ctx.witness(UPDATES + "test_deployment_and_current_device_authority", apart, revoked, ended, clear)
 
 
+class Store:
+    """A running plugin that acts while somebody's command to it is under way, as that person."""
+
+    def __init__(self, ctx, app):
+        self.ctx, self.app, self.o, self.sent = ctx, app, app.o, 0
+        self.folder = ctx.working / "person-material-plugin"
+        self.folder.mkdir()
+        self.people = {}
+        for number, name in enumerate(("Paused source", "Its target", "Source", "Target", "Foreign")):
+            who = app.person(name)
+            self.people[name] = who, app.account("7350%d" % number, who)
+        heard = [app.hears(account, self.o.bot, "hello", accept=False)["event"] for _, account in self.people.values()]
+        heard.append(app.hears(account, self.o.bot, "hello all", accept=False, space=GROUP)["event"])
+        self.entries = [self.o.rows("SELECT entry_id FROM events WHERE id=?", event)[0][0] for event in heard]
+
+    def install(self, url):
+        def toml(value):
+            if isinstance(value, dict):
+                return "{%s}" % ",".join("%s=%s" % (json.dumps(name), toml(part)) for name, part in value.items())
+            if isinstance(value, list):
+                return "[%s]" % ",".join(map(toml, value))
+            return json.dumps(value)
+
+        def low(field, bound):
+            return dict(properties={field: dict(maximum=bound)})
+
+        number = dict(type="integer", minimum=0)
+        # What the original's model validator says, that the minimum is no greater than the maximum, for the bound used here.
+        schema = dict(type="object", additionalProperties=False, properties=dict(
+            favorite=dict(type="string"), minimum=dict(number, default=0, maximum=9), maximum=dict(number, default=10, maximum=10)),
+            **{"if": low("maximum", 4), "then": low("minimum", 4)})
+        declared = dict(
+            id=STORE, namespace=STORE, program=sys.executable, commands=["/people"],
+            args=[str(self.ctx.root / "tests/peers/aux-model/peer.py"), str(self.folder), str(self.ctx.root / "sdk/python")],
+            grants=["command.invoke", "forget.owner", "llm.complete", "llm.result", "session.create", "session.append", "session.page",
+                    "plugin.config.read", "plugin.config.write", "storage.private"],
+            configuration=dict(schema=schema), sessions=dict(routes=["game"], background=False, context_profiles=["none"]),
+            aux_routes=dict(game=dict(purposes=["game"], origins=["session", "call"], entries=self.entries, profile=dict(
+                endpoint=url, protocol="chat", model="fixture", name="Game", merge_ms=0, root_slots=1, max_input_units=1000000,
+                max_output=128))))
+        with (self.o.svc.data / "yuki.toml").open("a", encoding="utf-8") as config:
+            config.write("\n[[plugins]]\n" + "".join("%s=%s\n" % (name, toml(value)) for name, value in declared.items()))
+
+    def ready(self):
+        self.o.until((self.folder / "ready.json").exists)
+        self.o.until(lambda: not self.o.rows("SELECT 1 FROM owner_erasures WHERE owner=? AND proof IS NULL", STORE))
+
+    @contextmanager
+    def during(self, name, group=None):
+        """Somebody's command to the plugin, for as long as it runs: a function that asks the Host something meanwhile."""
+        before, mine = set(self.folder.glob("call-*.json")), self.o.user
+        self.o.user = self.people[name][1]
+        self.o.human("/people go", group)
+        self.o.user = mine
+        found, = self.o.until(lambda: set(self.folder.glob("call-*.json")) - before)
+        handle = read_json(found)["params"]["handle"]
+
+        def ask(method, **params):
+            self.sent += 1
+            job = self.folder / ("job-%d.tmp" % self.sent)
+            if method.startswith("session."):
+                params["authority"] = dict(handle=handle)
+            elif params.pop("own", False):
+                params["handle"] = handle
+            job.write_text(json.dumps(dict(method=method, params=params)), encoding="utf-8")
+            job.replace(job.with_suffix(".json"))
+            answer = self.folder / ("reply-job-%d.json" % self.sent)
+            self.o.until(answer.exists)
+            answer = read_json(answer)
+            return answer.get("result", "denied")
+
+        yield ask
+        done = self.folder / ("finish-%s.tmp" % handle)
+        done.write_text(json.dumps(dict(ok=True)), encoding="utf-8")
+        done.replace(done.with_suffix(".json"))
+        self.o.until(lambda: self.o.rows("SELECT 1 FROM host_calls WHERE handle=? AND state<>'dispatched'", handle))
+
+
+def stored(ctx, app, s):
+    """What a plugin keeps for a person, and the sessions it holds with them, stay theirs under who they become."""
+    o, own, member = app.o, dict(namespace="owned", key="value"), dict(namespace="people", key="source")
+    paused, taker, source, target, _ = (who for who, _ in s.people.values())
+    opaque = dict(person_id=source, platform_account="1001", nested=[source])
+    sessions = {None: key(), GROUP: key()}
+    user = dict(scope_type="user", own=True)
+
+    def item(row, whose, now, version, value, name):
+        return row == dict(key=name, value=value, version=version, person=whose, current_person=now)
+
+    def converse(ask, group, name, text):
+        return ask("session.append", session=sessions[group], key=name, epoch=0, text=text)
+
+    with s.during("Paused source") as ask:
+        first = ask("storage.compare_and_set", **member, expected_version=0, value=dict(note="source material"), own=True)
+        ctx.equal("a plugin keeps a value and a setting for the person whose command it answers",
+                  (first, ask("plugin.config.set", key="favorite", value="old favorite", **user)),
+                  (dict(refused=None, version=1), dict(refused=None)))
+    for group in sessions:
+        with s.during("Source", group) as ask:
+            made = ask("session.create", session=sessions[group], key="create-%s" % bool(group), name="Original", instructions="Play.",
+                       route="game", purpose="game", persistence="durable", context_profile="none")
+            ctx.equal("a plugin begins a session with a person", (made["state"], converse(ask, group, "one", "original person input")["session"]),
+                      ("active", sessions[group]))
+            if group is None:
+                ctx.equal("a plugin keeps one value of nobody's and one of this person's",
+                          [ask("storage.compare_and_set", namespace="opaque", key="global", expected_version=0, value=opaque)["refused"],
+                           ask("storage.compare_and_set", **own, expected_version=0, value=dict(source=source), own=True)["refused"],
+                           ask("plugin.config.set", key="minimum", value=8, **user)["refused"]], [None] * 3)
+    with s.during("Target") as ask:
+        ctx.equal("the other person sets another field", ask("plugin.config.set", key="maximum", value=4, **user), dict(refused=None))
+    app.enabled(paused, False)
+    app.merge(paused, taker)
+    app.merge(source, target)
+    document = app.control("read", "plugin.configuration.read", plugin_id=STORE, scope_type="user", owner_id=source)
+
+    with s.during("Its target") as ask:
+        got, listed = ask("storage.get", **member)["item"], ask("storage.list", namespace="people")["items"]
+        read = "a paused person's value stays under their name, as the value of who they are now"
+        ctx.equal(read, (item(got, paused, taker, 1, dict(note="source material"), "source"), listed == [got]), (True, True))
+        changed = ask("storage.compare_and_set", **member, expected_version=1, value=dict(note="edited material"), own=True)
+        edited = "the current person replaces it, and it stays under the name it was written for"
+        ctx.equal(edited, (changed, item(ask("storage.get", **member)["item"], paused, taker, 2, dict(note="edited material"), "source")),
+                  (dict(refused=None, version=2), True))
+        before = ask("plugin.config.get", key="favorite", scope_id=paused, **user)["value"]
+        ask("plugin.config.set", key="favorite", value="new favorite", scope_id=paused, **user)
+        both = "a setting is read and changed under either name"
+        ctx.equal(both, (before, ask("plugin.config.get", key="favorite", **user)["value"]), ("old favorite", "new favorite"))
+        ctx.equal("a setting of somebody else is outside the call, and so is any without one",
+                  (ask("plugin.config.get", key="favorite", scope_id=target, **user), ask("plugin.config.get", key="favorite", scope_type="user")),
+                  ("denied", "denied"))
+        ctx.witness(MATERIAL + "test_disabled_source_material_is_readable_and_explicit_scope_matches", read, edited, both)
+
+    with s.during("Target") as ask:
+        updated = ask("storage.compare_and_set", **own, expected_version=1, value=dict(source=source, updated=True), own=True)
+        same = "the person who was merged into takes over a value over its version, and it stays the other name's"
+        ctx.equal(same, (updated, item(ask("storage.get", **own)["item"], source, target, 2, dict(source=source, updated=True), "value")),
+                  (dict(refused=None, version=2), True))
+        whole = "a merge takes one person's settings whole and never mixes the fields of two"
+        ctx.equal(whole, (document["valid"], document["values"]), (True, dict(minimum=0, maximum=4)))
+        field = "a plugin's write is held to its field's own rules, and not to what the fields have to be together"
+        ctx.equal(field, [ask("plugin.config.set", key="minimum", value=value, **user)["refused"] for value in (11, 8)]
+                  + [ask("plugin.config.get", key="minimum", **user)["value"]], ["invalid_value", None, 8])
+        ctx.equal("a field the plugin did not declare is refused", ask("plugin.config.set", key="unknown", value=1, **user),
+                  dict(refused="unknown_key"))
+        ctx.witness(MATERIAL + "test_plugin_merge_selects_complete_object_and_sdk_preserves_field_metadata", whole, field)
+    with s.during("Foreign") as ask:
+        untouched = "a value of nobody's is as it was written, with every name in it"
+        ctx.equal(untouched, item(ask("storage.get", namespace="opaque", key="global")["item"], None, None, 1, opaque, "global"), True)
+        foreign = "somebody else does not replace a person's value"
+        ctx.equal(foreign, (ask("storage.compare_and_set", **own, expected_version=2, value={}, own=True),
+                            ask("storage.get", **own)["item"]["version"]), (dict(refused="owner_mismatch", version=2), 2))
+        ctx.witness(PLUGINS + "test_person_owned_plugin_cas_accepts_same_human_without_rewriting_global_json", same, untouched, foreign)
+
+    app.enabled(source, False)
+    for group, kind in ((None, "user"), (GROUP, "group")):
+        page = dict(session=sessions[group])
+        with s.during("Foreign", group) as ask:
+            apart = "somebody else reads nothing of a session with a person: " + kind
+            ctx.equal(apart, ask("session.page", **page), "denied")
+        with s.during("Target", group) as ask:
+            seen = ask("session.page", **page)
+            owner = "the current person goes on with a session begun under their other name, which it stays under: " + kind
+            ctx.equal(owner, ([(m["sender"], m["text"]) for m in seen["items"]], seen["session"]["session"], o.rows(
+                "SELECT scope_kind,person,space FROM plugin_sessions WHERE id=?", sessions[group])),
+                      ([(source, "original person input")], sessions[group], [(kind, source, group)]))
+            converse(ask, group, "two", "same human new input")
+            each = "what either name said keeps its name: " + kind
+            after = ask("session.page", **page)["items"]
+            ctx.equal(each, (after[:1], [(m["sender"], m["text"]) for m in after[1:]]), (seen["items"], [(target, "same human new input")]))
+        ctx.witness(PLUGINS + "test_original_plugin_session_accepts_current_same_human_but_not_foreign_actor[%s]" % kind, apart, owner, each)
+
+
 def run(ctx, make):
     """`make` gives the App of an owner and a model."""
     o = Owner(ctx, "person-material", 72)
@@ -334,3 +509,8 @@ def run(ctx, make):
         with o.svc.running():
             for scene in (facts, own, plugin, settings, operators, updates):
                 scene(ctx, app)
+            store = Store(ctx, app)
+        store.install(model.url)
+        with o.svc.running():
+            store.ready()
+            stored(ctx, app, store)

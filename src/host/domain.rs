@@ -497,7 +497,20 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             active(conn, id, instance, def["grant"].as_str().unwrap()).await?;
             let result = match method.as_str() {
                 "plugin.config.get" | "plugin.secrets.get" => {
-                    super::configuration::callback(conn, id, method, params).await
+                    super::configuration::callback(
+                        conn,
+                        (id.as_str(), instance.as_str()),
+                        method,
+                        params,
+                    )
+                    .await
+                }
+                "plugin.config.set" => {
+                    super::configuration::set(conn, (id.as_str(), instance.as_str()), params).await
+                }
+                "storage.get" | "storage.list" | "storage.compare_and_set" | "storage.delete" => {
+                    super::storage::callback(conn, (id.as_str(), instance.as_str()), method, params)
+                        .await
                 }
                 "gateway.inbound" | "gateway.status" => {
                     inbound(conn, id, instance, params, method == "gateway.status").await

@@ -26,6 +26,7 @@ mod recall;
 pub(crate) mod selected_processor;
 mod send;
 pub(crate) mod stickers;
+mod storage;
 pub(crate) mod terminal_exits;
 pub(crate) mod terminal_work;
 use crate::{
