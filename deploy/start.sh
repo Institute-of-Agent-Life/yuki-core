@@ -34,7 +34,14 @@ if [ -e "$data/yuki.db" ] || {
     [ -f "$models" ] && grep -q '^[[:space:]]*chat_agent[[:space:]]*=' "$models" \
         && ! grep -q '^[[:space:]]*memory_extraction[[:space:]]*=' "$models"
 }; then
-    yuki-core --data "$data" upgrade --deployment-root "$app"
+    taken=$(yuki-core --data "$data" upgrade --deployment-root "$app")
+    printf '%s\n' "$taken"
+    # Going on would give this directory a new, empty Host that every later upgrade leaves alone.
+    case "$taken" in
+        *waiting_for_the_python_bot_to_stop*)
+            printf '%s\n' "The Python Bot of this deployment still runs. Stop it, then start this one." >&2
+            exit 1 ;;
+    esac
 fi
 # The upgrade's own model file. The one the previous image reads stays as it is.
 if [ -f "$app/webui-config/yuki-core/model_profiles.toml" ]; then
@@ -95,7 +102,7 @@ if [ -n "${SOUL_FILE:-}" ]; then
         cp "$soul" "$SOUL_FILE.new"
         mv "$SOUL_FILE.new" "$SOUL_FILE"
     elif [ -f "$data/SOUL.md" ] && ! cmp -s "$data/SOUL.md" "$SOUL_FILE"; then
-        printf '%s\n' "Two personas differ. $SOUL_FILE is used; data/SOUL.md is kept and not used." >&2
+        printf '%s\n' "Two personas differ. The one SOUL_FILE names is used; data/SOUL.md is kept and not used." >&2
     fi
 elif [ ! -e "$data/SOUL.md" ]; then
     soul="$app/character/SOUL.md"

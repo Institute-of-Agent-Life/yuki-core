@@ -77,12 +77,14 @@ pub(crate) async fn take_over(
     copy: &Path,
     found: &crate::upgrade::Contents,
     accepted: bool,
+    unchanged: &(dyn Fn() -> Result<()> + Sync),
 ) -> Result<(Value, Vec<String>)> {
     let mut connection =
         SqliteConnection::connect_with(&options(data).synchronous(SqliteSynchronous::Full)).await?;
     let result = async {
         let mut tx = connection.begin().await?;
         let taken = crate::upgrade::import(&mut tx, copy, found, accepted).await?;
+        unchanged()?;
         tx.commit().await?;
         Ok(taken)
     }

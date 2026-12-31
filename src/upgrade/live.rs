@@ -281,11 +281,7 @@ impl Import {
 
     async fn all(&mut self, db: &mut SqliteConnection, found: &super::Contents) -> Result<Value> {
         self.columns = columns(&mut self.source).await?;
-        // AUTOINCREMENT never goes back, not even when the newest messages were forgotten.
-        let last: i64 =
-            sqlx::query_scalar("SELECT max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='chat_events'),0),coalesce((SELECT max(id) FROM chat_events),0))")
-                .fetch_one(&mut self.source)
-                .await?;
+        let last = found.last_event;
         let before: Option<i64> =
             sqlx::query_scalar("SELECT last_event FROM upgrade_imports ORDER BY id DESC LIMIT 1")
                 .fetch_optional(&mut *db)

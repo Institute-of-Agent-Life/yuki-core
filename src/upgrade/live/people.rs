@@ -77,9 +77,7 @@ impl Import {
             let admin = top.is_none() && row.is("is_superuser");
             let given = json!([name, row.is("enabled"), admin, top]);
             let step = self
-                .step(db, "persons", &id, &given, || {
-                    format!("person {target} ({name})")
-                })
+                .step(db, "persons", &id, &given, || format!("person {target}"))
                 .await?;
             match step {
                 Step::Insert if aliases.contains_key(&id) => {
