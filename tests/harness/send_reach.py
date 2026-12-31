@@ -34,6 +34,7 @@ def exercise(ctx):
             others(reach)
             refused(reach)
             radar(reach)
+            commands(reach)
     return {"sent": reach.sent}
 
 
@@ -247,3 +248,20 @@ def radar(reach):
               (("send_group_msg", text), home, [(o.bot["assignment"], text)], [(0,)]))
     ctx.witness(ROUND + "test_qq_discovers_telegram_group_reads_all_authors_and_replies_to_original_entry",
                 found, whole, silent, answered)
+
+
+def commands(reach):
+    """A command is a message of its conversation, for the next turn and for read_chat."""
+    ctx, o = reach.ctx, reach.o
+    command = o.human("/ai help", GROUPS["700"])
+    o.until(lambda: o.rows("SELECT 1 FROM main_controls WHERE event=?", command))
+    o.until(lambda: select.select([reach.qq.socket], [], [], 0.05)[0])
+    packet = reach.qq.receive()
+    reach.qq.send({"status": "ok", "retcode": 0, "data": {"message_id": 9999}, "echo": packet["echo"]})
+    asked, history, q = reach.turn("刚才的命令", "700")
+    reply(q, calls=[call("reach-command", "read_chat", {"limit": 5})])
+    wire, q = o.wire(reach.model)
+    page = json.loads(next(m["content"] for m in wire["messages"] if m.get("tool_call_id") == "reach-command"))
+    ctx.equal("a command stands in the history a turn reads and in what read_chat finds",
+              ([text for _, event, _, text in history if event == command], command in ids(page)), (["/ai help"], True))
+    reach.end(q, asked)

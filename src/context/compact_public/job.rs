@@ -486,6 +486,13 @@ pub async fn consider(
         }
     }
     let selected = &rows[..ends[cut - 1]];
+    // Asking again for a compaction brings nothing new to compact.
+    let wishes: Vec<i64> = sqlx::query_scalar(
+        "SELECT h.id FROM history_items h JOIN compact_manual m ON m.event=h.source_event WHERE h.entry=?",
+    )
+    .bind(&entry)
+    .fetch_all(&mut *conn)
+    .await?;
     let stamp = json!([
         entry,
         generation,
@@ -495,6 +502,7 @@ pub async fn consider(
         hash(&json!(static_program)),
         selected
             .iter()
+            .filter(|r| !wishes.contains(&r.get::<i64, _>("item")))
             .map(|r| json!([
                 r.get::<i64, _>("item"),
                 r.get::<i64, _>("revision"),

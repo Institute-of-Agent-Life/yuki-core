@@ -357,7 +357,7 @@ pub(crate) async fn route(conn: &mut SqliteConnection, event: i64, text: &str) -
             .await?;
     }
     if line.is_empty() || line.eq_ignore_ascii_case("help") {
-        // History and window reads leave a control out by this row.
+        // By this row a control wakes no turn.
         let entry: String = sqlx::query_scalar("SELECT entry_id FROM events WHERE id=?")
             .bind(event)
             .fetch_one(&mut *conn)

@@ -323,11 +323,10 @@ pub async fn prepare(
         .await?;
         // Whatever was said here, to Yuki or not (upstream `prepare_prompt_snapshot`). What is only read
         // starts nothing: the sources Main answers stay the accepted ones.
-        let ids:Vec<i64>=sqlx::query_scalar(&format!("SELECT h.id FROM history_items h LEFT JOIN events e ON e.id=h.source_event LEFT JOIN social_outbound o ON o.id=h.outbound LEFT JOIN outbound_windows w ON w.outbound=o.id
+        let ids:Vec<i64>=sqlx::query_scalar("SELECT h.id FROM history_items h LEFT JOIN events e ON e.id=h.source_event LEFT JOIN social_outbound o ON o.id=h.outbound LEFT JOIN outbound_windows w ON w.outbound=o.id
           WHERE h.entry=?1 AND h.visible AND h.id>?2 AND h.id<?3 AND (
-           (e.id IS NOT NULL AND e.id>coalesce((SELECT max(c.event) FROM session_starts c JOIN events ctrl ON ctrl.id=c.event WHERE ctrl.entry_id=?1 AND c.generation=?4),0)
-            AND NOT {})
-           OR (o.id IS NOT NULL AND (w.window=?4 OR EXISTS(SELECT 1 FROM notification_publications p WHERE p.delivery_execution=o.namespace AND p.window=?4)))) ORDER BY h.id",crate::context::event::command("e.id")))
+           (e.id IS NOT NULL AND e.id>coalesce((SELECT max(c.event) FROM session_starts c JOIN events ctrl ON ctrl.id=c.event WHERE ctrl.entry_id=?1 AND c.generation=?4),0))
+           OR (o.id IS NOT NULL AND (w.window=?4 OR EXISTS(SELECT 1 FROM notification_publications p WHERE p.delivery_execution=o.namespace AND p.window=?4)))) ORDER BY h.id")
             .bind(&entry).bind(since).bind(ceiling).bind(generation).fetch_all(&mut *conn).await?;
         let earlier = sent(conn, exec, &entry, generation).await?;
         let mut open: Option<Open> = None;
