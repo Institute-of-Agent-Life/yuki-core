@@ -117,7 +117,9 @@ def faults(ctx, wire):
             ctx.check('old conversation generation cannot resume',not api('/'+work)['actions']['resume'])
             action(work,'resume',409)
             ctx.equal('denied resume leaves original paid count',api('/'+work)['model_requests'],2)
-            action(work,'cancel')
+            # A new session is a hard boundary: it has cancelled the Work already.
+            ctx.equal('a new session cancels the Work its conversation had open',api('/'+work)['state'],'cancelled')
+            action(work,'cancel',409)
             timed,timed_run,_,q=accept(peer,'resume original external wait')
             reply(q,calls=[call('external-wait','wait',{'for':[{'seconds':3600}]})])
             o.until(lambda:o.rows("SELECT id FROM executions WHERE id=? AND state='completed'",timed_run))
