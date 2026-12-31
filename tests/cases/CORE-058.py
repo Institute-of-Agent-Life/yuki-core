@@ -7,6 +7,7 @@ import subprocess
 import sys
 import uuid
 
+from tests.harness import notification_history
 from tests.harness.compact import Owner, reply, call
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer as QQ
@@ -185,6 +186,7 @@ def run(ctx):
     proof["plugin_wait"] = original_wait(ctx, sdk, aux, plugin_root=True)
     proof["media_order_and_expiry"] = media_order_and_expiry(ctx, sdk, aux)
     proof["external_gateway"] = external_gateway(ctx, sdk, aux)
+    proof["history"] = notification_history.exercise(ctx, sdk, aux, private_owner, connected, receive)
     return proof
 
 
@@ -260,7 +262,7 @@ def agent_send(ctx, sdk, aux):
         peer = aux.Peer(owner, folder)
         environment = {**os.environ, "YUKI_NOTIFICATION_QQ": "offline-subscription"}
         notice = dict(params, event_key="release-42", text="", ask_agent=True,
-                      summary="Subscription update", agent_intent="Announce the release",
+                      summary="Subscription update: Release 42", agent_intent="Announce the release",
                       payload={"title": "Release 42"})
         with owner.svc.running(environment=environment):
             owner.until((folder / "ready.json").exists)
