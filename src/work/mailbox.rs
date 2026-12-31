@@ -40,10 +40,25 @@ pub async fn unread(
     let mut size = 0;
     for r in rows {
         let id: i64 = r.try_get("id")?;
-        let Some(body) = r.try_get::<Option<String>, _>("body")? else {
+        let Some(mut body) = r.try_get::<Option<String>, _>("body")? else {
             watermark = Some(id);
             continue;
         };
+        let kind: String = r.try_get("kind")?;
+        let handed: Option<i64> = sqlx::query_scalar(
+            "SELECT m.source_event FROM work_wait_mail m WHERE m.mail=? AND ?='instruction'
+             AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=m.source_event)",
+        )
+        .bind(id)
+        .bind(&kind)
+        .fetch_optional(&mut *conn)
+        .await?;
+        // A message handed over whole comes with its recordings' transcripts and its attachments.
+        if let Some(event) = handed
+            && r.try_get::<&str, _>("source_key")?.starts_with("resume:")
+        {
+            body.push_str(&crate::context::event::beside(conn, event).await?);
+        }
         if size + body.len() > 8192 && !items.is_empty() {
             break;
         }
@@ -52,14 +67,6 @@ pub async fn unread(
         sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,id FROM events WHERE id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=events.id)")
             .bind(exec).bind(r.try_get::<String,_>("origin_execution")?).execute(&mut *conn).await?;
         sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,m.source_event FROM work_wait_mail m WHERE m.mail=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=m.source_event)").bind(exec).bind(id).execute(&mut *conn).await?;
-        let kind: String = r.try_get("kind")?;
-        let handed: Option<i64> = sqlx::query_scalar(
-            "SELECT source_event FROM work_wait_mail WHERE mail=? AND ?='instruction'",
-        )
-        .bind(id)
-        .bind(&kind)
-        .fetch_optional(&mut *conn)
-        .await?;
         // A message handed over by its event says so, and that this Work is where it belongs now.
         let text = match handed {
             Some(event) => {

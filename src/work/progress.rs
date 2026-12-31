@@ -18,6 +18,9 @@ pub(super) async fn read(
     id: &str,
     view: View<'_>,
 ) -> Result<Value> {
+    if !tree::within(db, scope, id).await? {
+        return tree::outline(db, id).await;
+    }
     let mut detail = tree::detail(db, scope, id).await?;
     detail["id"] = json!(id);
     if detail["goal"] == ""

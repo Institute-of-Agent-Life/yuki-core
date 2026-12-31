@@ -182,6 +182,22 @@ async fn line_with_audio(
     }) {
         return Ok(rendered);
     }
+    rendered.push_str(&spoken(conn, id, pending).await?);
+    Ok(rendered)
+}
+/// What a message holds beside its text, for a Work it is handed over to: its attachments and what was said in them.
+pub(crate) async fn beside(conn: &mut SqliteConnection, id: i64) -> Result<String> {
+    let mut found = String::new();
+    let attachments = crate::media::display(conn, id).await?;
+    if !attachments.is_empty() {
+        found = format!("\n附件:{}", serde_json::to_string(&attachments)?);
+    }
+    found.push_str(&spoken(conn, id, false).await?);
+    Ok(found)
+}
+/// The transcripts of a message's recordings, a line each.
+async fn spoken(conn: &mut SqliteConnection, id: i64, pending: bool) -> Result<String> {
+    let mut rendered = String::new();
     let audio: Vec<(i64, Option<String>)> = sqlx::query_as(
         "SELECT s.segment,t.text FROM media_sources s LEFT JOIN history_transcripts t
          ON t.source=s.event AND t.segment=s.segment WHERE s.event=?

@@ -38,21 +38,42 @@ pub(super) fn tick() -> Result<i64> {
             .as_millis(),
     )?)
 }
-pub async fn authorize(conn: &mut SqliteConnection, s: &Scope, target: &str) -> Result<()> {
+/// Whether the turn may act on a Work it can see. A worker sees every Work its Main sees, and acts on its own
+/// branch only (upstream `WorkQueries._query`).
+pub(super) async fn within(conn: &mut SqliteConnection, s: &Scope, target: &str) -> Result<bool> {
     let found:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_nodes w JOIN executions owner ON owner.id=w.owner_execution WHERE w.id=? AND w.entry=? AND w.principal=? AND w.goal IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=owner.source OR i.source IN(SELECT event FROM main_dependencies WHERE execution=owner.id)))")
         .bind(target).bind(&s.entry).bind(&s.principal).fetch_one(&mut *conn).await?;
     if !found {
         return Err("Work not accessible from this original source".into());
     }
-    if s.child {
-        let subtree:bool=sqlx::query_scalar("WITH RECURSIVE tree(id) AS(SELECT ? UNION SELECT w.id FROM work_nodes w JOIN tree t ON w.parent=t.id) SELECT EXISTS(SELECT 1 FROM tree WHERE id=?)")
-            .bind(&s.work).bind(target).fetch_one(conn).await?;
-        if !subtree {
-            return Err("worker cannot manage a foreign branch".into());
-        }
+    if !s.child {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar("WITH RECURSIVE tree(id) AS(SELECT ? UNION SELECT w.id FROM work_nodes w JOIN tree t ON w.parent=t.id) SELECT EXISTS(SELECT 1 FROM tree WHERE id=?)")
+            .bind(&s.work).bind(target).fetch_one(conn).await?)
+}
+pub async fn authorize(conn: &mut SqliteConnection, s: &Scope, target: &str) -> Result<()> {
+    if !within(conn, s, target).await? {
+        return Err("worker cannot manage a foreign branch".into());
     }
     Ok(())
+}
+/// What a worker reads of a Work outside its branch: what it is, not what was done or said in it.
+pub(super) async fn outline(conn: &mut SqliteConnection, id: &str) -> Result<Value> {
+    let r = sqlx::query("SELECT w.root,w.parent,w.goal,w.status,p.revision,EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=w.id) AS paused
+        FROM work_nodes w JOIN personal_work_revisions p ON p.work=w.id WHERE w.id=?")
+        .bind(id)
+        .fetch_one(conn)
+        .await?;
+    let status: &str = r.try_get("status")?;
+    let paused =
+        r.try_get::<bool, _>("paused")? && matches!(status, "active" | "need_input" | "queued");
+    Ok(
+        json!({"id":id,"work_id":id,"revision":r.try_get::<i64,_>("revision")?,"root_work_id":r.try_get::<String,_>("root")?,
+        "parent_work_id":r.try_get::<Option<String>,_>("parent")?,"goal":r.try_get::<String,_>("goal")?,
+        "status":if paused{"suspended"}else{status},"progress_available":false,"progress_reason":"original_private_source_not_authorized"}),
+    )
 }
 pub(super) async fn provenance(
     conn: &mut SqliteConnection,

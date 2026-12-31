@@ -2,13 +2,14 @@
 test_work_pause_e2e.py; the case passes its Bench and the frame helpers in."""
 
 import time
+import uuid
 
 from tests.harness.compact import call, reply
 
 NODE = "tests/integration/test_work_pause_e2e.py::test_"
 
 
-def scenes(Bench, key, request, results, texts, delegated):
+def scenes(Bench, key, request, results, texts, delegated, http, http_json, phone):
     def manage(id, action, work, **more):
         return call(id, "manage_task", {"action": action, "id": work, **more})
 
@@ -169,6 +170,34 @@ def scenes(Bench, key, request, results, texts, delegated):
                 "the waiting task is paused", *told)))
         return {"record": record}
 
+    def from_the_app(ctx, s):
+        """The owner answers one paused task from the App, which takes it up again, and cancels another as it is."""
+        with Bench(ctx, s, "pause-f", binding=True) as b, b.running():
+            o, model, work = b.o, b.model, {}
+            for name in ("answered", "cancelled"):
+                o.human("Prepare " + name)
+                _, q = s.wire("the model is asked", o, model)
+                _, q, seen = b.ask(q, call("open-" + name, "manage_task", {"action": "start", "goal": "goal " + name}))
+                work[name] = seen["open-" + name]["work_id"]
+                reply(q, calls=[manage("pause-" + name, "pause", work[name])])
+                s.until("the task is paused", o, lambda: o.rows("SELECT 1 FROM work_suspensions WHERE work=?", work[name]))
+            token = phone(o)
+            s.behaviour()
+            status, _ = http(o, "POST", f"/client/v1/works/{work['answered']}/inputs", token,
+                             {"request_id": str(uuid.uuid4()), "text": "Go on with the red one"})
+            s.equal("the owner's input to a paused task is taken", status, 200)
+            body, q = s.wire("the paused task goes on", o, model)
+            s.equal("it goes on with that input, and the other stays paused", (
+                "Go on with the red one" in texts(body), "goal answered" in texts(body), o.rows("SELECT work FROM work_suspensions")),
+                (True, True, [(work["cancelled"],)]))
+            reply(q, "done")
+            revision = http_json(o, "/client/v1/works/" + work["cancelled"], token).get("revision")
+            status, _ = http(o, "POST", f"/client/v1/works/{work['cancelled']}/cancel", token,
+                             {"request_id": str(uuid.uuid4()), "expected_revision": revision})
+            s.equal("the owner cancels a paused task as it is", (
+                status, o.rows("SELECT status FROM work_nodes WHERE id=?", work["cancelled"])), (200, [("cancelled",)]))
+        return work
+
     def delegation(ctx, s):
         """A delegation that asks for a permission while it is paused."""
         with Bench(ctx, s, "pause-b") as b, b.running():
@@ -231,4 +260,4 @@ def scenes(Bench, key, request, results, texts, delegated):
         return {"record": record}
 
     return [("pause-worker", one_worker), ("pause-delegation", delegation), ("pause-observation", observation),
-            ("pause-subtree", subtree), ("pause-wait", paused_wait)]
+            ("pause-subtree", subtree), ("pause-wait", paused_wait), ("pause-app", from_the_app)]

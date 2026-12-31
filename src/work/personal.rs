@@ -96,8 +96,9 @@ pub async fn cancel(
         return Err("precondition_failed".into());
     }
     let actor = row.get::<&str, _>("actor");
-    effects::authorize(conn, manager, actor, true).await?;
-    let scope = tree::scope(conn, manager, actor, true).await?;
+    // A paused Work is cancelled as it is.
+    effects::authorize_resume(conn, manager).await?;
+    let scope = tree::scope(conn, manager, actor, false).await?;
     // The state the Work took: an observation only stops watching.
     let state = control::stop(
         conn,
