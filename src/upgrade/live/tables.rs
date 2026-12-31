@@ -1,28 +1,11 @@
 //! What becomes of every table of the Python database that is not taken over row by row.
 
-/// The kinds of rows an upgrade remembers in `upgrade_rows`.
-pub(super) const DOMAINS: [&str; 12] = [
-    "persons",
-    "accounts",
-    "account_assignments",
-    "space_bindings",
-    "canonical_conversations",
-    "client_devices",
-    "chat_events",
-    "memory_facts",
-    "memory_resident_sets",
-    "memory_episode_indexes",
-    "memory_profiles",
-    "automations",
-];
-
 type Group = (&'static str, &'static str, &'static [&'static str]);
 const OTHERS: &[Group] = &[
     (
         "derived_again",
         "made again from the messages",
         &[
-            "memberships",
             "account_name_observations",
             "account_space_profiles",
             "conversation_legacy_aliases",
@@ -42,12 +25,13 @@ const OTHERS: &[Group] = &[
     ),
     (
         "derived_again",
-        "read with its owner: the last version of each task, the runs that had begun, the message behind a tool's result, changes since the last published Dream",
+        "read with its owner: the last version of each task, the runs that had begun, the messages behind a tool's result, the hours of reflections, changes since the last published Dream",
         &[
             "automation_versions",
             "automation_runs",
             "memory_tool_receipts",
             "memory_fact_state_events",
+            "memory_self_reflection_cycles",
         ],
     ),
     (
@@ -87,7 +71,6 @@ const OTHERS: &[Group] = &[
             "memory_self_reflection_states",
             "memory_self_reflection_runs",
             "memory_self_reflection_results",
-            "memory_self_reflection_cycles",
             "memory_self_reflection_requests",
             "memory_initiative_reflection_cursors",
             "memory_initiative_reflection_windows",
@@ -163,7 +146,6 @@ const OTHERS: &[Group] = &[
             "execution_trace_entries",
             "admin_operation_events",
             "control_command_receipts",
-            "social_operation_receipts",
             "memory_mutation_receipts",
             "memory_recall_receipts",
             "memory_recall_items",
@@ -196,8 +178,6 @@ const OTHERS: &[Group] = &[
             "plugin_agent_sessions",
             "plugin_agent_messages",
             "character_owner_grants",
-            "skills",
-            "skill_versions",
             "skill_installs",
             "skill_directories",
         ],

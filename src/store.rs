@@ -71,26 +71,46 @@ pub async fn name_character(data: &Path, name: &str) -> Result<serde_json::Value
     result
 }
 
-/// Take over what a Python Yuki knew, whole or not at all. The caller owns the data directory.
+/// Fill a new, bootstrapped store with what a Python Yuki knew, whole or not at all, and check it. The
+/// caller owns the directory it is in.
 pub(crate) async fn take_over(
     data: &Path,
     copy: &Path,
     found: &crate::upgrade::Contents,
-    accepted: bool,
-    unchanged: &(dyn Fn() -> Result<()> + Sync),
-) -> Result<(Value, Vec<String>)> {
+    mark: &crate::upgrade::Mark<'_>,
+) -> Result<serde_json::Value> {
     let mut connection =
         SqliteConnection::connect_with(&options(data).synchronous(SqliteSynchronous::Full)).await?;
     let result = async {
         let mut tx = connection.begin().await?;
-        let taken = crate::upgrade::import(&mut tx, copy, found, accepted).await?;
-        unchanged()?;
+        let taken = crate::upgrade::import(&mut tx, copy, found, mark).await?;
         tx.commit().await?;
+        let integrity: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_all(&mut connection)
+            .await?;
+        let dangling: i64 = sqlx::query_scalar("SELECT count(*) FROM pragma_foreign_key_check")
+            .fetch_one(&mut connection)
+            .await?;
+        if integrity != ["ok"] || dangling != 0 {
+            return Err("the new store fails its check".into());
+        }
         Ok(taken)
     }
     .await;
     connection.close().await?;
     result
+}
+
+/// The upgrade that filled this store and the digest of what it read; None in any other store.
+pub(crate) async fn upgraded(data: &Path) -> Option<(String, String)> {
+    let mut connection = SqliteConnection::connect_with(&options(data)).await.ok()?;
+    let mark = sqlx::query_as("SELECT operation,source_sha256 FROM upgrade_imports")
+        .fetch_optional(&mut connection)
+        .await
+        .ok()
+        .flatten();
+    connection.close().await.ok()?;
+    mark
 }
 
 async fn read_pool(data: &Path) -> Result<SqlitePool> {

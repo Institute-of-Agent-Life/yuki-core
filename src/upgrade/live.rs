@@ -1,21 +1,22 @@
-//! What Python Yuki knew, taken into the Host's own store: people and their accounts, groups, chats,
-//! memories and schedules. Everything happens in one transaction of the store's writer, with the
-//! settled copy of the Python database open read-only beside it.
+//! What Python Yuki knew, taken into the Host's own new store: people and their accounts, groups, chats,
+//! memories, skills and schedules. Everything happens in one transaction, once, with the settled copy
+//! of the Python database open read-only beside it. The store is empty before, so every number stays.
 //!
-//! `upgrade_rows` remembers which source row became which row here. A later upgrade, after the
-//! previous image ran again, adds what is new, follows what only that image changed, keeps what only
-//! the Host changed, and stops with the name of whatever both did.
+//! What may come at all is decided in one place for each kind of row, and everything else follows
+//! from that: `Import::admit` for messages, `Import::sources` for whatever was made from messages.
 mod chats;
 mod memories;
 mod people;
+mod recalls;
 mod schedules;
+mod skills;
 mod tables;
 
-use crate::{Result, memory::scope::hash};
+use crate::Result;
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use futures_util::TryStreamExt;
 use serde_json::{Map, Value, json};
-use sqlx::{Connection, Row as _, SqliteConnection, sqlite::SqliteConnectOptions};
+use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
@@ -53,6 +54,25 @@ const REQUIRED: [(&str, &str); 9] = [
         "memory_evidence",
         "id fact_id event_id relation excerpt authority",
     ),
+];
+/// Rows of these name each other in ways the import follows, so a broken reference stops it.
+const FOLLOWED: [&str; 16] = [
+    "persons",
+    "accounts",
+    "account_assignments",
+    "spaces",
+    "space_bindings",
+    "memberships",
+    "canonical_conversations",
+    "chat_events",
+    "memory_facts",
+    "memory_evidence",
+    "memory_profiles",
+    "memory_profile_versions",
+    "automations",
+    "automation_versions",
+    "skills",
+    "skill_versions",
 ];
 /// How many left-out rows of one kind the report names; the counts are always whole.
 const NAMED: usize = 20;
@@ -106,23 +126,6 @@ fn now() -> i64 {
     DateTime::<Utc>::from(std::time::SystemTime::now()).timestamp_millis()
 }
 
-/// What to do with a source row, given what an earlier upgrade recorded for it.
-enum Step {
-    /// Nothing is known of it.
-    Insert,
-    /// Only the previous image changed it.
-    Follow(String),
-    /// Nobody changed it, or only the Host did.
-    Keep(String),
-    /// It was taken over and has been erased here since.
-    Gone,
-}
-struct Known {
-    target: String,
-    given: Option<String>,
-    held: Option<String>,
-}
-
 #[derive(Default)]
 struct Count {
     rows: BTreeMap<&'static str, i64>,
@@ -130,18 +133,22 @@ struct Count {
 }
 
 /// A private or group conversation as this store has it.
-#[derive(Clone)]
 struct Place {
     entry: String,
     group: Option<String>,
     topic: Option<String>,
+    /// The other's account in a private conversation, the Bot's, and whose conversation it is.
     actor: Option<String>,
     bot: Option<String>,
     person: Option<String>,
     generation: i64,
-    /// Messages up to here belong to an earlier window.
+    /// Messages up to here belong to an earlier window; the last of them that came along.
     floor: i64,
+    before: Option<i64>,
+    /// The ended execution that has read its messages.
+    heard: Option<String>,
 }
+/// One period in which an account belonged to somebody, or to Yuki.
 #[derive(Clone)]
 struct Stage {
     id: String,
@@ -149,43 +156,54 @@ struct Stage {
     person: Option<String>,
     platform: String,
     native: String,
+    begun: i64,
+    ended: Option<i64>,
 }
-/// A message as this store has it.
-#[derive(Clone)]
+/// A message that was admitted. There is one for every message, so it holds no text.
+#[derive(Clone, Copy)]
 struct Said {
-    id: i64,
-    entry: String,
-    person: Option<String>,
-    message: bool,
+    place: u32,
+    /// Who said it; none for Yuki.
+    person: Option<u32>,
+    /// The message it was an answer to.
+    cause: Option<i64>,
+}
+struct Fact {
+    id: String,
+    /// False when it was withdrawn: then nothing that repeats it may come either.
+    words: bool,
 }
 
 struct Import {
     source: SqliteConnection,
     columns: BTreeMap<String, BTreeSet<String>>,
     counts: BTreeMap<&'static str, Count>,
-    conflicts: Vec<String>,
-    known: HashMap<(&'static str, String), Known>,
-    touched: Vec<(&'static str, String, String, String)>,
+    /// What only an operator can decide, by internal id.
+    refused: Vec<String>,
     /// The operator accepted that what cannot be placed stays behind.
     accepted: bool,
-    /// Nothing was in the store before, so every number can stay.
-    fresh: bool,
     zone: String,
-    persons: HashMap<String, String>,
-    withheld: HashSet<String>,
+    people: Vec<String>,
+    person: HashMap<String, u32>,
+    /// Each person's one root, which can be the person.
+    roots: HashMap<String, String>,
     stages: HashMap<String, Stage>,
-    accounts: HashMap<String, String>,
+    numbers: HashMap<(String, String), Vec<String>>,
+    periods: HashMap<String, Vec<String>>,
     groups: HashMap<String, String>,
     /// The addresses of each space.
     spaces: HashMap<String, Vec<String>>,
-    places: HashMap<String, Place>,
-    /// Private conversations of somebody forgotten.
-    closed: HashSet<String>,
+    places: Vec<Place>,
+    conversations: HashMap<String, u32>,
     said: HashMap<i64, Said>,
-    /// Messages somebody forgotten wrote, or that were said in their private conversations.
-    erased: HashSet<i64>,
-    facts: HashMap<i64, (String, i64)>,
-    changed: bool,
+    /// Messages that were recalled or whose origin is not proven. Their answers stay behind too.
+    barred: HashSet<i64>,
+    facts: HashMap<i64, Fact>,
+}
+
+/// Whether rows of a table are followed from one to the next.
+pub(super) fn reads(table: &str) -> bool {
+    FOLLOWED.contains(&table)
 }
 
 /// Why the live import cannot read this database at all; empty when it can.
@@ -233,20 +251,30 @@ async fn columns(source: &mut SqliteConnection) -> Result<BTreeMap<String, BTree
     Ok(found)
 }
 
-/// Import into an open transaction of the store's writer. Beside the report come the people of the
-/// source that are withheld because they were forgotten here, for the history importer.
+/// Import into an open transaction of a new store, and mark the store with what was read.
 pub(crate) async fn import(
     db: &mut SqliteConnection,
     copy: &Path,
     found: &super::Contents,
-    accepted: bool,
-) -> Result<(Value, Vec<String>)> {
-    let source = open(copy).await?;
-    let mut run = Import::new(source, accepted);
+    mark: &super::Mark<'_>,
+) -> Result<Value> {
+    sqlx::query(
+        "INSERT INTO upgrade_imports(operation,source_sha256,revision,last_event,at) VALUES(?,?,?,?,?)",
+    )
+    .bind(mark.operation)
+    .bind(mark.source_sha256)
+    .bind(&found.revision)
+    .bind(found.last_event)
+    .bind(now())
+    .execute(&mut *db)
+    .await?;
+    if !mark.carried {
+        return Ok(Value::Null);
+    }
+    let mut run = Import::new(open(copy).await?, mark.accepted);
     let result = run.all(db, found).await;
-    let withheld = run.withheld.into_iter().collect();
     run.source.close().await?;
-    Ok((result?, withheld))
+    result
 }
 
 impl Import {
@@ -255,48 +283,30 @@ impl Import {
             source,
             columns: BTreeMap::new(),
             counts: BTreeMap::new(),
-            conflicts: Vec::new(),
-            known: HashMap::new(),
-            touched: Vec::new(),
+            refused: Vec::new(),
             accepted,
-            fresh: false,
             zone: std::env::var("DEFAULT_TIMEZONE")
                 .ok()
                 .filter(|zone| zone.parse::<chrono_tz::Tz>().is_ok())
                 .unwrap_or_else(|| "Asia/Shanghai".into()),
-            persons: HashMap::new(),
-            withheld: HashSet::new(),
+            people: Vec::new(),
+            person: HashMap::new(),
+            roots: HashMap::new(),
             stages: HashMap::new(),
-            accounts: HashMap::new(),
+            numbers: HashMap::new(),
+            periods: HashMap::new(),
             groups: HashMap::new(),
             spaces: HashMap::new(),
-            places: HashMap::new(),
-            closed: HashSet::new(),
+            places: Vec::new(),
+            conversations: HashMap::new(),
             said: HashMap::new(),
-            erased: HashSet::new(),
+            barred: HashSet::new(),
             facts: HashMap::new(),
-            changed: false,
         }
     }
 
     async fn all(&mut self, db: &mut SqliteConnection, found: &super::Contents) -> Result<Value> {
         self.columns = columns(&mut self.source).await?;
-        let last = found.last_event;
-        let before: Option<i64> =
-            sqlx::query_scalar("SELECT last_event FROM upgrade_imports ORDER BY id DESC LIMIT 1")
-                .fetch_optional(&mut *db)
-                .await?;
-        if before.is_some_and(|before| last < before) {
-            return Err(crate::refused(
-                "data/yuki.db is older than the one already taken over; put the newer one back",
-            ));
-        }
-        self.fresh = !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM persons) OR EXISTS(SELECT 1 FROM events) OR EXISTS(SELECT 1 FROM memory_facts)",
-        )
-        .fetch_one(&mut *db)
-        .await?;
-        self.remembered(db).await?;
         // A message that is only taken over must not be queued to have memories extracted from it.
         let extraction: Option<bool> =
             sqlx::query_scalar("SELECT enabled FROM extraction_policy WHERE id=1")
@@ -305,49 +315,119 @@ impl Import {
         sqlx::query("UPDATE extraction_policy SET enabled=0 WHERE id=1")
             .execute(&mut *db)
             .await?;
-        let newest: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
-            .fetch_one(&mut *db)
-            .await?;
         self.people(db).await?;
         self.accounts(db).await?;
         self.groups(db).await?;
+        self.members_of_groups(db).await?;
         self.places(db).await?;
         self.devices(db).await?;
-        self.messages(db).await?;
-        // Nor is it reflected on: that would ask the model about the whole history.
-        sqlx::query(
-            "INSERT INTO memory_upkeep_cursors(entry,through) SELECT entry_id,max(id) FROM events
-             WHERE id>? AND entry_id IS NOT NULL GROUP BY entry_id
-             ON CONFLICT(entry) DO UPDATE SET through=max(through,excluded.through)",
-        )
-        .bind(newest)
-        .execute(&mut *db)
-        .await?;
+        self.messages(db, found.last_event).await?;
+        if !self.refused.is_empty() {
+            return Err(crate::refused(self.refused.join("; ")));
+        }
         self.memories(db).await?;
-        self.layers(db).await?;
+        let dreams = self.layers(db).await?;
+        self.skills(db).await?;
         self.schedules(db).await?;
-        self.forgotten_there(db).await?;
-        if !self.conflicts.is_empty() {
-            return Err(crate::refused(self.conflicts.join("; ")));
-        }
-        if self.changed {
-            // The names of somebody forgotten here, in what others wrote since.
-            crate::privacy::scrub_imported(db).await?;
-        }
-        self.settle(db).await?;
+        self.numbers_given_out(db, found).await?;
+        crate::privacy::scrub_imported(db).await?;
+        // What the previous image read, reflected on or dreamt about is not paid for again.
+        let reflections = self.reflections().await?;
+        crate::memory::upkeep::taken_over(db, 0, &dreams, &reflections).await?;
         if let Some(enabled) = extraction {
             sqlx::query("UPDATE extraction_policy SET enabled=? WHERE id=1")
                 .bind(enabled)
                 .execute(&mut *db)
                 .await?;
         }
-        sqlx::query("INSERT INTO upgrade_imports(revision,last_event,at) VALUES(?,?,?)")
-            .bind(&found.revision)
-            .bind(last)
-            .bind(now())
-            .execute(&mut *db)
-            .await?;
-        self.report(found).await
+        self.report(found)
+    }
+
+    /// The hours of which the previous image began a scheduled reflection.
+    async fn reflections(&mut self) -> Result<Vec<String>> {
+        if !self.has("memory_self_reflection_cycles", "source_key") {
+            return Ok(Vec::new());
+        }
+        Ok(sqlx::query_scalar(
+            "SELECT source_key FROM memory_self_reflection_cycles WHERE \"trigger\"='scheduled' ORDER BY source_key",
+        )
+        .fetch_all(&mut self.source)
+        .await?)
+    }
+
+    /// No number the previous image ever gave out is given to something else, whether its row came
+    /// along, stayed behind or was deleted there: people and other rows still name it.
+    async fn numbers_given_out(
+        &mut self,
+        db: &mut SqliteConnection,
+        found: &super::Contents,
+    ) -> Result<()> {
+        // Upstream counts memories by the rows it has, so whatever still names one counts too.
+        let mut memory = found.marks.get("memory_facts").copied().unwrap_or(0);
+        for (table, column) in [
+            ("memory_facts", "id"),
+            ("memory_facts", "supersedes_id"),
+            ("memory_evidence", "fact_id"),
+            ("memory_fact_state_events", "fact_id"),
+            ("memory_dream_runs", "snapshot_max_fact_id"),
+            ("memory_resident_sets", "considered_through_fact_id"),
+            ("memory_episode_indexes", "through_fact_id"),
+        ] {
+            if self.has(table, column) {
+                let highest: i64 = sqlx::query_scalar(&format!(
+                    "SELECT coalesce(max(\"{column}\"),0) FROM \"{table}\""
+                ))
+                .fetch_one(&mut self.source)
+                .await?;
+                memory = memory.max(highest);
+            }
+        }
+        let mark = |name: &str| found.marks.get(name).copied().unwrap_or(0);
+        for (table, highest) in [
+            ("events", found.last_event),
+            ("memory_facts", memory),
+            ("schedules", mark("automations")),
+            ("skills", mark("skills")),
+        ] {
+            sqlx::query("INSERT INTO sqlite_sequence(name,seq) SELECT ?1,0 WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name=?1)")
+                .bind(table)
+                .execute(&mut *db)
+                .await?;
+            sqlx::query("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name=?")
+                .bind(highest)
+                .bind(table)
+                .execute(&mut *db)
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn intern(&mut self, person: &str) -> u32 {
+        if let Some(known) = self.person.get(person) {
+            return *known;
+        }
+        let index = u32::try_from(self.people.len()).unwrap_or(u32::MAX);
+        self.people.push(person.to_owned());
+        self.person.insert(person.to_owned(), index);
+        index
+    }
+    /// Whether both are one person now.
+    fn same(&self, one: &str, other: &str) -> bool {
+        self.roots
+            .get(one)
+            .is_some_and(|root| self.roots.get(other) == Some(root))
+    }
+    fn place(&self, said: Said) -> &Place {
+        &self.places[said.place as usize]
+    }
+    fn speaker(&self, said: Said) -> Option<&str> {
+        Some(&self.people[said.person? as usize])
+    }
+
+    /// Whether what was made from these messages may come: each is here, and there is one. Whoever may
+    /// not be named, was recalled or is not proven has no message here.
+    fn sources(&self, events: &[i64]) -> bool {
+        !events.is_empty() && events.iter().all(|event| self.said.contains_key(event))
     }
 
     fn has(&self, table: &str, column: &str) -> bool {
@@ -404,85 +484,8 @@ impl Import {
         }
     }
 
-    async fn remembered(&mut self, db: &mut SqliteConnection) -> Result<()> {
-        for domain in tables::DOMAINS {
-            for row in
-                sqlx::query("SELECT source,target,given,held FROM upgrade_rows WHERE domain=?")
-                    .bind(domain)
-                    .fetch_all(&mut *db)
-                    .await?
-            {
-                self.known.insert(
-                    (domain, row.try_get("source")?),
-                    Known {
-                        target: row.try_get("target")?,
-                        given: row.try_get("given")?,
-                        held: row.try_get("held")?,
-                    },
-                );
-            }
-        }
-        Ok(())
-    }
-
-    /// Compare a source row with the last upgrade and with what stands here now.
-    async fn step(
-        &mut self,
-        db: &mut SqliteConnection,
-        domain: &'static str,
-        source: &str,
-        given: &Value,
-        name: impl FnOnce() -> String,
-    ) -> Result<Step> {
-        let Some(known) = self.known.get(&(domain, source.to_owned())) else {
-            return Ok(Step::Insert);
-        };
-        let Some(before) = &known.given else {
-            return Ok(Step::Gone);
-        };
-        let target = known.target.clone();
-        if *before == hash(given) {
-            return Ok(Step::Keep(target));
-        }
-        let held = held(db, domain, &target).await?;
-        if held.is_none() {
-            return Ok(Step::Gone);
-        }
-        if held == known.held {
-            return Ok(Step::Follow(target));
-        }
-        self.conflicts.push(format!(
-            "{} was changed both by the previous image and here since the last upgrade",
-            name()
-        ));
-        Ok(Step::Keep(target))
-    }
-    /// Remember a row once everything that may still change it has run.
-    fn remember(&mut self, domain: &'static str, source: &str, target: &str, given: &Value) {
-        self.changed = true;
-        self.touched
-            .push((domain, source.to_owned(), target.to_owned(), hash(given)));
-    }
-    async fn settle(&mut self, db: &mut SqliteConnection) -> Result<()> {
-        for (domain, source, target, given) in std::mem::take(&mut self.touched) {
-            let held = held(db, domain, &target).await?;
-            sqlx::query(
-                "INSERT INTO upgrade_rows(domain,source,target,given,held) VALUES(?,?,?,?,?)
-                 ON CONFLICT(domain,source) DO UPDATE SET target=excluded.target,given=excluded.given,held=excluded.held",
-            )
-            .bind(domain)
-            .bind(source)
-            .bind(target)
-            .bind(given)
-            .bind(held)
-            .execute(&mut *db)
-            .await?;
-        }
-        Ok(())
-    }
-
     /// Every source table with rows: how many were taken over, and what became of the others.
-    async fn report(&mut self, found: &super::Contents) -> Result<Value> {
+    fn report(&self, found: &super::Contents) -> Result<Value> {
         let mut report = Map::new();
         for (table, rows) in &found.rows {
             let mut line = json!({"rows":rows});
@@ -498,27 +501,18 @@ impl Import {
             }
             report.insert(table.clone(), line);
         }
-        Ok(
-            json!({"tables":report,"withheld_people":self.withheld.len(),
-            "numbers_kept":self.fresh}),
-        )
+        Ok(json!({"tables":report}))
     }
 
-    /// An execution that has already ended, for rows that must name what they came from. It holds no
-    /// model request, budget or work, so nothing can continue it.
+    /// A new execution that has already ended, for rows that must name what they came from. It holds no
+    /// model request, budget or work, so nothing can continue it. It leaves with the messages it names.
     async fn execution(
         &mut self,
         db: &mut SqliteConnection,
         origin: &str,
         entry: &str,
+        from: &[i64],
     ) -> Result<String> {
-        if let Some(id) = sqlx::query_scalar("SELECT id FROM executions WHERE origin=?")
-            .bind(origin)
-            .fetch_optional(&mut *db)
-            .await?
-        {
-            return Ok(id);
-        }
         sqlx::query("INSERT INTO main_origins(ref,kind,conversation) VALUES(?,'work',?)")
             .bind(origin)
             .bind(entry)
@@ -530,49 +524,23 @@ impl Import {
             .bind(origin)
             .execute(&mut *db)
             .await?;
-        // The trace says when something ran here. This did not.
-        sqlx::query("DELETE FROM control_trace_entries WHERE execution=?")
-            .bind(&id)
-            .execute(&mut *db)
-            .await?;
+        untraced(db, &id).await?;
+        for event in from {
+            sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
+                .bind(&id)
+                .bind(event)
+                .execute(&mut *db)
+                .await?;
+        }
         Ok(id)
     }
 }
 
-/// What this store holds for a row an upgrade wrote, in the parts both sides can change.
-async fn held(
-    db: &mut SqliteConnection,
-    domain: &'static str,
-    target: &str,
-) -> Result<Option<String>> {
-    let statement = match domain {
-        "persons" => "SELECT json_array(name,enabled,admin,current_root) FROM persons WHERE id=?",
-        "account_assignments" => {
-            "SELECT json_array(status,original_person,ingest_eligible) FROM assignments WHERE id=?"
-        }
-        "space_bindings" => {
-            "SELECT json_array(s.space_key,(SELECT json_array(g.enabled,g.stage) FROM recovered_groups g
-              WHERE g.namespace='qq' AND g.native_group=json_extract(s.space_key,'$[2]') AND json_extract(s.space_key,'$[0]')='qq'))
-             FROM contact_spaces s WHERE s.space_key=?"
-        }
-        "client_devices" => "SELECT json_array(revoked IS NOT NULL) FROM personal_devices WHERE id=?",
-        "memory_facts" => "SELECT json_array(revision,status,title) FROM memory_facts WHERE id=?",
-        "memory_resident_sets" => {
-            "SELECT json_array(fact_numbers,source,revision) FROM memory_resident_sets WHERE owner_kind||':'||coalesce(owner_space,'')=?"
-        }
-        "memory_episode_indexes" => {
-            "SELECT json_array(memorable,recent,locked,revision) FROM memory_episode_indexes WHERE owner_kind||':'||owner_id=?"
-        }
-        "memory_profiles" => {
-            "SELECT json_array(version,locked) FROM memory_profiles WHERE person||':'||audience=?"
-        }
-        "automations" => "SELECT json_array(status,version) FROM schedules WHERE id=CAST(? AS INTEGER)",
-        // These only ever grow.
-        _ => return Ok(Some(String::new())),
-    };
-    Ok(sqlx::query_scalar::<_, String>(statement)
-        .bind(target)
-        .fetch_optional(db)
-        .await?
-        .map(|value| hash(&json!(value))))
+/// The trace says when something ran here. What was taken over did not.
+async fn untraced(db: &mut SqliteConnection, execution: &str) -> Result<()> {
+    sqlx::query("DELETE FROM control_trace_entries WHERE execution=?")
+        .bind(execution)
+        .execute(db)
+        .await?;
+    Ok(())
 }
