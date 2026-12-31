@@ -31,18 +31,27 @@ pub(super) async fn configure(
         });
     }
     // Only the first local configuration boot supplies the initial operator grant.
-    // Changed declarations require a fresh explicit approval, including after restart.
-    let approved = if previous.is_none() {
+    // Changed declarations require a fresh explicit approval, including after restart. The image's own memory
+    // upkeep changes with the image and with the main model, so it keeps an approval nobody narrowed.
+    let upkeep = install.bundled && install.maintenance.as_ref().is_some_and(|p| p.automatic);
+    let approved = if previous.is_none() || (upkeep && whole(previous.as_ref())) {
         json!(install.grants)
     } else {
         Value::Null
     };
+    let granted = approved.is_array();
     let deployment = crate::identity::new_id(db).await?;
     put(db,&key,&json!({"manifest":manifest,"declaration":declaration,"deployment":deployment,"requested":install.grants,"approved":approved})).await?;
-    Ok(if previous.is_none() {
+    Ok(if granted {
         install.grants.clone()
     } else {
         BTreeSet::new()
+    })
+}
+
+fn whole(saved: Option<&Value>) -> bool {
+    saved.is_some_and(|saved| {
+        saved["approved"].is_array() && saved["approved"] == saved["requested"]
     })
 }
 

@@ -58,11 +58,13 @@ pub(super) async fn run(
         None if permit["transcript"] == true => crate::settings::get().audio.timeout,
         None => None,
     };
+    // Upkeep reads and writes far more than a plugin's question does, and nobody waits for it.
+    let patience = if permit["upkeep"] == true { 180 } else { 30 };
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(chain::CONNECT_TIMEOUT)
-        .timeout(timeout.unwrap_or(std::time::Duration::from_secs(30)))
+        .timeout(timeout.unwrap_or(std::time::Duration::from_secs(patience)))
         .build()?;
     let jev = route.jev.is_some();
     let walked = chain::walk(

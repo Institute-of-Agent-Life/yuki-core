@@ -140,7 +140,9 @@ pub(in crate::host) async fn resolve_non_session(
         }
         (entry, None, Some(event))
     };
-    if !route.entries.contains(&entry) {
+    // Upkeep reads every conversation, one item at a time; no other origin has this name.
+    let every = input["maintenance"].is_string() && route.entries.contains("*");
+    if !every && !route.entries.contains(&entry) {
         return Err("entry outside installed auxiliary route".into());
     }
     Ok(Origin {
