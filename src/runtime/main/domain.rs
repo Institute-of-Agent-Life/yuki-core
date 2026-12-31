@@ -13,6 +13,15 @@ pub async fn window(conn: &mut SqliteConnection, entry: &str) -> Result<i64> {
     Ok(sqlx::query_scalar("INSERT INTO main_windows(conversation,generation) VALUES(?,1) ON CONFLICT(conversation) DO UPDATE SET conversation=excluded.conversation RETURNING generation")
         .bind(entry).fetch_one(conn).await?)
 }
+/// Whether a subtask begun under this run goes on though its conversation is closed (`effects::handed_on`).
+async fn goes_on(conn: &mut SqliteConnection, parent: Option<&str>) -> Result<bool> {
+    Ok(match parent {
+        Some(parent) => crate::runtime::effects::handed_on(conn, parent)
+            .await?
+            .is_some(),
+        None => false,
+    })
+}
 pub async fn operator(conn: &mut SqliteConnection, config: &Config, cmd: &Action) -> Result<Value> {
     if matches!(cmd,Action::Register{kind,..} if kind=="memory_extract")
         || matches!(cmd,Action::Register{id,..}|Action::Trigger{id,..}|Action::Revoke{id} if id.starts_with("memory-extract:"))
@@ -49,10 +58,12 @@ pub async fn operator(conn: &mut SqliteConnection, config: &Config, cmd: &Action
                     return Err("parent belongs to another conversation".into());
                 }
             }
+            let onward = kind == "child" && goes_on(conn, parent.as_deref()).await?;
             sqlx::query_scalar::<_, String>(
-                "SELECT id FROM entries WHERE id=? AND closed_at IS NULL",
+                "SELECT id FROM entries WHERE id=? AND (closed_at IS NULL OR ?)",
             )
             .bind(conversation)
+            .bind(onward)
             .fetch_one(&mut *conn)
             .await?;
             sqlx::query("INSERT INTO main_origins(ref,kind,conversation,parent) VALUES(?,?,?,?) ON CONFLICT(ref) DO NOTHING")
@@ -79,8 +90,15 @@ pub async fn operator(conn: &mut SqliteConnection, config: &Config, cmd: &Action
                 }
             }
             let canonical = serde_json::to_string(&input)?;
-            let row=sqlx::query("SELECT o.conversation,o.parent FROM main_origins o JOIN entries e ON e.id=o.conversation WHERE ref=? AND o.enabled AND e.closed_at IS NULL")
-                .bind(id).fetch_one(&mut *conn).await?;
+            let above: Option<String> = sqlx::query_scalar(
+                "SELECT parent FROM main_origins WHERE ref=? AND kind='child' AND parent IS NOT NULL",
+            )
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            let onward = goes_on(conn, above.as_deref()).await?;
+            let row=sqlx::query("SELECT o.conversation,o.parent FROM main_origins o JOIN entries e ON e.id=o.conversation WHERE ref=? AND o.enabled AND (e.closed_at IS NULL OR ?)")
+                .bind(id).bind(onward).fetch_one(&mut *conn).await?;
             if let Some(existing) = sqlx::query(
                 "SELECT execution,material FROM main_turns WHERE origin=? AND occurrence=?",
             )

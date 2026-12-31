@@ -42,6 +42,7 @@ pub(crate) async fn original(
     // Any message of Yuki's may be taken back wherever she may still write (upstream `social/service.py`, `_recall`);
     // a notice's turn stays with the conversation it was published to.
     let entry: &str = row.get("entry");
+    crate::host::personal::delivery::withheld(db, exec, entry).await?;
     if crate::host::notification::binding(db, exec)
         .await?
         .is_some()
