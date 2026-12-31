@@ -1,10 +1,13 @@
 //! Images on their way to the model. Main reads them itself and describes new stickers, under upstream's
 //! limits for that, and what a plugin asks about pictures under the same ones. A separate vision connection, the
-//! model file's `[vision]`, takes both when Main cannot see; its other variables change nothing here.
+//! model file's `[vision]` or else the variables that name one, takes both when Main cannot see; its other
+//! variables change nothing here.
 use super::{Env, Family, Unsupported};
 use crate::{Result, config::Config, media::blob::MAX_BYTES};
+use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
+const KEY: &str = "VISION_API_KEY";
 const DOWNLOAD_BYTES: &str = "VISION_MAX_DOWNLOAD_BYTES";
 /// What one model request carries of images when neither yuki.toml nor the environment says.
 const PREPARED_BYTES: usize = 16_777_216;
@@ -20,6 +23,8 @@ pub(crate) struct Settings {
     /// Looks waiting for their turn, stickers and plugins counted apart, and how long one waits at most.
     pub(crate) queue_max_pending: i64,
     pub(crate) queue_timeout: Duration,
+    /// The separate connection as the model file's `[vision]` would have it, for a file without that section.
+    pub(crate) connection: Option<Value>,
     clamped: bool,
     max_prepared_bytes: Option<usize>,
 }
@@ -35,11 +40,7 @@ impl Settings {
 
 impl Family for Settings {
     const WITHOUT_EFFECT: &'static [Unsupported] = &[
-        Unsupported("VISION_ENABLED", &["false"]),
         Unsupported("VISION_PROVIDER", &["qwen"]),
-        Unsupported("VISION_BASE_URL", &[]),
-        Unsupported("VISION_API_KEY", &[]),
-        Unsupported("VISION_MODEL", &["qwen3.7-plus"]),
         Unsupported("VISION_TIMEOUT_SECONDS", &["120"]),
         Unsupported("VISION_GLOBAL_CONCURRENCY", &["4"]),
         Unsupported("VISION_ALLOW_PRIVATE_URLS", &["false"]),
@@ -63,6 +64,14 @@ impl Family for Settings {
                 .map(usize::try_from)
                 .transpose()?)
         };
+        let connection = match (env.text("VISION_BASE_URL")?, env.text(KEY)?) {
+            (Some(base), Some(_)) if env.boolean("VISION_ENABLED")? == Some(true) => {
+                let model = env.text("VISION_MODEL")?;
+                Some(json!({"enabled":true,"base_url":base,"api_key_env":KEY,
+                    "model":model.unwrap_or_else(|| "qwen3.7-plus".into())}))
+            }
+            _ => None,
+        };
         let download = bytes(DOWNLOAD_BYTES)?.unwrap_or(MAX_BYTES);
         Ok(Self {
             download_timeout: env
@@ -71,7 +80,7 @@ impl Family for Settings {
                     "above 0 and at most 86400",
                     |seconds| seconds > 0.0 && seconds <= 86400.0,
                 )?
-                .map_or(Duration::from_secs(20), Duration::from_secs_f64),
+                .map_or(Duration::from_secs(120), Duration::from_secs_f64),
             max_download_bytes: download.min(MAX_BYTES),
             per_person: env
                 .integer("VISION_PER_USER_REQUESTS_PER_MINUTE", 1..=i64::MAX)?
@@ -92,6 +101,7 @@ impl Family for Settings {
             // Upstream's default is above it too, and is not worth a notice.
             clamped: download > MAX_BYTES && env.differs(DOWNLOAD_BYTES, &["20971520"]),
             max_prepared_bytes: bytes("VISION_MAX_PREPARED_BYTES")?,
+            connection,
         })
     }
     fn apply(&self, config: &mut Config, _data: &Path) -> Result<()> {
@@ -129,9 +139,22 @@ mod tests {
                 (bytes, clamped)
             );
         }
+        let on = [
+            ("VISION_ENABLED", "true"),
+            ("VISION_BASE_URL", "https://eye.example/v1"),
+            ("VISION_API_KEY", "private-3"),
+        ];
+        let connection = given(&on).unwrap().vision.connection.unwrap();
+        assert_eq!(connection["model"], "qwen3.7-plus");
+        assert!(!connection.to_string().contains("private"));
+        for missing in 0..on.len() {
+            let mut some = on.to_vec();
+            some.remove(missing);
+            assert!(given(&some).unwrap().vision.connection.is_none());
+        }
         let unset = given(&[]).unwrap().vision;
         assert_eq!(unset.max_download_bytes, MAX_BYTES);
-        assert_eq!(unset.download_timeout, Duration::from_secs(20));
+        assert_eq!(unset.download_timeout, Duration::from_secs(120));
     }
 
     #[test]

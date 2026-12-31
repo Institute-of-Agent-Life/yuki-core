@@ -39,20 +39,18 @@ pub(crate) async fn proof(conn: &mut SqliteConnection, event: i64, slot: i64) ->
 }
 
 pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) -> Result<Stored> {
-    let (found, hosted) = {
+    let hosted = {
         let mut conn = store.readers().acquire().await?;
-        (
-            proof(&mut conn, event, slot).await?,
-            crate::host::gateway_media::hosted(&mut conn, event).await?,
-        )
+        crate::host::gateway_media::hosted(&mut conn, event).await?
     };
-    if let Some(digest) = found["digest"].as_str() {
-        return stored(store, digest).await;
+    let (_, kept) = known(store, hosted, event, slot).await?;
+    if let Some(kept) = kept {
+        return Ok(kept);
     }
     let _turn = super::fetching(event, slot).await;
-    let mut found = proof(&mut *store.readers().acquire().await?, event, slot).await?;
-    if let Some(digest) = found["digest"].as_str() {
-        return stored(store, digest).await;
+    let (mut found, kept) = known(store, hosted, event, slot).await?;
+    if let Some(kept) = kept {
+        return Ok(kept);
     }
     let data = if hosted {
         // A gateway that did not say which application received it hands out no original, ever.
@@ -87,6 +85,29 @@ pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) ->
     )
     .await?;
     stored(store, &digest).await
+}
+
+/// The proof of an original, and its bytes if they are here. Those a gateway fetched are read only while that
+/// gateway may still give them (as `handles::original` has it).
+async fn known(
+    store: &Store,
+    hosted: bool,
+    event: i64,
+    slot: i64,
+) -> Result<(Value, Option<Stored>)> {
+    let found = {
+        let mut conn = store.readers().acquire().await?;
+        let found = proof(&mut conn, event, slot).await?;
+        if hosted && found["digest"].is_string() {
+            crate::host::gateway_media::cached_authority(&mut conn, event).await?;
+        }
+        found
+    };
+    let kept = match found["digest"].as_str() {
+        Some(digest) => Some(stored(store, digest).await?),
+        None => None,
+    };
+    Ok((found, kept))
 }
 
 async fn stored(store: &Store, digest: &str) -> Result<Stored> {

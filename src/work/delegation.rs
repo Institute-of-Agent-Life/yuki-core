@@ -1330,7 +1330,7 @@ pub async fn event(
     let body = payload.to_string();
     let object = format!("{:x}", Sha256::digest(&body));
     let now = tree::tick()?;
-    sqlx::query("INSERT INTO work_protocol_objects VALUES(?,?,?,?) ON CONFLICT(digest) DO NOTHING")
+    sqlx::query("INSERT INTO work_protocol_objects VALUES(?,?,?,?) ON CONFLICT(digest) DO UPDATE SET prepared=excluded.prepared")
         .bind(&object)
         .bind(&body)
         .bind(body.len() as i64)
@@ -2003,19 +2003,17 @@ async fn shared_grant(
     work: Option<&str>,
     cleanup: bool,
 ) -> Result<Option<String>> {
-    Ok(sqlx::query_scalar("WITH RECURSIVE lineage(id) AS (
-        SELECT ?1 UNION SELECT o.parent FROM lineage l JOIN executions x ON x.id=l.id
-        JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
-        SELECT g.id FROM lineage l JOIN executions x ON x.id=l.id AND x.source IS NOT NULL
-        JOIN persons p ON p.id=x.original_actor AND p.enabled
-        JOIN agent_share_status g ON g.grantee=coalesce(p.current_root,p.id)
+    let Some(person) = crate::runtime::acting::person(conn, exec).await? else {
+        return Ok(None);
+    };
+    Ok(sqlx::query_scalar("SELECT g.id FROM agent_share_status g
         JOIN personal_devices d ON d.id=g.device AND d.revoked IS NULL
         JOIN device_origins o ON o.device_id=d.id
         JOIN persons provider ON provider.id=o.original_person AND provider.enabled
             AND coalesce(provider.current_root,provider.id)=g.provider
-        WHERE g.device=?2 AND g.instance=?3 AND (g.state='active' OR ?5)
+        WHERE g.grantee=?1 AND g.device=?2 AND g.instance=?3 AND (g.state='active' OR ?5)
           AND (?4 IS NULL OR EXISTS(SELECT 1 FROM agent_share_runs a WHERE a.work=?4 AND a.grant_id=g.id))")
-        .bind(exec).bind(device).bind(agent).bind(work).bind(cleanup).fetch_optional(conn).await?)
+        .bind(person.root).bind(device).bind(agent).bind(work).bind(cleanup).fetch_optional(conn).await?)
 }
 
 async fn authorized_device(

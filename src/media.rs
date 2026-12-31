@@ -2,6 +2,7 @@ pub mod blob;
 pub(crate) mod drawings;
 pub(crate) mod handles;
 pub(crate) mod previews;
+mod public;
 pub(crate) mod stickers;
 pub(crate) mod streamed;
 pub(crate) mod tools;
@@ -21,9 +22,10 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use streamed::{Arrived, Arriving};
+use streamed::Arrived;
 pub(crate) use tools::{
-    View, append_image, changed_files, native_image as append_native_image, perform, withhold,
+    UNSEEN, View, append_image, changed_files, native_image as append_native_image, perform,
+    recheck, withhold,
 };
 
 #[derive(Default, Deserialize, Serialize, Clone)]
@@ -35,6 +37,7 @@ pub struct Config {
     /// directory. The receiver runs under another account, so the files in it are readable.
     #[serde(default)]
     pub transfer_directory: Option<PathBuf>,
+    /// Origins that may be read although they are not public: any public address is read without them.
     #[serde(default)]
     pub download_origins: Vec<String>,
 }
@@ -48,7 +51,6 @@ pub struct Runtime {
     shared: bool,
     gateway: Option<String>,
     origins: Vec<reqwest::Url>,
-    client: reqwest::Client,
 }
 impl Runtime {
     pub fn open(data: &Path, cfg: Config) -> Result<Arc<Self>> {
@@ -104,10 +106,6 @@ impl Runtime {
             shared,
             gateway: cfg.gateway_transfer_directory,
             origins,
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
         }))
     }
     async fn receive(
@@ -151,10 +149,7 @@ impl Runtime {
                 .as_str()
                 .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
                 .ok_or_else(|| crate::refused(format!("{action}_invalid_response")))?;
-            return self
-                .direct(url, bound)
-                .await?
-                .ok_or_else(|| "unauthorized media origin".into());
+            return self.download(url, bound, |_| true).await;
         }
         let keys = if action == "get_record" {
             ["base64", "file", "url"]
@@ -185,38 +180,18 @@ impl Runtime {
             }
             return Arrived::of(&decode(encoded, bound.bytes)?).await.map(Some);
         }
-        if !value.starts_with("http://") && !value.starts_with("https://") {
+        if !public::is_address(value) {
             return Ok(None);
         }
-        let url = reqwest::Url::parse(value)?;
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.fragment().is_some()
-            || !self
-                .origins
-                .iter()
-                .any(|good| good.origin() == url.origin())
-        {
-            return Ok(None);
-        }
-        let mut response = self
-            .client
-            .get(url)
-            .timeout(bound.time)
-            .send()
-            .await?
-            .error_for_status()?;
-        if response
-            .content_length()
-            .is_some_and(|n| n > bound.bytes as u64)
-        {
-            return Err("media too large".into());
-        }
-        let mut arriving = Arriving::new()?;
-        while let Some(part) = response.chunk().await? {
-            arriving.push(&part, bound.bytes).await?;
-        }
-        arriving.done().await.map(Some)
+        self.download(value, bound, |_| true).await.map(Some)
+    }
+    async fn download(
+        &self,
+        address: &str,
+        bound: Bound,
+        allowed: impl Fn(&str) -> bool,
+    ) -> Result<Arrived> {
+        public::download(public::GUARD, &self.origins, address, bound, allowed).await
     }
 }
 fn decode(encoded: &str, most: usize) -> Result<Vec<u8>> {
@@ -235,6 +210,8 @@ struct Bound {
     bytes: usize,
     time: std::time::Duration,
 }
+/// The longest a recording's download may take.
+const LISTENING: std::time::Duration = std::time::Duration::from_secs(20);
 impl Bound {
     fn of(kind: &str) -> Self {
         let settings = crate::settings::get();
@@ -243,8 +220,15 @@ impl Bound {
                 settings.vision.max_download_bytes,
                 settings.vision.download_timeout,
             ),
-            "audio" | "record" => (settings.audio.max_bytes, std::time::Duration::from_secs(20)),
-            _ => (MAX_BYTES, std::time::Duration::from_secs(20)),
+            // Upstream's `application/modules/asr.py`: no longer than the transcription itself, 60 seconds unless set.
+            "audio" | "record" => (
+                settings.audio.max_bytes,
+                settings
+                    .audio
+                    .timeout
+                    .map_or(LISTENING, |timeout| timeout.min(LISTENING)),
+            ),
+            _ => (MAX_BYTES, settings.vision.download_timeout),
         };
         Self { bytes, time }
     }
@@ -500,7 +484,8 @@ async fn original_file(store: &Store, proof: &Value) -> Result<(&'static str, Va
     let stage = proof["stage"].as_str().ok_or("missing receiver")?;
     let mut conn = store.readers().acquire().await?;
     let r=sqlx::query(
-        "SELECT d.space,a.native,b.namespace,json_extract(e.envelope,'$.segments['||s.segment||'].onebot') AS locator
+        "SELECT d.space,a.native,b.namespace,coalesce(json_extract(e.envelope,'$.segments['||s.segment||'].onebot'),
+           (SELECT q.onebot FROM quoted_media q WHERE q.event=s.event AND q.slot=s.slot)) AS locator
          FROM media_sources s JOIN events e ON e.id=s.event AND s.stage=e.bot_stage
          JOIN entries d ON d.id=e.entry_id AND d.closed_at IS NULL
          JOIN assignments bot ON bot.id=e.bot_stage AND bot.status='active' AND bot.kind='self'
@@ -524,12 +509,13 @@ async fn original_file(store: &Store, proof: &Value) -> Result<(&'static str, Va
     let mut params = json!({"file_id":file.file_id});
     if let Some(space) = r.try_get::<Option<&str>, _>("space")? {
         let ns: &str = r.try_get("namespace")?;
+        // The Bot that received the file reads it, whichever Bot the group has now.
         let group = Group::parse(space, "qq", ns)?
             .filter(|g| g.namespace == ns)
             .ok_or("invalid original group")?;
         if group_recovery::route(&mut conn, ns, &group.native)
             .await?
-            .is_some_and(|(pin, _, enabled)| !enabled || pin.is_some_and(|p| p != stage))
+            .is_some_and(|(_, _, enabled)| !enabled)
         {
             return Err("original group unavailable".into());
         }
@@ -551,22 +537,30 @@ async fn original_file(store: &Store, proof: &Value) -> Result<(&'static str, Va
     }
 }
 
-type Turns = std::collections::HashMap<(i64, i64), std::sync::Weak<tokio::sync::Mutex<()>>>;
-static TURNS: std::sync::LazyLock<std::sync::Mutex<Turns>> =
-    std::sync::LazyLock::new(std::sync::Mutex::default);
+type Turns<K> = std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<K, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+>;
+static FETCHES: Turns<(i64, i64)> = std::sync::LazyLock::new(std::sync::Mutex::default);
+static UPLOADS: Turns<String> = std::sync::LazyLock::new(std::sync::Mutex::default);
 /// The turn to fetch one original. Who waited for it finds what the one before has fetched, so that several who want
 /// the same original at once cost one download.
 pub(crate) async fn fetching(source: i64, slot: i64) -> tokio::sync::OwnedMutexGuard<()> {
+    turn(&FETCHES, (source, slot)).await
+}
+async fn turn<K: Eq + std::hash::Hash>(
+    turns: &Turns<K>,
+    key: K,
+) -> tokio::sync::OwnedMutexGuard<()> {
     let turn = {
-        let mut turns = TURNS
+        let mut turns = turns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         turns.retain(|_, turn| turn.strong_count() > 0);
         let turn = turns
-            .get(&(source, slot))
+            .get(&key)
             .and_then(std::sync::Weak::upgrade)
             .unwrap_or_default();
-        turns.insert((source, slot), Arc::downgrade(&turn));
+        turns.insert(key, Arc::downgrade(&turn));
         turn
     };
     turn.lock_owned().await
@@ -846,6 +840,61 @@ async fn bind(store: &Store, exec: &str, actor: &str, v: &Value) -> Result<()> {
         write(store, Change::Abandon(rel)).await?;
     }
     bound.map(|_| ())
+}
+/// A file that lies in the transfer directory while its receiver is asked to take it.
+pub(crate) struct Handed {
+    root: Arc<Root>,
+    name: String,
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+}
+/// Lays out the file that a QQ action names, if it names one of ours. It has one name for all its sends, which take
+/// their turns.
+pub(crate) async fn hand_out(store: &Store, params: &Value) -> Result<Option<Handed>> {
+    let named = params["file"].as_str().or_else(|| {
+        params["message"]
+            .as_array()?
+            .iter()
+            .find(|part| part["type"] == "file")?["data"]["file"]
+            .as_str()
+    });
+    let Some(reference) = named else {
+        return Ok(None);
+    };
+    let found: Option<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT f.relative,b.bytes FROM social_media_bindings m
+         JOIN media_transfer_files f ON f.version=m.id AND f.state='ready'
+         JOIN media_versions v ON v.id=m.id JOIN media_objects b ON b.digest=v.digest WHERE m.peer_reference=?",
+    )
+    .bind(reference)
+    .fetch_optional(store.readers())
+    .await?;
+    let Some((name, bytes)) = found else {
+        return Ok(None);
+    };
+    let rt = runtime(store)?;
+    let turn = turn(&UPLOADS, name.clone()).await;
+    let (root, shared) = (rt.transfer.clone(), rt.shared);
+    let handed = Handed {
+        root: rt.transfer.clone(),
+        name: name.clone(),
+        _turn: turn,
+    };
+    tokio::task::spawn_blocking(move || {
+        root.unlink(&name)?;
+        root.stage(&name, &bytes)?;
+        if shared { root.share(&name) } else { Ok(()) }
+    })
+    .await??;
+    Ok(Some(handed))
+}
+impl Drop for Handed {
+    /// Whatever became of the upload, its file goes with it (upstream `adapters/onebot/social.py` `_file`).
+    fn drop(&mut self) {
+        if let Err(error) = self.root.unlink(&self.name) {
+            let error = crate::said(error.as_ref());
+            eprintln!("Uploaded file still in the transfer directory: {error}");
+        }
+    }
 }
 pub struct FileInput<'a> {
     pub exec: &'a str,

@@ -95,9 +95,19 @@ pub async fn history(
     head: &crate::runtime::main::Config,
     target: &crate::runtime::main::Config,
 ) -> Result<Vec<Round>> {
+    rounds(conn, exec, head, target, None).await
+}
+/// The same of one request alone, where `only` names it.
+pub async fn rounds(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    head: &crate::runtime::main::Config,
+    target: &crate::runtime::main::Config,
+    only: Option<&str>,
+) -> Result<Vec<Round>> {
     let t = target.protocol;
-    let records=sqlx::query("SELECT r.id,coalesce(a.hop_request,r.request_json) AS request_json,a.response,a.hop FROM model_requests r JOIN model_attempts a ON a.logical=r.id WHERE r.activation=? AND a.state IN('response','paired') AND a.response IS NOT NULL ORDER BY r.ordinal")
-        .bind(format!("main:{exec}")).fetch_all(&mut *conn).await?;
+    let records=sqlx::query("SELECT r.id,coalesce(a.hop_request,r.request_json) AS request_json,a.response,a.hop FROM model_requests r JOIN model_attempts a ON a.logical=r.id WHERE r.activation=?1 AND (?2 IS NULL OR r.id=?2) AND a.state IN('response','paired') AND a.response IS NOT NULL ORDER BY r.ordinal")
+        .bind(format!("main:{exec}")).bind(only).fetch_all(&mut *conn).await?;
     let mut result = Vec::new();
     for record in records {
         let logical: String = record.try_get("id")?;

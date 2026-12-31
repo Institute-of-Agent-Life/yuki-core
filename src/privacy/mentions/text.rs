@@ -328,6 +328,9 @@ pub(super) fn redact(frame: &mut Frame, hits: &BTreeSet<usize>, names: &mut BTre
                 for item in &mut snapshot.attachments {
                     *item = clean(item, names);
                 }
+                for item in &mut snapshot.media {
+                    item.reference = clean(&item.reference, names);
+                }
             }
             _ => {}
         }

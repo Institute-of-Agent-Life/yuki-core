@@ -12,8 +12,10 @@ CREATE TRIGGER snapshot_qq_mentions AFTER INSERT ON events WHEN NEW.entry_id IS 
   FROM json_each(iif(json_valid(NEW.mentions),NEW.mentions,'[]')) m JOIN accounts a ON a.id=json_extract(m.value,'$.account') AND a.platform='qq'
   WHERE a.id<>NEW.account_id AND ltrim(coalesce(json_extract(m.value,'$.label'),''),'@')<>'';
 END;
--- What a forget takes out of a message's mentions goes from here as well.
+-- What a forget takes out of a message's mentions goes from here as well, and only that.
 CREATE TRIGGER forget_qq_mentions AFTER UPDATE OF mentions ON events WHEN NEW.mentions<>OLD.mentions BEGIN
- DELETE FROM qq_social_names WHERE source=NEW.id AND account<>NEW.account_id;
+ DELETE FROM qq_social_names WHERE source=NEW.id AND account<>NEW.account_id AND NOT EXISTS(
+  SELECT 1 FROM json_each(iif(json_valid(NEW.mentions),NEW.mentions,'[]')) m
+  WHERE json_extract(m.value,'$.account')=qq_social_names.account AND ltrim(json_extract(m.value,'$.label'),'@')=qq_social_names.name);
 END;
 CREATE INDEX qq_account_names ON qq_social_names(account,occurred DESC,source DESC);

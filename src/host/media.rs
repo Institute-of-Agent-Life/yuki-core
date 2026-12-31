@@ -411,6 +411,11 @@ pub(super) async fn project(
     if images.len() > 8 {
         status.push(json!({"state":"image_limit"}));
     }
+    if status.iter().any(|image| image["state"] == "no_vision") {
+        // What the tool did stands; its pictures were not read.
+        body["media_read"] = json!(false);
+        body["media_error"] = json!(crate::media::UNSEEN);
+    }
     body["data"]["images"] = json!(status);
     Ok(())
 }

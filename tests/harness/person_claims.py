@@ -55,6 +55,9 @@ def apps(ctx, app):
               (JOINED, two, [(account["assignment"], one, "active")]))
     ctx.witness(CLIENT + "test_claim_account_merges_two_apps_without_changing_their_original_credentials",
                 merged, same, stage, again)
+    ctx.check("what was typed is kept without the code",
+              not o.rows("SELECT 1 FROM events WHERE instr(envelope,?)", code)
+              and o.rows("SELECT 1 FROM events WHERE instr(envelope,'/ai link sha256:')"))
     ctx.equal("a code that was used is refused, and so are two words",
               (typed(o, account, "/ai link " + code), typed(o, account, "/ai link one two")),
               (UNUSABLE, "用法：/ai link，或 /ai link <绑定码>。"))
