@@ -162,6 +162,9 @@ pub enum Action {
         attempt: String,
         #[arg(long, default_value = "connect_failed")]
         refusal: String,
+        /// The variable that holds no key.
+        #[arg(long)]
+        diagnostic: Option<String>,
     },
     Hold {
         attempt: String,
@@ -1398,7 +1401,21 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
             .await?;
             Ok(json!({"logical":logical}))
         }
-        Action::NotSent { attempt, refusal } => not_sent(conn, attempt, refusal).await,
+        Action::NotSent {
+            attempt,
+            refusal,
+            diagnostic,
+        } => {
+            let receipt = not_sent(conn, attempt, refusal).await?;
+            if diagnostic.is_some() {
+                sqlx::query("UPDATE model_attempts SET diagnostic=coalesce(diagnostic,?) WHERE id=? AND state='rejected'")
+                    .bind(diagnostic)
+                    .bind(attempt)
+                    .execute(conn)
+                    .await?;
+            }
+            Ok(receipt)
+        }
         Action::Hold {
             attempt,
             body,

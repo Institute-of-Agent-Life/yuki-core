@@ -42,6 +42,13 @@ pub(crate) enum Exchange {
     },
 }
 
+/// The name of the variable a profile's key is read from.
+fn variable(cfg: &Config) -> Option<String> {
+    cfg.profile_binding.as_ref()?.profile["api_key_env"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// The kind of failure behind a request nobody answered (oracle LLMTimeoutError, LLMUnavailableError).
 fn failure(error: &Error) -> &'static str {
     if error
@@ -568,11 +575,16 @@ where
         };
         let receipt = match exchange {
             Exchange::NotSent(refusal, _) => {
+                // The operator who inspects the request reads which variable is missing; no chat is told.
+                let diagnostic = (refusal == "credential_missing")
+                    .then(|| variable(&cfg))
+                    .flatten();
                 attempt::invoke(
                     store,
                     Action::NotSent {
                         attempt,
                         refusal: refusal.into(),
+                        diagnostic,
                     },
                 )
                 .await?
