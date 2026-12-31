@@ -27,7 +27,7 @@ impl Family for Settings {
         let seconds = env.number("WEB_TIMEOUT_SECONDS", "above 0", |number| number > 0.0)?;
         Ok(Self {
             // An hour is longer than any search; the bound keeps the value a valid time.
-            timeout: Duration::from_secs_f64(seconds.unwrap_or(30.0).min(3600.0)),
+            timeout: Duration::from_secs_f64(seconds.unwrap_or(180.0).min(3600.0)),
             asked: seconds.is_some_and(|seconds| seconds != 180.0),
         })
     }
@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn a_search_has_the_set_time() {
         let timeout = |set: &[(&str, &str)]| given(set).unwrap().web.timeout;
-        assert_eq!(timeout(&[]), Duration::from_secs(30));
+        assert_eq!(timeout(&[]), Duration::from_secs(180));
         assert_eq!(
             timeout(&[("WEB_TIMEOUT_SECONDS", "2.5")]),
             Duration::from_millis(2500)

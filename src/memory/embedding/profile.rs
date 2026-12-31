@@ -75,14 +75,15 @@ pub struct Profile {
 }
 /// The most characters one document may send.
 const LONGEST: usize = 8192;
+/// As many as upstream's provider takes at once.
 fn batch() -> usize {
-    16
+    20
 }
 fn current_template() -> u8 {
     2
 }
 fn limit() -> usize {
-    2048
+    4000
 }
 fn instruct() -> String {
     "Retrieve personal memory facts relevant to the conversational query.".into()
