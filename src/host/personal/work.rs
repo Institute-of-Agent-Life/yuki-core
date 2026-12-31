@@ -53,6 +53,9 @@ pub async fn apply(
         v["replay"] = json!(true);
         return Ok(v);
     }
+    if !cancel && !who.live {
+        return Err("unauthenticated".into());
+    }
     let event = action_event(conn, who, key, kind).await?;
     // Like the original Client9 message_key, private Work mail is named by the
     // selected external account and (for ACP) conversation, never the raw UUID alone.
@@ -278,6 +281,9 @@ pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value)
         }
         result["replay"] = json!(true);
         return Ok(result);
+    }
+    if !who.live {
+        return Err("unauthenticated".into());
     }
     let row=sqlx::query("SELECT a.account_id,e.bot_stage FROM entries e JOIN assignments a ON a.id=e.actor_stage WHERE e.id=?").bind(entry).fetch_one(&mut *conn).await?;
     let parts = super::uploads::parts(conn, who, &ids).await?;
