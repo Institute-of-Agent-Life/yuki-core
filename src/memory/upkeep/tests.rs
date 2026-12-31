@@ -595,39 +595,93 @@ async fn own_facts(db: &mut SqliteConnection) -> Value {
     shown.unwrap()["available"].clone()
 }
 
-/// A merge makes nobody's private chat part of another's profile or directory, and only a count of it is kept.
+/// A person called Bea with a private chat of their own, a preference, a day and a principle of Yuki's told there.
+const BEA: &str = "INSERT INTO persons(id) VALUES('00000000-0000-4000-8000-0000000000be');
+    INSERT INTO accounts VALUES('c','qq','history','3');
+    INSERT INTO assignments(id,account_id,original_person,kind,status,first_observed) VALUES('hers','c','00000000-0000-4000-8000-0000000000be','person','active',1);
+    INSERT INTO entries(id,scope,actor_stage,bot_stage) VALUES('hers','private','hers','self');
+    INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+     SELECT 2,source_scope,'hers','hers','c','00000000-0000-4000-8000-0000000000be','hers',bot_stage,observed_at,envelope,mentions FROM events WHERE id=1;
+    INSERT INTO memory_facts(id,kind,person,visibility,visibility_entry,fact_key,created_execution,status) VALUES
+     ('hers','person','00000000-0000-4000-8000-0000000000be','subject',NULL,'drink','run','active'),('her-day','person','00000000-0000-4000-8000-0000000000be','subject',NULL,'day','run','active'),
+     ('promise','self',NULL,'private','hers','promise','run','active');
+    INSERT INTO memory_versions(fact,revision,body,confidence,execution) SELECT id,1,'a talk',0.9,'run' FROM memory_facts WHERE id IN('hers','her-day','promise');
+    INSERT INTO extract_fact_details(fact,kind,importance,temporal_mode) VALUES('hers','preference',3,'persistent'),('her-day','episode',3,'persistent'),('promise','fact',3,'persistent');
+    INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote)
+     SELECT id,'event','2',id,'hers','00000000-0000-4000-8000-0000000000be','run',2,'canary' FROM memory_facts WHERE id IN('hers','her-day','promise')";
+const MERGE: &str = "UPDATE persons SET current_root='00000000-0000-4000-8000-000000000088' WHERE id='00000000-0000-4000-8000-0000000000be'";
+async fn directory(db: &mut SqliteConnection) -> (String, Option<i64>) {
+    sqlx::query_as("SELECT recent,(SELECT sum(value) FROM json_each(months)) FROM memory_episode_indexes WHERE owner_kind='private' AND owner_id=?")
+        .bind(WHO)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// A merged person is read as one with the root, as upstream does: the root's private profile may cite what the person
+/// merged said in private, the directory counts their days from before by month, and Yuki's principles of either chat
+/// hold in both. Nothing of it is public.
 #[tokio::test]
-async fn a_merge_brings_no_private_chat_into_anothers_profile_or_directory() {
+async fn a_merge_reads_both_private_chats_as_one_persons() {
     let mut tea = crate::store::tests::Tea::new().await;
     let db = tea.conn();
-    let before = own_facts(db).await;
-    assert_eq!(before["facts"], 2);
-    run_sql(db, "INSERT INTO persons(id) VALUES('00000000-0000-4000-8000-0000000000be');
-        INSERT INTO accounts VALUES('c','qq','history','3');
-        INSERT INTO assignments(id,account_id,original_person,kind,status,first_observed) VALUES('hers','c','00000000-0000-4000-8000-0000000000be','person','active',1);
-        INSERT INTO entries(id,scope,actor_stage,bot_stage) VALUES('hers','private','hers','self');
-        INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
-         SELECT 2,source_scope,'hers','hers','c','00000000-0000-4000-8000-0000000000be','hers',bot_stage,observed_at,envelope,mentions FROM events WHERE id=1;
-        INSERT INTO memory_facts(id,kind,person,visibility,fact_key,created_execution,status) VALUES
-         ('hers','person','00000000-0000-4000-8000-0000000000be','subject','drink','run','active'),('her-day','person','00000000-0000-4000-8000-0000000000be','subject','day','run','active'),
-         ('my-day','person','00000000-0000-4000-8000-000000000088','subject','day','run','active');
-        INSERT INTO memory_versions(fact,revision,body,confidence,execution) SELECT id,1,'a talk',0.9,'run' FROM memory_facts WHERE id IN('hers','her-day','my-day');
-        INSERT INTO extract_fact_details(fact,kind,importance,temporal_mode) VALUES('hers','preference',3,'persistent'),('her-day','episode',3,'persistent'),('my-day','episode',3,'persistent');
-        INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote) VALUES
-         ('hers','event','2','a','hers','00000000-0000-4000-8000-0000000000be','run',2,'canary'),('her-day','event','2','b','hers','00000000-0000-4000-8000-0000000000be','run',2,'canary'),
-         ('my-day','event','1','c','private','00000000-0000-4000-8000-000000000088','run',1,'canary');
-        UPDATE persons SET current_root='00000000-0000-4000-8000-000000000088' WHERE id='00000000-0000-4000-8000-0000000000be'").await;
-    assert_eq!(own_facts(db).await, before);
+    run_sql(db, BEA).await;
+    run_sql(db, "INSERT INTO memory_facts(id,kind,person,visibility,fact_key,created_execution,status) VALUES('my-day','person','00000000-0000-4000-8000-000000000088','subject','day','run','active');
+        INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES('my-day',1,'a talk',0.9,'run');
+        INSERT INTO extract_fact_details(fact,kind,importance,temporal_mode) VALUES('my-day','episode',3,'persistent');
+        INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote)
+         VALUES('my-day','event','1','c','private','00000000-0000-4000-8000-000000000088','run',1,'canary')").await;
+    let reader = crate::memory::scope::Reader {
+        archived_evidence: false,
+        write_subject: None,
+        base: crate::history::query::Scope {
+            entries: vec!["private".into()],
+            home: "private".into(),
+            subject: WHO.into(),
+        },
+        root: WHO.into(),
+        actor: WHO.into(),
+        admin: false,
+        delegated: false,
+        myself: false,
+    };
+    let reads = async |db: &mut SqliteConnection| {
+        let found = crate::memory::scope::visible(db, &reader, None, "", 100).await;
+        let found = found.unwrap();
+        ["hers", "promise"].map(|id| found.iter().any(|f| f == id))
+    };
+    assert_eq!(own_facts(db).await["facts"], 2);
+    assert_eq!(reads(&mut *db).await, [false, false]);
     dream(db, None, "completed").await;
-    let (recent, counted): (String, i64) = sqlx::query_as(
-        "SELECT recent,(SELECT sum(value) FROM json_each(months)) FROM memory_episode_indexes WHERE owner_kind='private' AND owner_id=?",
+    let own = json!([number(db, "my-day").await]).to_string();
+    assert_eq!(directory(db).await, (own.clone(), None));
+    run_sql(db, MERGE).await;
+    assert_eq!(own_facts(db).await["facts"], 3);
+    assert_eq!(reads(&mut *db).await, [true, true]);
+    dream(db, None, "completed").await;
+    assert_eq!(directory(db).await, (own, Some(1)));
+    let public = json!({"person_id":WHO,"audience":"public"});
+    let public = crate::memory::profiles::read(
+        db,
+        "memory.profile.show",
+        &public,
+        &crate::memory::profiles::Seen::All,
     )
-    .bind(WHO)
-    .fetch_one(&mut *db)
     .await
     .unwrap();
-    assert_eq!(recent, json!([number(db, "my-day").await]).to_string());
-    assert_eq!(counted, 1);
+    assert_eq!(public["available"]["facts"], 0);
+}
+
+/// Without a day of their own the root still has a directory of the merged person's.
+#[tokio::test]
+async fn a_directory_begins_with_a_merged_persons_days() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    run_sql(db, BEA).await;
+    run_sql(db, MERGE).await;
+    dream(db, None, "completed").await;
+    let hers = json!([number(db, "her-day").await]).to_string();
+    assert_eq!(directory(db).await, (hers, None));
 }
 
 /// A failed run's profile is gone when the next one publishes, and a corrected fact takes the line written from its old

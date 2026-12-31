@@ -319,12 +319,12 @@ fn numbers(facts: &[(i64, i64)]) -> Vec<i64> {
 /// resident conditions; public, with a direct event of some group and no row from another person's private
 /// chat; private, not explicit (those show on their own) and every row from the person's own private chat.
 /// A row is judged by whom it belonged to when written: its chat's counterpart and its author, as recorded,
-/// are the fact's subject as written, and that is the root itself: a merge makes no one's private chat, earlier or later,
-/// part of another's profile.
+/// are the fact's subject as written. A merge brings the facts of the person merged along, each still judged by that
+/// person's own chat, and makes no one's earlier private chat the root's own.
 fn usable(f: &Fact, root: &str, aud: Audience, evidence: &[Origin]) -> bool {
     let own = |o: &Origin| {
         o.private
-            && f.subject.as_deref() == Some(root)
+            && f.subject.is_some()
             && o.person == f.subject
             && o.author
                 .as_ref()
@@ -338,9 +338,7 @@ fn usable(f: &Fact, root: &str, aud: Audience, evidence: &[Origin]) -> bool {
             Audience::Public => {
                 evidence.iter().any(|o| o.direct && !o.private) && !evidence.iter().any(foreign)
             }
-            Audience::Private => {
-                !f.explicit && f.subject.as_deref() == Some(root) && evidence.iter().all(own)
-            }
+            Audience::Private => !f.explicit && evidence.iter().all(own),
         }
 }
 

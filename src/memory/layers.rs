@@ -568,8 +568,6 @@ pub(super) struct Fact {
     space: Option<String>,
     visibility: String,
     visible_root: Option<String>,
-    /// The person whose private chat a private memory of Yuki's belongs to, as written.
-    visible_person: Option<String>,
     visible_space: Option<String>,
 }
 impl Fact {
@@ -657,7 +655,7 @@ pub(super) async fn load(
           (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now')) AS unexpired,a.authority,{EXPLICIT} AS explicit,coalesce({EXPLICIT_THEN},{EXPLICIT}) AS explicit_then,
           NOT EXISTS(SELECT 1 FROM memory_conflict_flags c WHERE c.fact=f.id AND ((c.role='original' AND f.status='active') OR (c.role='alternative' AND f.status='retracted'))) AS clear,
           (f.person IS NULL OR (p.enabled AND r.enabled)) AS enabled,f.person AS subject,coalesce(p.current_root,p.id) AS subject_root,
-          vn.space AS visible_space,coalesce(vp.current_root,vp.id) AS visible_root,vp.id AS visible_person
+          vn.space AS visible_space,coalesce(vp.current_root,vp.id) AS visible_root
          FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision
          LEFT JOIN extract_fact_details d ON d.fact=f.id LEFT JOIN memory_attributions a ON a.fact=f.id
          LEFT JOIN persons p ON p.id=f.person LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id)
@@ -720,7 +718,6 @@ pub(super) async fn load(
             space: row.try_get("space")?,
             visibility: row.try_get("visibility")?,
             visible_root: row.try_get("visible_root")?,
-            visible_person: row.try_get("visible_person")?,
             visible_space: row.try_get("visible_space")?,
             scope,
         };
@@ -784,20 +781,6 @@ fn evidence_fits(aud: &Audience, evidence: &[Origin]) -> bool {
                     .all(|o| o.direct && !o.private && o.space.as_deref() == Some(g))
         }
     }
-}
-
-/// What a directory may name: beside the evidence rule, nothing from a private chat of anybody but the person it belongs
-/// to, as written. A merge since makes no one's earlier private chat another's.
-fn nameable(f: &Fact, aud: &Audience, evidence: &[Origin]) -> bool {
-    let Audience::Private(own) = aud else {
-        return true;
-    };
-    evidence
-        .iter()
-        .all(|o| !o.private || o.person.as_deref() == Some(own))
-        && (f.scope != "self"
-            || f.visibility != "private"
-            || f.visible_person.as_deref() == Some(own))
 }
 
 /// A group's core-set rule, shared by the pending list, the writer and rendering: a resident fact of
@@ -1425,7 +1408,6 @@ async fn render_index(conn: &mut SqliteConnection, aud: &Audience, zone: &str) -
                 && f.eligible
                 && f.owners().contains(aud)
                 && evidence_fits(aud, evidence.get(n).map_or(&[][..], |e| e))
-                && nameable(f, aud, evidence.get(n).map_or(&[][..], |e| e))
         })
     };
     kept.retain(shown);
@@ -1535,14 +1517,12 @@ pub(crate) async fn turn(
     Ok(tail.join("\n\n"))
 }
 
-/// Every active episode and, per audience, the ones it shows (sorted by date, then number), the ones a row keeps
-/// through a reversible hiding, and those it only counts by month: a person's from the private chats of an account
-/// merged into theirs, which no directory names.
+/// Every active episode and, per audience, the ones it shows (sorted by date, then number) and the
+/// ones a row keeps through a reversible hiding.
 struct Visible {
     facts: HashMap<i64, Fact>,
     by: BTreeMap<Audience, Vec<i64>>,
     kept: BTreeMap<Audience, Vec<i64>>,
-    counted: BTreeMap<Audience, Vec<i64>>,
 }
 async fn visible(conn: &mut SqliteConnection, zone: &str) -> Result<Visible> {
     let facts = load(conn, zone, Scope::Episodes).await?;
@@ -1551,15 +1531,9 @@ async fn visible(conn: &mut SqliteConnection, zone: &str) -> Result<Visible> {
     ordered.sort_by_key(|f| f.key());
     let (mut by, mut kept): (BTreeMap<Audience, Vec<i64>>, BTreeMap<Audience, Vec<i64>>) =
         (BTreeMap::new(), BTreeMap::new());
-    let mut counted: BTreeMap<Audience, Vec<i64>> = BTreeMap::new();
     for f in ordered {
         for owner in f.owners() {
-            let rests = evidence.get(&f.number).map_or(&[][..], |e| e);
-            if evidence_fits(&owner, rests) && !nameable(f, &owner, rests) {
-                if f.eligible {
-                    counted.entry(owner).or_default().push(f.number);
-                }
-            } else if evidence_fits(&owner, rests) {
+            if evidence_fits(&owner, evidence.get(&f.number).map_or(&[][..], |e| e)) {
                 kept.entry(owner.clone()).or_default().push(f.number);
                 if f.eligible {
                     by.entry(owner).or_default().push(f.number);
@@ -1567,12 +1541,7 @@ async fn visible(conn: &mut SqliteConnection, zone: &str) -> Result<Visible> {
             }
         }
     }
-    Ok(Visible {
-        facts,
-        by,
-        kept,
-        counted,
-    })
+    Ok(Visible { facts, by, kept })
 }
 impl Visible {
     fn months(&self, aud: &Audience, listed: &HashSet<i64>, upto: i64) -> BTreeMap<String, i64> {
@@ -1582,7 +1551,6 @@ impl Visible {
             .get(aud)
             .into_iter()
             .flatten()
-            .chain(self.counted.get(aud).into_iter().flatten())
             .filter(|n| !listed.contains(n) && **n <= upto)
         {
             *months.entry(self.facts[n].month()).or_default() += 1;
