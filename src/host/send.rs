@@ -233,22 +233,16 @@ impl Hub {
         {
             address["topic_root"] = root;
         }
-        let (rendered, mentions) =
-            if matches!(row.try_get::<&str, _>("platform")?, "feishu" | "lark") {
-                crate::social::native_content::prepare(
-                    &mut tx,
-                    &plugin,
-                    row.get("entry_id"),
-                    exec,
-                    message["text"].as_str().unwrap_or_default(),
-                )
-                .await?
-            } else {
-                (
-                    message["text"].as_str().unwrap_or_default().to_owned(),
-                    Vec::new(),
-                )
-            };
+        // These two bind a mention to its place in the text; another gateway may send the names as they are written.
+        let binds = matches!(row.try_get::<&str, _>("platform")?, "feishu" | "lark");
+        let (rendered, mentions) = crate::social::native_content::prepare(
+            &mut tx,
+            &plugin,
+            row.get("entry_id"),
+            exec,
+            message["text"].as_str().unwrap_or_default(),
+        )
+        .await?;
         if message.get("text").is_some() {
             message["text"] = json!(rendered);
         }
@@ -394,7 +388,8 @@ impl Hub {
                 && message["text"].as_str().is_none_or(str::is_empty);
             let text_matches = super::gateway_text::validate(parts, message["text"].as_str())
                 .is_ok()
-                && super::gateway_mentions::validate(parts, mentions).is_ok()
+                && (!binds && super::gateway_mentions::written(parts)
+                    || super::gateway_mentions::validate(parts, mentions).is_ok())
                 && !(alone
                     && parts.iter().any(|p| {
                         p.get("text_range").is_some()
