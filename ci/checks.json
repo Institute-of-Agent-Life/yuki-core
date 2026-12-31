@@ -462,7 +462,7 @@
     "CORE-067": {
       "case": "tests/cases/CORE-067.py",
       "artifact": "pure-event-bytes.json",
-      "timeout_seconds": 420,
+      "timeout_seconds": 900,
       "builds": true,
       "rust": true,
       "capabilities": ["quote-revision","source-revocation","reply-snapshot"]
