@@ -5,7 +5,7 @@ use super::Inner;
 use crate::{
     Result,
     commands::{command, local},
-    host::personal::Request,
+    host::personal::{Request, credentials},
     identity::assignment,
     ingress::{admit::Frame, reading},
     store::Mutation,
@@ -39,7 +39,7 @@ pub(super) async fn paused(inner: &Inner, bot: &str, frame: &Frame) -> Result<()
     let text = if code.split_whitespace().count() > 1 {
         local::LINK
     } else {
-        let request = Request::Join(person, code);
+        let request = Request::Join(person, credentials::hash(&code));
         let joined = inner
             .store
             .write(Mutation::Personal(Box::new(request)))

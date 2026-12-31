@@ -366,7 +366,8 @@ pub async fn admit_human(
     sqlx::query("INSERT INTO main_dependencies(execution,event) VALUES(?,?)")
         .bind(&target)
         .bind(event)
-        .execute(conn)
+        .execute(&mut *conn)
         .await?;
-    Ok(())
+    // The message has its own turn, and a Work that waits for one sees it.
+    crate::work::wait::deliver(conn, event).await
 }

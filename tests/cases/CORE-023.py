@@ -9,6 +9,7 @@ from tests.harness.compact import Owner, call, reply, sha, approx
 from tests.harness.crash import kill_writer
 from tests.peers.chat.recorder import Recorder
 from tests.harness import outcome
+from tests.harness.continuity_nodes import facts
 
 
 def round_case(ctx, state):
@@ -610,12 +611,22 @@ def work_scope(ctx):
             reply(q, calls=[call("wait", "wait", wait_args)])
             o.until(lambda: o.rows("SELECT id FROM work_waits WHERE state='armed'"))
             next_event = o.human("wake the original Work")
-            resumed, q = o.wire(http)
+            # The message has its own turn, and the Work that waited sees it.
+            resumed = own = None
+            while not (resumed and own):
+                body, asked = o.wire(http)
+                if "wait_signal" in str(body):
+                    resumed, q = body, asked
+                elif body["messages"][-1]["content"].startswith("[Host 会话上下文压缩要求]"):
+                    reply(asked, "public context")
+                else:
+                    own = body
+                    reply(asked, "")
             ctx.check(
                 "new Work activation carries the private checkpoint, without a previously observed pair",
                 "own private Work checkpoint" in str(resumed)
                 and "EXPLICIT PRIVATE WORK GOAL" in str(resumed)
-                and "work_unobserved_tool_round" not in str(resumed),
+                and [item["call_id"] for item in facts(resumed)["unobserved_tool_round"]["calls"]] == ["wait"],
             )
             reply(q, calls=[call("close", "manage_task", {"action": "finish", "result": "done"})])
             o.until(

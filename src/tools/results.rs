@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
 
-pub const DEFAULT_PAGE: usize = 8000;
+/// What a result shows where nothing sets it: the most a configuration may ask for.
+pub const DEFAULT_PAGE: usize = 32000;
+/// What one read_result shows of a stored result.
+const READ_PAGE: usize = 8000;
 pub const DEFAULT_QUOTA: i64 = 64 * 1024 * 1024;
 fn size(v: &Value) -> usize {
     v.to_string().chars().count()
@@ -329,8 +332,8 @@ pub fn page(raw: &str, args: &Value, budget: usize) -> Result<Value> {
     let path = args["path"].as_str().unwrap_or("/result");
     let value = root.pointer(path).ok_or("artifact path does not exist")?;
     let offset = usize::try_from(args["offset"].as_u64().unwrap_or(0))?;
-    let limit = usize::try_from(args["limit"].as_u64().unwrap_or(DEFAULT_PAGE as u64))?
-        .clamp(1, DEFAULT_PAGE);
+    let limit =
+        usize::try_from(args["limit"].as_u64().unwrap_or(READ_PAGE as u64))?.clamp(1, READ_PAGE);
     let (total, unit) = match value {
         Value::String(s) => (s.chars().count(), "characters"),
         Value::Array(a) => (a.len(), "items"),

@@ -544,9 +544,10 @@ pub async fn settle(
         let body = if erased {
             "{}".to_owned()
         } else {
-            crate::host::stickers::labelled(conn, exec, id, row.try_get("params")?)
-                .await?
-                .to_string()
+            let mut body =
+                crate::host::stickers::labelled(conn, exec, id, row.try_get("params")?).await?;
+            crate::commands::secrets::kept(&mut body);
+            body.to_string()
         };
         sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,echo_event,observed_at,file_id) VALUES(?,?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER),?)")
             .bind(&stage).bind(&entry).bind(&locator).bind(exec).bind(&child).bind(row.try_get::<String,_>("actor")?)
