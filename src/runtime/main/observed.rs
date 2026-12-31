@@ -103,14 +103,14 @@ async fn ordinary(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
 }
 
 /// What was said in the group, to Yuki or not, since the turn's own message and is not in it yet, as (event, line):
-/// the messages its history would show it. What came after a stop that has not been carried out is left out. Nothing is
-/// marked: the request that carries it may not go out.
+/// the messages its history would show it, commands among them. What came after a stop that has not been carried out is
+/// left out. Nothing is marked: the request that carries it may not go out.
 pub(super) async fn read(
     conn: &mut SqliteConnection,
     exec: &str,
     zone: &str,
 ) -> Result<Vec<(i64, String)>> {
-    let events: Vec<i64> = sqlx::query_scalar(&format!(
+    let events: Vec<i64> = sqlx::query_scalar(
         "SELECT e.id FROM main_turns t JOIN executions x ON x.id=t.execution
          JOIN entries d ON d.id=t.conversation AND d.scope='group'
          JOIN main_windows w ON w.conversation=t.conversation AND w.generation=t.window
@@ -124,9 +124,8 @@ pub(super) async fn read(
           AND h.id>coalesce((SELECT j.last_item FROM compact_views c JOIN compact_jobs j ON j.id=c.checkpoint WHERE c.execution=x.id),0)
           AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
           AND NOT EXISTS(SELECT 1 FROM stops_waiting s WHERE s.entry=t.conversation AND s.event<e.id)
-          AND NOT {} ORDER BY e.id",
-        crate::context::event::command("e.id")
-    ))
+         ORDER BY e.id",
+    )
     .bind(exec)
     .fetch_all(&mut *conn)
     .await?;

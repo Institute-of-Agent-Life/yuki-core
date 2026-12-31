@@ -117,8 +117,13 @@ def scenes(results, texts):
                 (lines(body, "旁边人的闲聊"), shown(body, quiet, "旁边人的闲聊"), g.turn(quiet), g.claimed(quiet),
                  g.o.rows("SELECT 1 FROM main_dependencies WHERE event=?", quiet)),
                 ([("user", "旁边人的闲聊")], True, None, 0, []))
+        typed = g.says("/ai help")
         body, q = g.read(q)
         g.equal("a later request of the turn does not show it again", lines(body, "旁边人的闲聊"), [("user", "旁边人的闲聊")])
+        # services/processor.py:789: a command is appended to the conversation before it runs, like any message.
+        g.equal("a command typed meanwhile is in the next request, as the history has it, and is no input of the turn",
+                (shown(body, typed, "/ai help"), g.turn(typed), g.o.rows(
+                    "SELECT visible FROM history_items WHERE source_event=?", typed)), (True, None, [(1,)]))
         reply(q, "NO_REPLY")
         g.quiet("nothing more is answered")
         g.equal("three requests answered the turn, without a task", (g.requests(a), g.works() - works), (3, 0))

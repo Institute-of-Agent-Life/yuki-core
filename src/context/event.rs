@@ -263,22 +263,6 @@ async fn own_mentions(conn: &mut SqliteConnection, id: i64) -> Result<HashSet<(i
     .into_iter()
     .collect())
 }
-/// SQL: whether the event this expression names was a command, a confirmation, an answer to a question or refused by a limit, and so no
-/// part of a conversation. What a person types there may be a key or a code.
-pub(crate) fn command(event: &str) -> String {
-    let tables = [
-        "main_controls",
-        "host_command_events",
-        "memory_command_events",
-        "compact_manual",
-        "work_explicit_answers",
-        "work_wait_routed",
-        "limited_inputs",
-    ];
-    let one = |table: &str| format!("EXISTS(SELECT 1 FROM {table} k WHERE k.event={event})");
-    format!("({})", tables.map(one).join(" OR "))
-}
-
 /// What Yuki is called now, which is how she reads every mention of herself.
 pub(crate) async fn current_name(conn: &mut SqliteConnection) -> Result<String> {
     Ok(crate::operator::domain::character_name(conn)
