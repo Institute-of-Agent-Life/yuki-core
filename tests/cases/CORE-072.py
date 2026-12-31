@@ -19,8 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from itertools import count
 
-from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, outcome,
-                           sticker_descriptions, sticker_platforms, sticker_recovery,
+from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, group_recovery,
+                           outcome, separate_pictures, sticker_descriptions, sticker_platforms, sticker_recovery,
                            tool_settings)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
@@ -407,6 +407,8 @@ def images(s):
         lines, _ = send("lines-image", {"text": "第一句\n第二句", "file": {"artifact_id": "pic-d"}},
                         [{"message_id": 8107}, {"message_id": 8108}, {"message_id": 8109}])
         ctx.equal("text lines split as usual before the picture", layout(lines), [["text"], ["text"], ["image"]])
+        ctx.equal("each line keeps its words, and the picture has none",
+                  [f["params"]["message"][0]["data"].get("text") for f in lines], ["第一句", "第二句", None])
 
         # The sending Bot's own name is never turned into a mention of itself.
         peer.send(s.packet("Yuki is here", group="702", user=BOT, nickname="Yuki"))
@@ -449,6 +451,12 @@ def images(s):
                               "file-quote", o.actor)
         ctx.equal("the refusal has its own kind", kind(unquotable), "reply_target_unquotable")
         ctx.check("the refused quote sends nothing", quiet(peer))
+        stack.callback(separate_pictures.scenes(ctx, s, peer, pool, execution, event, trigger, ack, expect, quiet).close)
+    upstream = separate_pictures.UPSTREAM
+    ctx.witness(upstream + "test_f3_text_picture_text_leaves_picture_alone",
+                "text, image, text leave as three messages", "the image message carries no caption")
+    ctx.witness(upstream + "test_f11_text_lines_split_as_usual_before_picture",
+                "text lines split as usual before the picture", "each line keeps its words, and the picture has none")
     return {"text_image_text": {"layout": layout(wire), "parts": [p["state"] for p in receipt["parts"]]
                                 + [p["state"] for p in after["parts"]], "replay_sent": 0},
             "quote_and_mention": layout(quoted), "image_only": layout(alone), "lines_then_image": layout(lines),
@@ -1622,8 +1630,13 @@ def snowluma(s):
             ctx.equal("missing, foreign and malformed bearer credentials fail", read(auth)[0], 401)
         offline = state()
         ctx.equal("the monitor starts offline", offline["connected"], False)
-        with closing(Peer(service.address, BOT, key, path=path)) as peer:
+        # Its close is on the wire and nobody has read it when the account itself connects.
+        stranger = Peer(service.address, BOT, None, path=path)
+        with closing(Peer(service.address, BOT, key, path=path)) as peer, closing(stranger):
             s.until(lambda: state()["good"])
+            ctx.equal("a refused socket that is still closing does not hold the account",
+                      (stranger.receive(), stranger.closure, state()["connected"]),
+                      (None, (1008, "Missing Authorization Header"), True))
             for secret, reason in ((None, "Missing Authorization Header"), ("wrong", "Authorization Header is invalid"),
                                    (key, "provider_conflict")):
                 with closing(Peer(service.address, BOT, secret, path=path + "/")) as duplicate:
@@ -1671,6 +1684,11 @@ def snowluma(s):
             ctx.equal("history respects age, original identity and replay deduplication",
                       [len(s.event(p["message_id"])) for p in (packet, target, old)], [1, 1, 0])
         s.until(lambda: not state()["connected"])
+        upstream = "tests/integration/test_onebot_reverse_ws_auth.py::"
+        ctx.witness(upstream + "test_unauthenticated_socket_is_refused_for_the_token_not_the_online_account",
+                    "a rejected socket receives a close", "authentication precedes duplicate-account checks")
+        ctx.witness(upstream + "test_closing_unauthenticated_socket_does_not_hold_the_account",
+                    "a refused socket that is still closing does not hold the account")
         return {"initial": offline, "live": live, "busy": busy, "closed": state(), "conflict": "provider_conflict",
                 "catchup": target["message_id"]}
 
@@ -1697,6 +1715,7 @@ def run(ctx):
                                     ("r3-B2-B4", spellings, "group-spellings.json"),
                                     ("r3-rows", older_rows, "older-group-rows.json"),
                                     ("snowluma", snowluma, "snowluma-lifecycle.json"),
+                                    ("recovery", lambda _: group_recovery.scenes(ctx), "group-recovery.json"),
                                     ("names", lambda _: group_names.messages(ctx), "group-names.json"),
                                     ("adoption", lambda _: adopted_bot.scenes(ctx), "adopted-bot.json"),
                                     ("called", lambda _: adopted_bot.called(ctx), "called-by-name.json"),

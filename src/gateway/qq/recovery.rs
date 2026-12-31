@@ -125,6 +125,10 @@ async fn members(inner: &Inner, peers: &Topology, group: &str) -> Result<Vec<Str
     tokio::time::timeout(Duration::from_secs(3), async {
         for (bot, reply) in pending {
             let v: Value = reply.await?;
+            // The platform answered that it has no such member. No answer at all is unknown, not a no.
+            if v["status"] == "failed" && v["retcode"].as_i64().is_some_and(|code| code != 0) {
+                continue;
+            }
             if v["status"] != "ok" || v["retcode"] != 0 {
                 return Err("membership unavailable".into());
             }
