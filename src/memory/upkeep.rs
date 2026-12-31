@@ -32,7 +32,8 @@ const PAGE_FACTS: usize = 3000;
 const PAGE_PAIRS: usize = 15_000;
 /// A batch whose replies cannot be used this often is read past.
 const FAILURES: i64 = 3;
-/// What an item ends with when nobody knows what became of its request. Its material is never sent again.
+/// What an item ends with when nobody knows what became of its request. Unless that is heard of later, its material is
+/// never sent again.
 const UNKNOWN: &str = "reply_unknown";
 
 /// One model call of a run.
@@ -71,7 +72,7 @@ impl Item {
 }
 pub(crate) enum Claim {
     /// An item whose input is written already.
-    Open(Item),
+    Open(Box<Item>),
     /// A new item: the caller gives it an execution, then calls `opened`.
     New(String, Box<Prepared>),
     /// Nothing to ask now; the phase says what the run waits for.
@@ -129,9 +130,26 @@ pub(crate) async fn open(
     zone: &str,
     ready: bool,
 ) -> Result<Value> {
+    open_at(
+        db,
+        plugin,
+        kind,
+        zone,
+        ready,
+        std::time::SystemTime::now().into(),
+    )
+    .await
+}
+async fn open_at(
+    db: &mut SqliteConnection,
+    plugin: &str,
+    kind: &str,
+    zone: &str,
+    ready: bool,
+    now: DateTime<Utc>,
+) -> Result<Value> {
     let none = |reason: &str| Ok(json!({"run":null,"phase":null,"reason":reason}));
     let settings = settings::get();
-    let now = DateTime::<Utc>::from(std::time::SystemTime::now());
     let (slot, zone) = if kind == "dream" {
         let hour = [settings.dream.hour];
         (slot(now, &settings.dream.zone, &hour)?, zone)
@@ -289,13 +307,16 @@ async fn enqueue(
         .bind(id).bind(run).bind(kind).bind(subject.to_string()).bind(work).execute(db).await?;
     Ok(done.rows_affected() == 1)
 }
+/// The places of a run that are taken: what turned out to have nothing to send takes none.
 async fn count(db: &mut SqliteConnection, run: &str, kind: &str) -> Result<usize> {
-    let found: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM memory_upkeep_items WHERE run=? AND kind=?")
-            .bind(run)
-            .bind(kind)
-            .fetch_one(db)
-            .await?;
+    let found: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memory_upkeep_items i WHERE run=? AND kind=?
+          AND (state<>'skipped' OR EXISTS(SELECT 1 FROM memory_upkeep_sent t WHERE t.item=i.id))",
+    )
+    .bind(run)
+    .bind(kind)
+    .fetch_one(db)
+    .await?;
     Ok(usize::try_from(found)?)
 }
 
@@ -344,13 +365,14 @@ async fn plan_episodes(db: &mut SqliteConnection, run: &str) -> Result<usize> {
     if !settings::get().reflection.self_memory {
         return Ok(0);
     }
-    let rows: Vec<(i64, String, Option<String>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(i64, String, Option<String>, Option<String>)> = sqlx::query_as(&format!(
         "SELECT u.number,n.id,n.space,CASE WHEN n.scope='private' THEN p.id END FROM memory_distill_pending u JOIN memory_facts f ON f.id=u.id
          JOIN entries n ON n.id=f.visibility_entry LEFT JOIN assignments s ON s.id=n.actor_stage LEFT JOIN persons p ON p.id=s.original_person
          LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE n.closed_at IS NULL AND (n.scope='group' OR (s.status='active' AND p.enabled AND r.enabled))
           AND NOT EXISTS(SELECT 1 FROM memory_upkeep_sent t JOIN memory_upkeep_items i ON i.id=t.item
-           WHERE t.purpose='distill' AND t.what='fact' AND t.number=u.number AND t.version=u.revision AND (i.run=? OR t.state IN('out','unknown'))) ORDER BY u.number",
-    )
+           WHERE t.purpose='distill' AND t.what='fact' AND t.number=u.number AND t.version=u.revision AND (i.run=? OR {})) ORDER BY u.number",
+        sent::HELD
+    ))
     .bind(run)
     .fetch_all(&mut *db)
     .await?;
@@ -581,7 +603,6 @@ pub(crate) async fn queue(
         .saturating_sub(count(db, &run.id, "distill").await?);
     let named: Vec<i64> = clusters.iter().flatten().chain(reviewed).copied().collect();
     let mut found = facts::load(db, Some(&named)).await?;
-    let barred = sent::barred(db, "cluster").await?;
     if found.len() != named.len() {
         let distinct: BTreeSet<&i64> = named.iter().collect();
         if distinct.len() != named.len() {
@@ -593,12 +614,8 @@ pub(crate) async fn queue(
         if cluster.len() < 2 || cluster.len() > dream.cluster {
             return Err("cluster outside its size".into());
         }
-        // One that went since the page was read, or was sent since, takes its cluster along.
-        let members: Vec<Fact> = cluster
-            .iter()
-            .filter(|n| !barred.fact(**n))
-            .filter_map(|n| found.remove(n))
-            .collect();
+        // One that went since the page was read takes its cluster along.
+        let members: Vec<Fact> = cluster.iter().filter_map(|n| found.remove(n)).collect();
         if members.len() != cluster.len() || queued >= room {
             continue;
         }
@@ -607,8 +624,25 @@ pub(crate) async fn queue(
         }
         let fingerprint = facts::fingerprint(&members);
         let subject = json!({"facts":cluster,"fingerprint":fingerprint});
+        // Only what can be sent takes a place. Its text is written anew when its turn comes.
+        let place = Place {
+            name: "",
+            zone: &run.zone,
+            vectors: None,
+        };
+        let unable = match material::prepare(db, "cluster", &subject, &place).await? {
+            material::Outcome::Ready(_) => None,
+            material::Outcome::Skip(reason) => Some(reason),
+        };
         enqueue(db, &run.id, "cluster", &fingerprint, &subject).await?;
-        queued += 1;
+        let Some(reason) = unable else {
+            queued += 1;
+            continue;
+        };
+        sqlx::query("UPDATE memory_upkeep_items SET state='skipped',reason=? WHERE run=? AND kind='cluster' AND work=? AND state='queued'")
+            .bind(reason).bind(&run.id).bind(&fingerprint).execute(&mut *db).await?;
+        // The next night plans it behind the others.
+        tried(db, &subject).await?;
     }
     let isolated: Vec<Fact> = reviewed.iter().filter_map(|n| found.remove(n)).collect();
     facts::checkpoint(db, &isolated.iter().collect::<Vec<_>>()).await?;
@@ -672,9 +706,6 @@ async fn end(
     .execute(&mut *db)
     .await?;
     let reason = reason.unwrap_or_default();
-    if reason == UNKNOWN {
-        sent::became(db, item, "unknown").await?;
-    }
     let aliases: Value = serde_json::from_str(aliases.as_deref().unwrap_or("null"))?;
     let subject: Value = serde_json::from_str(&subject)?;
     if state != "failed" {
@@ -692,7 +723,10 @@ async fn end(
         && let Some(through) = aliases["through"].as_i64()
     {
         if reason == UNKNOWN {
-            advance(db, entry, through).await?;
+            // Read past, unless the run ended before its walk did: then what comes of it is still to be heard.
+            if !sent::waits(db, item).await? {
+                advance(db, entry, through).await?;
+            }
         } else if reason.starts_with("invalid_output") {
             // The same batch, never usable, is read past in the end. An outage never skips one.
             sqlx::query("INSERT INTO memory_upkeep_cursors(entry,through,failing,failures) VALUES(?1,?2,?3,1) ON CONFLICT(entry) DO UPDATE SET
@@ -706,7 +740,16 @@ async fn end(
 }
 /// Every model an item was sent to refused it for certain.
 pub(crate) async fn refused(db: &mut SqliteConnection, item: &str) -> Result<()> {
-    sent::became(db, item, "refused").await
+    heard(db, item, "refused").await
+}
+/// Settle the request an item had out, by itself: whatever became of the item or of its run, and applying nothing. An
+/// item that ended because nobody knew is then one its run did not get to.
+pub(crate) async fn heard(db: &mut SqliteConnection, item: &str, state: &str) -> Result<()> {
+    if sent::became(db, item, state).await? && state != "unknown" {
+        sqlx::query("UPDATE memory_upkeep_items SET state='skipped',reason='run_closed' WHERE id=? AND state='failed' AND reason=?")
+            .bind(item).bind(UNKNOWN).execute(db).await?;
+    }
+    Ok(())
 }
 /// The run's column that counts requests of this kind, and how many it may send. Reflection's limit is the day's.
 fn most(kind: &str) -> (&'static str, Option<i64>) {
@@ -752,6 +795,9 @@ pub(crate) async fn leaving(db: &mut SqliteConnection, execution: &str) -> Resul
     let Some((id, run, kind, subject, aliases)) = row else {
         return Ok(());
     };
+    let aliases: Value = serde_json::from_str(&aliases)?;
+    let purpose = sent::purpose(&kind, aliases["audience"].as_str());
+    sent::out(db, &id, &purpose, &aliases["sent"]).await?;
     let (column, most) = most(&kind);
     let counted = sqlx::query(&format!(
         "UPDATE memory_upkeep_runs SET {column}={column}+1 WHERE id=?1 AND (?2 IS NULL OR {column}<?2)"
@@ -771,13 +817,16 @@ pub(crate) async fn leaving(db: &mut SqliteConnection, execution: &str) -> Resul
         .await?;
     if kind == "cluster" {
         // Asked about, whatever comes of it: the next night asks about others first.
-        let subject: Value = serde_json::from_str(&subject)?;
-        sqlx::query("INSERT INTO memory_upkeep_checkpoints(fact,signature,tried_at) SELECT id,'',strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM memory_facts
-            WHERE number IN(SELECT value FROM json_each(?)) ON CONFLICT(fact) DO UPDATE SET tried_at=excluded.tried_at")
-            .bind(subject["facts"].to_string()).execute(&mut *db).await?;
+        tried(db, &serde_json::from_str(&subject)?).await?;
     }
-    let aliases: Value = serde_json::from_str(&aliases)?;
-    sent::out(db, &id, &kind, &aliases["sent"]).await
+    Ok(())
+}
+/// A group's turn is over: the plans to come put those never tried first.
+async fn tried(db: &mut SqliteConnection, group: &Value) -> Result<()> {
+    sqlx::query("INSERT INTO memory_upkeep_checkpoints(fact,signature,tried_at) SELECT id,'',strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM memory_facts
+        WHERE number IN(SELECT value FROM json_each(?)) ON CONFLICT(fact) DO UPDATE SET tried_at=excluded.tried_at")
+        .bind(group["facts"].to_string()).execute(db).await?;
+    Ok(())
 }
 
 /// The next model call of a run: the open item again after a crash, else the next queued one with its input written.
@@ -819,7 +868,7 @@ pub(crate) async fn claim(
             continue;
         };
         if state == "open" {
-            return Ok(Claim::Open(item(db, plugin, &id).await?));
+            return Ok(Claim::Open(Box::new(item(db, plugin, &id).await?)));
         }
         if !room(&run, &kind) {
             end(db, &id, "skipped", Some("budget")).await?;
@@ -849,7 +898,9 @@ pub(crate) async fn opened(
     aliases["said"] = json!(prepared.said);
     aliases["replies"] = json!(prepared.replies);
     aliases["sent"] = material::holds(db, prepared).await?;
-    let fingerprint = material::state(db, &aliases).await?;
+    let fingerprint = material::state(db, &aliases)
+        .await?
+        .ok_or("upkeep material is not readable")?;
     sqlx::query("UPDATE memory_upkeep_items SET state='open',execution=?,input=?,aliases=?,fingerprint=? WHERE id=? AND state='queued'")
         .bind(execution).bind(prepared.input.to_string()).bind(aliases.to_string()).bind(fingerprint).bind(id).execute(&mut *db).await?;
     item(db, plugin, id).await
@@ -931,21 +982,29 @@ pub(crate) async fn admits(
     let item = item(db, &plugin, &id).await?;
     Ok(item.call() == call && item.purpose() == purpose)
 }
-/// Whether the item behind an execution may still be asked about: open, unchanged, and its kind switched on.
+/// Whether the item behind an execution may still be asked about: open, unchanged, held by no other item, and its kind
+/// switched on.
 pub(crate) async fn current(db: &mut SqliteConnection, execution: &str) -> Result<()> {
-    let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT i.aliases,i.fingerprint,r.kind FROM memory_upkeep_items i JOIN memory_upkeep_runs r ON r.id=i.run
+    let row: Option<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT i.id,i.kind,i.aliases,i.fingerprint,r.kind FROM memory_upkeep_items i JOIN memory_upkeep_runs r ON r.id=i.run
          WHERE i.execution=? AND i.state='open' AND (r.state='running' OR (r.state='planned' AND i.preview IS NOT NULL))",
     )
     .bind(execution)
     .fetch_optional(&mut *db)
     .await?;
-    let Some((aliases, fingerprint, kind)) = row else {
+    let Some((id, asks, aliases, fingerprint, kind)) = row else {
         return Err("upkeep item is settled".into());
     };
     let aliases: Value = serde_json::from_str(&aliases)?;
     if crate::privacy::source::execution_erased(db, execution, None).await?
         || !unchanged(db, &kind, &aliases, &fingerprint).await?
+        || sent::elsewhere(
+            db,
+            &id,
+            &sent::purpose(&asks, aliases["audience"].as_str()),
+            &aliases["sent"],
+        )
+        .await?
     {
         return Err("upkeep item changed".into());
     }
@@ -959,7 +1018,7 @@ async fn unchanged(
     shown: &Value,
     fingerprint: &str,
 ) -> Result<bool> {
-    Ok(enabled(kind) && material::state(db, shown).await? == fingerprint)
+    Ok(enabled(kind) && material::state(db, shown).await?.as_deref() == Some(fingerprint))
 }
 /// What the one call of an open item reads.
 pub(crate) async fn input(db: &mut SqliteConnection, execution: &str) -> Result<Option<String>> {
@@ -1006,7 +1065,10 @@ pub(crate) async fn settle(
                 sent::became(db, id, "answered").await?;
             }
             Reply::Failed("model_refused") => refused(db, id).await?,
-            Reply::Failed(UNKNOWN) => end(db, id, "failed", Some(UNKNOWN)).await?,
+            Reply::Failed(UNKNOWN) => {
+                sent::became(db, id, "unknown").await?;
+                end(db, id, "failed", Some(UNKNOWN)).await?;
+            }
             Reply::Failed(_) | Reply::Skipped(_) => {}
         }
         return Ok((item(db, plugin, id).await?, false));
@@ -1017,6 +1079,9 @@ pub(crate) async fn settle(
             sent::became(db, id, "answered").await?;
         }
         Reply::Failed("model_refused") => refused(db, id).await?,
+        Reply::Failed(UNKNOWN) => {
+            sent::became(db, id, "unknown").await?;
+        }
         Reply::Failed(_) | Reply::Skipped(_) => {}
     }
     if !run.planned {
@@ -1087,11 +1152,12 @@ pub(crate) async fn settle(
     Ok((item(db, plugin, id).await?, false))
 }
 
-/// The items of cancelled runs whose request nobody has heard the end of yet.
+/// The items whose request nobody has heard the end of yet and no run asks for any more: their run is over or was
+/// cancelled, or they ended before it.
 pub(crate) async fn late(db: &mut SqliteConnection, plugin: &str) -> Result<Vec<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT i.id FROM memory_upkeep_items i JOIN memory_upkeep_runs r ON r.id=i.run WHERE r.plugin=? AND r.state='cancelled'
-          AND i.state='open' AND EXISTS(SELECT 1 FROM memory_upkeep_sent t WHERE t.item=i.id AND t.state='out') ORDER BY i.number",
+        "SELECT i.id FROM memory_upkeep_items i JOIN memory_upkeep_runs r ON r.id=i.run WHERE r.plugin=?
+          AND NOT(i.state='open' AND r.state IN('planned','running')) AND EXISTS(SELECT 1 FROM memory_upkeep_sent t WHERE t.item=i.id AND t.state='out') ORDER BY i.number",
     )
     .bind(plugin)
     .fetch_all(db)
@@ -1100,10 +1166,17 @@ pub(crate) async fn late(db: &mut SqliteConnection, plugin: &str) -> Result<Vec<
 
 // ------------------------------------------------------------------ end and undo
 
-/// End a run. What it still had open and had sent is never sent again; what it had chosen and not published is dropped.
+/// End a run. What it had chosen and not published is dropped.
 async fn close(db: &mut SqliteConnection, run: &str, state: &str) -> Result<()> {
+    shut(db, run).await?;
+    sqlx::query("UPDATE memory_upkeep_runs SET state=?,phase='finish',completed_at=CURRENT_TIMESTAMP WHERE id=?")
+        .bind(state).bind(run).execute(db).await?;
+    Ok(())
+}
+/// End everything a run has left to do. A request that is out goes on being out until somebody hears what became of it.
+async fn shut(db: &mut SqliteConnection, run: &str) -> Result<()> {
     let sent: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM memory_upkeep_items WHERE run=? AND state='open' AND sent>0",
+        "SELECT id FROM memory_upkeep_items i WHERE run=? AND state='open' AND EXISTS(SELECT 1 FROM memory_upkeep_sent t WHERE t.item=i.id AND t.state='out')",
     )
     .bind(run)
     .fetch_all(&mut *db)
@@ -1115,10 +1188,8 @@ async fn close(db: &mut SqliteConnection, run: &str, state: &str) -> Result<()> 
         .bind(run).execute(&mut *db).await?;
     sqlx::query("UPDATE memory_upkeep_items SET held=NULL WHERE run=? AND held IS NOT NULL")
         .bind(run)
-        .execute(&mut *db)
+        .execute(db)
         .await?;
-    sqlx::query("UPDATE memory_upkeep_runs SET state=?,phase='finish',completed_at=CURRENT_TIMESTAMP WHERE id=?")
-        .bind(state).bind(run).execute(db).await?;
     Ok(())
 }
 /// End a run whose calls are settled: publish the resident set, the episode indexes and the profiles together.

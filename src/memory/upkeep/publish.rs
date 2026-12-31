@@ -167,12 +167,16 @@ pub(super) async fn publish(db: &mut SqliteConnection, run: &Run) -> Result<()> 
             stage(db, &dream, kept).await?;
         }
     }
+    // Judged before any of them is written: a profile written here is no change to the call that read the older one.
+    let mut chosen = vec![];
     for (kind, work, subject, fingerprint, held) in held {
         let held: Value = serde_json::from_str(&held)?;
         let subject: Value = serde_json::from_str(&subject)?;
-        if !super::unchanged(db, "dream", &held, &fingerprint).await?
-            || !still(&kind, &subject, &held["outcome"], &begun)
-        {
+        let stands = super::unchanged(db, "dream", &held, &fingerprint).await?;
+        chosen.push((kind, work, subject, held, stands));
+    }
+    for (kind, work, subject, held, stands) in chosen {
+        if !stands || !still(&kind, &subject, &held["outcome"], &begun) {
             refuse(db, &run.id, &kind, &work, "facts_changed").await?;
             continue;
         }

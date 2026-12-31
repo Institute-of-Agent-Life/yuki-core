@@ -380,6 +380,9 @@ async fn consolidate(db: &mut SqliteConnection, item: &Item, reply: &Value) -> R
         }
         changed |= act(db, item, ordinal, action, &sources, &all).await?;
     }
+    // Everything it was shown has been looked at, what it says nothing of included: an accepted answer is not bought twice.
+    let left = facts::load(db, Some(&numbers)).await?;
+    facts::checkpoint(db, &left.values().collect::<Vec<_>>()).await?;
     Ok(if changed {
         APPLIED
     } else {
@@ -829,7 +832,7 @@ async fn select(db: &mut SqliteConnection, item: &Item, reply: &Value) -> Result
         return Ok(("failed", Some(code)));
     }
     sqlx::query("UPDATE memory_upkeep_items SET held=? WHERE id=?")
-        .bind(json!({"used":item.aliases["used"],"said":item.aliases["said"],"replies":item.aliases["replies"],"outcome":outcome}).to_string())
+        .bind(json!({"used":item.aliases["used"],"said":item.aliases["said"],"replies":item.aliases["replies"],"reference":item.aliases["reference"],"outcome":outcome}).to_string())
         .bind(&item.id)
         .execute(db)
         .await?;

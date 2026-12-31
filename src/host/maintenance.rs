@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use reembed::profiles as embedding_profiles;
 pub(crate) use reflection_budget::ReflectionBudget;
-pub(crate) use upkeep::ready as upkeep_ready;
+pub(crate) use upkeep::{most as upkeep_most, ready as upkeep_ready};
 
 #[derive(Debug)]
 pub(crate) struct ReflectionDeferred;

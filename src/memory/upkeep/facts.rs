@@ -51,15 +51,22 @@ impl Fact {
     }
 }
 
-/// Whether a fact `f` rests on something that may not be read now: a closed conversation, an account that is no longer
-/// that person's, or a message that was taken back.
-const GONE: &str = "EXISTS(SELECT 1 FROM memory_evidence w JOIN entries wn ON wn.id=w.entry LEFT JOIN assignments ws ON ws.id=wn.actor_stage
-  LEFT JOIN events we ON we.id=w.event LEFT JOIN assignments wa ON wa.id=we.actor_stage WHERE w.fact=f.id
-   AND (wn.closed_at IS NOT NULL OR ws.status<>'active' OR wa.status<>'active' OR EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=we.id)))";
+/// Whether a fact `f` rests on something that may not be read now: a closed conversation, somebody's private chat under an
+/// account that is no longer theirs, or a message that may not be (`material::STANDS`).
+fn unreadable() -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM memory_evidence w JOIN entries wn ON wn.id=w.entry LEFT JOIN assignments ws ON ws.id=wn.actor_stage WHERE w.fact=f.id
+          AND (wn.closed_at IS NOT NULL OR ws.status<>'active' OR EXISTS(SELECT 1 FROM events e JOIN entries n ON n.id=e.entry_id
+           LEFT JOIN assignments s ON s.id=e.actor_stage LEFT JOIN persons p ON p.id=e.raw_actor LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id)
+           WHERE e.id=w.event AND NOT coalesce(({}),1))))",
+        super::material::STANDS
+    )
+}
 /// Those of these facts for which that is so.
 pub(super) async fn gone(db: &mut SqliteConnection, numbers: &[i64]) -> Result<HashSet<i64>> {
     Ok(sqlx::query_scalar(&format!(
-        "SELECT f.number FROM memory_facts f WHERE f.number IN(SELECT value FROM json_each(?)) AND {GONE}"
+        "SELECT f.number FROM memory_facts f WHERE f.number IN(SELECT value FROM json_each(?)) AND {}",
+        unreadable()
     ))
     .bind(serde_json::to_string(numbers)?)
     .fetch_all(db)
@@ -103,9 +110,10 @@ async fn read(
          LEFT JOIN entries place ON place.id=f.visibility_entry LEFT JOIN assignments ps ON ps.id=place.actor_stage
          LEFT JOIN persons peer ON peer.id=ps.original_person LEFT JOIN persons host ON host.id=coalesce(peer.current_root,peer.id)
          WHERE f.status='active' AND v.body IS NOT NULL AND (?1 IS NULL OR f.number IN(SELECT value FROM json_each(?1)))
-          AND (NOT ?3 OR (NOT {GONE} AND (?2 OR f.kind<>'self') AND (f.person IS NULL OR (p.enabled AND r.enabled)) AND (peer.id IS NULL OR (peer.enabled AND host.enabled))
+          AND (NOT ?3 OR (NOT {} AND (?2 OR f.kind<>'self') AND (f.person IS NULL OR (p.enabled AND r.enabled)) AND (peer.id IS NULL OR (peer.enabled AND host.enabled))
            AND (d.valid_until IS NULL OR julianday(d.valid_until)>julianday('now'))
            AND f.id NOT IN(SELECT fact FROM memory_distill_unread)))",
+        unreadable()
     ))
     .bind(numbers.map(serde_json::to_string).transpose()?)
     .bind(mine)

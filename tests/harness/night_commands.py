@@ -165,6 +165,7 @@ def run(ctx, sdk):
             night.host("queue", run=identity, clusters=pairs, reviewed=[])
             text = night.answer(asked)
             check("the plan says what starting it may cost", identity in text and "候选簇 3，预计最多调用 6 次" in text)
+            check("the plan says how a group's requests come about", "每组最多 2 次请求：首次和一次修复。" in text)
             equal("a plan asks nothing by itself", (night.host("next", run=identity), model.wires.empty()),
                   (dict(item=None, phase="planned"), True))
             groups = [n for n, in o.rows("SELECT number FROM memory_upkeep_items WHERE run=? ORDER BY ordinal", identity)]

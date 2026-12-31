@@ -92,6 +92,13 @@ async fn started(db: &mut SqliteConnection, run: &str, event: i64) {
 }
 /// Ask about one group in a run and let its request leave. The item.
 async fn sent_out(db: &mut SqliteConnection, run: &str, group: Vec<i64>, call: &str) -> String {
+    let id = written(db, run, group, call).await;
+    current(db, call).await.unwrap();
+    leaving(db, call).await.unwrap();
+    id
+}
+/// The same with nothing sent yet.
+async fn written(db: &mut SqliteConnection, run: &str, group: Vec<i64>, call: &str) -> String {
     queue(db, "memory", run, &[group], &[]).await.unwrap();
     let Claim::New(id, prepared) = claim(db, "memory", run, &PLACE).await.unwrap() else {
         panic!("a group is due")
@@ -108,8 +115,6 @@ async fn sent_out(db: &mut SqliteConnection, run: &str, group: Vec<i64>, call: &
         .unwrap();
     bind(db, call, &prepared).await.unwrap();
     opened(db, "memory", &id, call, &prepared).await.unwrap();
-    current(db, call).await.unwrap();
-    leaving(db, call).await.unwrap();
     id
 }
 async fn offered(db: &mut SqliteConnection, run: &str) -> Vec<i64> {
@@ -130,7 +135,8 @@ async fn finished(db: &mut SqliteConnection, run: &str) {
 }
 
 /// What is out is in no other run, whatever became of its own. The answer that comes late is taken note of and changes
-/// nothing; one nobody knows of bars it for good, and only a certain refusal frees it.
+/// nothing, and until its run applies it or is over for good nobody buys it again; one nobody knows of bars it for good,
+/// and only a certain refusal frees it.
 #[tokio::test]
 async fn a_cancelled_request_is_never_sent_again_and_still_settled() {
     let mut tea = crate::store::tests::Tea::new().await;
@@ -147,7 +153,8 @@ async fn a_cancelled_request_is_never_sent_again_and_still_settled() {
     manual::cancel(db, "first").await.unwrap();
     started(db, "second", 2).await;
     assert_eq!(offered(db, "second").await, [here]);
-    assert_eq!(late(db, "memory").await.unwrap(), [item.clone()]);
+    let waiting = late(db, "memory").await.unwrap();
+    assert_eq!(waiting.as_slice(), std::slice::from_ref(&item));
     // Nobody knows yet: it goes on waiting, and goes on barring.
     settle(db, "memory", &item, Reply::Failed("not_sent"))
         .await
@@ -165,7 +172,8 @@ async fn a_cancelled_request_is_never_sent_again_and_still_settled() {
         .await
         .unwrap();
     assert_eq!(changed, 0);
-    assert_eq!(offered(db, "second").await, [one, two, here]);
+    // The first run may go on and use the answer it paid for.
+    assert_eq!(offered(db, "second").await, [here]);
     run_sql(db, "UPDATE memory_upkeep_sent SET state='out'").await;
     refused(db, &item).await.unwrap();
     assert_eq!(offered(db, "second").await, [one, two, here]);
@@ -181,16 +189,224 @@ async fn a_cancelled_request_is_never_sent_again_and_still_settled() {
     assert_eq!(states(db).await, ["unknown"]);
 }
 
+/// A request written before another run sent the same is not sent beside it, whatever became of that one.
+#[tokio::test]
+async fn what_another_item_holds_does_not_leave() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    let pair = vec![number(db, "one").await, number(db, "two").await];
+    run_sql(db, "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+        SELECT 2,source_scope,'again',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions FROM events WHERE id=1").await;
+    started(db, "first", 1).await;
+    let older = written(db, "first", pair.clone(), "a").await;
+    current(db, "a").await.unwrap();
+    manual::cancel(db, "first").await.unwrap();
+    started(db, "second", 2).await;
+    let newer = sent_out(db, "second", pair, "b").await;
+    // Its own repair and fallbacks leave.
+    leaving(db, "b").await.unwrap();
+    settle(db, "memory", &newer, Reply::Failed(UNKNOWN))
+        .await
+        .unwrap();
+    finished(db, "second").await;
+    run_sql(
+        db,
+        "UPDATE memory_upkeep_runs SET state='running',completed_at=NULL WHERE id='first'",
+    )
+    .await;
+    let Claim::Open(again) = claim(db, "memory", "first", &PLACE).await.unwrap() else {
+        panic!("the older request is still written")
+    };
+    assert_eq!(again.id, older);
+    assert!(current(db, "a").await.is_err());
+    assert!(leaving(db, "a").await.is_err());
+    let left: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT calls FROM memory_upkeep_runs WHERE id='first'),(SELECT count(*) FROM memory_upkeep_sent WHERE item=?)",
+    )
+    .bind(&older)
+    .fetch_one(&mut *db)
+    .await
+    .unwrap();
+    assert_eq!(left, (0, 0));
+}
+
+/// A request is settled by itself when its run is over for good: refused it is free again, answered it is thrown away.
+#[tokio::test]
+async fn a_request_is_settled_after_its_run_is_over() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    let (one, two, here) = (
+        number(db, "one").await,
+        number(db, "two").await,
+        number(db, "here").await,
+    );
+    run_sql(db, "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+        SELECT 2,source_scope,'again',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions FROM events WHERE id=1").await;
+    started(db, "first", 1).await;
+    let id = sent_out(db, "first", vec![one, two], "call").await;
+    close(db, "first", "failed").await.unwrap();
+    let ended = item(db, "memory", &id).await.unwrap();
+    assert_eq!(
+        (ended.state.as_str(), ended.reason.as_deref()),
+        ("failed", Some(UNKNOWN))
+    );
+    started(db, "second", 2).await;
+    assert_eq!(offered(db, "second").await, [here]);
+    for state in ["rolled_back", "rolling_back", "partial_failed", "failed"] {
+        sqlx::query("UPDATE memory_upkeep_runs SET state=? WHERE id='first'")
+            .bind(state)
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        let waiting = late(db, "memory").await.unwrap();
+        assert_eq!(waiting.as_slice(), std::slice::from_ref(&id));
+        // Nor is it asked again by hand before that.
+        assert_eq!(manual::requeue(db, "first", None).await.unwrap(), 0);
+    }
+    refused(db, &id).await.unwrap();
+    let ended = item(db, "memory", &id).await.unwrap();
+    assert_eq!(
+        (ended.state.as_str(), ended.reason.as_deref()),
+        ("skipped", Some("run_closed"))
+    );
+    assert!(late(db, "memory").await.unwrap().is_empty());
+    assert_eq!(offered(db, "second").await, [one, two, here]);
+    run_sql(db, "UPDATE memory_upkeep_sent SET state='out'").await;
+    heard(db, &id, "answered").await.unwrap();
+    assert_eq!(offered(db, "second").await, [one, two, here]);
+    let changed: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_upkeep_operations")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(changed, 0);
+}
+
+/// An answer that changes nothing, or says nothing of some of what it was shown, has looked at all of it.
+#[tokio::test]
+async fn an_answer_without_a_change_is_not_bought_twice() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    let pair = vec![number(db, "one").await, number(db, "two").await];
+    started(db, "first", 1).await;
+    let item = sent_out(db, "first", pair.clone(), "call").await;
+    let (after, _) = settle(db, "memory", &item, Reply::Value(json!({"actions":[]})))
+        .await
+        .unwrap();
+    assert_eq!(
+        (after.state.as_str(), after.reason.as_deref()),
+        ("applied", Some("kept"))
+    );
+    let shown = facts::all(db, &pair).await.unwrap();
+    for number in pair {
+        let seen: String =
+            sqlx::query_scalar("SELECT signature FROM memory_upkeep_checkpoints WHERE fact=?")
+                .bind(&shown[&number].id)
+                .fetch_one(&mut *db)
+                .await
+                .unwrap();
+        assert_eq!(seen, shown[&number].signature);
+    }
+}
+
+/// A group that cannot be sent says why, takes no place from the others and comes behind them the next time.
+#[tokio::test]
+async fn what_cannot_be_sent_takes_no_place() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    let pair = vec![number(db, "one").await, number(db, "two").await];
+    run_sql(db, "UPDATE memory_versions SET body=replace(hex(zeroblob(20000)),'00','tea ') WHERE fact='one'").await;
+    started(db, "first", 1).await;
+    let done = queue(db, "memory", "first", &[pair], &[]).await.unwrap();
+    assert_eq!(done["queued"], 0);
+    let left: (String, Option<String>) =
+        sqlx::query_as("SELECT state,reason FROM memory_upkeep_items")
+            .fetch_one(&mut *db)
+            .await
+            .unwrap();
+    assert_eq!(left, ("skipped".into(), Some("input_too_large".into())));
+    assert_eq!(count(db, "first", "cluster").await.unwrap(), 0);
+    let tried: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memory_upkeep_checkpoints WHERE tried_at IS NOT NULL",
+    )
+    .fetch_one(&mut *db)
+    .await
+    .unwrap();
+    assert_eq!(tried, 2);
+}
+
+/// What a call was shown and what it may read are looked at again before it leaves: a title is part of it, and an
+/// account that is no longer its person's ends it.
+#[tokio::test]
+async fn a_request_leaves_only_as_it_was_written() {
+    for change in [
+        "UPDATE memory_facts SET title='another' WHERE id='one'",
+        "UPDATE extract_fact_details SET valid_from='2026-01-01T00:00:00Z' WHERE fact='one'",
+        "UPDATE memory_evidence SET quote=NULL WHERE fact='one'",
+        "UPDATE assignments SET status='ended',ended_at=2 WHERE id='human'",
+    ] {
+        let mut tea = crate::store::tests::Tea::new().await;
+        let db = tea.conn();
+        let pair = vec![number(db, "one").await, number(db, "two").await];
+        started(db, "first", 1).await;
+        written(db, "first", pair, "call").await;
+        current(db, "call").await.unwrap();
+        run_sql(db, change).await;
+        assert!(current(db, "call").await.is_err(), "{change}");
+    }
+}
+
+/// What an account that is no longer its person's said is in no choice either: what was chosen keeps its place unasked.
+#[tokio::test]
+async fn a_choice_is_not_asked_about_what_may_not_be_read() {
+    let mut tea = crate::store::tests::Tea::new().await;
+    let db = tea.conn();
+    run_sql(db, "INSERT INTO entries(id,scope,space) VALUES('red','group','red');
+        INSERT INTO persons(id) VALUES('00000000-0000-4000-8000-0000000000be');
+        INSERT INTO accounts VALUES('c','qq','history','3');
+        INSERT INTO assignments(id,account_id,original_person,kind,status,first_observed) VALUES('hers','c','00000000-0000-4000-8000-0000000000be','person','active',1);
+        INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+         SELECT 2,source_scope,'red','red',account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions FROM events WHERE id=1;
+        INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+         SELECT 3,source_scope,'hers','red','c','00000000-0000-4000-8000-0000000000be','hers',bot_stage,observed_at,envelope,mentions FROM events WHERE id=1;
+        INSERT INTO memory_facts(id,kind,space,visibility,fact_key,created_execution,status) SELECT value,'group','red','subject','tea','run','active' FROM json_each('[\"kept\",\"went\",\"new\"]');
+        INSERT INTO memory_versions(fact,revision,body,confidence,execution) SELECT id,1,'the group drinks '||id,0.9,'run' FROM memory_facts WHERE space='red';
+        INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote) VALUES
+         ('kept','event','3','a','red','00000000-0000-4000-8000-0000000000be','run',3,'canary'),('went','event','3','b','red','00000000-0000-4000-8000-0000000000be','run',3,'canary'),
+         ('new','event','2','c','red','00000000-0000-4000-8000-000000000088','run',2,'canary');
+        UPDATE assignments SET status='ended',ended_at=2 WHERE id='hers'").await;
+    let (kept, went, new) = (
+        number(db, "kept").await,
+        number(db, "went").await,
+        number(db, "new").await,
+    );
+    let subject = json!({"space":"red","kept":[kept],"unseen":[went,new]});
+    let made = material::prepare(db, "resident", &subject, &PLACE)
+        .await
+        .unwrap();
+    let material::Outcome::Ready(made) = made else {
+        panic!("one of them may be read")
+    };
+    assert_eq!(made.facts, [new]);
+    assert_eq!(made.aliases["stays"], json!([kept]));
+    assert_eq!(made.aliases["offered"], json!([went, new]));
+}
+
 /// The night and the hour reached before a takeover are not made up for, whether or not the earlier image began them.
 #[tokio::test]
 async fn a_takeover_closes_what_was_reached() {
     let mut tea = crate::store::tests::Tea::new().await;
     let db = tea.conn();
-    let now = crate::skills::now().unwrap();
+    // At six in the morning, and at the same hour of the next day.
+    let now = 1_767_218_400_000;
     taken_over(db, 0, &[], &[], now).await.unwrap();
-    for kind in ["dream", "reflection"] {
-        let next = open(db, "memory", kind, PLACE.zone, true).await.unwrap();
-        assert!(next["run"].is_null(), "{next}");
+    for (at, due) in [(now, false), (now + 86_400_000, true)] {
+        let at = DateTime::from_timestamp_millis(at).unwrap();
+        for kind in ["dream", "reflection"] {
+            let next = open_at(db, "memory", kind, PLACE.zone, true, at)
+                .await
+                .unwrap();
+            assert_eq!(next["run"].is_string(), due, "{next}");
+        }
     }
 }
 

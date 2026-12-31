@@ -172,26 +172,60 @@ pub(crate) async fn plan(db: &mut SqliteConnection, event: i64) -> Result<Done> 
     }
     told(planned(db, &id).await?)
 }
+/// What one question may come to, in words.
+fn each(what: &str, most: i64) -> String {
+    let models = most / 2;
+    if models > 1 {
+        format!(
+            "{what}最多 {most} 次请求：首次和一次修复，各自被拒绝时依次换用备用模型，最多试 {models} 个。"
+        )
+    } else {
+        format!("{what}最多 {most} 次请求：首次和一次修复。")
+    }
+}
 async fn planned(db: &mut SqliteConnection, id: &str) -> Result<String> {
-    let groups: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT number,json_array_length(subject,'$.facts') FROM memory_upkeep_items WHERE run=? AND kind='cluster' ORDER BY ordinal",
+    // Whether a group may still be asked about: one whose preview is there is not asked again.
+    let groups: Vec<(i64, i64, bool)> = sqlx::query_as(
+        "SELECT number,json_array_length(subject,'$.facts'),state IN('queued','open') AND preview IS NOT 'ready' FROM memory_upkeep_items
+         WHERE run=? AND kind='cluster' AND state<>'skipped' ORDER BY ordinal",
     )
     .bind(id)
     .fetch_all(&mut *db)
     .await?;
+    let (plugin, sent, chosen): (String, i64, i64) =
+        sqlx::query_as("SELECT plugin,calls,selections FROM memory_upkeep_runs WHERE id=?")
+            .bind(id)
+            .fetch_one(&mut *db)
+            .await?;
+    let most = maintenance::upkeep_most(db, &plugin, "dream").await?;
+    let elsewhere: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(DISTINCT t.number) FROM memory_upkeep_sent t JOIN memory_facts f ON f.number=t.number AND f.revision=t.version
+         JOIN memory_upkeep_items i ON i.id=t.item WHERE t.purpose='cluster' AND t.what='fact' AND f.status='active' AND i.run<>? AND {}",
+        super::sent::HELD
+    ))
+    .bind(id)
+    .fetch_one(&mut *db)
+    .await?;
     let facts = super::facts::load(db, None).await?.len();
     let settings = settings::get();
     let count = i64::try_from(groups.len())?;
-    let calls = (2 * count).min(settings.dream.calls);
+    let open = i64::try_from(groups.iter().filter(|group| group.2).count())?;
+    let calls = (most * open).min((settings.dream.calls - sent).max(0));
     let mut text = format!(
-        "Dream 计划 {id}：正式记忆 {facts}，候选簇 {count}，预计最多调用 {calls} 次；使用 start 启动。\n开始后还会挑选常驻记忆、经历目录和人物画像，最多再调用 {} 次。",
-        settings.retrieval.selections
+        "Dream 计划 {id}：正式记忆 {facts}，候选簇 {count}，预计最多调用 {calls} 次；使用 start 启动。\n{}\n开始后还会挑选常驻记忆、经历目录和人物画像，最多再调用 {} 次。",
+        each("每组", most),
+        (settings.retrieval.selections - chosen).max(0)
     );
-    if let Some((first, _)) = groups.first() {
+    if elsewhere > 0 {
+        text += &format!(
+            "\n另有 {elsewhere} 条记忆不在这个计划里：别的任务已经为它们发过请求，结果还没有写入，或者结果未知、不会重发。"
+        );
+    }
+    if let Some((first, ..)) = groups.first() {
         let shown: Vec<String> = groups
             .iter()
             .take(30)
-            .map(|(number, facts)| format!("{number}（{facts} 条）"))
+            .map(|(number, facts, _)| format!("{number}（{facts} 条）"))
             .collect();
         text += &format!(
             "\n组号：{}。先看一组的改写：dream preview {id} {first}（会产生费用，start 时不再付一次）。",
@@ -376,10 +410,15 @@ async fn go(db: &mut SqliteConnection, id: &str, plugin: &str, phase: &str) -> R
     Ok(())
 }
 /// Queue again what a run is known not to have done, all of it or one item.
-async fn requeue(db: &mut SqliteConnection, run: &str, item: Option<i64>) -> Result<u64> {
+pub(super) async fn requeue(
+    db: &mut SqliteConnection,
+    run: &str,
+    item: Option<i64>,
+) -> Result<u64> {
     Ok(sqlx::query(
         "UPDATE memory_upkeep_items SET state='queued',reason=NULL,attempt=1,round=round+1,sent=0,fingerprint='',held=NULL
-         WHERE run=?1 AND (?2 IS NULL OR number=?2) AND ((state='failed' AND reason NOT IN('reply_unknown','source_erased'))
+         WHERE run=?1 AND (?2 IS NULL OR number=?2) AND NOT EXISTS(SELECT 1 FROM memory_upkeep_sent t WHERE t.item=memory_upkeep_items.id AND t.state='out')
+          AND ((state='failed' AND reason NOT IN('reply_unknown','source_erased'))
           OR (state='skipped' AND reason IN('budget','run_closed')))",
     )
     .bind(run)
@@ -423,11 +462,13 @@ pub(crate) async fn reflect(db: &mut SqliteConnection, event: i64) -> Result<Don
     let plugin = able(db, "reflection").await?;
     let id = new_id(db).await?;
     let settings = &settings::get().reflection;
+    let most = maintenance::upkeep_most(db, &plugin, "reflection").await?;
     sqlx::query("INSERT INTO memory_upkeep_runs(id,plugin,kind,event,zone,state,phase) VALUES(?,?,'reflection',?,?,'running','batches')")
         .bind(&id).bind(plugin).bind(event).bind(settings.zone()).execute(db).await?;
     did(format!(
-        "Self Reflection {id} 已开始，最多 {} 批，每批最多两次请求，并受每日上限约束。用 self-reflection status {id} 查看结果。",
-        settings.batches
+        "Self Reflection {id} 已开始，最多 {} 批，并受每日上限约束。{}用 self-reflection status {id} 查看结果。",
+        settings.batches,
+        each("每批", most)
     ))
 }
 pub(crate) async fn reflect_again(db: &mut SqliteConnection, batch: i64) -> Result<Done> {
@@ -665,6 +706,8 @@ pub(crate) async fn back(db: &mut SqliteConnection, what: &str, id: &str) -> Res
             .bind(id)
             .execute(&mut *db)
             .await?;
+        // It cannot go on any more: what it had left to do frees its material.
+        super::shut(db, id).await?;
     }
     let mut text = format!("Dream run 已回滚 {done} 个 operation。");
     if let Some(step) = stopped {
