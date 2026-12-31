@@ -660,6 +660,47 @@ def resumed(ctx, c):
               ["保存结果尚未确认" in unsure, "密钥已保存" in unsure, "没有收到" in unsure], [True, False, False])
 
 
+def everywhere(ctx, c):
+    """A deleted name goes out of every file it was ever in, and a file that cannot be read keeps the deletion open."""
+    other, member = c.people["other"], c.people["member"]
+    former = c.o.svc.data.parent / "webui-config" / "command.secrets.json"
+    former.parent.mkdir(exist_ok=True)
+
+    def write(text):
+        former.write_text(text)
+        former.chmod(0o600)
+
+    def saved(path, person):
+        return sorted(json.loads(path.read_text()).get(person, {}))
+
+    both = json.dumps({other: {"MOVED_KEY": {"value": "former-value"}, "KEPT_KEY": {"value": "former-other"}}})
+    write(both)
+    c.typed("other", f"/ai secret set MOVED_KEY {CANARY}")
+    ctx.equal("secrets: a delete also reaches the file used before the settings changed",
+              [c.typed("other", "/ai secret delete MOVED_KEY"), saved(c.secrets, other), saved(former, other)],
+              ["密钥已删除，后续命令不能再用。需要时请重新设置。", [], ["KEPT_KEY"]])
+    write('{"' + other + '":')
+    c.typed("other", f"/ai secret set MOVED_KEY {CANARY}")
+    answer = c.typed("other", "/ai secret delete MOVED_KEY")
+    waiting = c.o.rows("SELECT person,name FROM pending_secret_deletes")
+    again = c.typed("other", f"/ai secret set MOVED_KEY {CANARY}")
+    write(both)
+    c.o.until(lambda: c.o.rows("SELECT count(*) FROM pending_secret_deletes") == [(0,)])
+    ctx.equal("secrets: a delete is not called done while one file cannot be read, and ends there without a new value",
+              ["还没有全部删除" in answer and "1 处" in answer, (other, "MOVED_KEY") in waiting, again,
+               saved(former, other), saved(c.secrets, other)],
+              [True, True, "密钥已保存。请撤回平台上的原消息。", ["KEPT_KEY"], ["MOVED_KEY"]])
+    # Two private conversations whose messages have the same number.
+    events = [c.frame(who, f"/ai secret set SAME_KEY {CANARY}-{who}", source="same-number") for who in ("other", "member")]
+    answers = [c.answer(event) for event in events]
+    held = json.loads(c.secrets.read_text())
+    ctx.equal("secrets: messages with the same number in two conversations keep their own values",
+              [len(set(events)), answers, [held[p]["SAME_KEY"]["value"] for p in (other, member)]],
+              [2, ["密钥已保存。请撤回平台上的原消息。"] * 2, [f"{CANARY}-other", f"{CANARY}-member"]])
+    for who, name in (("other", "MOVED_KEY"), ("other", "KEPT_KEY"), ("other", "SAME_KEY"), ("member", "SAME_KEY")):
+        c.typed(who, "/ai secret delete " + name)
+
+
 def forms(ctx, c):
     """However the line was written, its value is gone before anything stores the message."""
     lines = {"WIDE_KEY": "／ａｉ　Ｓｅｃｒｅｔ set WIDE_KEY ", "MARK_KEY": "\ufeff/ai\u200b  SECRET set MARK_KEY ",
@@ -711,7 +752,7 @@ def run(ctx, model):
             c.member("other")
             first = tool(c), directory(c.system("owner"))
             for part in (teach, versions, names, approval, ownership, groups, stable, shared, uses, deletion, preferences,
-                         secrets, resumed, forms, authority):
+                         secrets, resumed, everywhere, forms, authority):
                 part(ctx, c)
             install(ctx, c, site)
             reviewed(ctx, c, site)

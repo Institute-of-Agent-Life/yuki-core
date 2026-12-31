@@ -625,8 +625,8 @@ pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(
             return Err("conflicting locator for the same receiver".into());
         }
     }
-    if created && let Some(typed) = &request.typed {
-        crate::commands::secrets::hold(&f.bot_stage, &f.source, typed);
+    if created {
+        crate::commands::secrets::hold(id, request.typed.as_deref());
     }
     if request.accept && eligible && verified.current && f.ordinary() {
         accept_source(conn, id, f).await?;

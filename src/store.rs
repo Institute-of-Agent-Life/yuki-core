@@ -154,7 +154,10 @@ pub enum Mutation {
     Privacy(crate::privacy::Action),
     /// These people have no command secrets left.
     SecretsErased(Vec<String>),
-    SecretPlace(String),
+    SecretPlace(String, bool),
+    /// Names to take out of command credentials: place, person, name.
+    SecretNames(Vec<(String, String, String)>),
+    SecretNamesGone(String, Vec<(String, String)>),
     SecretPlaceGone(String),
     Search(Box<crate::model::search::Change>),
     Drawing(Box<crate::model::drawing::Change>),
@@ -386,27 +389,64 @@ impl Driver for SqliteDriver {
                 return crate::privacy::apply(self.connection(), action).await;
             }
             Mutation::SecretsErased(people) => {
-                sqlx::query("DELETE FROM pending_secret_erasures WHERE person IN(SELECT value FROM json_each(?))")
-                    .bind(serde_json::to_string(people)?)
-                    .execute(self.connection())
-                    .await?;
+                let people = serde_json::to_string(people)?;
+                for statement in [
+                    "DELETE FROM pending_secret_erasures WHERE person IN(SELECT value FROM json_each(?))",
+                    "DELETE FROM pending_secret_deletes WHERE person IN(SELECT value FROM json_each(?))",
+                ] {
+                    sqlx::query(statement)
+                        .bind(&people)
+                        .execute(self.connection())
+                        .await?;
+                }
                 return Ok(Value::Null);
             }
-            Mutation::SecretPlace(path) => {
-                sqlx::query("INSERT OR IGNORE INTO command_secret_places VALUES(?)")
+            Mutation::SecretPlace(path, used) => {
+                let changed = sqlx::query("INSERT INTO command_secret_places(path,used) VALUES(?,?)
+                     ON CONFLICT(path) DO UPDATE SET used=1 WHERE excluded.used AND NOT command_secret_places.used")
                     .bind(path)
+                    .bind(used)
                     .execute(self.connection())
-                    .await?;
-                sqlx::query("INSERT OR IGNORE INTO pending_secret_erasures SELECT person FROM forgotten_people")
-                    .execute(self.connection())
-                    .await?;
+                    .await?
+                    .rows_affected();
+                if *used && changed == 1 {
+                    sqlx::query("INSERT OR IGNORE INTO pending_secret_erasures SELECT person FROM forgotten_people")
+                        .execute(self.connection())
+                        .await?;
+                }
+                return Ok(Value::Null);
+            }
+            Mutation::SecretNames(rows) => {
+                sqlx::query(
+                    "INSERT OR IGNORE INTO pending_secret_deletes(place,person,name)
+                     SELECT value->>0,value->>1,value->>2 FROM json_each(?)",
+                )
+                .bind(serde_json::to_string(rows)?)
+                .execute(self.connection())
+                .await?;
+                return Ok(Value::Null);
+            }
+            Mutation::SecretNamesGone(place, rows) => {
+                sqlx::query(
+                    "DELETE FROM pending_secret_deletes WHERE place=? AND (person,name) IN(
+                     SELECT value->>0,value->>1 FROM json_each(?))",
+                )
+                .bind(place)
+                .bind(serde_json::to_string(rows)?)
+                .execute(self.connection())
+                .await?;
                 return Ok(Value::Null);
             }
             Mutation::SecretPlaceGone(path) => {
-                sqlx::query("DELETE FROM command_secret_places WHERE path=?")
-                    .bind(path)
-                    .execute(self.connection())
-                    .await?;
+                for statement in [
+                    "DELETE FROM command_secret_places WHERE path=?",
+                    "DELETE FROM pending_secret_deletes WHERE place=?",
+                ] {
+                    sqlx::query(statement)
+                        .bind(path)
+                        .execute(self.connection())
+                        .await?;
+                }
                 return Ok(Value::Null);
             }
             Mutation::Search(c) => return crate::model::search::apply(self.connection(), c).await,

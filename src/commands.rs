@@ -791,7 +791,7 @@ async fn step(store: &Store, event: i64) -> Result<()> {
     };
     store.write(Mutation::Command(Box::new(change))).await?;
     if starts(&line, &["secret"]) {
-        secrets::settled(store, event).await;
+        secrets::settled(event);
     }
     reread(store, family).await
 }

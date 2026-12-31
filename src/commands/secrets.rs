@@ -15,7 +15,6 @@ use crate::{
     store::{Mutation, Store},
 };
 use serde_json::{Value, json};
-use sqlx::SqliteConnection;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex, MutexGuard, PoisonError},
@@ -28,8 +27,9 @@ const REMINDER: &str = "请撤回平台上的原消息。";
 const KEPT: Duration = Duration::from_secs(600);
 const MOST: usize = 64;
 
-/// A received value until its command ran, by the receiving Bot and the message's own key.
-type Waiting = HashMap<(String, String), (Instant, String)>;
+/// A received value until its command ran, by the event of its own message. Two conversations may hold messages
+/// with the same platform number.
+type Waiting = HashMap<i64, (Instant, String)>;
 static WAITING: LazyLock<Mutex<Waiting>> = LazyLock::new(Default::default);
 fn waiting() -> MutexGuard<'static, Waiting> {
     let mut held = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
@@ -131,20 +131,23 @@ pub(crate) fn mask(frame: &mut Frame) -> Option<String> {
 }
 
 /// Keep the value of a message just admitted until its command runs. A message seen before has no place
-/// here: its event is never claimed again.
-pub(crate) fn hold(stage: &str, source: &str, given: &str) {
-    let key = (stage.to_owned(), source.to_owned());
+/// here. One without a value clears it: its event may take the number of one that was rolled back.
+pub(crate) fn hold(event: i64, given: Option<&str>) {
     let mut held = waiting();
+    let Some(given) = given else {
+        held.remove(&event);
+        return;
+    };
     if held.len() >= MOST
-        && !held.contains_key(&key)
+        && !held.contains_key(&event)
         && let Some(oldest) = held
             .iter()
             .min_by_key(|(_, (at, _))| *at)
-            .map(|(key, _)| key.clone())
+            .map(|(event, _)| *event)
     {
         held.remove(&oldest);
     }
-    held.insert(key, (Instant::now(), given.to_owned()));
+    held.insert(event, (Instant::now(), given.to_owned()));
 }
 
 /// Hide what a message fetched from the platform typed, wherever its answer repeats the words.
@@ -183,22 +186,9 @@ async fn note(store: &Store, source: String, result: Option<Value>) -> Result<Va
         .await
 }
 
-async fn key(conn: &mut SqliteConnection, event: i64) -> Result<(String, String)> {
-    Ok(
-        sqlx::query_as("SELECT bot_stage,source_key FROM events WHERE id=?")
-            .bind(event)
-            .fetch_one(conn)
-            .await?,
-    )
-}
-
 /// Drop a value whose command has its answer.
-pub(super) async fn settled(store: &Store, event: i64) {
-    if let Ok(mut reader) = store.readers().acquire().await
-        && let Ok(key) = key(&mut reader, event).await
-    {
-        waiting().remove(&key);
-    }
+pub(super) fn settled(event: i64) {
+    waiting().remove(&event);
 }
 
 /// The answer to `/ai secret …` in the sender's own words. It never repeats what was typed.
@@ -232,14 +222,11 @@ pub(super) async fn receive(store: &Store, who: &Caller, rest: &str) -> Result<S
 
 /// The answer to a value no answer is on record for. `new` when the request never began before.
 async fn first(store: &Store, who: &Caller, new: bool) -> Result<String> {
-    let (key, saved) = {
+    let saved = {
         let mut reader = store.readers().acquire().await?;
-        (
-            key(&mut reader, who.event).await?,
-            domain::settled(&mut reader, &who.actor, &who.request()).await?,
-        )
+        domain::settled(&mut reader, &who.actor, &who.request()).await?
     };
-    let given = waiting().get(&key).map(|(_, given)| given.clone());
+    let given = waiting().get(&who.event).map(|(_, given)| given.clone());
     let result = match (given, saved) {
         (_, Some(saved)) => applied(&saved),
         (Some(given), None) => save(store, who, &given).await,
@@ -327,34 +314,31 @@ pub(super) async fn manage(
                 .join("\n"))
         }
         ("delete", name) if !name.is_empty() => {
-            let path = store.command_secrets.clone().ok_or_else(unavailable)?;
-            let (owners, name) = (owners.to_vec(), name.to_owned());
             let earlier = note(store, source.clone(), None).await?["result"].take();
             if let Some(text) = earlier["text"].as_str() {
                 return Ok(text.to_owned());
             }
-            // Whether there was one is on record before the file changes: a stop between the two would
+            // Whether there was one is on record before a file changes: a stop between the two would
             // otherwise find it gone and say it never was.
             let had = if let Some(had) = earlier["had"].as_bool() {
                 had
             } else {
-                let (path, owners) = (path.clone(), owners.clone());
-                let names =
-                    tokio::task::spawn_blocking(move || secrets::names(&path, &owners)).await??;
-                let had = names.contains_key(&name);
+                let had = secrets::saved(store, owners, name).await?;
                 note(store, source.clone(), Some(json!({"had":had}))).await?;
                 had
             };
-            let removed =
-                tokio::task::spawn_blocking(move || secrets::remove(&path, &owners, &name))
-                    .await??;
-            let text = if had || removed {
-                "密钥已删除，后续命令不能再用。需要时请重新设置。"
+            let (removed, left) = secrets::delete(store, owners, name).await?;
+            let text = if left > 0 {
+                format!(
+                    "还没有全部删除：有 {left} 处存放密钥的文件现在读不到，那里的值可能还能用。读到后会自动删除。"
+                )
+            } else if had || removed {
+                "密钥已删除，后续命令不能再用。需要时请重新设置。".into()
             } else {
-                "没有这个名称的密钥。"
+                "没有这个名称的密钥。".into()
             };
             note(store, source, Some(json!({"text":text}))).await?;
-            Ok(text.into())
+            Ok(text)
         }
         _ => Err(said(format!(
             "用法：secret {name}{}",
@@ -615,10 +599,8 @@ mod tests {
         )
         .unwrap()
     }
-    fn held(stage: &str, source: &str) -> Option<String> {
-        waiting()
-            .get(&(stage.to_owned(), source.to_owned()))
-            .map(|(_, given)| given.clone())
+    fn held(event: i64) -> Option<String> {
+        waiting().get(&event).map(|(_, given)| given.clone())
     }
 
     #[test]
@@ -638,7 +620,7 @@ mod tests {
             other.space = space.map(str::to_owned);
             let given = mask(&mut other);
             assert!(!serde_json::to_string(&other).unwrap().contains(canary));
-            assert_eq!((given, held("mask-test", source)), (None, None));
+            assert_eq!(given, None);
         }
         let mut admin = frame("admin", &format!("/ai admin secret set KEY {canary}"));
         let given = mask(&mut admin);
@@ -706,21 +688,22 @@ mod tests {
     #[test]
     fn a_full_place_gives_way_to_a_new_message_only() {
         // The place is the whole process's, so no other test here holds a value.
-        for n in 0..MOST {
-            hold("hold-test", &n.to_string(), "set KEY value");
+        let most = i64::try_from(MOST).unwrap();
+        for n in 0..most {
+            hold(n, Some("set KEY value"));
             // The next one is later on every clock.
             std::thread::sleep(Duration::from_millis(1));
         }
         let count = || waiting().len();
         assert_eq!(count(), MOST);
-        hold("hold-test", "9", "set KEY other");
-        assert_eq!(
-            (count(), held("hold-test", "9").as_deref()),
-            (MOST, Some("set KEY other"))
-        );
-        assert!(held("hold-test", "0").is_some());
-        hold("hold-test", "new", "set KEY value");
-        assert_eq!((count(), held("hold-test", "0")), (MOST, None));
+        hold(9, Some("set KEY other"));
+        assert_eq!((count(), held(9).as_deref()), (MOST, Some("set KEY other")));
+        assert!(held(0).is_some());
+        hold(most, Some("set KEY value"));
+        assert_eq!((count(), held(0)), (MOST, None));
+        // An event that brought none has none, whatever an undone one with its number brought.
+        hold(9, None);
+        assert_eq!((count(), held(9)), (MOST - 1, None));
     }
 
     #[test]

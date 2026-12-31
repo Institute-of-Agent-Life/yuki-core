@@ -10,6 +10,9 @@ pub struct Config {
     pub format_version: u32,
     #[serde(default)]
     pub model_profiles_file: Option<PathBuf>,
+    /// The one the file itself names, whatever the environment put in its place.
+    #[serde(skip)]
+    pub(crate) written_profiles_file: Option<PathBuf>,
     #[serde(default)]
     pub operator_registry_file: Option<PathBuf>,
     #[serde(default)]
@@ -54,6 +57,9 @@ impl Config {
         if config.format_version != 1 {
             return Err("unsupported configuration format".into());
         }
+        config
+            .written_profiles_file
+            .clone_from(&config.model_profiles_file);
         crate::settings::stored::of_start()?.apply(&mut config, data)?;
         if crate::host::grants::stable_base() {
             let methods = crate::host::grants::methods()["methods"]

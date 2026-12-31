@@ -1,0 +1,10 @@
+-- Reader 185. Every place the settings name is listed at a start, also one that holds nothing yet. Only a place that
+-- was used keeps a forget or a deletion open while it cannot be read. The places listed before this were all used.
+ALTER TABLE command_secret_places ADD COLUMN used INTEGER NOT NULL DEFAULT 1 CHECK(used IN(0,1));
+-- A name its owner deleted, for each place it still has to be taken out of.
+CREATE TABLE pending_secret_deletes(
+ place TEXT NOT NULL,
+ person TEXT NOT NULL,
+ name TEXT NOT NULL,
+ PRIMARY KEY(place,person,name)
+);
