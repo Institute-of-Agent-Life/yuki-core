@@ -50,7 +50,7 @@ pub async fn prepare(
         .execute(&mut *conn)
         .await?;
     sqlx::query(
-        "UPDATE main_turns SET diagnostic=NULL WHERE execution=? AND diagnostic IN('segment_budget','sqlite_busy')",
+        "UPDATE main_turns SET diagnostic=NULL WHERE execution=? AND diagnostic IN('segment_budget','sqlite_busy','work_activation_interrupted','activation_cancelled')",
     )
     .bind(exec)
     .execute(&mut *conn)
@@ -513,12 +513,16 @@ pub async fn prepare(
         if !media.carry(target, &mut body)? {
             return hold(conn, exec, "media_request_budget_exceeded").await;
         }
-        let Some(turns) = crate::model::ask::turns(target.protocol, &body) else {
+        let Some(mut turns) = crate::model::ask::turns(target.protocol, &body) else {
             break ((hop > 0).then_some(hop), None);
         };
         if !chain::chained(cfg) {
             break (None, None);
         }
+        crate::context::request_media::mark(
+            &mut turns,
+            &crate::media::tools::made(conn, exec).await?,
+        );
         let manifest = crate::tools::registry::pinned(conn, exec, cfg).await?;
         let mut layout = chat::frame(task.as_ref(), manifest.declarations());
         layout["stream"] = json!(false);
@@ -987,6 +991,52 @@ mod tests {
             Ok(())
         })
         .await;
+    }
+
+    /// T3728 with checkpoint_failure: the answer that ended a native turn is stored, and the write after it finds the
+    /// database busy. The turn goes on from the stored answer, and nothing is asked again.
+    #[tokio::test]
+    async fn a_failed_write_after_a_native_answer_buys_no_second_one() {
+        let tail = json!({"type":"reasoning","id":"tail","summary":[],"encrypted_content":"kept"});
+        let search = json!({"type":"web_search_call","id":"search","status":"in_progress",
+            "action":{"type":"search","query":"not confirmed"}});
+        for (name, output, attempt, turn) in [
+            ("native-tail", json!([tail]), "response", "completed"),
+            (
+                "native-open",
+                json!([tail, search]),
+                "response_held",
+                "held",
+            ),
+        ] {
+            crate::commands::tests::opened(name, async |db| {
+                sqlx::raw_sql(ANSWERED).execute(&mut *db).await?;
+                sqlx::raw_sql(r#"DELETE FROM model_tool_intents; DELETE FROM operations WHERE namespace='turn-3';
+                     UPDATE model_requests SET native_tools=1,request_json='{"model":"fixture","input":[],"tools":[{"type":"web_search"}]}';
+                     UPDATE executions SET work_id='work-3' WHERE id='turn-3';
+                     INSERT INTO work_runs(execution,work,occurrence,kind) VALUES('turn-3','work-3','3','start');"#)
+                    .execute(&mut *db)
+                    .await?;
+                sqlx::query("UPDATE model_attempts SET state=?,response=?")
+                    .bind(attempt)
+                    .bind(json!({"id":"answer","status":"completed","output":output}).to_string())
+                    .execute(&mut *db)
+                    .await?;
+                let cfg: Config = serde_json::from_value(json!({"protocol":"openai_responses","native_web_search":true,
+                    "endpoint":"http://127.0.0.1:9/v1/responses","model":"fixture","name":"Yuki","merge_ms":0,
+                    "root_slots":4,"max_input_units":100000,"max_output":128}))?;
+                stop(db, "turn-3", "sqlite_busy").await?;
+                assert_eq!(prepare(db, &cfg, "turn-3", "", None, &Default::default()).await?, Value::Null);
+                let seen: (String, i64, i64) = sqlx::query_as(
+                    "SELECT state,(SELECT count(*) FROM model_requests),(SELECT count(*) FROM model_attempts) FROM executions WHERE id='turn-3'",
+                )
+                .fetch_one(&mut *db)
+                .await?;
+                assert_eq!(seen, (turn.to_owned(), 1, 1), "{name}");
+                Ok(())
+            })
+            .await;
+        }
     }
 
     #[tokio::test]

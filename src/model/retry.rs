@@ -33,6 +33,54 @@ pub(crate) async fn cut(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
+/// What a Work waits for whose activation ended with its process.
+pub(crate) const INTERRUPTED: &str = "work_activation_interrupted";
+
+/// The Works that were being worked on when their process ended go on after 2, 10 and then 30 seconds, as long as
+/// nothing is answered in between (oracle `recover_failure`). One whose request may have been taken, was refused, or
+/// that has something new to read is not such a Work: the request says what comes of it, and new words go out at once.
+pub(crate) async fn interrupted(conn: &mut SqliteConnection, now: i64, reason: &str) -> Result<()> {
+    let left = sqlx::query(
+        "WITH live AS(SELECT x.id,r.work,t.interrupted,t.interrupted_answers,
+           (SELECT count(*) FROM model_requests q JOIN model_attempts p ON p.logical=q.id
+             WHERE q.activation='main:'||x.id AND p.state='response') AS answers,
+           (SELECT p.state FROM model_requests q LEFT JOIN model_attempts p ON p.logical=q.id
+             WHERE q.activation='main:'||x.id ORDER BY q.ordinal DESC,p.ordinal DESC LIMIT 1) AS last
+          FROM executions x JOIN main_turns t ON t.execution=x.id JOIN work_runs r ON r.execution=x.id JOIN work_nodes w ON w.id=r.work
+          WHERE x.state='running' AND NOT x.cancelled AND w.status='active' AND t.ready_after<=?
+           AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=r.work)
+           AND NOT EXISTS(SELECT 1 FROM work_waits a WHERE a.work=r.work AND a.state IN('armed','proposed'))
+           AND NOT EXISTS(SELECT 1 FROM main_inputs i WHERE i.execution=x.id AND NOT i.consumed))
+         SELECT id,work,answers,CASE WHEN interrupted_answers=answers THEN interrupted ELSE 0 END AS before
+          FROM live WHERE last IS NULL OR last='response'",
+    )
+    .bind(now)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in left {
+        let exec: String = row.try_get("id")?;
+        if crate::work::has_mail(conn, &exec, true).await? {
+            continue;
+        }
+        let before: i64 = row.try_get("before")?;
+        sqlx::query("UPDATE work_nodes SET status='queued' WHERE id=?")
+            .bind(row.try_get::<String, _>("work")?)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "UPDATE main_turns SET ready_after=?,diagnostic=?,interrupted=?,interrupted_answers=? WHERE execution=?",
+        )
+        .bind(now + wait_ms(usize::try_from(before)?))
+        .bind(reason)
+        .bind(before + 1)
+        .bind(row.try_get::<i64, _>("answers")?)
+        .bind(&exec)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Whether the database refused because another connection held it. An error whose commit may have been made is
 /// no such error any more when it gets here (`store`).
 pub(crate) fn busy(error: &(dyn std::error::Error + 'static)) -> bool {
@@ -322,6 +370,59 @@ mod tests {
                     .await?;
                 let due = super::renewal(db, "request").await?;
                 assert!(due.is_none(), "{state} {unknown} {not_accepted}");
+            }
+            Ok(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_work_whose_process_ended_goes_on_after_a_wait_that_an_answer_shortens() {
+        crate::commands::tests::opened("interrupted", async |db| {
+            sqlx::raw_sql(
+                "UPDATE executions SET state='running',work_id='work-3' WHERE id='turn-3';
+                 INSERT INTO main_turns(execution,conversation,window,ready_after) VALUES('turn-3','private',1,0);
+                 INSERT INTO work_runs(execution,work,occurrence,kind) VALUES('turn-3','work-3','3','start');
+                 INSERT INTO activations(id,execution,profile_contract) VALUES('main:turn-3','turn-3','fixture');
+                 INSERT INTO root_budgets(root,max_requests,max_units) VALUES('turn-3',4,100000);
+                 INSERT INTO model_requests(id,activation,ordinal,root,estimated_input,max_output,retry_unbilled,native_tools,request_json)
+                  VALUES('request','main:turn-3',0,'turn-3',1,128,0,0,'{}');",
+            )
+            .execute(&mut *db)
+            .await?;
+            const SEEN: &str = "SELECT w.status,t.ready_after,t.diagnostic FROM main_turns t JOIN work_nodes w ON w.id='work-3' WHERE t.execution='turn-3'";
+            // Its request was reserved and never sent, twice in a row; then one was answered.
+            for (now, due, change) in [
+                (100_000, 102_000, ""),
+                (200_000, 210_000, "INSERT INTO model_attempts(id,logical,ordinal,state) VALUES('one','request',0,'response');"),
+                (300_000, 302_000, ""),
+            ] {
+                sqlx::query("UPDATE work_nodes SET status='active' WHERE id='work-3'")
+                    .execute(&mut *db)
+                    .await?;
+                super::interrupted(db, now, super::INTERRUPTED).await?;
+                // A second look finds nothing that was being worked on.
+                super::interrupted(db, now, super::INTERRUPTED).await?;
+                let seen: (String, i64, Option<String>) =
+                    sqlx::query_as(SEEN).fetch_one(&mut *db).await?;
+                assert_eq!(seen, ("queued".to_owned(), due, Some(super::INTERRUPTED.to_owned())));
+                sqlx::raw_sql(change).execute(&mut *db).await?;
+            }
+            // A request that may have been taken says itself what comes of it, and new words do not wait.
+            for change in [
+                "UPDATE model_attempts SET state='dispatched'",
+                "UPDATE model_attempts SET state='response';
+                 INSERT INTO main_inputs(event,execution,consumed) VALUES(3,'turn-3',0)",
+            ] {
+                sqlx::raw_sql("UPDATE work_nodes SET status='active' WHERE id='work-3'; UPDATE main_turns SET ready_after=0 WHERE execution='turn-3'")
+                    .execute(&mut *db)
+                    .await?;
+                sqlx::raw_sql(change).execute(&mut *db).await?;
+                super::interrupted(db, 400_000, super::INTERRUPTED).await?;
+                let status: String = sqlx::query_scalar("SELECT status FROM work_nodes WHERE id='work-3'")
+                    .fetch_one(&mut *db)
+                    .await?;
+                assert_eq!(status, "active", "{change}");
             }
             Ok(())
         })
