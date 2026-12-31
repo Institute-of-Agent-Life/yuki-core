@@ -159,24 +159,20 @@ fn create_file(path: &Path, bytes: &[u8]) -> Result<()> {
 pub struct Owner {
     _file: std::sync::Arc<File>,
     _legacy: Option<std::sync::Arc<File>>,
-    /// The lock of a Python Yuki whose database is still here.
+    /// The lock of a Python Yuki whose database is here, or was.
     _python: Option<std::sync::Arc<File>>,
     pub data: PathBuf,
 }
 
 impl Owner {
     pub fn acquire(data: &Path) -> Result<Self> {
-        let mut owner = Self::upgrading(data)?;
+        let mut owner = Self::lock_directory(data)?;
+        owner._legacy = crate::cutover::writer_guard(&owner.data)?.map(std::sync::Arc::new);
         owner._python = crate::upgrade::host_guard(&owner.data)?.map(std::sync::Arc::new);
         Ok(owner)
     }
-    /// For `upgrade`, which holds the Python Bot's lock itself.
-    pub(crate) fn upgrading(data: &Path) -> Result<Self> {
-        let mut owner = Self::lock_directory(data)?;
-        owner._legacy = crate::cutover::writer_guard(&owner.data)?.map(std::sync::Arc::new);
-        Ok(owner)
-    }
-    /// The directory's lock, or None while another process writes there.
+    /// The directory's lock, or None while another process writes there. For `upgrade`, which holds the Python
+    /// Bot's lock itself.
     pub(crate) fn vacant(data: &Path) -> Result<Option<Self>> {
         let data = data.canonicalize()?;
         let file = Self::lock_file(&data)?;

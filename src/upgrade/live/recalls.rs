@@ -1,110 +1,171 @@
 //! Messages Yuki took back. Upstream keeps the row and says so only in the receipt of the recall, by a
 //! digest that has the message's number in it.
-use super::{Import, Row};
+use super::Import;
 use crate::Result;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::Row as _;
-use std::collections::{BTreeMap, HashSet};
+use sqlx::SqliteConnection;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-struct Recall {
+const TABLE: &str = "social_operation_receipts";
+
+/// The digest's text after the number.
+fn tail(conversation: &str, target: &str, kind: &str) -> String {
+    // `social.repository.payload_hash`: sorted keys, no spaces.
+    format!(
+        "}},\"source_conversation_id\":{},\"target\":{{\"id\":{},\"kind\":{}}}}}",
+        json!(conversation),
+        json!(target),
+        json!(kind)
+    )
+}
+fn digests(event: i64, tail: &str) -> [String; 2] {
+    [event.to_string(), format!("\"{event}\"")].map(|number| {
+        let mut digest = Sha256::new();
+        digest.update("{\"action\":\"recall_own_message\",\"payload\":{\"event_id\":");
+        digest.update(number);
+        digest.update(tail);
+        format!("{:x}", digest.finalize())
+    })
+}
+
+/// What was taken back, or may have been.
+pub(crate) struct TakenBack {
+    pub events: HashSet<i64>,
+    /// How many receipts name a message.
+    named: usize,
+    /// The receipts that fit no number there ever was: everything Yuki had sent there before is meant.
+    unnamed: Vec<String>,
+}
+
+struct Receipt {
     id: String,
-    /// The digest's text up to the number, and after it.
-    head: &'static str,
+    /// To whom, and by which Bot: the kind, the id and the presence.
+    place: (String, String, String),
     tail: String,
     digest: String,
+    at: Option<i64>,
 }
-impl Recall {
-    fn of(row: &Row) -> Self {
-        // `social.repository.payload_hash`: sorted keys, no spaces.
-        let tail = format!(
-            "}},\"source_conversation_id\":{},\"target\":{{\"id\":{},\"kind\":{}}}}}",
-            json!(row.string("source_conversation_id")),
-            json!(row.string("target_id")),
-            json!(row.string("target_kind"))
-        );
-        Self {
-            id: row.string("id"),
-            head: "{\"action\":\"recall_own_message\",\"payload\":{\"event_id\":",
-            tail,
-            digest: row.string("payload_hash"),
+
+/// The numbers of the messages that were taken back, up to the highest number there ever was.
+pub(crate) async fn taken_back(source: &mut SqliteConnection, last: i64) -> Result<TakenBack> {
+    let mut back = TakenBack {
+        events: HashSet::new(),
+        named: 0,
+        unnamed: Vec::new(),
+    };
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=? AND upper(sql) LIKE 'CREATE TABLE %')",
+    )
+    .bind(TABLE)
+    .fetch_one(&mut *source)
+    .await?;
+    if !known {
+        return Ok(back);
+    }
+    type Raw = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+    );
+    let raw: Vec<Raw> = sqlx::query_as(
+        "SELECT id,coalesce(target_kind,''),coalesce(target_id,''),coalesce(presence_id,''),coalesce(source_conversation_id,''),coalesce(payload_hash,''),created_at||''
+         FROM social_operation_receipts WHERE action='recall_own_message' AND status IN('succeeded','uncertain','executing') ORDER BY created_at",
+    )
+    .fetch_all(&mut *source)
+    .await?;
+    if raw.is_empty() {
+        return Ok(back);
+    }
+    let receipts: Vec<_> = raw
+        .into_iter()
+        .map(
+            |(id, kind, target, presence, conversation, digest, at)| Receipt {
+                id,
+                tail: tail(&conversation, &target, &kind),
+                place: (kind, target, presence),
+                digest,
+                at: at.as_deref().and_then(super::milliseconds),
+            },
+        )
+        .collect();
+    // Each number is tried once for each conversation somebody took something back in, not for each receipt.
+    let mut wanted = BTreeMap::<&str, HashSet<&str>>::new();
+    for receipt in &receipts {
+        wanted
+            .entry(&receipt.tail)
+            .or_default()
+            .insert(&receipt.digest);
+    }
+    let mut named = HashMap::<(&str, String), i64>::new();
+    for (tail, digests_of) in &wanted {
+        let mut open = digests_of.len();
+        for event in (1..=last).rev() {
+            if open == 0 {
+                break;
+            }
+            for digest in digests(event, tail) {
+                if digests_of.contains(digest.as_str())
+                    && named.insert((*tail, digest), event).is_none()
+                {
+                    open -= 1;
+                }
+            }
         }
     }
-    fn names(&self, event: i64) -> bool {
-        [event.to_string(), format!("\"{event}\"")]
-            .iter()
-            .any(|number| {
-                let mut digest = Sha256::new();
-                digest.update(self.head);
-                digest.update(number);
-                digest.update(&self.tail);
-                format!("{:x}", digest.finalize()) == self.digest
-            })
+    let mut unproven = HashMap::<&(String, String, String), Vec<&Receipt>>::new();
+    for receipt in &receipts {
+        if let Some(event) = named.get(&(receipt.tail.as_str(), receipt.digest.clone())) {
+            back.events.insert(*event);
+            back.named += 1;
+        } else {
+            unproven.entry(&receipt.place).or_default().push(receipt);
+            back.unnamed.push(receipt.id.clone());
+        }
     }
+    if unproven.is_empty() {
+        return Ok(back);
+    }
+    let sent: Vec<(i64, Option<String>, String, String, String)> = sqlx::query_as(
+        "SELECT e.id,e.observed_at||'',CASE WHEN c.kind='private' THEN 'person' ELSE 'space' END,
+          coalesce(CASE WHEN c.kind='private' THEN c.person_id ELSE c.space_id END,''),coalesce(e.author_presence_id,'')
+         FROM chat_events e JOIN canonical_conversations c ON c.id=e.canonical_conversation_id WHERE e.author_kind='yuki'",
+    )
+    .fetch_all(&mut *source)
+    .await?;
+    for (event, observed, kind, target, presence) in sent {
+        let Some(receipts) = unproven.get(&(kind, target, presence)) else {
+            continue;
+        };
+        let observed = observed.as_deref().and_then(super::milliseconds);
+        if receipts
+            .iter()
+            .any(|receipt| receipt.at.is_none() || observed.is_none() || observed <= receipt.at)
+        {
+            back.events.insert(event);
+        }
+    }
+    Ok(back)
 }
 
 impl Import {
-    /// The numbers of the messages that were taken back, or may have been. When a receipt fits no number
-    /// there ever was, everything Yuki had sent there before it is meant.
-    pub(super) async fn recalled(&mut self, last: i64) -> Result<HashSet<i64>> {
-        const TABLE: &str = "social_operation_receipts";
-        let mut found = HashSet::new();
-        let mut rows = BTreeMap::new();
-        for row in self
-            .rows(
+    pub(super) async fn recalls(&mut self, last: i64) -> Result<()> {
+        let back = taken_back(&mut self.source, last).await?;
+        for _ in 0..back.named {
+            self.count(TABLE, "its_message_stays_behind");
+        }
+        for receipt in back.unnamed {
+            self.leave(
                 TABLE,
-                "WHERE action='recall_own_message' AND status IN('succeeded','uncertain','executing') ORDER BY created_at",
-            )
-            .await?
-        {
-            rows.entry((row.string("target_kind"), row.string("target_id"), row.string("presence_id")))
-                .or_insert_with(Vec::new)
-                .push(row);
+                "names_no_message_so_what_was_sent_before_stays_behind",
+                receipt,
+            );
         }
-        for ((kind, target, presence), rows) in rows {
-            // Newest first: a message is taken back soon after it was sent.
-            let sent = sqlx::query(
-                "SELECT e.id,e.observed_at||'' FROM chat_events e JOIN canonical_conversations c ON c.id=e.canonical_conversation_id
-                 WHERE e.author_kind='yuki' AND e.author_presence_id=?1
-                 AND CASE WHEN c.kind='private' THEN ?2='person' AND c.person_id=?3 ELSE ?2='space' AND c.space_id=?3 END ORDER BY e.id DESC",
-            )
-            .bind(&presence)
-            .bind(&kind)
-            .bind(&target)
-            .fetch_all(&mut self.source)
-            .await?
-            .iter()
-            .map(|row| {
-                let at: String = row.try_get(1)?;
-                Ok((row.try_get::<i64, _>(0)?, super::milliseconds(&at)))
-            })
-            .collect::<Result<Vec<_>>>()?;
-            for row in rows {
-                let recall = Recall::of(&row);
-                let named = sent
-                    .iter()
-                    .map(|(event, _)| *event)
-                    .find(|event| recall.names(*event))
-                    // Perhaps in a conversation that has changed hands, or gone from this database.
-                    .or_else(|| (1..=last).rev().find(|event| recall.names(*event)));
-                if let Some(event) = named {
-                    found.insert(event);
-                    self.count(TABLE, "its_message_stays_behind");
-                    continue;
-                }
-                let at = row.time("created_at");
-                found.extend(
-                    sent.iter()
-                        .filter(|(_, sent)| at.is_none() || sent.is_none() || *sent <= at)
-                        .map(|(event, _)| *event),
-                );
-                self.leave(
-                    TABLE,
-                    "names_no_message_so_what_was_sent_before_stays_behind",
-                    recall.id,
-                );
-            }
-        }
-        Ok(found)
+        self.barred = back.events;
+        Ok(())
     }
 }

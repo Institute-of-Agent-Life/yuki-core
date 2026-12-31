@@ -95,7 +95,7 @@ pub async fn visible(
        OR (f.kind='person_group' AND f.space IN(SELECT space FROM spaces) AND (owner.id,f.space) IN(SELECT person,space FROM relations))
        OR (?8 AND f.kind='group' AND f.space=(SELECT space FROM entries WHERE id=?4))
        OR (f.kind='self' AND (f.visibility='global' OR f.visibility_entry=?4))
-       OR (?5 AND f.kind!='self' AND EXISTS(SELECT 1 FROM memory_evidence original WHERE original.fact=f.id AND original.entry=?4 AND original.quote IS NOT NULL)))
+       OR (?5 AND f.kind!='self' AND EXISTS(SELECT 1 FROM memory_evidence original WHERE original.fact=f.id AND original.entry=?4)))
      ORDER BY f.id LIMIT ?7").bind(id).bind(cursor).bind(&r.root).bind(&r.base.home).bind(r.admin).bind(r.delegated).bind(limit).bind(r.myself).fetch_all(conn).await?;
     Ok(rows)
 }

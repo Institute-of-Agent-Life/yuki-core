@@ -231,7 +231,7 @@ async fn supersede(
 }
 pub(super) async fn copy_evidence(db: &mut SqliteConnection, from: &str, to: &str) -> Result<()> {
     sqlx::query("INSERT OR IGNORE INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote,attribution,relation)
-        SELECT ?1,kind,source_key,source_version,entry,author,origin_execution,event,quote,attribution,relation FROM memory_evidence WHERE fact=?2 AND quote IS NOT NULL ORDER BY id")
+        SELECT ?1,kind,source_key,source_version,entry,author,origin_execution,event,quote,attribution,relation FROM memory_evidence WHERE fact=?2 ORDER BY id")
         .bind(to).bind(from).execute(db).await?;
     Ok(())
 }

@@ -487,9 +487,45 @@ async fn stored(
     .await?)
 }
 
+/// A message the previous image had received or sent already, whichever Bot brings it again and whichever key the
+/// group has now: it is the one that was taken over, or one that stayed behind, and is not answered. A platform
+/// can give one number to two messages, so the time must agree too.
+async fn taken_over(conn: &mut SqliteConnection, f: &Frame) -> Result<Option<Value>> {
+    let Some(native) = f
+        .native_id
+        .as_ref()
+        .filter(|_| matches!(f.kind, Kind::Message | Kind::Echo))
+    else {
+        return Ok(None);
+    };
+    let found: Option<(i64, bool, bool, bool)> = sqlx::query_as(
+        "SELECT k.event,EXISTS(SELECT 1 FROM accepted_sources WHERE event_id=k.event),
+          EXISTS(SELECT 1 FROM events WHERE id=k.event),EXISTS(SELECT 1 FROM invalidated_sources WHERE source=k.event)
+         FROM upgrade_keys k WHERE k.receiver=?1 AND k.native=?2
+         AND (k.occurred IS NULL OR ?3 IS NULL OR k.occurred/1000=?3/1000) ORDER BY k.event DESC LIMIT 1",
+    )
+    .bind(&f.bot_stage)
+    .bind(native)
+    .bind(f.occurred)
+    .fetch_optional(conn)
+    .await?;
+    Ok(found.map(|(event, accepted, here, erased)| {
+        if !here {
+            json!({"event":event,"accepted":false,"erased":true,"stayed_behind":true})
+        } else if erased {
+            json!({"event":event,"accepted":false,"erased":true})
+        } else {
+            json!({"event":event,"accepted":accepted})
+        }
+    }))
+}
+
 pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(Value, bool)> {
     let f = &request.frame;
     let verified = facts(conn, f).await?;
+    if let Some(known) = taken_over(conn, f).await? {
+        return Ok((known, false));
+    }
     let scope_of = |space: &Option<String>| -> Result<String> {
         if let Some(image) = &request.shared_image {
             Ok(serde_json::to_string(&(

@@ -101,6 +101,16 @@ async fn summary(
     }
     if detail {
         result["evidence"] = json!(evidence);
+        // A memory can rest on a message without a quotation from it.
+        let unquoted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memory_evidence WHERE fact=? AND quote IS NULL",
+        )
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if unquoted > 0 {
+            result["evidence_without_quotation"] = json!(unquoted);
+        }
     }
     Ok(result)
 }

@@ -2,6 +2,7 @@
 use super::{Fact, Import, Row, stamp};
 use crate::{
     Result,
+    history::normalize::fold,
     memory::{evidence, scope::hash},
 };
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -16,6 +17,10 @@ const PAGE: i64 = 500;
 struct Ground {
     /// The message a person said it in; none when Yuki or a tool did.
     event: Option<i64>,
+    /// The message the evidence names, whoever said it; none when only a tool did.
+    message: Option<i64>,
+    /// Yuki's own thought about that message, in her words.
+    reflected: bool,
     place: u32,
     author: Option<String>,
     quote: String,
@@ -23,8 +28,16 @@ struct Ground {
     group: bool,
     key: String,
 }
-/// The messages each tool result was made from; none when that cannot be read.
-type Receipts = HashMap<i64, Option<Vec<i64>>>;
+/// What a tool answered: the message that made Yuki ask it, whose conversation that was, and every message
+/// the answer was made from.
+struct Receipt {
+    trigger: i64,
+    person: Option<String>,
+    space: Option<String>,
+    events: Vec<i64>,
+}
+/// None when a receipt cannot be read, or says of no message that it was the trigger.
+type Receipts = HashMap<i64, Option<Receipt>>;
 struct Subject {
     kind: String,
     person: Option<String>,
@@ -90,7 +103,8 @@ impl Import {
                 let rows = evidence.remove(&number).unwrap_or_default();
                 match self.admit_fact(row, &rows, &receipts) {
                     Ok((grounds, subject, from)) => {
-                        self.add_fact(db, row, number, &grounds, subject, &from)
+                        let words = self.stands(db, row, &grounds, &from).await?;
+                        self.add_fact(db, row, number, &grounds, subject, &from, words)
                             .await?;
                         if let Some(old) = row.number("supersedes_id") {
                             successors.push((number, old, authority(row)));
@@ -121,21 +135,33 @@ impl Import {
         } else {
             "'[]'"
         };
-        let rows: Vec<(i64, Option<i64>, Option<String>)> = sqlx::query_as(&format!(
-            "SELECT id,trigger_event_id,{listed} FROM memory_tool_receipts"
+        // The receipt, its trigger, the person or group it is for, and what else was read.
+        type Line = (
+            i64,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<Line> = sqlx::query_as(&format!(
+            "SELECT id,trigger_event_id,canonical_person_id,canonical_space_id,{listed} FROM memory_tool_receipts"
         ))
         .fetch_all(&mut self.source)
         .await?;
-        for (id, trigger, listed) in rows {
-            let events = serde_json::from_str::<Vec<i64>>(listed.as_deref().unwrap_or("[]"))
-                .ok()
-                .map(|mut events| {
-                    events.extend(trigger);
-                    events.sort_unstable();
-                    events.dedup();
-                    events
-                });
-            found.insert(id, events);
+        for (id, trigger, person, space, listed) in rows {
+            let listed = serde_json::from_str::<Vec<i64>>(listed.as_deref().unwrap_or("[]")).ok();
+            let receipt = trigger.zip(listed).map(|(trigger, mut events)| {
+                events.push(trigger);
+                events.sort_unstable();
+                events.dedup();
+                Receipt {
+                    trigger,
+                    person,
+                    space,
+                    events,
+                }
+            });
+            found.insert(id, receipt);
         }
         Ok(found)
     }
@@ -158,28 +184,29 @@ impl Import {
         let mut grounds = Vec::new();
         let mut from = Vec::new();
         for row in rows {
+            const GONE: &str = "left_out_a_source_is_not_here";
             let direct = row.number("event_id");
-            let events = match (direct, row.number("tool_receipt_id")) {
-                (Some(event), None) => Some(vec![event]),
-                (direct, Some(receipt)) => {
-                    receipts
-                        .get(&receipt)
-                        .and_then(Option::as_ref)
-                        .map(|events| {
-                            let mut events = events.clone();
-                            events.extend(direct);
-                            events
-                        })
-                }
-                (None, None) => None,
+            let receipt = match row.number("tool_receipt_id") {
+                Some(id) => Some(receipts.get(&id).and_then(Option::as_ref).ok_or(GONE)?),
+                None => None,
+            };
+            let mut events = receipt.map_or_else(Vec::new, |receipt| receipt.events.clone());
+            events.extend(direct);
+            if !self.sources(&events) {
+                return Err(GONE);
             }
-            .filter(|events| self.sources(events))
-            .ok_or("left_out_a_source_is_not_here")?;
-            // The newest is where it was learnt: a tool's result came after what it read.
-            let newest = events.iter().copied().max().unwrap_or(0);
-            let said = self.said[&direct.unwrap_or(newest)];
+            // Where it was learnt is where Yuki was asked, whatever the tool read somewhere else.
+            let place = direct
+                .or(receipt.map(|receipt| receipt.trigger))
+                .ok_or(GONE)?;
+            let said = self.said[&place];
+            if receipt.is_some_and(|receipt| !self.asked_there(receipt)) {
+                return Err("left_out_its_tool_ran_for_somebody_else");
+            }
             grounds.push(Ground {
                 event: direct.filter(|_| said.person.is_some()),
+                message: direct,
+                reflected: row.string("relation") == "agent_reflection",
                 place: said.place,
                 author: self.speaker(said).map(str::to_owned),
                 quote: row.string("excerpt"),
@@ -192,8 +219,10 @@ impl Import {
                 key: row.key("id"),
             });
             for event in events {
+                let said = self.said[&event];
                 from.push(event);
-                from.extend(self.said[&event].cause);
+                from.extend(said.cause);
+                from.extend(said.answered);
             }
         }
         from.sort_unstable();
@@ -202,6 +231,77 @@ impl Import {
             .subject(row, &grounds)
             .ok_or("left_out_its_person_or_group_is_not_here")?;
         Ok((grounds, subject, from))
+    }
+
+    /// Whether a tool's receipt was written for the person or group of the message that triggered it.
+    fn asked_there(&self, receipt: &Receipt) -> bool {
+        let place = self.place(self.said[&receipt.trigger]);
+        match (&receipt.person, &receipt.space, &place.group) {
+            (Some(person), None, None) => place
+                .person
+                .as_deref()
+                .is_some_and(|owner| self.same(owner, person)),
+            (None, Some(space), Some(group)) => self
+                .spaces
+                .get(space)
+                .is_some_and(|groups| groups.contains(group)),
+            _ => false,
+        }
+    }
+
+    /// Whether the words of a memory may come with it. Withdrawn or expired ones do not, and where somebody was
+    /// taken out of a message, neither do words that are not proven to be still in it. A quotation that is
+    /// not found anywhere else costs only the quotation.
+    async fn stands(
+        &mut self,
+        db: &mut SqliteConnection,
+        row: &Row,
+        grounds: &[Ground],
+        from: &[i64],
+    ) -> Result<bool> {
+        if row.string("status") == "invalidated" {
+            return Ok(false);
+        }
+        if row.text("valid_until").is_some()
+            && row
+                .time("valid_until")
+                .is_none_or(|until| until <= super::now())
+        {
+            self.count("memory_facts", "also_had_expired");
+            return Ok(false);
+        }
+        for ground in grounds {
+            let Some(event) = ground.message else {
+                continue;
+            };
+            if self.withheld.contains_key(&event)
+                && evidence::quoted_before(db, event, &ground.quote, self.character.as_deref())
+                    .await?
+                    .is_none()
+            {
+                self.count(
+                    "memory_facts",
+                    "also_kept_no_word_its_quotation_left_with_somebody_forgotten",
+                );
+                return Ok(false);
+            }
+        }
+        let words = fold(&format!(
+            "{} {} {}",
+            row.string("title"),
+            row.string("prompt_before_title"),
+            row.string("content")
+        ));
+        if from
+            .iter()
+            .filter_map(|event| self.withheld.get(event))
+            .flatten()
+            .any(|name| words.contains(name.as_str()))
+        {
+            self.count("memory_facts", "also_named_somebody_who_was_forgotten");
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// Who a memory is about and who may see it. None when this store has no such place.
@@ -275,6 +375,7 @@ impl Import {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn add_fact(
         &mut self,
         db: &mut SqliteConnection,
@@ -283,11 +384,11 @@ impl Import {
         grounds: &[Ground],
         subject: Subject,
         from: &[i64],
+        words: bool,
     ) -> Result<()> {
         let status = row.string("status");
-        // Withdrawn there, by its owner or because its words were wrong. The Host keeps a retraction, so
-        // this stays as one that has no words in any version.
-        let words = status != "invalidated";
+        // The Host keeps a retraction, so one whose words may not come stays as one that has none in any
+        // version.
         let revision = if words { 1 } else { 2 };
         let origin = format!("python-upgrade:memory:{number}");
         let home = self.places[grounds[0].place as usize].entry.clone();
@@ -312,7 +413,7 @@ impl Import {
         })
         .bind(&execution)
         .bind(revision)
-        .bind(if status == "active" { "active" } else { "retracted" })
+        .bind(if words && status == "active" { "active" } else { "retracted" })
         .bind(row.text("title").filter(|_| words))
         .bind(row.text("prompt_before_title").filter(|_| words))
         .execute(&mut *db)
@@ -337,12 +438,20 @@ impl Import {
                 .execute(&mut *db)
                 .await?;
         }
+        let mut whole = true;
         for ground in grounds {
             if words {
-                self.evidence(db, &id, &execution, ground).await?;
+                whole &= self.evidence(db, &id, &execution, ground).await?;
             } else {
                 self.count("memory_evidence", "left_out_with_a_withdrawn_memory");
             }
+        }
+        if !whole {
+            self.leave(
+                "memory_facts",
+                "also_lost_a_quotation_no_message_has",
+                number,
+            );
         }
         if let Some(authority) = authority(row) {
             sqlx::query("INSERT INTO memory_attributions(fact,authority) VALUES(?,?)")
@@ -351,7 +460,9 @@ impl Import {
                 .execute(&mut *db)
                 .await?;
         }
-        self.contest(db, row, &id).await?;
+        if words {
+            self.contest(db, row, &id).await?;
+        }
         if words && row.string("kind") == "episode" {
             // One that Python Yuki had or had not read yet is not read again.
             sqlx::query("INSERT INTO memory_distill_results(review,episode,episode_revision,fact,revision) VALUES('python-upgrade:'||?1||':1',?1,1,?1,1)")
@@ -418,12 +529,13 @@ impl Import {
         fact: &str,
         execution: &str,
         ground: &Ground,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut proof = None;
         if let Some(event) = ground.event
-            && !ground.quote.trim().is_empty()
+            && let Some(words) =
+                evidence::quoted_before(db, event, &ground.quote, self.character.as_deref()).await?
         {
-            proof = evidence::find_quote(db, event, &ground.quote).await?;
+            proof = evidence::find_quote(db, event, &words).await?;
         }
         let (kind, key, version, event) = match (ground.event, &proof) {
             (Some(event), Some(proof)) => (
@@ -432,8 +544,8 @@ impl Import {
                 proof.version.clone(),
                 Some(event),
             ),
-            // The words are not in the message as it stands here. The row still says who and where; it is
-            // never offered as a quotation, because its version matches nothing.
+            // The words are not in the message as it stands here, so they do not come. The row still says who
+            // and where, and its version matches nothing.
             (Some(event), None) => (
                 "event",
                 event.to_string(),
@@ -464,13 +576,13 @@ impl Import {
         .bind(&self.places[ground.place as usize].entry)
         .bind(&ground.author)
         .bind(event)
-        .bind(event.map(|_| &ground.quote))
+        .bind(proof.as_ref().map(|proof| &proof.quote))
         .bind(ground.explicit)
         .bind(ground.group.then_some("group_statement"))
         .execute(db)
         .await?;
         self.count("memory_evidence", what);
-        Ok(())
+        Ok(proof.is_some() || ground.event.is_none() || ground.reflected)
     }
 
     /// A correction points at what it replaced.

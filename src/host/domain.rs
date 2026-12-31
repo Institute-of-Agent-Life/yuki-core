@@ -331,6 +331,10 @@ async fn inbound(
         p["accept"].as_bool().unwrap_or(false),
     )
     .await?;
+    if result["stayed_behind"] == true {
+        // An upgrade left it out, so there is no message to keep a receipt for.
+        return Ok(result);
+    }
     sqlx::query("INSERT INTO host_ingress VALUES(?,?,?,?) ON CONFLICT(plugin,source) DO UPDATE SET accepted=excluded.accepted WHERE host_ingress.event=excluded.event")
        .bind(id).bind(key).bind(result["event"].as_i64()).bind(result["accepted"]==true).execute(&mut *conn).await?;
     super::native_route::record(

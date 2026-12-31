@@ -5,7 +5,17 @@ CREATE TABLE upgrade_imports(
  source_sha256 TEXT NOT NULL,
  revision TEXT NOT NULL,
  last_event INTEGER NOT NULL,
- at INTEGER NOT NULL);
+ at INTEGER NOT NULL,
+ -- When the Host first opened this store. Until then nothing in it has run, and whatever fell due is over.
+ opened INTEGER);
+-- Every number under which a Bot of the previous image had received or sent a message, by the period of its account.
+-- `event` need not be in this store: a message that stayed behind is not answered when it arrives again either.
+CREATE TABLE upgrade_keys(
+ receiver TEXT NOT NULL,
+ native TEXT NOT NULL,
+ event INTEGER NOT NULL,
+ occurred INTEGER,
+ PRIMARY KEY(receiver,native,event)) WITHOUT ROWID;
 -- Who shared which group when it was taken over. A message somebody once wrote there does not say so.
 CREATE TABLE upgrade_members(
  person TEXT NOT NULL,

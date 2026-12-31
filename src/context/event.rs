@@ -259,9 +259,33 @@ pub(crate) async fn shown_text(
     id: i64,
     envelope: &str,
 ) -> Result<String> {
+    let spans = mention_spans(conn, id, envelope).await?;
+    Ok(render_agent_spans(
+        &crate::runtime::main::event_text(envelope)?,
+        &spans,
+    ))
+}
+/// Where a message's text names Yuki herself, in Unicode scalars.
+pub(crate) async fn own_spans(
+    conn: &mut SqliteConnection,
+    id: i64,
+    envelope: &str,
+) -> Result<Vec<(usize, usize)>> {
+    Ok(mention_spans(conn, id, envelope)
+        .await?
+        .into_iter()
+        .filter_map(|(start, end, own)| own.then_some((start, end)))
+        .collect())
+}
+/// Where a message's text has a mention, and whether that is of Yuki herself.
+async fn mention_spans(
+    conn: &mut SqliteConnection,
+    id: i64,
+    envelope: &str,
+) -> Result<Vec<(usize, usize, bool)>> {
     let frame: Frame = serde_json::from_str(envelope)?;
     let owned = own_mentions(conn, id).await?;
-    let spans: Vec<_> = frame
+    Ok(frame
         .segments
         .iter()
         .enumerate()
@@ -279,11 +303,7 @@ pub(crate) async fn shown_text(
             )),
             _ => None,
         })
-        .collect();
-    Ok(render_agent_spans(
-        &crate::runtime::main::event_text(envelope)?,
-        &spans,
-    ))
+        .collect())
 }
 // Span offsets refer to the sanitized source in Unicode scalars, never to labels
 // or to a textual search for a marker (which may also occur in literal user text).

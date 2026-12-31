@@ -45,7 +45,7 @@ pub(crate) struct Converted {
     /// Settings of the source that the converted file does not have.
     pub left_out: Vec<String>,
     /// Of the source file and its secrets.
-    revision: u64,
+    pub revision: u64,
 }
 
 impl Converted {

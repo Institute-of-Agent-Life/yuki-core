@@ -5,14 +5,15 @@
 //! The Python database, the model file, the persona and .env are read and never written, so the
 //! previous image still runs until then. The Host's own `core.sqlite` with the people, accounts,
 //! groups, chats, memories and schedules (`live`) and `handoff.sqlite` with the states of old work
-//! are both made and checked in a private directory, then moved into place, then the receipt is
-//! written. Only what cannot be carried is refused by name, until the operator accepts in .env that
+//! are both made and checked in a private directory of a name nobody can guess. Its record says what they
+//! were made from. Everything it names is compared once more, then the model file and the stores are moved
+//! into place, then the receipt is written. Only what cannot be carried is refused by name, until the operator accepts in .env that
 //! it stays history.
 //!
 //! A finished takeover is not repeated: from then on this store is the newer one. The same Python
 //! database is left alone, a changed one is refused with the two ways out.
 mod live;
-pub(crate) use live::import;
+pub(crate) use live::{import, milliseconds, taken_back};
 
 use crate::{
     Result, config::Owner, handoff, media::blob::Root, model::profile_store::deployment, store,
@@ -30,12 +31,12 @@ use std::{
 
 const SOURCE: &str = "yuki.db";
 const RECEIPT: &str = ".python-upgrade.json";
-const WORK: &str = ".python-upgrade";
-/// An unfinished upgrade: its id, and the stage it reached. `reading` made nothing outside `WORK`.
-/// `placing` has both stores whole and is moving them, and carries the receipt that ends it.
-const BEGUN: &str = ".python-upgrade.begun";
-/// The same id inside `WORK`. A directory without it is somebody else's and is never removed.
-const MARKER: &str = "operation";
+/// The directory of one run, and in it the record that both stores are whole and what they were made from.
+/// Without the record a run was killed while it read, and made nothing anywhere else.
+const WORK: &str = ".python-upgrade-";
+const RECORD: &str = "operation.json";
+/// What a run makes there, each SQLite file with whatever SQLite puts beside it.
+const DATABASES: [&str; 3] = ["source.sqlite", CORE, HISTORY];
 /// Where the converted model file goes, below the deployment root. start.sh names the same place.
 const MODELS: &str = "webui-config/yuki-core";
 const MODEL_FILE: &str = "model_profiles.toml";
@@ -44,8 +45,17 @@ const HISTORY: &str = "handoff.sqlite";
 const ACCEPT: &str = "YUKI_UPGRADE_HISTORY_ONLY";
 /// What an operator would miss first. Without a row in any of these there is nothing to lose.
 const MISSED: [&str; 4] = ["persons", "spaces", "chat_events", "memory_facts"];
-const START_OVER: &str = "to start over from the Python database, move data/core.sqlite with any -wal and -shm file, data/handoff.sqlite and data/.python-upgrade.json away together; \
-     what this version wrote since is then left behind, and whoever was forgotten in it has to be forgotten again";
+const WAITING: &str = "waiting_for_the_python_bot_to_stop";
+/// Another process owns the data directory: a Host, or another upgrade.
+const BUSY: &str = "data_directory_busy";
+
+/// The second way out, for the stores in place and for what an unfinished run still has.
+fn start_over(also: &str) -> String {
+    format!(
+        "to start over from the Python database, move data/core.sqlite with any -wal and -shm file, data/handoff.sqlite and data/.python-upgrade.json{also} away together; \
+         what this version wrote since is then left behind, and whoever was forgotten in it has to be forgotten again"
+    )
+}
 
 #[derive(clap::Args)]
 pub struct Options {
@@ -69,14 +79,21 @@ fn sidecar(database: &Path, suffix: &str) -> PathBuf {
     path.into()
 }
 
-/// The size and time of the database and its WAL; null when there is no database.
+/// The size and times of the database and its WAL; null when there is no database. A program can set the time of
+/// the last write, but not that of the last change to the file's own entry.
 fn state(source: &Path) -> Result<Value> {
     let mut files = Vec::new();
     for path in [source.to_owned(), sidecar(source, "-wal")] {
         files.push(match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_file() => {
                 let modified = meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
-                json!({"bytes":meta.len(),"modified":modified.to_string()})
+                let mut state = json!({"bytes":meta.len(),"modified":modified.to_string()});
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    state["changed"] = json!(format!("{}.{:09}", meta.ctime(), meta.ctime_nsec()));
+                }
+                state
             }
             Ok(_) => return Err(crate::refused("data/yuki.db is not a regular file")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Value::Null,
@@ -114,9 +131,9 @@ enum Python {
     Stopped(Option<File>),
 }
 
-/// The file is there once a Bot has started. Without it the database itself is locked, so that a
-/// refusal writes nothing.
-fn python(source: &Path) -> Result<Python> {
+/// The previous image makes this file before it opens the database, and keeps it locked while it runs. `make`
+/// makes it here too, so that both look at the same one; without it a missing file means that no Bot ever ran.
+fn python(source: &Path, make: bool) -> Result<Python> {
     let path = sidecar(source, ".application.lock");
     let file = match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() => File::open(path)?,
@@ -125,13 +142,30 @@ fn python(source: &Path) -> Result<Python> {
                 "data/yuki.db.application.lock is not a regular file",
             ));
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => match File::open(source) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if !make {
                 return Ok(Python::Stopped(None));
             }
-            Err(error) => return Err(error.into()),
-        },
+            let file = OpenOptions::new()
+                .read(true)
+                .append(true)
+                .create(true)
+                .open(&path)?;
+            #[cfg(unix)]
+            {
+                // The previous image writes into it, and can run as another account than this command.
+                use std::os::unix::fs::{MetadataExt, fchown};
+                let directory = source.parent().ok_or("a database without a directory")?;
+                let owner = fs::metadata(source).or_else(|_| fs::metadata(directory))?;
+                match fchown(&file, Some(owner.uid()), Some(owner.gid())) {
+                    Err(error) if error.kind() != io::ErrorKind::PermissionDenied => {
+                        return Err(error.into());
+                    }
+                    _ => {}
+                }
+            }
+            file
+        }
         Err(error) => return Err(error.into()),
     };
     match file.try_lock() {
@@ -141,30 +175,40 @@ fn python(source: &Path) -> Result<Python> {
     }
 }
 
-/// What a Host asks before it owns a data directory. It holds the Python Bot's lock from here on, so
-/// the previous image cannot start beside it, and it does not run on half an upgrade or beside a
-/// database that has gone on without it.
-pub(crate) fn host_guard(data: &Path) -> Result<Option<File>> {
-    let source = data.join(SOURCE);
-    let receipt = receipt(data)?;
-    if receipt.is_none() && Operation::unfinished(data)?.is_some() {
+/// Refuse while an upgrade has made its stores and not put them in place.
+fn no_unfinished(data: &Path, receipt: Option<&Value>) -> Result<()> {
+    let open = Operation::all(data)?.into_iter().any(|operation| {
+        operation.record.is_some()
+            && receipt.is_none_or(|receipt| receipt["operation"] != operation.id.as_str())
+    });
+    if open {
         return Err(crate::refused(
             "the upgrade of this directory is not finished; run `yuki-core upgrade` again",
         ));
     }
-    if state(&source)?.is_null() {
+    Ok(())
+}
+
+/// What a Host asks before it owns a data directory. It holds the Python Bot's lock from here on, so
+/// the previous image cannot start beside it, and it does not run on half an upgrade or beside a
+/// database that has gone on without it. It holds that lock too when the database was moved away: the
+/// previous image would make a new one.
+pub(crate) fn host_guard(data: &Path) -> Result<Option<File>> {
+    let source = data.join(SOURCE);
+    let receipt = receipt(data)?;
+    no_unfinished(data, receipt.as_ref())?;
+    let absent = state(&source)?.is_null();
+    if absent && receipt.is_none() {
         return Ok(None);
     }
-    let lock = sidecar(&source, ".application.lock");
-    if fs::symlink_metadata(&lock).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
-        // The previous image looks for this file only.
-        OpenOptions::new().append(true).create(true).open(&lock)?;
-    }
-    let Python::Stopped(held) = python(&source)? else {
+    let Python::Stopped(held) = python(&source, true)? else {
         return Err(crate::refused(
             "the Python Bot of this directory still runs; stop it first",
         ));
     };
+    if absent {
+        return Ok(held);
+    }
     let now = state(&source)?;
     if receipt.is_some_and(|receipt| receipt["source"] != now) {
         return Err(crate::refused(
@@ -174,178 +218,366 @@ pub(crate) fn host_guard(data: &Path) -> Result<Option<File>> {
     Ok(held)
 }
 
-/// One upgrade, from before its first file to after its receipt.
+/// Asked before any store is opened or made here: the receipt and the marks in both stores say the same, or
+/// there are none. A new store in place of a lost one would look like lost memory.
+pub(crate) async fn whole(data: &Path) -> Result<()> {
+    let receipt = receipt(data)?;
+    no_unfinished(data, receipt.as_ref())?;
+    if let Some(receipt) = receipt {
+        return stores(data, &receipt).await;
+    }
+    unmarked(data).await?;
+    if data.join(SOURCE).try_exists()?
+        && !data.join(CORE).try_exists()?
+        && !data.join(".cutover").try_exists()?
+    {
+        return Err(crate::refused(
+            "data/yuki.db has not been taken over; run `yuki-core upgrade` first",
+        ));
+    }
+    Ok(())
+}
+
+/// Without a receipt no store may say that an upgrade filled it.
+async fn unmarked(data: &Path) -> Result<()> {
+    for (name, marked) in [
+        (CORE, store::upgraded(data).await.is_some()),
+        (
+            HISTORY,
+            handoff::takeover(&data.join(HISTORY)).await.is_some(),
+        ),
+    ] {
+        if marked {
+            return Err(crate::refused(format!(
+                "data/{name} was filled by an upgrade whose data/{RECEIPT} is missing; put that back, or, {}",
+                start_over("")
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// One run that reads the Python database, and what it made.
 struct Operation {
     data: PathBuf,
     id: String,
-    /// The receipt, once both stores are whole.
-    placing: Option<Value>,
+    /// Once both stores are whole: the digest they were made from, the model file, and the receipt.
+    record: Option<Value>,
 }
 impl Operation {
-    fn unfinished(data: &Path) -> Result<Option<Self>> {
-        let bytes = match fs::read(data.join(BEGUN)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let mut note: Value = serde_json::from_slice(&bytes).unwrap_or_default();
-        let id = note["operation"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| crate::refused("data/.python-upgrade.begun is damaged"))?
-            .to_owned();
-        let placing = (note["stage"] == "placing").then(|| note["receipt"].take());
-        Ok(Some(Self {
-            data: data.to_owned(),
-            id,
-            placing,
-        }))
-    }
-    /// Go on with the unfinished one, or write down a new one before it makes anything.
-    fn begin(data: &Path) -> Result<Self> {
-        if let Some(unfinished) = Self::unfinished(data)? {
-            return Ok(unfinished);
+    /// Every run that has left something here.
+    fn all(data: &Path) -> Result<Vec<Self>> {
+        let mut found = Vec::new();
+        for item in fs::read_dir(data)? {
+            let item = item?;
+            let name = item.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(WORK))
+                .filter(|id| {
+                    id.len() == 32
+                        && id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+                })
+            else {
+                continue;
+            };
+            let mut operation = Self {
+                data: data.to_owned(),
+                id: id.to_owned(),
+                record: None,
+            };
+            if !item.file_type()?.is_dir() {
+                return Err(operation.foreign());
+            }
+            match fs::read(item.path().join(RECORD)) {
+                Ok(bytes) => {
+                    let record = serde_json::from_slice::<Value>(&bytes)
+                        .ok()
+                        .filter(|record| record["operation"] == id && record["receipt"].is_object())
+                        .ok_or_else(|| operation.foreign())?;
+                    operation.record = Some(record);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            found.push(operation);
         }
+        Ok(found)
+    }
+    fn begin(data: &Path) -> Result<Self> {
         let begun = Self {
             data: data.to_owned(),
             id: crate::host::personal::credentials::random::<24>()?,
-            placing: None,
+            record: None,
         };
-        begun.note()?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(begun.work())?;
         Ok(begun)
     }
-    fn note(&self) -> Result<()> {
-        let mut note = json!({"operation":self.id,"stage":"reading"});
-        if let Some(receipt) = &self.placing {
-            note["stage"] = json!("placing");
-            note["receipt"] = receipt.clone();
-        }
-        publish(&self.data, &[(BEGUN, note.to_string().as_bytes())])
+    fn name(&self) -> String {
+        format!("{WORK}{}", self.id)
     }
     fn work(&self) -> PathBuf {
-        self.data.join(WORK)
+        self.data.join(self.name())
     }
-    /// Remove what an earlier run left. A directory without this operation's id stays, whatever it
-    /// holds; an empty one holds nothing to lose.
+    fn foreign(&self) -> Box<dyn std::error::Error + Send + Sync> {
+        crate::refused(format!(
+            "data/{} holds something that is not this upgrade's; it was kept. Move it away",
+            self.name()
+        ))
+    }
+    /// Write down that both stores are whole. From here on the next run finishes this one.
+    fn keep(&mut self, record: Value) -> Result<()> {
+        let bytes = serde_json::to_vec(&record)?;
+        publish(&self.work(), &self.id, &[(RECORD, bytes.as_slice())])?;
+        self.record = Some(record);
+        Ok(())
+    }
+    /// Remove what a run makes, and only that. The record goes last, so that this can be interrupted too.
     fn clean(&self) -> Result<()> {
         let directory = self.work();
-        let foreign = || crate::refused("data/.python-upgrade is not this upgrade's; move it away");
-        match fs::symlink_metadata(&directory) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Err(foreign()),
-        }
-        if self.owns() {
-            // The marker goes last, so that an interrupted removal can still be finished.
-            for item in fs::read_dir(&directory)? {
-                let item = item?;
-                if item.file_name() == MARKER {
-                    continue;
-                }
-                if item.file_type()?.is_dir() {
-                    fs::remove_dir_all(item.path())?;
-                } else {
-                    fs::remove_file(item.path())?;
-                }
+        let mut known: BTreeSet<String> = [MODEL_FILE, deployment::SECRETS, RECORD]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        known.insert(staged(RECORD, &self.id));
+        for name in DATABASES {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                known.insert(format!("{name}{suffix}"));
             }
-            fs::remove_file(directory.join(MARKER))?;
         }
-        fs::remove_dir(&directory).map_err(|_| foreign())
-    }
-    fn owns(&self) -> bool {
-        fs::read(self.work().join(MARKER)).is_ok_and(|id| id == self.id.as_bytes())
-    }
-    fn finish(self) -> Result<()> {
-        Root::open(&self.data)?.unlink(BEGUN)
-    }
-    /// An end that made nothing.
-    fn abandon(self) -> Result<()> {
-        if self.owns() {
-            self.clean()?;
+        let mut names = Vec::new();
+        for item in fs::read_dir(&directory)? {
+            let item = item?;
+            let name = item
+                .file_name()
+                .into_string()
+                .ok()
+                .filter(|name| known.contains(name))
+                .ok_or_else(|| self.foreign())?;
+            if !item.file_type()?.is_file() {
+                return Err(self.foreign());
+            }
+            names.push(name);
         }
-        self.finish()
+        names.sort_by_key(|name| name == RECORD);
+        for name in names {
+            fs::remove_file(directory.join(name))?;
+        }
+        Ok(fs::remove_dir(directory)?)
     }
 
-    /// Move both stores to where the Host looks for them and end with the receipt. A run that was
-    /// killed in here is finished by the next one, from what still has to be moved.
-    fn place(self) -> Result<()> {
-        let receipt = self.placing.as_ref().ok_or("nothing to place")?;
-        for name in [HISTORY, CORE] {
-            let (made, place) = (self.work().join(name), self.data.join(name));
-            match (made.try_exists()?, place.try_exists()?) {
-                (true, false) => fs::rename(&made, &place)?,
-                (false, true) => {}
+    fn refuse<T>(&self, what: &str) -> Result<T> {
+        Err(crate::refused(format!(
+            "an interrupted upgrade cannot be finished, and nothing was moved: {what}; put it back as it was, or, {}",
+            start_over(&format!(" and data/{}", self.name()))
+        )))
+    }
+
+    /// Compare everything the record names before the first of it is moved. Answers with the receipt, and the
+    /// model file if that is still to be installed.
+    async fn check(
+        &self,
+        source: &Path,
+        models: &Models,
+    ) -> Result<(Value, Option<deployment::Converted>)> {
+        let record = self.record.as_ref().ok_or("nothing to place")?;
+        let mut receipt = record["receipt"].clone();
+        let digest = &record["source_sha256"];
+        if receipt["operation"] != self.id.as_str() || receipt["source_sha256"] != *digest {
+            return self.refuse("its receipt is not its own");
+        }
+        for name in [CORE, HISTORY] {
+            let made = self.work().join(name).try_exists()?;
+            let directory = match (made, self.data.join(name).try_exists()?) {
+                (true, false) => self.work(),
+                (false, true) => self.data.clone(),
                 (true, true) => {
-                    return Err(crate::refused(format!(
-                        "data/{name} is in the way of the upgrade's own; move it away and run this again"
-                    )));
+                    return self.refuse(&format!("another data/{name} is in the way of its own"));
                 }
-                (false, false) => {
-                    return Err(crate::refused(format!(
-                        "data/{name}, which an interrupted upgrade had made, is missing; put it back, or, to start over, \
-                         move data/{CORE}, data/{HISTORY} and data/{BEGUN} away"
-                    )));
-                }
+                (false, false) => return self.refuse(&format!("its data/{name} is missing")),
+            };
+            // SQLite would read it into the new store.
+            if made && leftover_wal(&self.data.join(name)) {
+                return self.refuse(&format!(
+                    "data/{name}-wal is there without the store it belongs to"
+                ));
+            }
+            let mark = if name == CORE {
+                store::upgraded(&directory).await
+            } else {
+                handoff::takeover(&directory.join(name))
+                    .await
+                    .map(|takeover| (takeover.operation, takeover.source_sha256))
+            };
+            if !mark.is_some_and(|(id, read)| id == self.id && *digest == read.as_str()) {
+                return self.refuse(&format!("data/{name} is not the store it made"));
+            }
+        }
+        let now = state(source)?;
+        if now.is_null() {
+            return self.refuse("data/yuki.db, which it was reading, is missing");
+        }
+        if receipt["source"] != now {
+            if *digest != settled(&self.data, source).await?.as_str() || state(source)? != now {
+                return self.refuse("data/yuki.db has changed since it was read");
+            }
+            receipt["source"] = now;
+        }
+        let made = &record["models"];
+        if made.is_null() {
+            return Ok((receipt, None));
+        }
+        let configuration = fs::read(self.work().join(MODEL_FILE))?;
+        if models.target().try_exists()? {
+            if fs::read(models.target())? != configuration {
+                return self.refuse("another converted model file is in the way of its own");
+            }
+            return Ok((receipt, None));
+        }
+        let secrets = match fs::read(self.work().join(deployment::SECRETS)) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        match models.converted()? {
+            Some(again)
+                if made["revision"] == again.revision
+                    && again.configuration == configuration
+                    && again.secrets == secrets =>
+            {
+                Ok((receipt, Some(again)))
+            }
+            _ => self.refuse("the model file MODEL_PROFILES_FILE names has changed"),
+        }
+    }
+
+    /// Install the model file and move both stores to where the Host looks for them, then end with the receipt.
+    /// A run that was killed in here is finished by the next one, from what still has to be moved.
+    async fn place(&self, source: &Path, models: &Models) -> Result<Value> {
+        let (receipt, converted) = self.check(source, models).await?;
+        if let Some(converted) = converted {
+            models.install(&converted, &self.id)?;
+        }
+        for name in [HISTORY, CORE] {
+            let made = self.work().join(name);
+            if made.try_exists()? {
+                fs::rename(made, self.data.join(name))?;
             }
         }
         #[cfg(unix)]
         File::open(&self.data)?.sync_all()?;
-        let bytes = serde_json::to_vec(receipt)?;
-        publish(&self.data, &[(RECEIPT, bytes.as_slice())])?;
+        let bytes = serde_json::to_vec(&receipt)?;
+        publish(&self.data, &self.id, &[(RECEIPT, bytes.as_slice())])?;
         self.clean()?;
-        self.finish()
+        Ok(receipt)
     }
 }
 
-/// Commits a killed Python Bot left in the WAL and nowhere else, as its shared memory counts them. That
-/// file is gone after an orderly stop, and then there are none.
-fn uncommitted(source: &Path) -> Result<i64> {
-    let mut header = [0u8; 100];
+fn leftover_wal(database: &Path) -> bool {
+    fs::metadata(sidecar(database, "-wal")).is_ok_and(|meta| meta.len() > 0)
+}
+
+/// Commits a killed Python Bot left in the WAL and nowhere else, as its shared memory counts them. None when
+/// that cannot be told: the last ones could be missing and nothing would say so.
+fn uncommitted(source: &Path) -> Result<Option<i64>> {
+    let mut header = Vec::new();
     match File::open(sidecar(source, "-shm")) {
-        Ok(mut file) => {
-            if file.read_exact(&mut header).is_err() {
-                return Ok(0);
-            }
+        Ok(file) => file.take(136).read_to_end(&mut header)?,
+        // That file is gone after an orderly stop, and in a copy of only the database and its WAL.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(whole_frames(source)?.then_some(0));
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error.into()),
-    }
+    };
     // Two copies of the index header, then how many frames the database already has.
-    if header[..48] != header[48..96] || header[12] == 0 {
-        return Ok(0);
+    if header.len() < 136 || header[..48] != header[48..96] || header[12] == 0 {
+        return Ok(None);
     }
     let number = |at: usize| {
         u32::from_ne_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
     };
     let (frames, moved) = (number(16), number(96));
-    Ok(if frames > moved { frames.into() } else { 0 })
+    Ok(match frames.cmp(&moved) {
+        std::cmp::Ordering::Greater => Some(frames.into()),
+        std::cmp::Ordering::Equal => Some(0),
+        std::cmp::Ordering::Less => None,
+    })
+}
+
+/// Whether the WAL ends where a frame does. A shorter one was cut.
+fn whole_frames(source: &Path) -> Result<bool> {
+    let file = match File::open(sidecar(source, "-wal")) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error.into()),
+    };
+    let size = file.metadata()?.len();
+    let mut header = Vec::new();
+    file.take(32).read_to_end(&mut header)?;
+    if header.is_empty() {
+        return Ok(true);
+    }
+    if header.len() < 32 {
+        return Ok(false);
+    }
+    let page = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+    Ok(page >= 512 && (size - 32).is_multiple_of(24 + u64::from(page)))
+}
+
+/// Whether a transaction was cut off in the middle. SQLite leaves an empty journal, or one with an empty header,
+/// after one that ended.
+fn interrupted(source: &Path) -> Result<bool> {
+    let mut first = [0u8; 1];
+    match File::open(sidecar(source, "-journal")) {
+        Ok(mut file) => Ok(file.read(&mut first)? == 1 && first[0] != 0),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The digest of the Python database as it stands, with its WAL in it. This is what tells two of them apart.
+async fn settled(data: &Path, source: &Path) -> Result<String> {
+    let operation = Operation::begin(data)?;
+    let read = async { handoff::raw_digest(&snapshot(&operation, source).await?) }.await;
+    operation.clean()?;
+    read
 }
 
 /// Copy the database into the operation's own directory, bring the WAL into the copy and check the
 /// whole of it. The copy holds every message, so it never outlives the run.
 async fn snapshot(operation: &Operation, source: &Path) -> Result<PathBuf> {
-    if sidecar(source, "-journal").try_exists()? {
+    if interrupted(source)? {
         return Err(crate::refused(
             "data/yuki.db has an unfinished transaction (yuki.db-journal); start and stop the previous image once",
         ));
     }
-    let expected = uncommitted(source)?;
-    operation.clean()?;
+    let Some(expected) = uncommitted(source)? else {
+        return Err(crate::refused(
+            "data/yuki.db-shm or data/yuki.db-wal is damaged, so nothing says whether the last messages of the previous image are there; \
+             put both back beside data/yuki.db, or start and stop the previous image once",
+        ));
+    };
     let directory = operation.work();
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&directory)?;
-    fs::write(directory.join(MARKER), &operation.id)?;
     let copy = directory.join("source.sqlite");
     for suffix in ["", "-wal"] {
         let from = sidecar(source, suffix);
         if from.try_exists()? {
-            fs::copy(from, sidecar(&copy, suffix))?;
+            let to = sidecar(&copy, suffix);
+            fs::copy(from, &to)?;
+            // The original can be a read-only one, or one that others read.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&to, fs::Permissions::from_mode(0o600))?;
+            }
         }
     }
     let options = SqliteConnectOptions::new()
@@ -542,11 +774,17 @@ fn refusal(refused: &[String]) -> Box<dyn std::error::Error + Send + Sync> {
     ))
 }
 
-/// Write private files of this module's own, whole and in the given order.
-fn publish(directory: &Path, files: &[(&str, &[u8])]) -> Result<()> {
+/// The name a file has while it is written, by one run and no other.
+fn staged(name: &str, id: &str) -> String {
+    format!(".{}.{id}", name.trim_start_matches('.'))
+}
+
+/// Write private files of one run, whole and in the given order.
+fn publish(directory: &Path, id: &str, files: &[(&str, &[u8])]) -> Result<()> {
     let root = Root::open(directory)?;
     for (name, bytes) in files {
-        let staged = format!(".{}.new", name.trim_start_matches('.'));
+        let staged = staged(name, id);
+        // Left by this same run, when it was killed: nobody else knows its id.
         root.unlink(&staged)?;
         root.stage(&staged, bytes)?;
         root.replace(&staged, name)?;
@@ -597,7 +835,10 @@ impl Models {
         let Some(converted) = self.converted()? else {
             return Ok(Vec::new());
         };
-        self.install(&converted)?;
+        self.install(
+            &converted,
+            &crate::host::personal::credentials::random::<24>()?,
+        )?;
         Ok(converted.left_out)
     }
     /// An error without the value of the setting: a path can say who runs this.
@@ -611,7 +852,7 @@ impl Models {
         }
         text
     }
-    fn install(&self, converted: &deployment::Converted) -> Result<()> {
+    fn install(&self, converted: &deployment::Converted, id: &str) -> Result<()> {
         fs::create_dir_all(&self.directory)?;
         converted.fits(&self.source, &self.directory)?;
         let mut files = Vec::new();
@@ -620,8 +861,27 @@ impl Models {
         }
         // The Host opens this one, so it is there only when both are.
         files.push((MODEL_FILE, converted.configuration.as_slice()));
-        publish(&self.directory, &files)
+        publish(&self.directory, id, &files)
     }
+}
+
+/// Settle what only the first start of the Host can: this store was made earlier, perhaps days ago, and nothing in
+/// it ran in between. Whatever fell due is over, and is not caught up on. Done once.
+pub(crate) async fn opened(db: &mut SqliteConnection) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let clock = live::now();
+    let first = sqlx::query("UPDATE upgrade_imports SET opened=? WHERE opened IS NULL")
+        .bind(clock)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        > 0;
+    if first {
+        live::overdue(&mut tx, clock).await?;
+        crate::memory::upkeep::taken_over(&mut tx, 0, &[], &[], clock).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// The store an upgrade fills, and what is written into it to tell it from any other.
@@ -633,45 +893,63 @@ pub(crate) struct Mark<'a> {
     pub accepted: bool,
 }
 
+/// No Python database is here. One that was set up and never started has only a model file for a new form.
+fn nothing_there(models: &Models) -> Result<Value> {
+    let mut left_out = Vec::new();
+    if deployment::needed(&models.source) {
+        left_out = models.bring()?;
+    }
+    Ok(json!({"status":"no_python_database","left_out":left_out}))
+}
+
+/// One order for everything that writes here: the directory's lock, the Python Bot's lock, and only then what
+/// the files say. Both are held to the end.
 pub async fn run(data: &Path, options: Options) -> Result<Value> {
     let root = options.deployment_root.canonicalize()?;
     let models = Models::of(&root);
-    let source = data.join(SOURCE);
-    let unfinished = Operation::unfinished(data)?;
-    let placing = unfinished
-        .as_ref()
-        .is_some_and(|operation| operation.placing.is_some());
-    if receipt(data)?.is_some() || placing {
-        return finished(data, &source, unfinished, &models).await;
+    if !data.try_exists()? {
+        return nothing_there(&models);
     }
-    let waiting = "waiting_for_the_python_bot_to_stop";
-    if data.join(CORE).try_exists()? {
-        // A Host already owns this directory, and did not get there by an upgrade.
-        if Owner::vacant(data)?.is_some() {
-            if matches!(python(&source)?, Python::Runs) {
-                return Ok(json!({"status":waiting}));
-            }
-            if let Some(unfinished) = unfinished {
-                unfinished.abandon()?;
-            }
+    let Some(owner) = Owner::vacant(data)? else {
+        return Ok(json!({"status":BUSY}));
+    };
+    let data = owner.data.as_path();
+    let source = data.join(SOURCE);
+    let receipt = receipt(data)?;
+    let lock = python(&source, receipt.is_some() || source.try_exists()?)?;
+    let running = matches!(lock, Python::Runs);
+    let (mut unfinished, left): (Vec<_>, Vec<_>) = Operation::all(data)?
+        .into_iter()
+        .partition(|operation| operation.record.is_some());
+    if unfinished.len() > 1 {
+        return Err(crate::refused(format!(
+            "two unfinished upgrades are here, data/{} and data/{}; move the one away that does not belong to this directory",
+            unfinished[0].name(),
+            unfinished[1].name()
+        )));
+    }
+    let unfinished = unfinished.pop();
+    if receipt.is_some() || unfinished.is_some() {
+        if running {
+            return Ok(json!({"status":WAITING}));
         }
-        return Ok(json!({"status":"host_present"}));
+        return finished(data, &source, receipt, unfinished, &left, &models).await;
     }
     let before = state(&source)?;
-    if before.is_null() {
-        if matches!(python(&source)?, Python::Runs) {
-            return Ok(json!({"status":waiting}));
+    let present = data.join(CORE).try_exists()?;
+    if present || before.is_null() {
+        if running {
+            return Ok(json!({"status":WAITING}));
         }
-        // A killed run's copy of a database that has been moved away since.
-        if let Some(unfinished) = unfinished {
-            unfinished.abandon()?;
+        unmarked(data).await?;
+        for killed in &left {
+            killed.clean()?;
         }
-        // Python Yuki was set up here and never started: only its model file needs a new form.
-        let mut left_out = Vec::new();
-        if deployment::needed(&models.source) {
-            left_out = models.bring()?;
+        if present {
+            // A Host already owned this directory, and did not get there by an upgrade.
+            return Ok(json!({"status":"host_present"}));
         }
-        return Ok(json!({"status":"no_python_database","left_out":left_out}));
+        return nothing_there(&models);
     }
     let accepted = env::var(ACCEPT).is_ok_and(|value| {
         ["yes", "true", "1"].contains(&value.trim().to_ascii_lowercase().as_str())
@@ -696,13 +974,13 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
         );
     }
     // SQLite would read it into the new store.
-    if fs::metadata(sidecar(&data.join(CORE), "-wal")).is_ok_and(|meta| meta.len() > 0) {
+    if leftover_wal(&data.join(CORE)) {
         refused.push(
             "data/core.sqlite-wal is there without the store it belongs to; move it to that store"
                 .into(),
         );
     }
-    let Python::Stopped(_python) = python(&source)? else {
+    if running {
         // Nothing is read or written beside a running Bot. start.sh stops at this answer.
         if !accepted {
             refused.push(format!(
@@ -713,68 +991,72 @@ pub async fn run(data: &Path, options: Options) -> Result<Value> {
         if !refused.is_empty() {
             return Err(refusal(&refused));
         }
-        return Ok(json!({"status":waiting,"left_out":left_out}));
-    };
+        return Ok(json!({"status":WAITING,"left_out":left_out}));
+    }
+    let _legacy = crate::cutover::writer_guard(data)?;
+    for killed in &left {
+        killed.clean()?;
+    }
     let mut operation = Operation::begin(data)?;
     let taking = Taking {
         source: &source,
         before: &before,
-        models: &models,
         converted: converted.as_ref(),
         accepted,
     };
-    let owner = match taking.carry(&operation, refused).await {
-        Ok((owner, receipt)) => {
-            operation.placing = Some(receipt);
-            owner
-        }
-        Err(error) => {
-            operation.abandon()?;
-            return Err(error);
-        }
+    let made = match taking.carry(&operation, refused).await {
+        Ok(record) => operation.keep(record),
+        Err(error) => Err(error),
     };
-    let mut report = operation.placing.clone().unwrap_or_default();
-    operation.note()?;
-    operation.place()?;
-    drop(owner);
+    if let Err(error) = made {
+        operation.clean()?;
+        return Err(error);
+    }
+    let mut report = operation.place(&source, &models).await?;
     report["status"] = json!("complete");
     Ok(report)
 }
 
-/// A takeover that is over, but perhaps for its last step. Nothing is taken over again: the stores are
+/// A takeover that is over, but perhaps for its last steps. Nothing is taken over again: the stores are
 /// the ones the receipt speaks of, and the Python database is still the one they were made from.
 async fn finished(
     data: &Path,
     source: &Path,
+    receipt: Option<Value>,
     unfinished: Option<Operation>,
+    left: &[Operation],
     models: &Models,
 ) -> Result<Value> {
-    let Some(_owner) = Owner::vacant(data)? else {
-        // The Host runs. It holds the Python Bot's lock and has checked the rest.
-        return Ok(json!({"status":"complete","replayed":true,"host_running":true}));
-    };
-    let Python::Stopped(_python) = python(source)? else {
-        return Ok(json!({"status":"waiting_for_the_python_bot_to_stop"}));
-    };
-    if let Some(unfinished) = unfinished {
-        if unfinished.placing.is_some() {
-            unfinished.place()?;
-        } else {
-            // A run killed while it compared, or after its receipt.
-            unfinished.abandon()?;
+    let mut left_out = json!([]);
+    let mut receipt = match (receipt, unfinished) {
+        (Some(receipt), None) => receipt,
+        (Some(receipt), Some(operation)) => {
+            if receipt["operation"] != operation.id.as_str() {
+                return operation.refuse(&format!("data/{RECEIPT} is of another upgrade"));
+            }
+            // Killed after its receipt, before it had removed the rest.
+            stores(data, &receipt).await?;
+            operation.clean()?;
+            receipt
         }
-    }
-    let mut receipt = receipt(data)?.ok_or("the upgrade has no receipt")?;
+        (None, Some(operation)) => {
+            let receipt = operation.place(source, models).await?;
+            left_out = receipt["left_out"].clone();
+            receipt
+        }
+        (None, None) => return Err("no upgrade to finish".into()),
+    };
     stores(data, &receipt).await?;
+    for killed in left {
+        killed.clean()?;
+    }
     let now = state(source)?;
     if !now.is_null() && receipt["source"] != now {
-        let operation = Operation::begin(data)?;
-        let read = async { handoff::raw_digest(&snapshot(&operation, source).await?) }.await;
-        operation.abandon()?;
-        if receipt["source_sha256"] != read?.as_str() {
+        if receipt["source_sha256"] != settled(data, source).await?.as_str() {
             return Err(crate::refused(format!(
                 "data/yuki.db has changed since it was taken over, which happens once; nothing was changed. \
-                 Put the data/yuki.db back that was taken over, or, {START_OVER}"
+                 Put the data/yuki.db back that was taken over, or, {}",
+                start_over("")
             )));
         }
         if state(source)? != now {
@@ -784,11 +1066,17 @@ async fn finished(
         }
         // The same content in a file of another age.
         receipt["source"] = now;
-        publish(data, &[(RECEIPT, serde_json::to_vec(&receipt)?.as_slice())])?;
+        let id = receipt["operation"]
+            .as_str()
+            .ok_or("a receipt without an id")?;
+        publish(
+            data,
+            id,
+            &[(RECEIPT, serde_json::to_vec(&receipt)?.as_slice())],
+        )?;
     }
-    let mut left_out = Vec::new();
     if !models.target().try_exists()? {
-        left_out = models.bring()?;
+        left_out = json!(models.bring()?);
     }
     Ok(json!({"status":"complete","replayed":true,"left_out":left_out}))
 }
@@ -797,7 +1085,8 @@ async fn finished(
 async fn stores(data: &Path, receipt: &Value) -> Result<()> {
     let refuse = |name: &str, what: &str| {
         Err(crate::refused(format!(
-            "data/{name} {what}; put the one back that belongs to data/{RECEIPT}, or, {START_OVER}"
+            "data/{name} {what}; put the one back that belongs to data/{RECEIPT}, or, {}",
+            start_over("")
         )))
     };
     for name in [CORE, HISTORY] {
@@ -818,12 +1107,12 @@ async fn stores(data: &Path, receipt: &Value) -> Result<()> {
             "is not the store the finished upgrade filled, or an older one",
         );
     }
-    let watermark = receipt["history"]["watermark"].as_i64().unwrap_or(0);
-    // A later `import-history` may have gone on from it.
-    if !handoff::imported(&data.join(HISTORY))
+    // A later `import-history` may have gone on from it, and leaves this mark.
+    if !handoff::takeover(&data.join(HISTORY))
         .await
-        .is_some_and(|(digest, mark)| {
-            mark > watermark || mark == watermark && receipt["source_sha256"] == digest.as_str()
+        .is_some_and(|takeover| {
+            json!([takeover.operation, takeover.source_sha256]) == mark
+                && takeover.live == (receipt["imported"] == true)
         })
     {
         return refuse(HISTORY, "is not the one the finished upgrade made");
@@ -835,7 +1124,6 @@ async fn stores(data: &Path, receipt: &Value) -> Result<()> {
 struct Taking<'a> {
     source: &'a Path,
     before: &'a Value,
-    models: &'a Models,
     converted: Option<&'a deployment::Converted>,
     accepted: bool,
 }
@@ -868,10 +1156,9 @@ impl Taking<'_> {
         }
     }
 
-    /// Make both stores beside the copy, whole and checked, and the receipt that describes them.
-    async fn carry(&self, operation: &Operation, refused: Vec<String>) -> Result<(Owner, Value)> {
+    /// Make both stores and the model file beside the copy, whole and checked, and the record that describes them.
+    async fn carry(&self, operation: &Operation, refused: Vec<String>) -> Result<Value> {
         let (copy, found, whole) = self.examine(operation, refused).await?;
-        let owner = Owner::upgrading(&operation.data)?;
         let work = operation.work();
         let digest = handoff::raw_digest(&copy)?;
         let carried = whole && MISSED.iter().any(|table| found.rows.contains_key(*table));
@@ -886,7 +1173,7 @@ impl Taking<'_> {
             .await
             .map_err(|error| refusal(&[crate::said(&*error)]))?;
         let history =
-            handoff::import_upgrade(&work.join(HISTORY), copy, found.last_event, carried).await?;
+            handoff::import_upgrade(&work.join(HISTORY), copy, found.last_event, &mark).await?;
         for name in [CORE, HISTORY] {
             if sidecar(&work.join(name), "-wal").try_exists()? {
                 return Err("a new store was not closed".into());
@@ -898,9 +1185,15 @@ impl Taking<'_> {
             ));
         }
         let mut left_out = Vec::new();
+        let mut models = Value::Null;
         if let Some(converted) = self.converted {
-            self.models.install(converted)?;
+            let root = Root::open(&work)?;
+            root.stage(MODEL_FILE, &converted.configuration)?;
+            if let Some(secrets) = &converted.secrets {
+                root.stage(deployment::SECRETS, secrets)?;
+            }
             left_out.clone_from(&converted.left_out);
+            models = json!({"revision":converted.revision});
         }
         let only_there: BTreeMap<_, _> = found
             .rows
@@ -910,6 +1203,8 @@ impl Taking<'_> {
         let receipt = json!({"version":3,"operation":operation.id,"source_sha256":digest,"imported":carried,"live":memory,
             "source":self.before,"revision":found.revision,"character":found.character,"history":history,
             "only_in_python_database":only_there,"model_profiles":format!("{MODELS}/{MODEL_FILE}"),"left_out":left_out});
-        Ok((owner, receipt))
+        Ok(
+            json!({"operation":operation.id,"source_sha256":digest,"models":models,"receipt":receipt}),
+        )
     }
 }

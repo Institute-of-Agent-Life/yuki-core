@@ -437,6 +437,22 @@ async fn requote_earlier(db: &mut SqliteConnection, earlier: &BTreeSet<i64>) -> 
     Ok(())
 }
 
+/// Take these mentions out of a message that is not stored yet, with the names they went by in it: somebody whom
+/// an earlier installation forgot, but whose name it left standing. `rows` are the mentions as admission keeps them.
+pub(crate) fn withhold(
+    frame: &mut Frame,
+    rows: &mut [Value],
+    hits: &BTreeSet<usize>,
+    mut names: BTreeSet<String>,
+) {
+    names.retain(|name| !name.trim().is_empty() && name != MARKER);
+    redact(frame, hits, &mut names);
+    annotate(rows, frame, hits);
+}
+
+/// What stands in a text for somebody who was forgotten. Upstream writes the same words.
+pub(crate) const FORGOTTEN: &str = MARKER;
+
 /// Called once per forget, inside its transaction and after the person's own sources are erased, and again after
 /// an upgrade took over more messages. The rows it leaves in `mention_cleanups` say which messages it cleaned.
 /// What it finds already clean stays as it is, and so does whoever read it since.
