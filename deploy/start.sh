@@ -154,7 +154,7 @@ fi
 # Files the settings name elsewhere in the deployment.
 for named in "${MODEL_PROFILES_FILE:-}" "${PLATFORMS_FILE:-}" "${CONTROL_OPERATORS_FILE:-}"; do
     case "$named" in
-        '') continue ;;
+        ''|../*|*/../*) continue ;;
         /*) ;;
         *) named="$app/$named" ;;
     esac
