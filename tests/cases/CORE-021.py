@@ -291,6 +291,8 @@ def run(ctx):
                                             "response": {"error": "quota"},
                                         }
                                     },
+                                    # A turn whose answer is nothing but its search ends unanswered.
+                                    {"text": "internal"},
                                 ]
                             ),
                             0,

@@ -167,6 +167,7 @@ async fn finish(
                 &attempt::Action::NotSent {
                     attempt: physical.clone(),
                     refusal: (*refusal).into(),
+                    diagnostic: None,
                 },
             )
             .await?;

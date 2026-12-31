@@ -157,8 +157,8 @@ def each_once(ctx, w, peer):
     ctx.equal("a failed Work is told by its codes and numbers alone",
               [set(fact), {**fact, "failed_at": "T" in fact["failed_at"]}],
               [FACTS, {"work_id": w.mine[0], "revision": int(w.mine[1].rsplit(":", 1)[1]), "origin": "user_message",
-                       "owner": None, "conversation_id": w.entries[s.b], "stage": "activation", "code": "rejected",
-                       "failed_at": True, "model_requests": 2, "resume_blocker": None}])
+                       "owner": None, "conversation_id": w.entries[s.b], "stage": "activation",
+                       "code": "LLMInvalidRequestError", "failed_at": True, "model_requests": 2, "resume_blocker": None}])
     stored = json.dumps([owner, s.rows("SELECT facts FROM watchdog_issues")], ensure_ascii=False)
     ctx.check("neither the goal nor the error's own words are in what is stored or told",
               "SECRET" not in stored and "整理" not in stored and "机主" not in stored)
