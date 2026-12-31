@@ -2,9 +2,11 @@
 //! slot, an item one model call. The Host picks what is due, writes each call's input, reads its reply and applies it;
 //! the official plugin only keeps the clock, groups similar facts from their numbers and asks the model.
 mod apply;
+mod audience;
 mod facts;
 mod material;
 mod output;
+mod taken;
 
 use super::{layers, rank, scope};
 use crate::{Result, identity::new_id, settings};
@@ -15,6 +17,8 @@ use output::Invalid;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+#[allow(unused_imports)] // The import calls it from a branch of its own.
+pub(crate) use taken::taken_over;
 
 /// Facts of one partition a page compares; the changed and the newest come first.
 const PARTITION: usize = 1500;
@@ -202,16 +206,12 @@ async fn plan_batches(db: &mut SqliteConnection, run: &str) -> Result<usize> {
         .batches
         .saturating_sub(count(db, run, "reflect").await?);
     let rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT e.entry_id,max(coalesce(c.through,0),f.event) AS after FROM memory_upkeep_floor f JOIN events e ON e.id>f.event
-         JOIN entries n ON n.id=e.entry_id AND n.closed_at IS NULL
-         JOIN persons p ON p.id=e.raw_actor AND p.enabled JOIN persons r ON r.id=coalesce(p.current_root,p.id) AND r.enabled
-         LEFT JOIN memory_upkeep_cursors c ON c.entry=e.entry_id
-         WHERE e.id>coalesce(c.through,0) AND json_extract(e.envelope,'$.kind')='message'
-          AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
-          AND NOT EXISTS(SELECT 1 FROM memory_upkeep_items i WHERE i.run=?5 AND i.kind='reflect' AND i.work=e.entry_id||':'||max(coalesce(c.through,0),f.event))
+        &format!("SELECT e.entry_id,coalesce(c.through,0) AS after FROM {} LEFT JOIN memory_upkeep_cursors c ON c.entry=e.entry_id
+         WHERE e.id>coalesce(c.through,0) AND {} AND {}
+          AND NOT EXISTS(SELECT 1 FROM memory_upkeep_items i WHERE i.run=?5 AND i.kind='reflect' AND i.work=e.entry_id||':'||coalesce(c.through,0))
          GROUP BY e.entry_id HAVING count(*)>=?1 OR min(e.observed_at)<=unixepoch('subsec')*1000-?3
           OR sum((SELECT coalesce(sum(length(json_extract(j.value,'$.text'))),0) FROM json_each(e.envelope,'$.segments') j WHERE json_extract(j.value,'$.type')='text'))>=?2
-         ORDER BY min(e.observed_at),e.entry_id LIMIT ?4",
+         ORDER BY min(e.observed_at),e.entry_id LIMIT ?4", material::SAID, material::readable(), material::OURS),
     )
     .bind(settings.event_threshold)
     .bind(settings.character_threshold)
@@ -241,17 +241,17 @@ async fn plan_episodes(db: &mut SqliteConnection, run: &str) -> Result<usize> {
         return Ok(0);
     }
     let rows: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT u.number,n.space,CASE WHEN n.scope='private' THEN r.id END FROM memory_distill_pending u JOIN memory_facts f ON f.id=u.id
+        "SELECT u.number,n.space,CASE WHEN n.scope='private' THEN p.id END FROM memory_distill_pending u JOIN memory_facts f ON f.id=u.id
          JOIN entries n ON n.id=f.visibility_entry LEFT JOIN assignments s ON s.id=n.actor_stage LEFT JOIN persons p ON p.id=s.original_person
          LEFT JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE n.scope='group' OR (p.enabled AND r.enabled) ORDER BY u.number",
     )
     .fetch_all(&mut *db)
     .await?;
     let mut rooms: Vec<(Option<String>, Option<String>, Vec<i64>)> = vec![];
-    for (number, space, root) in rows {
-        match rooms.iter_mut().find(|r| r.0 == space && r.1 == root) {
+    for (number, space, person) in rows {
+        match rooms.iter_mut().find(|r| r.0 == space && r.1 == person) {
             Some(room) => room.2.push(number),
-            None => rooms.push((space, root, vec![number])),
+            None => rooms.push((space, person, vec![number])),
         }
     }
     let mut left = settings::get()
@@ -259,12 +259,12 @@ async fn plan_episodes(db: &mut SqliteConnection, run: &str) -> Result<usize> {
         .clusters
         .saturating_sub(count(db, run, "distill").await?);
     let mut queued = 0;
-    for (space, root, facts) in rooms {
+    for (space, person, facts) in rooms {
         if left == 0 {
             break;
         }
         let work = scope::hash(&json!(facts));
-        let subject = json!({"space":space,"root":root,"facts":facts});
+        let subject = json!({"space":space,"person":person,"facts":facts});
         if enqueue(db, run, "distill", &work, &subject).await? {
             left -= 1;
             queued += 1;
@@ -375,7 +375,7 @@ pub(crate) async fn partitions(
         .collect();
     let mut groups: BTreeMap<String, Vec<Compared>> = BTreeMap::new();
     for fact in facts.into_values() {
-        if fact.partition.as_str() <= after {
+        if fact.partition.as_str() <= after || !fact.heard {
             continue;
         }
         let vector = vectors.remove(&fact.number);

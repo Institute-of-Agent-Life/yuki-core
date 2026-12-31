@@ -35,11 +35,14 @@ CREATE TABLE memory_upkeep_operations(
 -- The signature a fact had when a Dream last looked at it, and when its group was last asked about.
 CREATE TABLE memory_upkeep_checkpoints(fact TEXT PRIMARY KEY NOT NULL REFERENCES memory_facts(id), signature TEXT NOT NULL,
  tried_at TEXT);
--- What reflection has read of each conversation. Messages from before this reader are not read back.
+-- What reflection has read of each conversation. failing is the last message of a batch whose replies could not be used,
+-- failures how many of them.
 CREATE TABLE memory_upkeep_cursors(entry TEXT PRIMARY KEY NOT NULL REFERENCES entries(id), through INTEGER NOT NULL,
- failures INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE memory_upkeep_floor(one INTEGER PRIMARY KEY CHECK(one=1), event INTEGER NOT NULL);
-INSERT INTO memory_upkeep_floor SELECT 1,coalesce(max(id),0) FROM events;
+ failing INTEGER, failures INTEGER NOT NULL DEFAULT 0);
+-- Messages above `after` up to `through` that reflection never reads: those from before this reader, and what each import
+-- brought. They say nothing of what was read of the messages around them.
+CREATE TABLE memory_upkeep_taken(after INTEGER PRIMARY KEY, through INTEGER NOT NULL CHECK(through>=after));
+INSERT INTO memory_upkeep_taken SELECT 0,coalesce(max(id),0) FROM events;
 
 -- The marks of unread episodes, as migration 0091 makes them where it is present.
 CREATE TABLE IF NOT EXISTS memory_distill_unread(fact TEXT PRIMARY KEY NOT NULL REFERENCES memory_facts(id));

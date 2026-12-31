@@ -1417,6 +1417,62 @@ async fn a_command_open_before_a_disable_stays_refused_after_a_quick_enable() {
     );
 }
 
+/// What an import brought is neither reflected on nor organised again, and what was said here before it still is.
+#[tokio::test]
+async fn an_import_is_taken_over_without_touching_what_was_here() {
+    use crate::memory::upkeep::{self, Claim};
+    let (_temp, mut driver, readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    sqlx::raw_sql(
+        "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+          SELECT 2,source_scope,'old',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,'{\"kind\":\"message\",\"text\":\"brought\"}',mentions FROM events WHERE id=1;
+         INSERT INTO executions(id,source,original_actor,state) VALUES('run',2,'00000000-0000-4000-8000-000000000088','running');
+         INSERT INTO memory_facts(id,kind,person,visibility,fact_key,created_execution,status) VALUES
+          ('one','person','00000000-0000-4000-8000-000000000088','subject','drink','run','active'),
+          ('two','person','00000000-0000-4000-8000-000000000088','subject','drink','run','active');
+         INSERT INTO memory_versions(fact,revision,body,confidence,execution) SELECT id,1,'likes green tea',0.9,'run' FROM memory_facts;
+         INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote)
+          SELECT id,'event','2','v'||id,'private','00000000-0000-4000-8000-000000000088','run',2,'brought' FROM memory_facts;
+         INSERT INTO upgrade_vector_holds SELECT id,revision FROM memory_facts;",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let slots = ["2026-01-01:04".to_owned()];
+    upkeep::taken_over(conn, 1, &slots, &slots).await.unwrap();
+    let used: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind,state FROM memory_upkeep_runs WHERE slot='2026-01-01:04' ORDER BY kind",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    let ended = |kind: &str| (kind.to_owned(), "completed".to_owned());
+    assert_eq!(used, [ended("dream"), ended("reflection")]);
+    let open = async |conn: &mut sqlx::SqliteConnection, kind: &str| {
+        let opened = upkeep::open(conn, "memory", kind).await.unwrap();
+        opened["run"].as_str().unwrap().to_owned()
+    };
+    let run = open(&mut *conn, "reflection").await;
+    let claim = upkeep::claim(conn, "memory", &run, "Yuki", "Asia/Shanghai", None)
+        .await
+        .unwrap();
+    let Claim::New(_, prepared) = claim else {
+        panic!("the message from before the import is still due")
+    };
+    let read = prepared.input.to_string();
+    assert!(read.contains("canary") && !read.contains("brought"));
+    let run = open(&mut *conn, "dream").await;
+    upkeep::claim(conn, "memory", &run, "Yuki", "Asia/Shanghai", None)
+        .await
+        .unwrap();
+    let due = upkeep::partitions(conn, "memory", &run, "", None)
+        .await
+        .unwrap();
+    assert!(due.is_empty());
+    readers.close().await;
+}
+
 /// A night's consolidation on the real schema: planned inside one partition, applied once, and taken back.
 #[tokio::test]
 async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
