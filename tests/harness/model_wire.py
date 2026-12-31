@@ -68,6 +68,13 @@ class Wire(Chain):
             "SELECT 1 FROM executions WHERE id=? AND state IN ('completed','held')", execution))
         return vendor.bodies[1], vendor.bodies[2], execution
 
+    def inspected(self, execution):
+        """Each model request of a turn as the operator is shown it, in order."""
+        return [self.o.op("model", "inspect", logical, name="command operator model inspect <request> succeeds")
+                for logical, in self.o.rows(
+                    "SELECT q.id FROM model_requests q JOIN activations a ON a.id=q.activation "
+                    "WHERE a.execution=? ORDER BY q.rowid", execution)]
+
     def receipts(self, execution):
         """What the model reads of each tool call of a turn, in order."""
         return [row[0] for row in self.o.rows(
@@ -308,7 +315,7 @@ def google(ctx, wire, seen):
 
 
 def completions(ctx, wire, seen):
-    """T3741, the first half of T3743, and T3744."""
+    """T3741, T3743 and T3744."""
     with Vendor(chat()) as vendor:
         with wire.serving(vendor, provider="openai_compatible"):
             cited = {"id": "req-1", "choices": [{"finish_reason": "stop", "message": {
@@ -324,6 +331,15 @@ def completions(ctx, wire, seen):
                              rows[0][1]["cache"], rows[0][1]["reasoning"]),
                       ("completed", "answer", "private", "https://example.com/source", 4, 3))
             ctx.witness(WIRE + "test_chat_reasoning_citations_and_usage[stop]", name)
+
+            cited["choices"][0]["finish_reason"] = "length"
+            state, result, rows, execution = wire.one(vendor, cited)
+            partial = wire.inspected(execution)[0]["incomplete"]
+            short = "the same answer cut at its limit is told as incomplete, with all it said so far"
+            ctx.equal(short, (state, result, partial["status"], partial["content"], partial["reasoning_content"],
+                              partial["citations"][0]["url"], rows[0][1]["cache"], rows[0][1]["reasoning"]),
+                      ("held", None, "incomplete", "answer", "private", "https://example.com/source", 4, 3))
+            ctx.witness(WIRE + "test_chat_reasoning_citations_and_usage[length]", short)
 
             signed = chat(calls=[call("call-1", "yuki", {"command": "help"})])
             signed["choices"][0]["message"]["reasoning_details"] = [{"type": "reasoning.encrypted", "data": "signed"}]
@@ -385,13 +401,19 @@ def searching(ctx, wire, seen):
             state, result, rows, _ = wire.one(vendor, paused, found)
             first, later = vendor.bodies
     seen["search"] = {"failed": events, "found": result}
-    # Not a witness of T3751: the Rust turn does not name the search's query on the event of its second answer.
     resumed = "a paused Claude search goes on from its own blocks, in a second request with its own counts"
     ctx.equal(resumed, (state, first["tools"][-1], later["messages"][-1], result["text"], result["citations"][0]["url"],
                         [[usage.get(key) for key in ("input", "output")] for _, usage, _ in rows]),
               ("completed",
                {"type": "web_search_20250305", "name": "web_search", "cache_control": {"type": "ephemeral"}},
                {"role": "assistant", "content": [asked]}, "Launched today.", url, [[15, 1], [7, 4]]))
+    (_, before, _), (_, usage, _) = rows
+    event = result["native_events"][0]
+    whole = "the resumed search is told with the question it was asked, and both answers with all their counts"
+    ctx.equal(whole, (event["id"], event["query"], event["content"][0]["encrypted_content"],
+                      [usage.get(key) for key in ("cache", "total", *CREATED)], before["total"], len(vendor.bodies)),
+              ("srvtoolu_1", "recent launch", "opaque-result", [5, 11, 0, 0, 0], 16, 2))
+    ctx.witness(WIRE + "test_claude_native_search_pause_requires_explicit_continuation", resumed, whole)
 
 
 def deepseek(ctx, wire, seen, refused):

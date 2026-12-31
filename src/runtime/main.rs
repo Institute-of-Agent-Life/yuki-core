@@ -646,7 +646,8 @@ impl Runner {
         let mut children = self.active.values().filter(|job| job.child).count();
         let rows=sqlx::query(&format!("SELECT x.id,l.lane,x.source IS NOT NULL AS foreground,EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work WHERE r.execution=x.id AND w.parent IS NOT NULL) AS child FROM executions x JOIN main_turns t ON t.execution=x.id JOIN main_work_lanes l ON l.execution=x.id WHERE x.state IN ('pending','running')
           AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions suspended WHERE suspended.work=x.work_id) AND t.ready_after<=?1 AND NOT (?2 AND child) AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
-          WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions paused WHERE paused.work=p.work_id)) AND t.conversation NOT IN({}) ORDER BY t.rowid LIMIT 32",crate::commands::wishes::OWED))
+          WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions paused WHERE paused.work=p.work_id)
+            AND NOT EXISTS(SELECT 1 FROM work_runs q JOIN work_nodes n ON n.id=q.work WHERE q.execution=p.id AND n.status='queued' AND prior.ready_after>?1)) AND t.conversation NOT IN({}) ORDER BY t.rowid LIMIT 32",crate::commands::wishes::OWED))
           .bind(timestamp).bind(children>=most).fetch_all(self.store.readers()).await?;
         for row in rows {
             let exec: String = row.try_get("id")?;

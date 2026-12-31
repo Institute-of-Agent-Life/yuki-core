@@ -53,7 +53,7 @@ def emitted(value, number):
 
 class Vendor(Recorder):
     """A model endpoint that answers without the case. Each request takes one step of the script, the last one
-    repeats: a status, a body, (status, body), CUT for a body that ends in the middle, HOLD for no answer until
+    repeats: a status, a body, (status, body), (status, body, headers), CUT for a body that ends in the middle, HOLD for no answer until
     the case releases it. `reply`, given instead, makes a step from the request."""
 
     def __init__(self, *script, reply=None):
@@ -105,9 +105,9 @@ class Vendor(Recorder):
                 whole = json.dumps(chat()).encode()
                 answer.put((whole[:len(whole) // 2], len(whole) - len(whole) // 2))
             else:
-                status, body = step if isinstance(step, tuple) else (200, step) if isinstance(step, dict) else (
+                status, body, *told = step if isinstance(step, tuple) else (200, step) if isinstance(step, dict) else (
                     step, {"error": {"code": "synthetic"}})
-                answer.put((body, 0, status))
+                answer.put((body, 0, status, *told))
 
 
 def refused_url():

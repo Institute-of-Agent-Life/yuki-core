@@ -17,6 +17,9 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
         "../../../protocol/baseline-v4/admin-openapi.json"
     ))
     .expect("fixed v4 Admin schema");
+    // The fixture is older than the chains; 4.2.1's document has them (oracle admin_api/model_models.py).
+    api["components"]["schemas"]["ModelDocument"]["properties"]["fallbacks"] = json!({
+        "type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}});
     // Keep the v4 fixture intact. Yuki 704dd0b domain/audio.py defines the
     // persisted ASR protocol names independently of chat and runtime support.
     let fields = &mut api["components"]["schemas"]["ASRConnection"]["properties"];
@@ -137,8 +140,11 @@ impl Catalog {
                 })
                 .collect(),
         );
+        if public["fallbacks"].is_null() {
+            public["fallbacks"] = json!({});
+        }
         validate_document(&public)?;
-        let fallbacks = fallbacks(&raw, &public)?;
+        let fallbacks = fallbacks(&public)?;
         Ok(Self {
             original,
             public,
@@ -154,6 +160,17 @@ impl Catalog {
             && let Some(original) = self.raw["routes"].get("conversation_compaction")
         {
             effective["routes"]["conversation_compaction"] = original.clone();
+        }
+        // An older client does not know the field; only a value it gives, an empty one too, changes
+        // what is saved (oracle admin/config_files.py).
+        if effective["fallbacks"].is_null() {
+            effective["fallbacks"] = self.raw["fallbacks"].clone();
+        }
+        if effective["fallbacks"]
+            .as_object()
+            .is_some_and(Map::is_empty)
+        {
+            effective["fallbacks"] = Value::Null;
         }
         let mut root = Item::Table(self.original.as_table().clone());
         patch_schema(&mut root, &effective, schema("ModelDocument"))?;
@@ -484,11 +501,10 @@ fn validate_document(document: &Value) -> Result<()> {
     Ok(())
 }
 
-/// The fixed v4 Admin document has no field for a chain, so it lives in the TOML's own
-/// `[fallbacks]` table, which an Admin save keeps as it keeps every unknown table.
-fn fallbacks(raw: &Value, public: &Value) -> Result<BTreeMap<String, Vec<String>>> {
+/// The chains of the document's `[fallbacks]` table, each one that could work.
+fn fallbacks(public: &Value) -> Result<BTreeMap<String, Vec<String>>> {
     let mut chains = BTreeMap::new();
-    let Some(table) = raw.get("fallbacks") else {
+    let Some(table) = public.get("fallbacks") else {
         return Ok(chains);
     };
     let profiles = public["profiles"].as_object().ok_or("validation_error")?;
@@ -623,18 +639,30 @@ mod tests {
     }
 
     #[test]
-    fn fallbacks_stay_outside_the_admin_document_and_survive_its_save() {
+    fn fallbacks_are_part_of_the_admin_document_and_survive_a_save_without_them() {
         let chained = ORIGINAL.replace(
             "[routes]",
             "[profiles.backup]\nprovider = 'fixture'\nbase_url = 'http://127.0.0.1:12002/v1'\nmodel = 'backup'\ntimeout_seconds = 30.0\nmax_retries = 0\ndefault_temperature = 0.1\ndefault_max_output_tokens = 128\ncapabilities = ['tools']\n\n[fallbacks]\nchat_agent = ['backup'] # chain annotation\n\n[routes]",
         );
         let original = Catalog::parse(&chained).unwrap();
-        assert!(original.public.get("fallbacks").is_none());
+        assert_eq!(
+            original.public["fallbacks"],
+            json!({"chat_agent":["backup"]})
+        );
         assert_eq!(original.fallbacks["chat_agent"], ["backup"]);
         let mut public = original.public.clone();
         public["profiles"]["primary"]["model"] = json!("after");
-        let saved = original.patch(&public).unwrap();
-        assert!(saved.contains("chat_agent = ['backup'] # chain annotation"));
+        // What an older client sends, which knows no chains.
+        let mut older = public.clone();
+        older.as_object_mut().unwrap().remove("fallbacks");
+        for sent in [&public, &older] {
+            let saved = Catalog::parse(&chained).unwrap().patch(sent).unwrap();
+            assert!(saved.contains("chat_agent = ['backup'] # chain annotation"));
+        }
+        let mut cleared = public.clone();
+        cleared["fallbacks"] = json!({});
+        let saved = original.patch(&cleared).unwrap();
+        assert!(Catalog::parse(&saved).unwrap().fallbacks.is_empty());
         // Removing a profile a chain names is refused, not silently dropped from the chain.
         let original = Catalog::parse(&chained).unwrap();
         let mut public = original.public.clone();

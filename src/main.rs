@@ -231,6 +231,7 @@ async fn health(State(store): State<store::Store>) -> Json<serde_json::Value> {
     let (_, vector_running) = worker("memory_vectors");
     health["runtime_work"] = store.active_turns.runtime_status(work, work_running);
     health["plugin_system_enabled"] = json!(store.host.is_some());
+    health["llm_configured"] = json!(model::profile_store::runtime::configured(&store).await);
     health["web_configured"] = json!(
         store
             .main

@@ -592,6 +592,7 @@ impl Hub {
                             bytes,
                             complete: false,
                             late: false,
+                            retry_after: None,
                         },
                         exchange => exchange,
                     })
