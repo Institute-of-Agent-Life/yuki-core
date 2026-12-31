@@ -236,6 +236,7 @@ async fn first_message(conn: &mut SqliteConnection, wait: &str) -> Result<Option
           WHERE i.event=e.id AND r.work=w.work)
          AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
          AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id)
+         AND NOT EXISTS(SELECT 1 FROM stops_waiting stop WHERE stop.entry=e.entry_id AND stop.event<e.id)
          AND NOT EXISTS(SELECT 1 FROM memory_command_events WHERE event=e.id)
          AND NOT EXISTS(SELECT 1 FROM message_readings WHERE event=e.id AND ask!='chat')
          ORDER BY e.id LIMIT 100",
@@ -266,7 +267,7 @@ async fn first_event(
     external_source: Option<&str>,
 ) -> Result<Option<i64>> {
     let observed: Option<i64> = sqlx::query_scalar("SELECT e.id FROM work_waits w JOIN work_nodes n ON n.id=w.work JOIN events e ON e.entry_id=n.entry AND e.id>w.since_event JOIN accepted_sources s ON s.event_id=e.id JOIN persons p ON p.id=e.raw_actor AND p.enabled JOIN persons owner ON owner.id=n.principal AND owner.enabled JOIN assignments a ON a.id=e.actor_stage AND a.status='active' JOIN assignments b ON b.id=e.bot_stage AND b.status='active' JOIN entries d ON d.id=e.entry_id AND d.closed_at IS NULL WHERE w.id=? AND w.generation=coalesce((SELECT generation FROM main_windows WHERE conversation=n.entry),1)
-     AND coalesce(p.current_root,p.id)=coalesce(owner.current_root,owner.id) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM memory_command_events WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM message_readings WHERE event=e.id AND ask!='chat')
+     AND coalesce(p.current_root,p.id)=coalesce(owner.current_root,owner.id) AND NOT EXISTS(SELECT 1 FROM stops_waiting stop WHERE stop.entry=e.entry_id AND stop.event<e.id) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM memory_command_events WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM message_readings WHERE event=e.id AND ask!='chat')
      AND (?4 IS NULL OR json_extract(e.envelope,'$.external_source')=?4) AND EXISTS(SELECT 1 FROM host_ingress h JOIN host_installations inst ON inst.plugin=h.plugin AND inst.enabled WHERE h.event=e.id AND h.plugin=?2 AND h.accepted AND json_extract(e.envelope,'$.kind')=?3) ORDER BY e.id LIMIT 1")
         .bind(wait).bind(plugin).bind(kind).bind(external_source).fetch_optional(&mut *conn).await?;
     let notification: Option<i64> = sqlx::query_scalar(
@@ -581,14 +582,9 @@ pub async fn settle(conn: &mut SqliteConnection, exec: &str, logical: &str) -> R
         .bind(&id)
         .fetch_one(&mut *conn)
         .await?;
-    // What somebody told or asked the Work while it decided to wait is read before it waits.
-    let unread: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_mail m WHERE m.work=?1 AND m.body IS NOT NULL
-        AND m.id>coalesce((SELECT watermark FROM work_consumption WHERE work=?1),0)
-        AND (m.kind IN('question','instruction','human_answer','reply','operator_control') OR (m.kind='message'
-          AND EXISTS(SELECT 1 FROM work_runs p JOIN work_nodes n ON n.parent=p.work WHERE p.execution=m.origin_execution AND n.id=?1))))")
-        .bind(&work)
-        .fetch_one(&mut *conn)
-        .await?;
+    // Whatever came for the Work while it decided to wait is read before it waits (upstream
+    // `_business_input_clause`): more results than one request takes would else lie there unread.
+    let unread = super::has_mail(conn, exec).await?;
     if unread {
         sqlx::query("UPDATE work_waits SET state='cancelled' WHERE id=?")
             .bind(&id)
@@ -688,6 +684,32 @@ mod tests {
             assert_eq!(
                 first_message(db, "wait").await?,
                 Some((3, "direct:3".into()))
+            );
+            // Talk of a group behind a stop that has not been carried out is left to it.
+            sqlx::raw_sql(
+                "INSERT INTO work_nodes(id,root,owner_execution,principal,entry,budget,profile,goal,status,updated)
+                  SELECT 'here','here','turn-1',principal,'group','here','{}','fixture','active',1
+                  FROM work_nodes WHERE id='work-1';
+                 INSERT INTO work_waits(id,work,execution,logical,operation,mode,generation,since_event,created,state)
+                  VALUES('talk','here','turn-1','l','p','any',1,1,1,'armed');
+                 INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,
+                   occurred_at,observed_at,envelope,mentions)
+                  SELECT n.id,'fixture',n.id,'group',account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,
+                   json_set(envelope,'$.space','[\"qq\",\"qq\",\"700\"]','$.segments[0].text',n.words),'[]'
+                  FROM events JOIN (SELECT 8 AS id,'/ai stop' AS words UNION SELECT 9,'open talk') n WHERE events.id=1;
+                 INSERT INTO accepted_sources VALUES(8),(9);
+                 INSERT INTO chat_commands(event,execution,state,stop) VALUES(8,'turn-1','pending','asked');
+                 INSERT INTO memory_command_events(event,execution) VALUES(8,'turn-1');",
+            )
+            .execute(&mut *db)
+            .await?;
+            assert_eq!(first_message(db, "talk").await?, None);
+            sqlx::query("UPDATE chat_commands SET state='done',stop='done'")
+                .execute(&mut *db)
+                .await?;
+            assert_eq!(
+                first_message(db, "talk").await?,
+                Some((9, "event:9".into()))
             );
             Ok(())
         })
