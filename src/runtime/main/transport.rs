@@ -760,7 +760,13 @@ pub async fn run(
                 next: Some(chain::route(cfg, entry)?),
             },
         )
-        .await?;
+        .await;
+        if let Err(error) = &permit
+            && error.is::<crate::context::compact_public::job::Withdrawn>()
+        {
+            continue;
+        }
+        let permit = permit?;
         if permit["dispatch_now"] != true {
             return Err("original model request already dispatched".into());
         }

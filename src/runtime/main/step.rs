@@ -168,6 +168,10 @@ pub async fn prepare(
                             .flatten()
                             .is_none()
                     }) {
+                        // What a session asked for is not done once another has begun.
+                        if left(conn, exec).await? {
+                            return hold(conn, exec, "window_reset").await;
+                        }
                         let admitted = admit(conn, cfg, exec, &actor, &logical).await?;
                         return Ok(json!({"pair":logical,"actor":actor,"admitted":admitted}));
                     }
@@ -509,6 +513,17 @@ fn retool(
         };
     }
     Ok(())
+}
+
+/// Whether an ordinary turn belongs to a session that is over. Work ends by its own state.
+async fn left(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM main_turns t JOIN executions x ON x.id=t.execution JOIN main_windows w ON w.conversation=t.conversation
+         WHERE t.execution=? AND x.work_id IS NULL AND x.origin IS NULL AND w.generation<>t.window)",
+    )
+    .bind(exec)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Whether the Host admits this private request into a Work before the batch is paired: its first

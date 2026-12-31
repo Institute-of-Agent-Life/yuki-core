@@ -263,6 +263,12 @@ pub(super) async fn run(
             domain::settled(&mut reader, &who.actor, &who.request()).await?
         };
         if let Some(mut result) = first {
+            // A model file's save keeps its whole answer, with the change to put on record.
+            if found.family.name == "model"
+                && let Some(answer) = super::models::resumed(&call).await?
+            {
+                return Ok(answer);
+            }
             if let Some(fields) = result.as_object_mut() {
                 fields.remove("code");
             }
@@ -942,7 +948,11 @@ async fn health_row(call: &Call<'_>, name: &str) -> Result<String> {
 }
 
 async fn vectors(call: &Call<'_>, task: crate::memory::embedding::Task) -> Result<Value> {
-    let request = call.who.request();
+    // A repeat of the paid one in the same message is the first, and gets its answer.
+    let request = match task {
+        crate::memory::embedding::Task::Rebuild => call.who.once("memory embedding rebuild"),
+        _ => call.who.request(),
+    };
     crate::memory::embedding::manage(call.store, call.authority(), request, task).await
 }
 

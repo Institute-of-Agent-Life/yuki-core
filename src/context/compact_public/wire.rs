@@ -109,7 +109,10 @@ pub(super) fn opaque(p: Protocol, body: &Value) -> bool {
                     || part["thought"] == true
             });
         }
-        !p.is_chat() && (m["type"] == "reasoning" || m.get("encrypted_content").is_some())
+        if p.is_chat() {
+            return crate::model::ask::own_chat(m);
+        }
+        m["type"] == "reasoning" || m.get("encrypted_content").is_some()
     })
 }
 fn normalized_tools(p: Protocol, body: &Value) -> Vec<Value> {

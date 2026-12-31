@@ -302,6 +302,12 @@ async fn prepare(
     images::compile(service, &catalog, &keys, &configurations)?;
     let connections = connection_identity(&catalog.public, &keys);
     let audit = new_id(db).await?;
+    let mut answer = control_body["answer"].clone();
+    if kind == Kind::Edit && answer["detail"].is_array() {
+        for (index, whole) in catalog.added(&answer["detail"]) {
+            answer["detail"][index]["whole"] = json!(whole);
+        }
+    }
     let record = Record {
         version: 2,
         target: service.target.clone(),
@@ -310,7 +316,7 @@ async fn prepare(
         source_person: actor.source_person.clone(),
         chat: (kind == Kind::Edit).then(|| Chat {
             request: id.clone(),
-            answer: control_body["answer"].clone(),
+            answer,
         }),
         plan: Some(plan.plan()),
         configurations,
@@ -837,6 +843,22 @@ pub(crate) async fn edit(store: &Store, authority: Authority, body: Value) -> Re
 /// What an earlier run of this chat request saved, with the answer it had.
 pub(crate) async fn resume(store: &Store, authority: Authority, id: String) -> Result<Value> {
     invoke(store, Request::Resume(authority, id)).await
+}
+
+/// At every start, whether a model file is configured or not: take the bytes an earlier version kept in the
+/// database out of it, and cut the log that still has them.
+pub(crate) async fn clear(data: &Path, file: Option<&Path>) -> Result<()> {
+    let root = match file {
+        Some(file) => {
+            let file = data.join(file);
+            let root = file.parent().map(Root::open).transpose();
+            root.ok()
+                .flatten()
+                .filter(|root| root.writable().unwrap_or(false))
+        }
+        None => None,
+    };
+    recovery::clear(data, root.as_ref()).await
 }
 
 /// Before the file is read at a start: end what the last process left of a chat edit, take the bytes an
