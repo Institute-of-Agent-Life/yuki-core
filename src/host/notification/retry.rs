@@ -48,17 +48,16 @@ pub(super) async fn refused(
         return away(db, publication, ordinal).await;
     }
     let refused = refuse(db, publication, ordinal, category).await?;
-    // The deliveries after one that a closed group, or a target nobody may write to any more, failed
-    // never start, since each waits for the one before it to be confirmed: they are refused by the
-    // same rule now. One already on the wire still waits for its own receipt.
-    let failed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=? AND ordinal=? AND state IN('failed','unknown'))",
+    // Each delivery goes out by itself, but all of a publication have one target: what ended one ends those after
+    // it now. One already on the wire still waits for its own receipt.
+    let ended: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=? AND ordinal=? AND state IN('failed','unknown','cancelled'))",
     )
     .bind(publication)
     .bind(ordinal)
     .fetch_one(&mut *db)
     .await?;
-    if failed {
+    if ended {
         let later: Vec<i64> = sqlx::query_scalar(
             "SELECT ordinal FROM notification_deliveries WHERE publication=? AND ordinal>? AND state='pending' ORDER BY ordinal",
         )
@@ -149,9 +148,6 @@ async fn refuse(
         return Ok(Value::Null);
     }
     if !untouched(db, row.get("execution"), row.get("operation")).await? {
-        if category != "group_closed" {
-            return Ok(Value::Null);
-        }
         return stopped(
             db,
             publication,
@@ -174,16 +170,27 @@ async fn refuse(
         "target_grant_revoked" | "canonical_owner_mismatch" | "canonical_owner_disabled"
     ) {
         // Nobody may have it: that is no attempt to tell them, so none is counted.
-        sqlx::query("UPDATE notification_deliveries SET state='failed' WHERE publication=? AND ordinal=? AND state='pending'")
+        sqlx::query("UPDATE notification_deliveries SET state=? WHERE publication=? AND ordinal=? AND state='pending'")
+            .bind(ending(category))
             .bind(publication)
             .bind(ordinal)
             .execute(&mut *db)
             .await?;
     }
-    super::writer::delivered(db, publication, ordinal, "failed").await
+    super::writer::delivered(db, publication, ordinal, ending(category)).await
 }
 
-/// A started notification whose group closed, or whose attempts are used up: what went out settles from its own
+/// How a delivery nobody sent ends: one whose target may not be written to any more is cancelled (upstream
+/// `notification_repository.py`, `revoke_target`), any other failed.
+fn ending(category: &str) -> &'static str {
+    if category == "target_grant_revoked" {
+        "cancelled"
+    } else {
+        "failed"
+    }
+}
+
+/// A started notification whose target is closed to it, or whose attempts are used up: what went out settles from its own
 /// receipts, and only the parts never dispatched are refused. A part still on the wire has no receipt yet, so the
 /// delivery waits for it; nothing is left pending once it has one.
 async fn stopped(
@@ -240,7 +247,12 @@ async fn stopped(
     if !terminal(&state) {
         return Ok(Value::Null);
     }
-    super::writer::delivered(db, publication, ordinal, &state).await
+    let state = if state == "failed" {
+        ending(category)
+    } else {
+        state.as_str()
+    };
+    super::writer::delivered(db, publication, ordinal, state).await
 }
 
 pub(crate) async fn read(db: &mut SqliteConnection, id: i64) -> Result<Value> {

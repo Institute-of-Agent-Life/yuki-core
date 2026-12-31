@@ -106,7 +106,7 @@ pub(crate) async fn confirmed_text(
 ) -> Result<Option<String>> {
     let Some(r)=sqlx::query(
         "SELECT p.actor,p.entry,p.stage,p.scope,p.window,anchor.event,
-                CASE p.scope WHEN 'private' THEN dst.original_person ELSE space.id END AS subject
+                CASE p.scope WHEN 'private' THEN (SELECT coalesce(who.current_root,who.id) FROM persons who WHERE who.id=dst.original_person) ELSE space.id END AS subject
          FROM social_plans p JOIN operations o ON o.namespace=p.namespace AND o.operation_id=p.operation_id
          JOIN social_parts s ON s.namespace=p.namespace AND s.operation_id=p.operation_id AND s.ordinal=0
          JOIN social_outbound ack ON ack.namespace=s.namespace AND ack.child=s.child AND ack.entry=p.entry AND ack.stage=p.stage
@@ -178,7 +178,7 @@ pub(crate) async fn confirmed_parts(
 ) -> Result<Option<String>> {
     let rows=sqlx::query(
         "SELECT p.actor,p.entry,p.stage,p.scope,p.window,s.ordinal,s.child,s.wire_action,
-         CASE p.scope WHEN 'private' THEN dst.original_person ELSE space.id END AS subject,
+         CASE p.scope WHEN 'private' THEN (SELECT coalesce(who.current_root,who.id) FROM persons who WHERE who.id=dst.original_person) ELSE space.id END AS subject,
          d.event,d.body,v.id AS artifact,v.filename,v.digest,v.size,v.kind,
          (SELECT count(*) FROM social_parts all_parts WHERE all_parts.namespace=p.namespace AND all_parts.operation_id=p.operation_id) AS planned
          FROM social_plans p

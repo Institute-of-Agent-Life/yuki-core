@@ -44,7 +44,7 @@ def inventory(public):
 
 
 def launch():
-    import win_backend_focus as backend
+    import w17_pack
     import win_docker as win
     from v4.intake_main import BOOK, verify_book
 
@@ -57,25 +57,21 @@ def launch():
 
     args = p.parse_args()
     verify_book(BOOK)
-    args.carry_uv = False
-    args.ext_tree = args.ext.resolve()
-    args.host_commit, args.cards, args.delta = "HEAD", [], False
     with win.Journal(win.HISTORY) as history, io.BytesIO() as stream:
-        source = backend.pack(args.core.resolve(), args, stream)
-        check(not source["extension"]["dirty"], "expected a clean EXT candidate")
+        source = w17_pack.pack(args.core.resolve(), args.ext.resolve(), stream, args.preparation)
         candidate = dict(CORE=source["host_commit"], EXT=source["extension"]["commit"],
-                         DESK=backend.git(args.desk, "rev-parse", "HEAD^{commit}").decode().strip())
+                         DESK=w17_pack.git(args.desk, "rev-parse", "HEAD^{commit}").decode().strip())
         name = "audit/public-coverage.json"
         raw = (BOOK / name).read_bytes()
-        check(raw == backend.git(args.core, "show", candidate["CORE"] + ":docs/taskbook/main/" + name),
+        check(raw == w17_pack.git(args.core, "show", candidate["CORE"] + ":docs/taskbook/main/" + name),
               "unmatched chat contract")
         inventory(json.loads(raw))
         with zipfile.ZipFile(stream, "a", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("w17_chat.py", Path(__file__).read_bytes())
             archive.writestr("public-coverage.json", raw)
-            peer = backend.git(args.core, "show", candidate["CORE"] + ":tests/peers/onebot/peer.py")
+            peer = w17_pack.git(args.core, "show", candidate["CORE"] + ":tests/peers/onebot/peer.py")
             archive.writestr("peer.py", peer)
-            archive.writestr("chat-source.json", json.dumps(dict(candidate=candidate, upstream=backend.YUKI,
+            archive.writestr("chat-source.json", json.dumps(dict(candidate=candidate, upstream=w17_pack.YUKI,
                 peer_sha256=sha(peer), inventory_sha256=sha(raw), driver_sha256=sha(Path(__file__).read_bytes()))))
         digest = sha(stream.getvalue())
         extract = ("import hashlib,io,sys,zipfile; data=sys.stdin.buffer.read(); "
@@ -2081,6 +2077,7 @@ for line in sys.stdin.buffer:
 def stickers(trial, scene):
     """`sticker` asks the plugin that keeps the collections, and says so when there is none."""
     host, admin = scene.host, "/ai admin sticker"
+    host.env["PLUGIN_SYSTEM_ENABLED"] = "true"  # Off by default, as upstream (config.py:251).
 
     def ask(text="", **kw):
         return scene.answer(scene.send((admin + " " + text).strip(), **kw)["event"])
@@ -2133,7 +2130,7 @@ def plugins(trial, scene):
     from backend_lifecycle import wait
 
     host, actor = scene.host, scene.actor
-    host.env["CLI_CHAT_QQ"] = key()
+    host.env.update(CLI_CHAT_QQ=key(), PLUGIN_SYSTEM_ENABLED="true")  # Off by default, as upstream (config.py:251).
     with host.running():
         host.op("person", "set-admin", actor, "true")
         first = scene.send("/ai ping")["event"]
@@ -2832,7 +2829,7 @@ def skills(trial, binary, ext, folder):
 
 
 def scenarios(root, source, lease):
-    import driver
+    import w17_pack
     sys.path.insert(0, str(root / "ext/ci/v4"))
     from assembled_backend import Candidate
     pin = json.loads((root / "chat-source.json").read_bytes())
@@ -2840,7 +2837,7 @@ def scenarios(root, source, lease):
     public = json.loads(raw)
     check(pin["candidate"]["EXT"] == source["extension"]["commit"]
           and pin["candidate"]["CORE"] == source["host_commit"]
-          and pin["upstream"] == public["commit"] == driver.YUKI
+          and pin["upstream"] == public["commit"] == w17_pack.YUKI
           and pin["inventory_sha256"] == sha(raw) and pin["driver_sha256"] == sha(Path(__file__).read_bytes()),
           "mixed chat candidate")
     check(sha((root / "peer.py").read_bytes()) == pin["peer_sha256"], "unmatched OneBot peer")
@@ -2854,7 +2851,7 @@ def scenarios(root, source, lease):
     (Path(os.environ["CARGO_HOME"]) / "config.toml").write_text(
         '[source.crates-io]\nreplace-with = "rsproxy-sparse"\n[source.rsproxy-sparse]\n'
         'registry = "sparse+https://rsproxy.cn/index/"\n')
-    driver.build_host(root, source["host_commit"])
+    w17_pack.build_host(root, source["host_commit"])
     pin["host_sha256"] = os.environ["YUKI_HOST_SHA256"]
     guard()
     cmd = ["cargo", "build", "--locked", "--profile", "ci", "--bin", "yuki-setup", "-p", "yuki-setup"]
@@ -2924,7 +2921,6 @@ def scenarios(root, source, lease):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--guest"]:
-        import driver
-        driver.scenarios = scenarios
-        sys.exit(driver.guest(sys.argv[2]))
+        import w17_pack
+        sys.exit(w17_pack.guest(sys.argv[2], scenarios))
     sys.exit(launch())

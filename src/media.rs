@@ -25,7 +25,8 @@ use std::{
 };
 use streamed::Arrived;
 pub(crate) use tools::{
-    View, append_image, changed_files, native_image as append_native_image, perform, withhold,
+    UNSEEN, View, append_image, changed_files, native_image as append_native_image, perform,
+    recheck, withhold,
 };
 
 #[derive(Default, Deserialize, Serialize, Clone)]
@@ -677,7 +678,7 @@ pub(crate) async fn bind_version_sources(
         .bind(&producer)
         .fetch_one(&mut *conn)
         .await?;
-    if crate::privacy::source::execution_erased(conn, &producer, src).await? {
+    if crate::privacy::source::product_erased(conn, &producer, src).await? {
         return Err("original media source expired".into());
     }
     sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?1,e.id FROM events e WHERE e.id IN(SELECT source FROM media_versions WHERE id=?2 UNION SELECT source FROM executions WHERE id=?3 UNION SELECT event FROM main_dependencies WHERE execution=?3)").bind(exec).bind(version).bind(producer).execute(conn).await?;

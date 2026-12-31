@@ -167,4 +167,7 @@ def scenes(ctx):
             ctx.equal("a new message ends her own turn", d.rows(
                 "SELECT x.cancelled FROM self_wakeups s JOIN executions x ON x.origin=s.origin ORDER BY s.rowid"),
                       [(0,), (1,)])
+            ctx.equal("a wake that said its piece completed its Work, and the one a message ended has its Work cancelled", d.rows(
+                "SELECT w.status FROM self_wakeups s JOIN executions x ON x.origin=s.origin JOIN work_nodes w ON w.id=x.work_id"
+                " ORDER BY s.rowid"), [("completed",), ("cancelled",)])
     return {"wakes": d.rows("SELECT person,slot FROM self_wakeups ORDER BY rowid")}

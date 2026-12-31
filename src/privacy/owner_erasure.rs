@@ -42,19 +42,22 @@ pub(super) async fn erase_sources(
             }
         }
     }
+    let roots = serde_json::to_string(&sources)?;
     let sources: Vec<i64> = sqlx::query_scalar(
-        "WITH RECURSIVE erased(id) AS(SELECT value FROM json_each(?) UNION
+        "WITH RECURSIVE erased(id) AS(SELECT value FROM json_each(?1) UNION
          SELECT p.event FROM erased e JOIN notification_sources d ON d.source=e.id
          JOIN notification_publications p ON p.id=d.publication UNION
          SELECT anchor.event FROM erased e JOIN main_dependencies dep ON dep.event=e.id
          JOIN social_outbound o ON o.namespace=dep.execution JOIN personal_deliveries anchor ON anchor.outbound=o.id
-         JOIN participation_held_sources retained ON retained.source=anchor.event UNION
+         JOIN participation_held_sources retained ON retained.source=anchor.event WHERE NOT ?2 UNION
          SELECT anchor.event FROM erased e JOIN executions x ON x.source=e.id
          JOIN social_outbound o ON o.namespace=x.id JOIN personal_deliveries anchor ON anchor.outbound=o.id
-         JOIN participation_held_sources retained ON retained.source=anchor.event)
+         JOIN participation_held_sources retained ON retained.source=anchor.event WHERE NOT ?2)
          SELECT id FROM erased ORDER BY id",
     )
-    .bind(serde_json::to_string(&sources)?)
+    .bind(&roots)
+    // What Yuki said elsewhere outlives the person she said it for; who holds it is still asked to drop it, below.
+    .bind(family.is_some())
     .fetch_all(&mut *conn)
     .await?;
     let canonical = serde_json::to_string(&sources)?;
@@ -100,7 +103,24 @@ pub(super) async fn erase_sources(
         for owner in owners {
             obligations.entry(owner).or_default().push(*event);
         }
-        source::scrub(conn, *event).await?;
+        source::scrub(conn, *event, family).await?;
+    }
+    if family.is_some() {
+        let kept: Vec<(String, i64)> = sqlx::query_as(
+            "WITH gone(event) AS(SELECT value FROM json_each(?1)), said(execution) AS(
+               SELECT x.id FROM gone g JOIN executions x ON x.source=g.event
+               UNION SELECT d.execution FROM gone g JOIN main_dependencies d ON d.event=g.event)
+             SELECT h.owner,h.source FROM said s JOIN social_outbound o ON o.namespace=s.execution
+              JOIN personal_deliveries d ON d.outbound=o.id JOIN participation_held_sources h ON h.source=d.event
+              WHERE h.source NOT IN(SELECT event FROM gone) ORDER BY h.owner,h.source",
+        )
+        .bind(&canonical)
+        .fetch_all(&mut *conn)
+        .await?;
+        for (owner, event) in kept {
+            obligations.entry(owner).or_default().push(event);
+        }
+        crate::social::send::unanswer(conn, watermark).await?;
     }
     // The facts those events erased: every execution that showed one, whatever it depended on.
     source::redact_memory_reads(conn).await?;

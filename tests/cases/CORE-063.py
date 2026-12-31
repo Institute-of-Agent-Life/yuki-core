@@ -28,7 +28,13 @@ from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
 GROUP = json.dumps(["qq", "compact", "700"], separators=(",", ":"))
-UNDECLARED = {"ok": False, "error": "undeclared_tool", "message": "本轮没有声明这个工具，未执行。"}
+
+
+def undeclared(name):
+    """Upstream's services/agent_runner.py `_undeclared`: the name, and nothing more."""
+    return {"ok": False, "error": "tool_not_declared", "message": f"没有名为 {name} 的工具；只调用当前声明的工具。"}
+
+
 # Names an earlier surface declared, each with arguments its own schema accepted. Upstream keeps the
 # first 23 in the read-only RECORDED_TOOL_NAMES map; the rest left without a successor.
 OLD_CALLS = [
@@ -268,7 +274,7 @@ def live(ctx, pinned):
             ctx.equal("every refused call is paired in call order", order, ids)
             retired = []
             for name, args in OLD_CALLS:
-                ctx.equal("old name " + name + " is an undeclared tool", seen["old-" + name], UNDECLARED)
+                ctx.equal("old name " + name + " is an undeclared tool", seen["old-" + name], undeclared(name))
                 retired.append({"name": name, "arguments": args, "result": seen["old-" + name]})
             for key, name, args, field in shapes:
                 result = seen[key]
@@ -376,6 +382,8 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
     wire, answer = owner.wire(model)
     seen, _ = results(wire, {c["id"] for c in calls})
     ctx.write("chain-results.json", {"results": seen, "search_requests": searched})
+    # Of a page over the budget, `data` holds the keys that still fit (capabilities/results.py:463-494).
+    seen["page-1"] = {**(seen["page-1"].get("data") or {}), **seen["page-1"]}
     first_page = seen["page-1"]
     ctx.check("a read_chat page returns its next_cursor as the string the next call takes",
               isinstance(first_page.get("next_cursor"), str) and first_page["next_cursor"] != "")
@@ -424,15 +432,17 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
               (seen["resume-neutral"].get("ok"), seen["resume-neutral"].get("error")),
               (False, "resume_requires_neutral_foreground"))
     long = seen["long"]
-    ctx.check("a truncated result offers read_more", long.get("truncated") is True and isinstance(long.get("read_more"), dict))
-    read_more = long.get("read_more") or {}
+    ctx.check("a truncated result offers read_more", long.get("truncated") is True and bool(long.get("read_more")))
+    # capabilities/results.py:398-402: a list, one read_result call for each place that goes on.
+    read_more = (long.get("read_more") or [{}])[0]
     ctx.check("read_more holds only read_result parameters",
-              set(read_more) <= {"handle", "path", "cursor"} and "handle" in read_more)
+              all(set(item) == {"handle", "path", "cursor"} and item["handle"] == long["artifact_handle"]
+                  for item in long.get("read_more") or [{}]))
     second = [call("page-2", "read_chat", {"limit": 1, "cursor": first_page.get("next_cursor")}),
               call("more", "read_result", read_more)]
     # Over the result budget, the around page is itself behind read_more: read its count there.
     if around.get("truncated") is True:
-        second.append(call("around-after", "read_result", {"handle": (around.get("read_more") or {}).get("handle"),
+        second.append(call("around-after", "read_result", {"handle": around.get("artifact_handle"),
                                                             "path": ["after"]}))
     reply(answer, calls=second)
     wire, answer = owner.wire(model)
@@ -440,10 +450,11 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
     after = more["around-after"].get("value") if "around-after" in more else around.get("after")
     ctx.check("around with context returns the anchor's neighbours", isinstance(after, int) and after >= 1)
     ctx.write("chain-next.json", more)
+    more["page-2"] = {**(more["page-2"].get("data") or {}), **more["page-2"]}
     # Over the result budget a page shows only a preview; the cursor it hands on still moves.
     ctx.check("the next read_chat page continues from the cursor", more["page-2"].get("ok") is not False
-              and (more["page-2"].get("next_cursor"), more["page-2"].get("preview"), more["page-2"].get("events"))
-              != (first_page.get("next_cursor"), first_page.get("preview"), first_page.get("events")))
+              and (more["page-2"].get("next_cursor"), more["page-2"].get("events"))
+              != (first_page.get("next_cursor"), first_page.get("events")))
     ctx.check("read_result reads what read_more named", more["more"].get("ok") is not False)
     following = more["more"].get("next_cursor")
     if following is not None:
@@ -924,7 +935,7 @@ def image_result(ctx):
                                 "windows": ["茶单窗口 " + str(n) for n in range(80)]})
             wire, answer = owner.wire(model)
             shot = results(wire, {"shot"})[0]["shot"]
-            handle = (shot.get("read_more") or {}).get("handle")
+            handle = shot.get("artifact_handle")
             ctx.check("a screenshot result too large for its page is stored behind a handle", bool(handle))
             ctx.equal("the screenshot is shown to the request its call feeds", images(wire), [shown])
             reply(answer, "")
@@ -1592,7 +1603,7 @@ def run(ctx):
     ctx.equal("a result with no business data, or an old failed receipt, is not read as confirmed",
               [outcome.state(v) == "confirmed" for v in ({}, {"state": "failed"}, None, {"ok": True}, {"id": 1})],
               [False, False, False, True, True])
-    from tests.harness import contract_fields, plugin_schemas
+    from tests.harness import contract_fields, cut_results, plugin_schemas
     pinned = contract(ctx)
     contract_fields.verify(ctx, pinned)
     evidence, retired = live(ctx, pinned)
@@ -1602,6 +1613,7 @@ def run(ctx):
     evidence["bundled_manager"] = bundled_manager(ctx)
     evidence["image_result"] = image_result(ctx)
     evidence["plugin_schemas"] = plugin_schemas.exercise(ctx, Manager)
+    evidence["cut_results"] = cut_results.exercise(ctx, Manager)
     if os.name == "posix":
         from tests.harness import command_records, device_link, turn_commands
         evidence["linked_computer"] = device_link.exercise(ctx, Manager, pair, PNG)

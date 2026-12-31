@@ -1,5 +1,5 @@
 use crate::{Result, gateway::qq::Hub, store::Store};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     time::Instant,
@@ -35,6 +35,21 @@ impl Places {
     }
 }
 
+/// The messages whose recordings a turn waited for, and what kept those without a transcript from having one.
+pub(crate) type Unheard = BTreeMap<i64, &'static str>;
+
+/// What upstream's asr/service.py `_ERRORS` says of a recording that was not heard.
+pub(crate) fn unheard(reason: &str) -> &'static str {
+    match reason {
+        "disabled" => "语音识别未开启",
+        "not_configured" => "语音识别服务尚未配置或鉴权失败，请联系管理员",
+        "busy" => "语音识别正忙，请稍后重试",
+        "timeout" => "语音识别超时，请稍后重试",
+        "resource_unavailable" => "无法读取这条语音，请重新发送",
+        _ => "语音识别暂时失败，请稍后重试或发送文字",
+    }
+}
+
 pub(super) const MISSING: &str =
     "SELECT i.event,s.slot,x.original_actor,
        s.state IN('unprepared','cached') AND coalesce(s.expires>unixepoch('subsec')*1000,1) AS eligible
@@ -54,22 +69,23 @@ pub(super) async fn prepare(
     exec: &str,
     processor: &str,
     deadline: Instant,
-) -> Result<BTreeSet<i64>> {
+) -> Result<Unheard> {
     let inputs: Vec<(i64, i64, String, bool)> = sqlx::query_as(MISSING)
         .bind(exec)
         .fetch_all(store.readers())
         .await?;
-    let expected = inputs.iter().map(|item| item.0).collect();
-    if inputs.is_empty()
-        || Instant::now() >= deadline
-        || crate::host::grants::methods()["methods"]
-            .get("media.process")
-            .is_none()
+    let every = |reason| -> Unheard { inputs.iter().map(|item| (item.0, reason)).collect() };
+    if inputs.is_empty() || Instant::now() >= deadline {
+        return Ok(every("timeout"));
+    }
+    if crate::host::grants::methods()["methods"]
+        .get("media.process")
+        .is_none()
     {
-        return Ok(expected);
+        return Ok(every("not_configured"));
     }
     let Some(host) = store.host.as_ref() else {
-        return Ok(expected);
+        return Ok(every("not_configured"));
     };
     // An unavailable processor must not fetch an attachment or claim a model slot.
     let revision: Option<String> = sqlx::query_scalar(
@@ -90,9 +106,17 @@ pub(super) async fn prepare(
     .fetch_optional(store.readers())
     .await?;
     let Some(revision) = revision else {
-        return Ok(expected);
+        return Ok(every("not_configured"));
     };
-    for (event, slot, actor, _) in inputs.into_iter().filter(|item| item.3) {
+    let mut expected = every("resource_unavailable");
+    // What stops the first recording stops those after it.
+    let rest = |expected: &mut Unheard, from: i64, reason| {
+        for (_, held) in expected.range_mut(from..) {
+            *held = reason;
+        }
+    };
+    for (event, slot, actor, _) in inputs.iter().filter(|item| item.3) {
+        let (event, slot) = (*event, *slot);
         // Leave a slot for the foreground request when ASR is optional.
         let spare_slot: bool = sqlx::query_scalar(
             "SELECT b.max_requests-b.reserved_requests>1
@@ -102,22 +126,29 @@ pub(super) async fn prepare(
         .fetch_one(store.readers())
         .await?;
         if !spare_slot || Instant::now() >= deadline {
+            let reason = if spare_slot { "timeout" } else { "busy" };
+            rest(&mut expected, event, reason);
             break;
         }
         let Some(permit) = store.audio_preparation.enter(deadline).await else {
+            let late = Instant::now() >= deadline;
+            rest(&mut expected, event, if late { "timeout" } else { "busy" });
             break;
         };
         let selected = tokio::time::timeout_at(deadline, async {
             let mut read = store.readers().begin().await?;
-            crate::history::authorize_audio_source(&mut read, exec, &actor, event).await?;
+            crate::history::authorize_audio_source(&mut read, exec, actor, event).await?;
             read.rollback().await?;
-            crate::media::acquire(store, gateway, exec, &actor, event, slot, None).await
+            crate::media::acquire(store, gateway, exec, actor, event, slot, None).await
         })
         .await;
         match selected {
             Ok(Ok(_)) => {}
             Ok(Err(_)) => continue,
-            Err(_) => break,
+            Err(_) => {
+                rest(&mut expected, event, "timeout");
+                break;
+            }
         }
         let host = host.clone();
         let store = store.clone();
@@ -132,7 +163,11 @@ pub(super) async fn prepare(
                 .transcribe(&store, &processor, revision, &exec, event, slot)
                 .await;
         });
-        if !matches!(tokio::time::timeout_at(deadline, task).await, Ok(Ok(()))) {
+        expected.insert(event, "failed");
+        let ended = tokio::time::timeout_at(deadline, task).await;
+        if !matches!(ended, Ok(Ok(()))) {
+            let reason = if ended.is_err() { "timeout" } else { "failed" };
+            rest(&mut expected, event, reason);
             break;
         }
     }

@@ -5,10 +5,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use regex::Regex;
 use sqlx::{Row, SqliteConnection};
-use std::{
-    collections::{BTreeSet, HashSet},
-    sync::LazyLock,
-};
+use std::{collections::HashSet, sync::LazyLock};
 static CONTROL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\p{C}").expect("Unicode category C"));
 fn name(text: &str) -> String {
@@ -117,14 +114,19 @@ async fn line_with_audio(
             fields.push("回复:账本外消息".into());
             if execution.is_some()
                 && let Some(snapshot) = snapshot
+                // Its words are gone when whoever wrote them was forgotten.
+                && !(snapshot.text.is_empty()
+                    && snapshot.segments.is_empty()
+                    && snapshot.attachments.is_empty())
                 && target
                     .as_ref()
                     .is_some_and(|r| r.get::<&str, _>("state") == "external")
             {
                 let mut shown = serde_json::to_value(snapshot)?;
-                // The attachments below have them, without where they are read from.
+                // The attachments below have them, without where they are read from; who wrote it is not said.
                 if let Some(shown) = shown.as_object_mut() {
                     shown.remove("media");
+                    shown.remove("author");
                 }
                 quote = Some(shown);
             }
@@ -416,12 +418,86 @@ fn render(text: &str, places: &[Place], character: &str) -> String {
     output.push_str(&text[last..]);
     output
 }
+/// Upstream `_attachment_metadata`: the files of a turn's own message and of the one it answers, by the numbers
+/// view_file takes. Only the turn itself reads it; the line history keeps goes without.
+async fn index(conn: &mut SqliteConnection, id: i64) -> Result<String> {
+    let rows = sqlx::query(
+        "SELECT h.slot,h.source,h.source_slot,s.kind,s.mime,s.digest,t.platform,t.summary,b.size,
+           CASE WHEN s.state='unprepared' THEN 'uncached' WHEN s.state='expired' OR s.expires<=unixepoch('subsec')*1000
+             THEN 'expired' ELSE s.state END AS cache,
+           json_extract(e.envelope,'$.segments['||s.segment||'].name') AS name,
+           EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot) AS own
+         FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
+         JOIN events e ON e.id=s.event LEFT JOIN media_objects b ON b.digest=s.digest
+         LEFT JOIN sticker_sources t ON t.event=s.event AND t.slot=s.slot
+         WHERE h.event=? AND s.state!='erased'
+           AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=h.source) ORDER BY own DESC,h.slot",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?;
+    let mut found = Vec::new();
+    for row in rows {
+        let own: bool = row.try_get("own")?;
+        let kind: &str = row.try_get("kind")?;
+        let name: Option<&str> = row.try_get("name")?;
+        let name = name.unwrap_or_default().replace('\\', "/");
+        let (event, slot) = if own {
+            (id, row.try_get::<i64, _>("slot")?)
+        } else {
+            (row.try_get("source")?, row.try_get("source_slot")?)
+        };
+        let mut item = serde_json::json!({
+            "source":if own { "current" } else { "reply" },"event_id":event,"attachment":slot,
+            "kind":if kind == "record" { "audio" } else { kind },
+            "filename":name.rsplit('/').next().unwrap_or_default(),
+            "cache_status":row.try_get::<&str, _>("cache")?,
+        });
+        // Read from the platform with the quote: the quoted message itself was never stored.
+        if !own && event == id {
+            item["origin"] = "reply_observed".into();
+        }
+        if let Some(mime) = row.try_get::<Option<&str>, _>("mime")? {
+            item["mime_type"] = mime.into();
+        }
+        if let Some(size) = row.try_get::<Option<i64>, _>("size")? {
+            item["file_size"] = size.into();
+        }
+        if row.try_get::<Option<&str>, _>("platform")?.is_some() {
+            item["is_sticker"] = true.into();
+            if let Some(summary) = row.try_get::<Option<&str>, _>("summary")?
+                && !summary.is_empty()
+            {
+                item["summary"] = summary.into();
+            }
+        }
+        found.push(item);
+    }
+    if found.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!(
+        "\n[本轮附件索引]\n{}",
+        serde_json::to_string(&found)?
+    ))
+}
+/// Whether a recording of a message has no transcript.
+async fn unheard(conn: &mut SqliteConnection, id: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM media_sources s WHERE s.event=? AND s.kind IN('audio','record')
+           AND s.state!='erased' AND NOT EXISTS(SELECT 1 FROM history_transcripts t
+             WHERE t.source=s.event AND t.segment=s.segment))",
+    )
+    .bind(id)
+    .fetch_one(conn)
+    .await?)
+}
 pub async fn trigger(
     conn: &mut SqliteConnection,
     execution: &str,
     events: &[i64],
     zone: &str,
-    audio: Option<&BTreeSet<i64>>,
+    audio: Option<&crate::runtime::main::audio::Unheard>,
 ) -> Result<String> {
     let Some(first) = events.first() else {
         return Ok(String::new());
@@ -430,16 +506,23 @@ pub async fn trigger(
     let scene = if kind == "group" { "群聊" } else { "私聊" };
     let mut rendered = Vec::new();
     for id in events {
-        rendered.push(
-            line_with_audio(
-                conn,
-                *id,
-                zone,
-                audio.is_some_and(|a| a.contains(id)),
-                Some(execution),
-            )
-            .await?,
-        );
+        let mut line = line_with_audio(
+            conn,
+            *id,
+            zone,
+            audio.is_some_and(|a| a.contains_key(id)),
+            Some(execution),
+        )
+        .await?;
+        line.push_str(&index(conn, *id).await?);
+        if unheard(conn, *id).await? {
+            let reason = audio.map_or("disabled", |a| a.get(id).copied().unwrap_or_default());
+            line.push_str(&format!(
+                "\n[部分语音未识别：{}。 不得猜测未识别内容。]",
+                crate::runtime::main::audio::unheard(reason)
+            ));
+        }
+        rendered.push(line);
     }
     Ok(format!(
         "当前是{scene}。\n资料：{}\n\n{}",

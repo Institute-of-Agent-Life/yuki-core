@@ -8,7 +8,7 @@ pub(crate) use health::assert_history_isolation;
 pub(crate) mod http;
 mod identity;
 mod platforms;
-mod plugins;
+pub(crate) mod plugins;
 mod presences;
 pub(crate) mod receipts;
 mod soul;

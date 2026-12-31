@@ -9,10 +9,12 @@ use sqlx::{Row, SqliteConnection};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{sync::watch, time::Instant};
 
+/// A schedule a notice's turn made is no longer the notice's: it keeps neither its grant nor its window
+/// (upstream `recover_automation_source`).
 pub(crate) async fn authorize(db: &mut SqliteConnection, execution: &str) -> Result<()> {
     let rows = sqlx::query(
         "WITH RECURSIVE family(id) AS(SELECT ? UNION SELECT o.parent FROM family f
-         JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
+         JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL AND o.kind!='schedule')
          SELECT p.*,x.id AS family_execution FROM family f JOIN executions x ON x.id=f.id
          JOIN notification_publications p ON p.origin=x.origin",
     ).bind(execution).fetch_all(&mut *db).await?;
@@ -47,7 +49,7 @@ pub(crate) async fn binding(
 ) -> Result<Option<(String, String, String)>> {
     let found = sqlx::query_as(
         "WITH RECURSIVE family(id) AS(SELECT ? UNION SELECT o.parent FROM family f
-         JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
+         JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL AND o.kind!='schedule')
          SELECT p.origin,p.entry,p.receiver FROM family f JOIN executions x ON x.id=f.id
          JOIN notification_publications p ON p.origin=x.origin LIMIT 1",
     ).bind(execution).fetch_optional(&mut *db).await?;
@@ -126,8 +128,6 @@ pub(crate) async fn serve(
              JOIN operations o ON o.namespace=d.execution AND o.operation_id=d.operation
              WHERE d.state='pending' AND p.state='published' AND (p.event,d.ordinal)>(?,?)
              AND c.next_attempt<=CAST(unixepoch('subsec')*1000 AS INTEGER)
-             AND NOT EXISTS(SELECT 1 FROM notification_deliveries prior
-                 WHERE prior.publication=d.publication AND prior.ordinal<d.ordinal AND prior.state!='confirmed')
              ORDER BY p.event,d.ordinal LIMIT 32",
         ).bind(after.0).bind(after.1).fetch_all(store.readers()).await;
             let Ok(rows) = rows else { break };
@@ -142,6 +142,10 @@ pub(crate) async fn serve(
                     return;
                 }
                 if waiting.contains_key(&key) {
+                    continue;
+                }
+                // One before it may have settled it since the page was read: a closed group or a revoked target ends all.
+                if !pending(&store, &key).await.unwrap_or(false) {
                     continue;
                 }
                 let exec: &str = row.get("execution");
@@ -227,6 +231,16 @@ pub(crate) async fn serve(
             }
         }
     }
+}
+
+async fn pending(store: &Store, (publication, ordinal): &(String, i64)) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM notification_deliveries WHERE publication=? AND ordinal=? AND state='pending')",
+    )
+    .bind(publication)
+    .bind(ordinal)
+    .fetch_one(store.readers())
+    .await?)
 }
 
 async fn begun(store: &Store, execution: &str, operation: &str) -> Result<bool> {

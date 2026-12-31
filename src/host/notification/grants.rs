@@ -142,6 +142,22 @@ pub(super) async fn mutate(db: &mut SqliteConnection, call: &Call) -> Result<Val
              revision=notification_target_grants.revision+1",
     ).bind(&call.plugin).bind(&target.entry).bind(&target.receiver).bind(&actor.person)
         .bind(handle).bind(enabled).execute(&mut *db).await?;
+    if !enabled {
+        // What waits for this target is not sent any more (upstream `revoke_target`).
+        let waiting: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT d.publication,d.ordinal FROM notification_deliveries d
+             JOIN notification_publications p ON p.id=d.publication
+             WHERE p.plugin=? AND p.entry=? AND d.state='pending' ORDER BY p.event,d.ordinal",
+        )
+        .bind(&call.plugin)
+        .bind(&target.entry)
+        .fetch_all(&mut *db)
+        .await?;
+        for (publication, ordinal) in waiting {
+            super::retry::refused(db, &publication, ordinal, "target_grant_revoked").await?;
+        }
+        crate::work::wait::revoked(db, &call.plugin, &target.entry).await?;
+    }
     let result = if enabled {
         json!({"target_type":call.params["target"]["target_type"],
             "target_id":target.person.as_ref().or(target.space.as_ref()),

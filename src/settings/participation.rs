@@ -5,7 +5,8 @@ use crate::{Result, config::Config};
 use std::path::Path;
 
 pub(crate) struct Settings {
-    /// Whether a participation plugin may put anything before Main.
+    /// Whether a participation plugin may put anything before Main. Off where nobody says, as upstream's is; a Host
+    /// that had one before goes on (`stored::kept`).
     pub(crate) admits: bool,
     asked: bool,
 }
@@ -26,7 +27,7 @@ impl Family for Settings {
     fn read(env: &Env) -> Result<Self> {
         let set = env.boolean("CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED")?;
         Ok(Self {
-            admits: set.unwrap_or(true),
+            admits: set.unwrap_or(false),
             asked: set == Some(true),
         })
     }

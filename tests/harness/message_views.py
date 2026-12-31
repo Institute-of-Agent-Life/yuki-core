@@ -447,6 +447,7 @@ def normalized(ctx, g, peer):
     ctx.equal("a quote of what the Bot itself once said is said to her, and one of a member's words is not",
               [quoting(999999904, BOT, "我说过"), quoting(999999905, "202", "丙说过")], [("我说过", True), ("丙说过", False)])
 
+    kept, = o.rows("SELECT id FROM events WHERE instr(envelope,'丙说过')")[0]
     leaver = g.packet(KEPT, "", user="202", message=[{"type": "json", "data": {"data": json.dumps(card, ensure_ascii=False)}}])
     event = g.deliver(peer, leaver)[0]
     (before, person), = o.rows("SELECT envelope,raw_actor FROM events WHERE id=?", event)
@@ -454,6 +455,10 @@ def normalized(ctx, g, peer):
     o.until(lambda: o.rows("SELECT source FROM invalidated_sources WHERE source=?", event))
     ctx.equal("a share card's words are erased with the message that brought it",
               ("中国有弹舌" in before, o.rows("SELECT envelope FROM events WHERE id=?", event)), (True, [("{}",)]))
+    left = json.loads(o.rows("SELECT envelope FROM events WHERE id=?", kept)[0][0])
+    ctx.equal("what somebody forgotten said leaves the message that quoted it, which was never stored itself, and that message stays",
+              (left["segments"][0].get("snapshot"), "这句" in json.dumps(left, ensure_ascii=False), "202" in json.dumps(left["segments"][0])),
+              (None, True, False))
     ctx.equal("a quote brings back nothing that somebody forgotten said", quoting(999999906, "202", "忘掉的话"), (None, False))
     again = g.packet(KEPT, "", message=[quoted(leaver["message_id"]), text("这句呢")])
     peer.send(again)

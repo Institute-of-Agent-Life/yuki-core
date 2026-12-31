@@ -120,6 +120,7 @@ pub(super) fn segment(index: usize, item: &Value) -> Result<Option<Named>> {
                     text: text.into(),
                     segments: vec![],
                     attachments: vec![],
+                    author: id(&data["author"]),
                     // What `quote` read with the text.
                     media: serde_json::from_value(data["media"].clone()).unwrap_or_default(),
                     ours: data["ours"] == true,

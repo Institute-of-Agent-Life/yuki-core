@@ -1624,6 +1624,24 @@ pub(super) async fn returned(conn: &mut SqliteConnection, id: &str, key: &str) -
     if crate::host::terminal_work::forgotten(conn, &exec, Some(&parent)).await? {
         return Ok(false);
     }
+    let run: Option<String> = sqlx::query_scalar(
+        "SELECT execution FROM work_runs WHERE work=? ORDER BY rowid DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    // Somebody else holds the account it was asked from: the Work above reads nothing more, and its finish stands
+    // as it was accepted.
+    if let Some(run) = run
+        && crate::runtime::effects::handed_on(conn, &run)
+            .await?
+            .is_some()
+        && crate::runtime::effects::authorize_resume(conn, &exec)
+            .await
+            .is_err()
+    {
+        return Ok(false);
+    }
     ask_deferred(conn, &parent, &format!("result:{id}:{key}")).await?;
     Ok(true)
 }

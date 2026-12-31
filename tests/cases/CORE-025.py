@@ -117,7 +117,8 @@ def profile_cases(ctx, env, original_png):
                     body, q = o.wire(http)
                     receipt = pair(body, "picture")
                     ctx.equal("without vision the actual result stays unread",
-                        (receipt["state"], receipt["reason"]), ("unread","profile_has_no_vision"))
+                        receipt,
+                        {"ok": False, "error": "image_capability_unavailable", "read": False})
                     ctx.check("no image fetch, image bytes or extra paid profile",
                         not select.select([peer.socket],[],[],0.1)[0] and encoded not in str(body))
                     reply(q, "done")

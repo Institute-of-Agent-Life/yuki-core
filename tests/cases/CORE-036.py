@@ -28,6 +28,8 @@ def load(ctx, card):
 
 
 def run(ctx):
+    # Upstream has it off until a deployment turns it on (config.py:251).
+    os.environ.setdefault("CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED", "true")
     previous = load(ctx, "CORE-018")
     aux = load(ctx, "CORE-050")
     sdk = ctx.working / "sdk"

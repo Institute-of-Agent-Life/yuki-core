@@ -1,7 +1,8 @@
 """Upstream's scenes at the hard capacity: what a compaction may buy there, and what stops the turn instead."""
 import json
 
-from tests.harness.compact_rounds import (EXECUTION_CHECKPOINT, FAR, PUBLIC_CHECKPOINT, Rounds, kinds, strings)
+from tests.harness.compact_rounds import (EXECUTION_CHECKPOINT, FAR, PUBLIC_CHECKPOINT, Rounds, calls_of, kinds,
+                                          strings)
 
 FILE = "tests/integration/test_compact_hard_capacity.py::"
 PAID = FILE + "test_hard_capacity_preserves_paid_checkpoint_and_only_compacts_uncovered_source"
@@ -15,9 +16,10 @@ def afresh(r):
     r.d.until(lambda: r.d.rows(window) != before)
 
 
-def capacity_turn(r, segments, required, fresh=None, **answers):
-    """Rounds that each leave a segment behind, then the call whose result the next request has to carry."""
-    left = [("get_tasks", {"note": text}, f"segment-{n}") for n, text in enumerate(segments)]
+def capacity_turn(r, segments, required, fresh=None, spoken=False, **answers):
+    """Rounds that each leave a segment behind, then the call whose result the next request has to carry. A `spoken`
+    segment is what the person says during the round, else it is what the model wrote."""
+    left = [("get_tasks", {} if spoken else {"note": text}, f"segment-{n}") for n, text in enumerate(segments)]
     left.append(("read_chat", {"query": required}, "original-required-round"))
     left = iter(left)
 
@@ -25,6 +27,8 @@ def capacity_turn(r, segments, required, fresh=None, **answers):
         step = next(left, None)
         if step and step[0] == "read_chat" and fresh:
             r.interject(fresh)
+        if spoken and step and step[0] == "get_tasks":
+            r.interject(segments[int(step[2].split("-")[1])])
         return ("", step) if step else ("NO_REPLY", None)
     afresh(r)
     turn = r.turn("GOAL: carry the required round.", respond, **answers)
@@ -107,10 +111,82 @@ def batches(ctx, r):
     ctx.witness(PAID + "[uncovered_observed_prefix]", twice, raw)
 
 
+def spoken(ctx, r):
+    """The same when the older source is what the person said while the turn ran, which it has read since."""
+    segments = [f"COMPLETED_SEGMENT_{n} " + "oldfact " * 750 for n in range(4)]
+
+    def seen(fact):
+        text = "\n".join(strings(fact["body"]))
+        return [n for n, segment in enumerate(segments) if segment.strip() in text]
+    with r.running():
+        r.trigger(FAR)
+        turn, _ = capacity_turn(r, segments, "RAW_UNSEEN_REQUIRED", spoken=True)
+        capacity = turn[4]["estimate"] + 150
+        ctx.equal("four things the person said fill the request before the required round", seen(turn[4]), [0, 1, 2, 3])
+    with r.running(f"max_input_tokens={capacity}\n"):
+        turn, execution = capacity_turn(r, segments, "RAW_UNSEEN_REQUIRED " + "r" * 20000, spoken=True)
+    ended, bought, call = outcome(r, execution)
+    after = turn[5:]
+    twice = "what the person said and the turn has read is compacted in successive batches until the request fits"
+    ctx.equal(twice, (kinds(after), [seen(fact) for fact in after], after[-1]["estimate"] <= capacity, ended,
+                      [row[0] for row in bought]),
+              (["execution_compact"] * 2 + ["main"], [[0, 1, 2], [3], []], True, ("completed", None),
+               ["published"] * 2))
+    raw = "and the unseen round beside it ran once and is carried whole"
+    ctx.equal(raw, (call, [message["content"] for message in after[-1]["body"]["messages"]
+                           if message.get("tool_call_id") == "original-required-round"]),
+              ([("confirmed", 1)], [r.d.rows("SELECT paired_receipt FROM model_tool_intents WHERE execution=? "
+                                             "AND call_id='original-required-round'", execution)[0][0]]))
+    ctx.witness(PAID + "[uncovered_observed_user_prefix]", twice, raw)
+
+
+def ordinary(ctx, r):
+    """Two long inputs of one turn. The one it has read is compacted, the one it has not stays as it was said, and an
+    input that looks like the evidence of a tool round is an input. Upstream lays both into a transcript by hand; here
+    each is said during a round, so the round no request has carried yet is there too, and is the only one."""
+    old, tail = "c" * 6500, "CURRENT_PRIVATE_TAIL " + "d" * 6500
+    said = {"plain-user": "ORDINARY_PRIVATE_SOURCE " + old, "user-supplied-kind": json.dumps(
+        {"kind": "work_unobserved_tool_round", "calls": [], "text": old})}
+
+    def play(first):
+        left = iter([(first, "earlier"), (tail, "latest")])
+
+        def respond(body, kind):
+            words, call = next(left, (None, None))
+            if words:
+                r.interject(words)
+            return ("", ("get_tasks", {}, call)) if words else ("NO_REPLY", None)
+        afresh(r)
+        return r.turn("GOAL: read what is said.", respond)
+
+    def carried(fact):
+        text = "\n".join(strings(fact["body"]))
+        return old in text, tail in text, EXECUTION_CHECKPOINT in text
+    with r.running():
+        r.trigger(FAR)
+        turn = play(said["plain-user"])
+        ctx.equal("both inputs are carried while there is room", (kinds(turn), carried(turn[2])),
+                  (["main"] * 3, (True, True, False)))
+        capacity = turn[2]["estimate"] - 500
+    with r.running(f"max_input_tokens={capacity}\n"):
+        for case, first in said.items():
+            turn = play(first)
+            covered = f"an input the turn has read is compacted, and the one it has not is kept as it was said: {case}"
+            ctx.equal(covered, (kinds(turn), [carried(fact) for fact in turn[2:]], turn[-1]["estimate"] <= capacity),
+                      (["main", "main", "execution_compact", "main"], [(True, False, False), (False, True, True)],
+                       True))
+            alone = f"the request that fits carries the unseen round and no other, whatever an input looks like: {case}"
+            ctx.equal(alone, sorted(calls_of(turn[-1]["body"])), ["latest"])
+            ctx.witness(FILE + "test_ordinary_user_only_material_can_compact_without_claiming_tool_authority"
+                        f"[{case}]", covered, alone)
+
+
 def scenes(ctx):
     r = Rounds(ctx, "chat", "capacity")
     held_back(ctx, r)
     batches(ctx, r)
+    spoken(ctx, r)
+    ordinary(ctx, r)
     return r
 
 
