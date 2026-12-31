@@ -1,11 +1,13 @@
 //! Stickers on the Host's side. The plugin keeps the collection and picks from it. The Host keeps
 //! what a plugin may not: the original somebody sent, the version of a chosen picture, and its one
-//! delivery. No model is asked anywhere here.
+//! delivery. No model is asked here but for `describe`, once for each new sticker.
 //!
 //! A picture a send asked for goes pending, chosen, sending, then to its outcome. The choice is
 //! frozen before a send exists for it, that send is one operation of its own, and `social::deliver`
 //! never hands an operation's part to a platform twice. So however often this is resumed, one
 //! request gives at most one picture, and one whose receipt was lost stays unknown.
+mod describe;
+
 use super::{Hub, write};
 use crate::{
     Result,
@@ -51,8 +53,10 @@ pub enum Change {
     Open(String, String),
     /// A picture's outcome: execution, picture, state, error.
     Settled(String, String, &'static str, Option<String>),
-    /// A sticker reached the collection, or an error says why it never will: event, slot, error.
-    Collected(i64, i64, Option<String>),
+    /// A sticker reached the collection, or an error says why it never will: event, slot, error, and
+    /// the picture when the collection did not have it.
+    Collected(i64, i64, Option<String>, Option<describe::New>),
+    Description(describe::Change),
 }
 
 /// The plugin has no running session. Nothing says it saw the call; both calls it is asked here are
@@ -223,14 +227,18 @@ pub(super) async fn apply(conn: &mut SqliteConnection, change: &Change) -> Resul
             .await?;
             Ok(Value::Null)
         }
-        Change::Collected(event, slot, error) => {
-            sqlx::query("UPDATE sticker_sources SET state=?,error=? WHERE event=? AND slot=? AND state='queued'")
+        Change::Description(change) => describe::apply(conn, change).await,
+        Change::Collected(event, slot, error, new) => {
+            let taken = sqlx::query("UPDATE sticker_sources SET state=?,error=? WHERE event=? AND slot=? AND state='queued'")
                 .bind(if error.is_some() { "failed" } else { "collected" })
                 .bind(error)
                 .bind(event)
                 .bind(slot)
-                .execute(conn)
+                .execute(&mut *conn)
                 .await?;
+            if let (1, Some(new)) = (taken.rows_affected(), new) {
+                describe::admit(conn, *event, new).await?;
+            }
             Ok(Value::Null)
         }
     }
@@ -373,6 +381,7 @@ pub(super) fn serve(hub: &Arc<Hub>, store: &Store, qq: &qq::Hub, end: &watch::Re
         end.clone(),
     ));
     tokio::spawn(collect(hub.clone(), store.clone(), qq.clone(), end.clone()));
+    tokio::spawn(describe::serve(hub.clone(), store.clone(), end.clone()));
 }
 
 async fn illustrate(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Receiver<bool>) {
@@ -745,14 +754,14 @@ impl Hub {
         }))
     }
 
-    /// Hands one original to the plugin, unless the collection already has it.
+    /// Hands one original to the plugin, unless the collection already has it. Says what was new.
     async fn hand_in(
         &self,
         store: &Store,
         qq: &qq::Hub,
         plugin: &str,
         (event, slot, platform, summary): &Waiting,
-    ) -> Result<()> {
+    ) -> Result<Option<describe::New>> {
         let data = crate::media::stickers::original(store, qq, *event, *slot)
             .await
             .map_err(|error| Unread(code(&error, "sticker_original_unavailable")))?;
@@ -766,7 +775,7 @@ impl Hub {
             )
             .await?;
         if known["known"] == true {
-            return Ok(());
+            return Ok(None);
         }
         let mut offset = 0;
         for part in data.data.chunks(PART) {
@@ -784,7 +793,12 @@ impl Hub {
                 return Err("sticker_transfer_failed".into());
             }
         }
-        Ok(())
+        Ok(Some(describe::New {
+            platform: platform.clone(),
+            digest: data.digest.clone(),
+            mime: crate::media::mime(&data),
+            size: data.data.len(),
+        }))
     }
 }
 
@@ -834,8 +848,12 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
             if before.is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(5)) {
                 continue;
             }
+            let mut new = None;
             let error = match hub.hand_in(&store, &qq, &plugin, &row).await {
-                Ok(()) => None,
+                Ok(found) => {
+                    new = found;
+                    None
+                }
                 // The plugin or the environment behind it is not up: all of them wait.
                 Err(error) if error.is::<Away>() || error.to_string() == ENVIRONMENT => {
                     break;
@@ -848,6 +866,7 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
                             | "sticker_original_expired"
                             | "sticker_not_an_image"
                             | "sticker_original_unbound"
+                            | "sticker_original_changed"
                     );
                     if tries < TRIES && !gone {
                         tried.insert((event, slot), (tries, Instant::now()));
@@ -858,7 +877,7 @@ async fn collect(hub: Arc<Hub>, store: Store, qq: qq::Hub, mut end: watch::Recei
                 Err(error) => Some(code(&error, "sticker_index_failed")),
             };
             tried.remove(&(event, slot));
-            let change = Change::Collected(event, slot, error);
+            let change = Change::Collected(event, slot, error, new);
             let _ = write(&store, super::Change::Sticker(change)).await;
         }
     }

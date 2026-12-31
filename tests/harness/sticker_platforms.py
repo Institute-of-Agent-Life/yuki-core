@@ -32,8 +32,8 @@ FORMATS = (("flags0-image-static-image/webp", "image", WEBP, "笑"),
 
 
 class Telegram:
-    def __init__(self, stage):
-        self.stage, self.folder, self.numbers = stage, stage.ctx.working / "telegram-stand-in", count(21)
+    def __init__(self, stage, name="telegram-stand-in"):
+        self.stage, self.folder, self.numbers = stage, stage.ctx.working / name, count(21)
         (self.folder / "originals").mkdir(parents=True)
         o = stage.o
         with o.svc.running(environment=stage.env):
@@ -118,6 +118,8 @@ def received(ctx, stage, telegram):
     ctx.equal("a Telegram picture that is no sticker is not collected",
               o.rows("SELECT count(*) FROM sticker_sources WHERE event=?", plain), [(0,)])
     ctx.equal("collecting Telegram stickers asks no model and says nothing", (stage.paid(), telegram.sent()), (0, []))
+    ctx.equal("without a vision connection no sticker waits to be described",
+              (o.rows("SELECT count(*) FROM sticker_descriptions"), stage.asked("annotate")), ([(0,)], []))
 
 
 def telling(ctx, stage, telegram):

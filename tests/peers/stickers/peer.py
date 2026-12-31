@@ -91,6 +91,14 @@ def answer(args):
         return collect(args)
     if action == "select":
         return select(args)
+    if action == "annotate":
+        with mutex:
+            known = stored()
+            item = known.get(args["platform"] + ":" + args["sha256"])
+            if item:
+                item["tags"] = args["tags"]
+                catalog.write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+        return {"annotated": item is not None}
     platforms = sorted({key.partition(":")[0] for key in stored()})
     counts = [sum(key.startswith(p + ":") for key in stored()) for p in platforms]
     if action == "status":
@@ -99,7 +107,8 @@ def answer(args):
 
 
 def serve(identity, args):
-    said = {key: args[key] for key in ("action", "platform", "shared", "sha256", "goal", "summary", "offset") if key in args}
+    said = {key: args[key] for key in ("action", "platform", "shared", "sha256", "goal", "summary", "offset",
+                                       "description", "tags", "ocr_text") if key in args}
     log(kind="asked", **said)
     try:
         body = {"ok": True, "data": answer(args)}

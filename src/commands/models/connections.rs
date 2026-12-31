@@ -128,7 +128,7 @@ fn independent(kind: &str) -> Result<()> {
     match kind {
         "embedding" => Ok(()),
         "vision" => Err(said(
-            "vision 独立连接在这里不起作用：图片由主模型自己看。没有修改。",
+            "vision 独立连接对看图不起作用：图片由主模型自己看。它只给新收藏的表情写说明，请在模型配置文件里改。没有修改。",
         )),
         "asr" => Err(said(
             "asr 独立连接在这里不起作用：语音识别由环境变量设置。没有修改。",

@@ -429,8 +429,7 @@ async fn commit(
         )
         .await?;
         // The recorded configurations were read back without their keys; these hold them.
-        let images = images::compile(service, &catalog, &applied.keys, &compiled?)?;
-        put(db, images::STORED, &serde_json::to_string(&images)?).await?;
+        images::store_loaded(db, service, &catalog, &applied.keys, &compiled?).await?;
         put(
             db,
             "model-profile-loaded-revision",
@@ -587,8 +586,7 @@ async fn start(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
     )
     .await?;
     put(db, "model-profile-routes", &serde_json::to_string(&cfg)?).await?;
-    let images = images::compile(service, &catalog, &bundle.keys, &cfg)?;
-    put(db, images::STORED, &serde_json::to_string(&images)?).await?;
+    images::store_loaded(db, service, &catalog, &bundle.keys, &cfg).await?;
     put(
         db,
         "model-profile-loaded-revision",

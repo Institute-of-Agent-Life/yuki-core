@@ -20,7 +20,8 @@ from contextlib import ExitStack, closing
 from itertools import count
 
 from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, outcome,
-                           sticker_platforms, sticker_recovery, tool_settings)
+                           sticker_descriptions, sticker_platforms, sticker_recovery,
+                           tool_settings)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -1697,6 +1698,8 @@ def run(ctx):
                                     ("stickers", lambda _: sticker_recovery.scenes(ctx), "sticker-delivery.json"),
                                     ("platform-stickers", lambda _: sticker_platforms.scenes(ctx),
                                      "platform-stickers.json"),
+                                    ("described-stickers", lambda _: sticker_descriptions.scenes(ctx),
+                                     "described-stickers.json"),
                                     ("deployment", lifecycle, "snowluma-deployment.json")):
         try:
             evidence[artifact] = section(s)

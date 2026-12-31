@@ -1,6 +1,6 @@
 //! The original of a sticker somebody sent, for Yuki's own collection. Nobody has to have spoken to
 //! her: the picture is fetched from the account that received it and kept as every original is.
-use super::{Change, Snapshot, handles, mime, runtime, write};
+use super::{Bound, Change, Snapshot, handles, mime, runtime, write};
 use crate::{Result, gateway::qq::Hub, store::Store};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -46,7 +46,11 @@ pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) ->
             .bind(digest)
             .fetch_one(store.readers())
             .await?;
-        return Snapshot::new(bytes);
+        let kept = Snapshot::new(bytes)?;
+        if kept.digest != digest {
+            return Err("sticker_original_changed".into());
+        }
+        return Ok(kept);
     }
     let mut found = found;
     let data = if hosted {
@@ -63,7 +67,9 @@ pub(crate) async fn original(store: &Store, hub: &Hub, event: i64, slot: i64) ->
         found["gateway_fetch"] = serde_json::to_value(gate)?;
         data
     } else {
-        runtime(store)?.receive(store, hub, &found).await?
+        // The cap on what a vision model reads does not keep a sticker out of the collection.
+        let bound = Bound::of("sticker");
+        runtime(store)?.receive(store, hub, &found, bound).await?
     };
     if !mime(&data).starts_with("image/") && !(hosted && animation(&data.data)) {
         return Err("sticker_not_an_image".into());

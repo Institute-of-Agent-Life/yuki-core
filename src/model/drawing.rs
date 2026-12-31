@@ -341,6 +341,11 @@ async fn write(store: &Store, change: Change) -> Result<Value> {
     store.write(Mutation::Drawing(Box::new(change))).await
 }
 
+/// Any picture as the JPEG every vision model takes, or a fixed code when it cannot be one.
+pub(crate) fn readable_picture(data: &[u8]) -> std::result::Result<Vec<u8>, &'static str> {
+    picture::prepare(data).map_err(|(code, _)| code)
+}
+
 /// A request that outlived its process has no result to wait for, and it is never sent again.
 pub(crate) async fn recover(conn: &mut SqliteConnection) -> Result<()> {
     let (state, result) = failed(&Failure::new(UNKNOWN));

@@ -105,12 +105,17 @@ impl Runtime {
                 .build()?,
         }))
     }
-    async fn receive(&self, store: &Store, hub: &Hub, proof: &Value) -> Result<Snapshot> {
+    async fn receive(
+        &self,
+        store: &Store,
+        hub: &Hub,
+        proof: &Value,
+        bound: Bound,
+    ) -> Result<Snapshot> {
         let reference = proof["origin"]
             .as_str()
             .ok_or("original media reference unavailable")?;
         let kind = proof["kind"].as_str().ok_or("missing media kind")?;
-        let bound = Bound::of(kind);
         if let Some(s) = self.direct(reference, bound).await? {
             return Ok(s);
         }
@@ -589,7 +594,8 @@ pub(crate) async fn acquire(
         let root = rt.inputs.clone();
         tokio::task::spawn_blocking(move || root.snapshot(&path)).await??
     } else {
-        rt.receive(store, hub, &proof).await?
+        let bound = Bound::of(proof["kind"].as_str().ok_or("missing media kind")?);
+        rt.receive(store, hub, &proof, bound).await?
     };
     proof["acquired_via"] = json!(if hosted {
         "gateway.media"

@@ -7,11 +7,15 @@ use crate::{
     runtime::main::Config,
     store::Store,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sqlx::SqliteConnection;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) const TASK: &str = "image_generation";
 pub(super) const STORED: &str = "model-image-route";
+/// The connection that describes new stickers, or null.
+const SIGHT: &str = "model-vision-connection";
 /// Vendors keep a drawing request open for up to ten minutes; one given up on is still billed.
 const TIMEOUT_SECONDS: f64 = 600.0;
 
@@ -146,6 +150,95 @@ fn auxiliary(
     Ok(found)
 }
 
+/// The `[vision]` connection as `host::stickers` uses it. Pictures of a chat go to the main model itself.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Sight {
+    pub endpoint: String,
+    pub model: String,
+    pub timeout_seconds: f64,
+    pub credential: String,
+}
+
+/// None unless it is switched on, complete, and its key is there.
+fn seeing(
+    service: &Service,
+    catalog: &Catalog,
+    keys: &BTreeMap<String, String>,
+) -> Result<Option<Sight>> {
+    let vision = &catalog.public["vision"];
+    let text = |field: &str| vision[field].as_str().filter(|text| !text.is_empty());
+    let (Some(base), Some(model)) = (text("base_url"), text("model")) else {
+        return Ok(None);
+    };
+    if vision["enabled"] == false
+        || text("protocol").is_some_and(|protocol| protocol != "chat_completions")
+        || !service.baseline.allow_remote && !local(base)
+    {
+        return Ok(None);
+    }
+    let key = text("api_key_env").map(|alias| {
+        keys.get(alias)
+            .cloned()
+            .or_else(|| std::env::var(alias).ok())
+            .filter(|key| !key.is_empty())
+    });
+    // A key that is named and missing is no connection; one that is not named needs none.
+    if key == Some(None) {
+        return Ok(None);
+    }
+    let base = base.trim_end_matches('/');
+    Ok(Some(Sight {
+        endpoint: format!(
+            "{}/chat/completions",
+            base.strip_suffix("/chat/completions").unwrap_or(base)
+        ),
+        model: model.into(),
+        timeout_seconds: vision["timeout_seconds"]
+            .as_f64()
+            .filter(|n| n.is_finite() && *n > 0.0 && *n <= 86400.0)
+            .unwrap_or(120.0),
+        credential: service.retain(Credentials {
+            key: key.flatten(),
+            headers: BTreeMap::new(),
+        })?,
+    }))
+}
+
+/// Keeps what this model file draws and sees with, in the transaction that loads it.
+pub(super) async fn store_loaded(
+    db: &mut SqliteConnection,
+    service: &Service,
+    catalog: &Catalog,
+    keys: &BTreeMap<String, String>,
+    configurations: &BTreeMap<String, Config>,
+) -> Result<()> {
+    let drawing = compile(service, catalog, keys, configurations)?;
+    super::put(db, STORED, &serde_json::to_string(&drawing)?).await?;
+    let sight = seeing(service, catalog, keys)?;
+    super::put(db, SIGHT, &serde_json::to_string(&sight)?).await
+}
+
+pub(crate) async fn sight(conn: &mut SqliteConnection) -> Result<Option<Sight>> {
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM core_meta WHERE key=?")
+        .bind(SIGHT)
+        .fetch_optional(conn)
+        .await?;
+    Ok(match value {
+        Some(value) => serde_json::from_str(&value)?,
+        None => None,
+    })
+}
+
+fn local(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "http"
+            && url
+                .host_str()
+                .and_then(|h| h.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
+                .is_some_and(|ip| ip.is_loopback())
+    })
+}
+
 pub(super) fn compile(
     service: &Service,
     catalog: &Catalog,
@@ -187,15 +280,7 @@ pub(super) fn compile(
     }
     // A key drawing where Main itself may not call would leave the operator's network choice.
     if !service.baseline.allow_remote {
-        connections.retain(|connection| {
-            reqwest::Url::parse(&connection.base_url).is_ok_and(|url| {
-                url.scheme() == "http"
-                    && url
-                        .host_str()
-                        .and_then(|h| h.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
-                        .is_some_and(|ip| ip.is_loopback())
-            })
-        });
+        connections.retain(|connection| local(&connection.base_url));
     }
     Ok(Route {
         head: head.map(str::to_owned),
@@ -220,13 +305,17 @@ pub(crate) async fn current(store: &Store) -> Result<Route> {
 
 /// The key and headers one connection was compiled with, while this process still holds them.
 pub(crate) fn credentials(store: &Store, connection: &Connection) -> Option<Arc<Credentials>> {
+    held(store, &connection.credential)
+}
+
+pub(crate) fn held(store: &Store, credential: &str) -> Option<Arc<Credentials>> {
     store
         .profile_files
         .as_ref()?
         .credentials
         .read()
         .ok()?
-        .get(&connection.credential)
+        .get(credential)
         .cloned()
 }
 
