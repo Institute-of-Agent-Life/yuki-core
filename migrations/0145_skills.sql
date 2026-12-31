@@ -1,6 +1,6 @@
 -- Skills: how one kind of work is done, as Yuki 4.2.1 keeps them. A skill belongs to its teacher and to the
 -- teacher's own private chat until an administrator approves it for everybody. Every text it ever had stays
--- as a version. Times are Unix milliseconds.
+-- as a version, until the message that taught it is withdrawn. Times are Unix milliseconds.
 CREATE TABLE skills(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  name TEXT NOT NULL UNIQUE CHECK(length(name) BETWEEN 1 AND 64),
@@ -21,13 +21,24 @@ CREATE INDEX skills_teacher ON skills(teacher);
 CREATE TABLE skill_versions(
  skill INTEGER NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
  version INTEGER NOT NULL CHECK(version>0),
- purpose TEXT NOT NULL CHECK(length(purpose) BETWEEN 1 AND 1024),
- body TEXT NOT NULL,
+ -- Both empty once a message the words came from was withdrawn. The number is never used again.
+ purpose TEXT CHECK(length(purpose) BETWEEN 1 AND 1024),
+ body TEXT,
  author TEXT REFERENCES persons(id),
  source INTEGER REFERENCES events(id),
  created INTEGER NOT NULL,
- PRIMARY KEY(skill,version)
+ PRIMARY KEY(skill,version),
+ CHECK((purpose IS NULL)=(body IS NULL))
 );
+-- Every message whose words a version holds: the one that wrote it, and those of the version it took a part from.
+CREATE TABLE skill_version_sources(
+ skill INTEGER NOT NULL,
+ version INTEGER NOT NULL,
+ source INTEGER NOT NULL REFERENCES events(id),
+ PRIMARY KEY(source,skill,version),
+ FOREIGN KEY(skill,version) REFERENCES skill_versions(skill,version) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX skill_version_sources_version ON skill_version_sources(skill,version);
 CREATE INDEX skill_versions_source ON skill_versions(source) WHERE source IS NOT NULL;
 -- What an irreversible skill command showed before its sender confirms it: the exact text of an install, or
 -- the exact version of a delete. The confirmation runs this row, never the link or the name again.
@@ -63,5 +74,26 @@ CREATE TRIGGER forget_skills AFTER INSERT ON forgotten_people BEGIN
 END;
 CREATE TRIGGER erase_skill_source AFTER INSERT ON invalidated_sources BEGIN
  DELETE FROM skill_reviews WHERE event=NEW.source;
+END;
+-- A forgotten person's messages: only the pointer goes, and the triggers above settle what they taught.
+CREATE TRIGGER forget_skill_source AFTER INSERT ON invalidated_sources
+WHEN EXISTS(SELECT 1 FROM person_forgets WHERE watermark=NEW.watermark AND requested=NEW.subject) BEGIN
  UPDATE skill_versions SET source=NULL WHERE source=NEW.source;
+ DELETE FROM skill_version_sources WHERE source=NEW.source;
+END;
+-- One message withdrawn by a person who stays: the versions with its words lose them and leave the directory, the
+-- latest version left takes over, and a skill without one goes.
+CREATE TRIGGER withdraw_skill_source AFTER INSERT ON invalidated_sources
+WHEN NOT EXISTS(SELECT 1 FROM person_forgets WHERE watermark=NEW.watermark AND requested=NEW.subject)
+ AND EXISTS(SELECT 1 FROM skill_version_sources WHERE source=NEW.source) BEGIN
+ UPDATE skill_directories SET entries=(SELECT json_group_array(json(e.value)) FROM json_each(skill_directories.entries) e
+  WHERE json_extract(e.value,'$[0]') NOT IN(SELECT s.name FROM skills s JOIN skill_version_sources o ON o.skill=s.id
+   WHERE o.source=NEW.source));
+ UPDATE skill_versions SET purpose=NULL,body=NULL,source=nullif(source,NEW.source)
+  WHERE (skill,version) IN(SELECT skill,version FROM skill_version_sources WHERE source=NEW.source);
+ DELETE FROM skills WHERE id IN(SELECT skill FROM skill_version_sources WHERE source=NEW.source)
+  AND NOT EXISTS(SELECT 1 FROM skill_versions v WHERE v.skill=skills.id AND v.body IS NOT NULL);
+ UPDATE skills SET version=(SELECT max(v.version) FROM skill_versions v WHERE v.skill=skills.id AND v.body IS NOT NULL)
+  WHERE id IN(SELECT skill FROM skill_version_sources WHERE source=NEW.source);
+ DELETE FROM skill_version_sources WHERE source=NEW.source;
 END;
