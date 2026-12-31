@@ -110,13 +110,22 @@ fn in_scope(row: &Stored, group: Option<&str>, person: Option<&str>) -> bool {
     }
 }
 
+/// What a group's conversation is made of is shared by everybody in it, so nobody's own value of it
+/// applies there.
+fn shared(key: &str) -> bool {
+    spec(key).is_some_and(|spec| spec.category == "context")
+}
+
 /// The rows that apply, the most particular last.
 fn chosen<'a>(
     rows: impl Iterator<Item = &'a Stored>,
     group: Option<&str>,
     person: Option<&str>,
 ) -> Vec<&'a Stored> {
-    let mut rows: Vec<_> = rows.filter(|row| in_scope(row, group, person)).collect();
+    let mut rows: Vec<_> = rows
+        .filter(|row| in_scope(row, group, person))
+        .filter(|row| row.scope != "user" || group.is_none() || !shared(&row.key))
+        .collect();
     rows.sort_by_key(|row| match row.scope.as_str() {
         "global" => 0,
         "group" => 1,
@@ -301,9 +310,12 @@ impl Layer {
                 .iter()
                 .any(|row| row.scope == kind && row.scope_id == id)
         };
+        let person = scope.persons.iter().find(|id| has("user", id)).cloned();
+        // A person's own values are not all read in a group, whether or not it has values itself.
+        let group = scope.group.clone();
         let key: Narrow = (
-            scope.group.clone().filter(|id| has("group", id)),
-            scope.persons.iter().find(|id| has("user", id)).cloned(),
+            group.filter(|id| person.is_some() || has("group", id)),
+            person,
         );
         if key == (None, None) {
             return self.everybody;
@@ -715,6 +727,30 @@ mod tests {
         assert_eq!(limit(Some("g"), None), 8);
         assert_eq!(limit(Some("g"), Some("p")), 9);
         assert_eq!(limit(Some("other"), Some("other")), 7);
+    }
+
+    #[test]
+    fn a_group_never_reads_a_persons_own_compaction_trigger() {
+        let key = "context.compact_trigger_tokens";
+        let layer = layer(
+            &[],
+            Vec::new(),
+            vec![
+                stored(key, "global", "", "2097153"),
+                stored(key, "group", "g", "1"),
+                stored(key, "user", "p", "70000"),
+            ],
+        );
+        let trigger = |group: Option<&str>| {
+            let scope = Scope {
+                group: group.map(str::to_owned),
+                persons: vec!["p".into()],
+            };
+            layer.at(&scope).context.compact_trigger
+        };
+        assert_eq!(trigger(None), 70000);
+        assert_eq!(trigger(Some("g")), 1);
+        assert_eq!(trigger(Some("other")), 2_097_153);
     }
 
     #[test]
