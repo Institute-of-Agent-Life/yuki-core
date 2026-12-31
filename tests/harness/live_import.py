@@ -544,6 +544,11 @@ def left_behind(ctx):
         message(27, ROOM[RED], ALICE, "@Bob", segments_json=json.dumps(snapshot)),
         # Erin wrote in the group once and is in it no longer.
         *person(ERIN, 75), message(28, ROOM[RED], ERIN, "Bye"),
+        # The platform used a number again, and another Bot of Yuki's heard something in this Bot's chat.
+        message(29, DM[ALICE], ALICE, "Another one with the third's number", native_message_id="9003"),
+        ("accounts", {"id": uid(77), "platform": "qq", "external_account_id": "101"}),
+        ("account_assignments", {"id": uid(29), "account_id": uid(77), "kind": "yuki", "status": "active"}),
+        message(30, DM[ALICE], ALICE, "other-bot-canary", ingress_presence_id=uid(29)),
         *task(2, {"type": "once", "local_datetime": "2026-05-02T09:00:00+08:00"}, "2026-05-02 01:00:00.000000"),
         *task(3, {"type": "once", "local_datetime": "2099-05-02T09:00:00+08:00"}, due),
         ("automation_runs", {"id": 3, "automation_id": 3, "scheduled_for": due, "status": "running", "idempotency_key": "3"}),
@@ -572,7 +577,7 @@ def left_behind(ctx):
 
     gone = ("recalled-canary", "recalled-memory-canary", "withdrawn-canary", "withdrawn-title-canary",
             "withdrawn-category-canary", "review-canary", "tool-canary", "reason-canary", "line-canary",
-            "stray-voice-canary", "skill-version-canary", "skill-canary")
+            "stray-voice-canary", "skill-version-canary", "skill-canary", "other-bot-canary")
     stores = [line for name in STORES for line in dump(live, name)]
     ctx.equal("nothing that stays behind is in a stored row or the output",
               [word for word in gone if any(word in text for text in (*stores, output, receipt))], [])
@@ -595,6 +600,10 @@ def left_behind(ctx):
               live.rows("SELECT source,segment,text FROM history_transcripts"), [(22, 0, "Bob's own voice")])
     ctx.equal("an answer never moves to another message with the same number",
               live.rows("SELECT target,state FROM event_reply_links WHERE event=21"), [(None, "external")])
+    ctx.equal("two messages with one number stay two",
+              live.rows("SELECT id,source_key FROM events WHERE id IN(3,29) ORDER BY id"), [(3, "9003"), (29, "python:29")])
+    ctx.equal("a message another Bot heard is not put into this Bot's chat",
+              report["chat_events"]["first"]["left_out_its_bot_is_not_proven"], ["30"])
     ctx.equal("a message belongs to whoever had the account then",
               live.rows("SELECT raw_actor,actor_stage FROM events WHERE id=24"), [(BOB, SHARED[0])])
     ctx.equal("a mention names who was meant then, by its own record first", live.rows(
@@ -627,7 +636,7 @@ def dream_copy(source):
     return ",".join(names), ",".join(values.get(name, name) for name in names)
 
 
-def merged_in_a_circle(ctx):
+def broken_sources(ctx):
     source = lived_in(ctx, ctx.working / "circle.db")
     source.write(f"UPDATE persons SET merged_into_person_id='{OTHER_ALICE}' WHERE id='{ALICE}'")
     live = Live(ctx, "upgrade-circle", source)
@@ -635,6 +644,14 @@ def merged_in_a_circle(ctx):
     ctx.equal("people merged into each other stop the upgrade by name, not by a crash",
               (code, "merged into each other" in errors, "panicked" in errors, (live.data / "core.sqlite").exists()),
               (1, True, False, False))
+
+    source = lived_in(ctx, ctx.working / "dangling.db")
+    with closing(sqlite3.connect(source.path)) as db, db:
+        db.execute("UPDATE memory_evidence SET event_id=77 WHERE id=1")
+    live = Live(ctx, "upgrade-dangling", source)
+    code, _, errors = live.upgrade()
+    ctx.equal("a row that names one which is not there stops the upgrade by its table",
+              (code, "memory_evidence 1" in errors, (live.data / "core.sqlite").exists()), (1, True, False))
 
 
 def unproven(ctx):
@@ -675,6 +692,6 @@ def scenes(ctx):
         used(ctx, live)
         changed(ctx, live, original)
     left_behind(ctx)
-    merged_in_a_circle(ctx)
+    broken_sources(ctx)
     unproven(ctx)
     oldest(ctx)
