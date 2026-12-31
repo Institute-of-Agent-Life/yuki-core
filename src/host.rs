@@ -557,6 +557,17 @@ impl Hub {
         if command_secrets::named(&r) {
             return command_secrets::run(store, &r, &generation, &handle).await;
         }
+        if r.method == "tool.call"
+            && r.name == "terminal_exec"
+            && r.args.get("device_id").is_none()
+            && personal::devices_api::managed()
+            && let Some(manager) = personal::devices_api::manager().await
+        {
+            // Known before it leaves: no other Manager can say later that there was no such command.
+            let handle = handle.clone();
+            let towards = terminal_work::Found::Towards { handle, manager };
+            write(store, Change::CommandFound(towards)).await?;
+        }
         let result = session
             .call(store, &method, params, Some(handle.clone()))
             .await;

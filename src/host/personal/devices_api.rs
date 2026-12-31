@@ -693,7 +693,13 @@ async fn runs(
     if let Some(device) = &q.device_id {
         link(db, who, device, false).await?;
     }
-    let rows=sqlx::query("SELECT a.* FROM agent_runs a JOIN personal_devices d ON d.id=a.device AND d.revoked IS NULL
+    let rows=sqlx::query("WITH known AS(SELECT t.handle AS request_id,coalesce(t.run,t.handle) AS run,t.device,c.result,c.execution,x.source
+          FROM terminal_work_calls t JOIN host_calls c USING(handle) JOIN executions x ON x.id=c.execution
+          WHERE t.device IS NOT NULL AND t.stage IN('sent','bound','ended','unknown') AND c.state NOT IN('queued','not_dispatched')
+          AND (t.run IS NOT NULL OR t.stage='unknown' OR t.settled=0)
+         UNION ALL SELECT request_id,run,device,result,execution,source FROM agent_runs o
+          WHERE NOT EXISTS(SELECT 1 FROM terminal_work_calls WHERE handle=o.request_id AND stage IS NOT NULL))
+        SELECT a.* FROM known a JOIN personal_devices d ON d.id=a.device AND d.revoked IS NULL
         JOIN device_origins o ON o.device_id=d.id JOIN persons p ON p.id=o.original_person AND p.enabled
         WHERE coalesce(p.current_root,p.id)=?1 AND (?2 IS NULL OR a.device=?2) AND (?3 IS NULL OR a.run=?3)
         AND (?4 IS NULL OR a.request_id>?4) ORDER BY a.request_id")
@@ -710,7 +716,9 @@ async fn runs(
         {
             continue;
         }
-        let result: Value = serde_json::from_str(row.get("result"))?;
+        // Its record is what makes it known; the first answer may never have come.
+        let result: Value =
+            serde_json::from_str(row.get::<Option<&str>, _>("result").unwrap_or("null"))?;
         let mut v = fields(
             &result["data"],
             &["status", "pending", "uncertain", "exit_code"],
@@ -1020,7 +1028,7 @@ pub(crate) async fn submit_private(args: &Value, values: &Value, key: &str) -> S
         json!({"method":"terminal_exec_private","args":args,"request_id":key,"secret_env":values});
     let data = format!("{frame}\n");
     if data.len() > 262144 {
-        return Submitted::Answer(json!({"error":"request_too_large"}));
+        return Submitted::Answer(json!({"error":"request_too_large","admitted":false}));
     }
     let limit = Duration::from_secs(7);
     let Ok(Ok(mut stream)) = timeout(limit, socket()).await else {
@@ -1043,6 +1051,13 @@ pub(crate) async fn submit_private(args: &Value, values: &Value, key: &str) -> S
 }
 pub(crate) async fn rpc(method: &str, args: Value, key: &str) -> Result<Value> {
     Ok(open(method, args, Some(key)).await?.0)
+}
+/// The durable id of the Manager's store. None where it has none, or none answers.
+pub(crate) async fn manager() -> Option<String> {
+    let answer = rpc("manager_identity", json!({}), "manager-identity")
+        .await
+        .ok()?;
+    answer["manager"].as_str().map(str::to_owned)
 }
 pub(super) async fn read_manager(method: &str) -> Result<Value> {
     let v = rpc(method, json!({}), &credentials::random::<24>()?).await?;

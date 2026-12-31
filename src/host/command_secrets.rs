@@ -21,7 +21,7 @@ use sqlx::{Row, SqliteConnection};
 use std::collections::BTreeSet;
 
 /// Bookkeeping of the Manager that says nothing to the model.
-const INTERNAL: [&str; 4] = ["retryable", "uncertain", "error", "completion"];
+const INTERNAL: [&str; 5] = ["retryable", "uncertain", "error", "completion", "manager"];
 
 pub(super) fn named(request: &calls::Request) -> bool {
     request.method == "tool.call"
@@ -89,6 +89,12 @@ async fn perform(
     if let Some(work) = work {
         args["env"] = json!({"YUKI_WORK_ID":work});
     }
+    if let Some(manager) = devices_api::manager().await {
+        let handle = handle.to_owned();
+        let towards = super::terminal_work::Found::Towards { handle, manager };
+        write(store, Change::CommandFound(towards)).await?;
+    }
+    let mut lost = false;
     let mut answer = match devices_api::submit_private(&args, &values, handle).await {
         Submitted::Answer(answer) => answer,
         Submitted::Unsent => {
@@ -99,6 +105,7 @@ async fn perform(
         }
         // Looked up under its original request, never sent again.
         Submitted::Lost => {
+            lost = true;
             devices_api::rpc(
                 "get_code_run_by_request",
                 json!({"request_id":handle}),
@@ -127,7 +134,7 @@ async fn perform(
         .map(str::to_owned);
     if answer["uncertain"] == true
         || error.is_some() && answer["status"] == "unknown"
-        || run.is_none() && !error.as_deref().is_some_and(super::terminal_work::unsent)
+        || run.is_none() && (lost || answer["admitted"] != false)
     {
         return Ok(Outcome::Unknown);
     }
