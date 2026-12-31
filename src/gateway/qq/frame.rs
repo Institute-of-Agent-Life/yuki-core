@@ -5,7 +5,7 @@ use crate::{
         addressed,
         admit::{self, Frame, Kind, Segment, Sender},
         group_recovery::{Group, number},
-        reading, space_name,
+        reading, space_name, takeover,
     },
     store::Mutation,
 };
@@ -66,10 +66,105 @@ fn face(id: &str) -> Option<String> {
         .cloned()
 }
 
-async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
+/// The file name a segment gives, which is not what its file is fetched by.
+type Named = (Segment, Option<String>);
+
+/// One OneBot segment as it stands, without whose account a mention names.
+pub(super) fn segment(index: usize, item: &Value) -> Result<Option<Named>> {
+    let data = &item["data"];
+    let segment = match item["type"].as_str() {
+        Some("text") => Segment::Text {
+            text: data["text"].as_str().unwrap_or("").into(),
+        },
+        Some("at") => {
+            let native = if data["qq"] == "all" {
+                "all".to_owned()
+            } else if let Some(native) = user(&data["qq"]) {
+                native
+            } else {
+                return Ok(None);
+            };
+            Segment::Mention {
+                account: None,
+                label: if native == "all" {
+                    "全体成员".into()
+                } else {
+                    data["name"].as_str().unwrap_or("").into()
+                },
+                span: Some(crate::ingress::admit::Span {
+                    segment: index,
+                    start: 0,
+                    end: 0,
+                }),
+                native: Some(native),
+            }
+        }
+        Some("face") => {
+            let native = id(&data["id"]).ok_or("face lacks id")?;
+            Segment::Face {
+                id: native.clone(),
+                label: face(&native),
+            }
+        }
+        Some("forward") => Segment::Media {
+            kind: "forward".into(),
+            onebot: None,
+            sticker: None,
+            reference: id(&data["id"]).ok_or("forward lacks reference")?,
+        },
+        Some("reply") => Segment::Reply {
+            native_id: id(&data["id"]).ok_or("reply lacks locator")?,
+            snapshot: data["text"].as_str().filter(|s| !s.is_empty()).map(|text| {
+                admit::ReplySnapshot {
+                    text: text.into(),
+                    segments: vec![],
+                    attachments: vec![],
+                }
+            }),
+        },
+        Some(kind @ ("image" | "record" | "video" | "file")) => {
+            let onebot = if kind == "file" {
+                id(&data["file_id"]).map(|file_id| {
+                    Box::new(admit::OneBotFile {
+                        file_id,
+                        busid: id(&data["busid"]).and_then(|s| s.parse().ok()),
+                        file_hash: id(&data["file_hash"]),
+                    })
+                })
+            } else {
+                None
+            };
+            let reference = (kind == "file")
+                .then(|| id(&data["url"]))
+                .flatten()
+                .or_else(|| id(&data["file"]))
+                .or_else(|| id(&data["file_id"]))
+                .or_else(|| id(&data["url"]))
+                .ok_or("media lacks reference")?;
+            Segment::Media {
+                kind: kind.into(),
+                reference,
+                onebot,
+                sticker: (kind == "image").then(|| sticker(data)).flatten(),
+            }
+        }
+        Some(kind) => Segment::Opaque {
+            kind: kind.into(),
+            card: (kind == "json")
+                .then(|| super::card::read(&data["data"]))
+                .flatten()
+                .map(Box::new),
+        },
+        None => return Ok(None),
+    };
+    let name = id(&data["name"]).or_else(|| id(&data["filename"]));
+    Ok(Some((segment, name)))
+}
+
+async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Named>> {
     if let Some(text) = raw.as_str() {
         // String-form CQ-style text has no independently observed native mention segment.
-        return Ok(vec![Segment::Text { text: text.into() }]);
+        return Ok(vec![(Segment::Text { text: text.into() }, None)]);
     }
     let mut segments = Vec::new();
     for (index, item) in raw
@@ -78,93 +173,18 @@ async fn segments(inner: &Inner, raw: &Value) -> Result<Vec<Segment>> {
         .iter()
         .enumerate()
     {
-        let data = &item["data"];
-        let segment = match item["type"].as_str() {
-            Some("text") => Segment::Text {
-                text: data["text"].as_str().unwrap_or("").into(),
-            },
-            Some("at") => {
-                let native = if data["qq"] == "all" {
-                    "all".to_owned()
-                } else if let Some(native) = user(&data["qq"]) {
-                    native
-                } else {
-                    continue;
-                };
-                Segment::Mention {
-                    account: account(inner, &native, native != "all").await?,
-                    label: if native == "all" {
-                        "全体成员".into()
-                    } else {
-                        data["name"].as_str().unwrap_or("").into()
-                    },
-                    span: Some(crate::ingress::admit::Span {
-                        segment: index,
-                        start: 0,
-                        end: 0,
-                    }),
-                    native: Some(native),
-                }
-            }
-            Some("face") => {
-                let native = id(&data["id"]).ok_or("face lacks id")?;
-                Segment::Face {
-                    id: native.clone(),
-                    label: face(&native),
-                }
-            }
-            Some("forward") => Segment::Media {
-                kind: "forward".into(),
-                onebot: None,
-                sticker: None,
-                reference: id(&data["id"]).ok_or("forward lacks reference")?,
-            },
-            Some("reply") => Segment::Reply {
-                native_id: id(&data["id"]).ok_or("reply lacks locator")?,
-                snapshot: data["text"].as_str().filter(|s| !s.is_empty()).map(|text| {
-                    admit::ReplySnapshot {
-                        text: text.into(),
-                        segments: vec![],
-                        attachments: vec![],
-                    }
-                }),
-            },
-            Some(kind @ ("image" | "record" | "video" | "file")) => {
-                let onebot = if kind == "file" {
-                    id(&data["file_id"]).map(|file_id| {
-                        Box::new(admit::OneBotFile {
-                            file_id,
-                            busid: id(&data["busid"]).and_then(|s| s.parse().ok()),
-                            file_hash: id(&data["file_hash"]),
-                        })
-                    })
-                } else {
-                    None
-                };
-                let reference = (kind == "file")
-                    .then(|| id(&data["url"]))
-                    .flatten()
-                    .or_else(|| id(&data["file"]))
-                    .or_else(|| id(&data["file_id"]))
-                    .or_else(|| id(&data["url"]))
-                    .ok_or("media lacks reference")?;
-                Segment::Media {
-                    kind: kind.into(),
-                    reference,
-                    onebot,
-                    sticker: (kind == "image").then(|| sticker(data)).flatten(),
-                }
-            }
-            Some(kind) => Segment::Opaque {
-                kind: kind.into(),
-                card: (kind == "json")
-                    .then(|| super::card::read(&data["data"]))
-                    .flatten()
-                    .map(Box::new),
-            },
-            None => continue,
+        let Some(mut found) = segment(index, item)? else {
+            continue;
         };
-        segments.push(segment);
+        if let Segment::Mention {
+            account: whose,
+            native: Some(native),
+            ..
+        } = &mut found.0
+        {
+            *whose = account(inner, native, native != "all").await?;
+        }
+        segments.push(found);
     }
     Ok(segments)
 }
@@ -274,7 +294,8 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
                 Some(stage) => *stage == inner.bots[bot].stage,
                 None => inner.groups.contains_key(g),
             };
-            if !enabled || !routed {
+            let mut reader = inner.store.readers().acquire().await?;
+            if !enabled || !routed || takeover::paused(&mut reader, &inner.namespace, g).await? {
                 return Ok(None);
             }
         } else if !inner.groups.contains_key(g)
@@ -307,13 +328,19 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     let actor = account(inner, &human, true)
         .await?
         .ok_or("unknown sender account")?;
-    let mut parts = if kind == Kind::Recall {
-        Vec::new()
+    let (mut parts, names): (Vec<Segment>, Vec<Option<String>>) = if kind == Kind::Recall {
+        (Vec::new(), Vec::new())
     } else {
-        segments(inner, &packet["message"]).await?
+        segments(inner, &packet["message"])
+            .await?
+            .into_iter()
+            .unzip()
     };
-    let text =
-        super::projection::render(&mut parts, &inner.bots.keys().map(String::as_str).collect());
+    let text = super::projection::render(
+        &mut parts,
+        &names,
+        &inner.bots.keys().map(String::as_str).collect(),
+    );
     // A message that carries nothing is no message, as upstream has it.
     if kind == Kind::Message
         && text.trim().is_empty()
@@ -386,7 +413,7 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
         None if !group => true,
         Some(GroupPolicy::Observe) => false,
         Some(GroupPolicy::Open) if chat.auto_reply => true,
-        _ if mentioned => true,
+        _ if mentioned || super::quote::ours(packet) => true,
         _ => {
             let mut reader = inner.store.readers().acquire().await?;
             addressed::is(&mut reader, &frame).await?
