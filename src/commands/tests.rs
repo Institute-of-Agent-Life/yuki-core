@@ -418,3 +418,34 @@ async fn a_boundary_tells_each_of_several_observations_on_its_own() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_typed_session_stop_takes_no_arguments() {
+    opened("session-stop-usage", async |db| {
+        let who = model::caller(db, "turn-3", "call").await?;
+        let plan = |line: &str| super::plan(line, &who);
+        assert!(matches!(plan("admin session stop"), super::Plan::Own("stop", _)));
+        assert!(matches!(plan("admin session stop now"), super::Plan::Say(text) if text.starts_with("用法：")));
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn one_message_asks_for_one_rebuild_of_the_vectors() {
+    use crate::memory::embedding::Task;
+    opened("one-rebuild", async |db| {
+        let mut asked = Vec::new();
+        for (turn, call) in [("turn-3", "one"), ("turn-3", "two"), ("turn-1", "one")] {
+            let who = model::caller(db, turn, call).await?;
+            asked.push(
+                [Task::Rebuild, Task::Purge].map(|task| super::run::vectors_request(&who, &task)),
+            );
+        }
+        assert_eq!(asked[0][0], asked[1][0]);
+        assert_ne!(asked[0][0], asked[2][0]);
+        assert_ne!(asked[0][1], asked[1][1]);
+        Ok(())
+    })
+    .await;
+}
