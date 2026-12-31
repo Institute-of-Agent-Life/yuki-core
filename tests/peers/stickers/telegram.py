@@ -1,7 +1,8 @@
 """A stand-in for the installed Telegram gateway: the frames the real plugin sends and takes, without Telegram.
 
 A message put in frame.json is handed to the Host and its receipt written to handed.json. Originals are the files of
-originals/, each fetch is a line of read.log, and one waits while `hold-<its name>` exists. Every dispatched part is
+originals/, each fetch is a line of read.log, and one waits while `hold-<its name>` exists. While `full-<its name>`
+exists the gateway has no room for it. Every dispatched part is
 logged to sent.jsonl with its bytes' digest. While `lose-pictures` exists a picture's answer is lost, and while
 `hold-start` exists the plugin does not start."""
 
@@ -86,6 +87,9 @@ def serve(frame):
     if frame["method"] == "forget.request":
         result = {"key": params["key"], "watermark": params["watermark"], "proof": "telegram-stand-in-keeps-nothing"}
     else:
+        if frame["method"] == "gateway.media" and (folder / ("full-" + params["reference"])).exists():
+            send({"jsonrpc": "2.0", "id": frame["id"], "error": {"code": -32005, "message": "Telegram gateway busy"}})
+            return
         try:
             result = answers[frame["method"]](params)
         except FileNotFoundError:

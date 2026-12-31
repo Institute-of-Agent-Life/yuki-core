@@ -1,9 +1,10 @@
 //! What a drawing needs of the media roots: its references' bytes, the directory its pictures go
 //! to, and a picture the vendor answered with an address for.
-use super::{Bound, MAX_BYTES, Snapshot, acquire, environment_snapshot, handles, runtime};
+use super::{Bound, MAX_BYTES, Root, Snapshot, acquire, environment_snapshot, handles, runtime};
 use crate::{
     Result,
     gateway::qq::Hub,
+    model::drawing::Change,
     runtime::effects,
     store::Store,
     tools::{contract::Refusal, copy::Source},
@@ -126,85 +127,166 @@ pub(crate) async fn writable(store: &Store) -> Result<bool> {
     .await?
 }
 
+/// Where a picture called `full` is written before it has its name: beside it, under a name of its own.
+fn draft(full: &str) -> String {
+    format!(".{full}")
+}
+/// The names a picture may get. `full` begins with its run's whole id, and the short one with the first of it.
+fn names(full: &str) -> [String; 2] {
+    [format!("{}{}", &full[..8], &full[36..]), full.to_owned()]
+}
+
 /// Writes one picture beside the others and returns the name it got and the path Yuki knows it by.
-/// A name is written once; an existing file is never replaced, so a drawing whose `name` is taken
-/// is kept under `full`, which no other run has.
+/// It gets its name whole and never replaces a file, so a drawing whose short name is taken is kept under `full`,
+/// which no other run has. The records name the draft before it is there, and then the file it became.
 pub(crate) async fn keep(
     store: &Store,
-    name: String,
+    run: &str,
     full: String,
     picture: Arc<Snapshot>,
 ) -> Result<(String, String)> {
-    let rt = runtime(store)?.clone();
+    let kept = |name: String| Change::Kept {
+        run: run.into(),
+        name,
+        digest: picture.digest.clone(),
+    };
+    let draft = draft(&full);
+    change(store, kept(draft.clone())).await?;
+    let (rt, data, name) = (runtime(store)?.clone(), picture.clone(), draft.clone());
     let file = tokio::task::spawn_blocking(move || -> Result<String> {
         let directory = rt.inputs.directory(DIRECTORY)?;
-        let file = match directory.stage(&name, &picture.data) {
-            Ok(()) => name,
-            Err(_) if directory.file(&name).is_ok() => {
-                directory.stage(&full, &picture.data)?;
-                full
-            }
-            Err(error) => return Err(error),
-        };
+        directory.stage(&name, &data.data)?;
         // A configured workspace is also the environment's, which runs under another account.
         if rt.published {
-            directory.share(&file)?;
+            directory.share(&name)?;
         }
-        directory.sync()?;
-        Ok(file)
+        for file in names(&full) {
+            if directory.publish(&name, &file)? {
+                directory.sync()?;
+                return Ok(file);
+            }
+        }
+        Err("drawing name taken".into())
     })
     .await??;
+    change(store, kept(file.clone())).await?;
+    let rt = runtime(store)?.clone();
+    // What is left of it otherwise is tidied away.
+    let _ =
+        tokio::task::spawn_blocking(move || rt.inputs.directory(DIRECTORY)?.unlink(&draft)).await;
     let path = format!("/workspace/{DIRECTORY}/{file}");
     Ok((file, path))
 }
 
-/// Takes the drawings whose sources were forgotten out of the workspace. A file that is no longer the drawing, or no
-/// longer there, is Yuki's own and stays as it is. One still being drawn may yet write its file, and waits.
-pub(crate) async fn tidy(store: &Store) -> Result<()> {
-    let doomed: Vec<(String, String, String)> = sqlx::query_as(
+async fn change(store: &Store, change: Change) -> Result<()> {
+    store
+        .write(crate::store::Mutation::Drawing(Box::new(change)))
+        .await?;
+    Ok(())
+}
+
+/// Takes a drawing out of the directory. It is moved aside before it is looked at, so that what is removed is what was
+/// looked at. A file that is no longer the drawing is Yuki's own and gets its name back.
+fn remove(directory: &Root, name: &str, digest: &str) -> Result<()> {
+    let aside = format!(".{name}.gone");
+    let settle = || -> Result<()> {
+        if let Some(found) = directory.snapshot_optional(&aside)? {
+            if found.digest != digest {
+                // Taken again meanwhile, the name is a later file's, which would have replaced this one.
+                directory.publish(&aside, name)?;
+            }
+            directory.unlink(&aside)?;
+        }
+        Ok(())
+    };
+    // From a try that was cut off.
+    settle()?;
+    if directory
+        .snapshot_optional(name)?
+        .is_some_and(|found| found.digest == digest)
+    {
+        directory.rename(name, &aside)?;
+        settle()?;
+    }
+    directory.sync()
+}
+
+/// The next forgotten drawings after `last` leave the workspace, and drafts whose writer is gone. One that cannot be
+/// read now is met again on the next round and holds up no other.
+async fn tidy(store: &Store, last: &mut (String, String)) -> Result<()> {
+    const ROUND: usize = 32;
+    let found: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT f.run,f.name,f.digest FROM drawing_files f JOIN drawings d ON d.id=f.run
-         WHERE f.doomed AND d.state!='running' ORDER BY f.run,f.name LIMIT 32",
+         WHERE (f.doomed OR substr(f.name,1,1)='.') AND d.state!='running' AND (f.run,f.name)>(?,?)
+         ORDER BY f.run,f.name LIMIT 32",
     )
+    .bind(&last.0)
+    .bind(&last.1)
     .fetch_all(store.readers())
     .await?;
-    let mut kept = None;
-    for (run, name, digest) in doomed {
-        let rt = runtime(store)?.clone();
-        let file = name.clone();
-        let removed = tokio::task::spawn_blocking(move || -> Result<()> {
-            if !rt.workspace.join(DIRECTORY).try_exists()? {
-                return Ok(());
+    *last = match found.last() {
+        Some((run, name, _)) if found.len() == ROUND => (run.clone(), name.clone()),
+        _ => Default::default(),
+    };
+    let mut failed = None;
+    for (run, name, digest) in found {
+        let done = async {
+            if let Some(full) = name.strip_prefix('.') {
+                // Its writer may have died just after it gave the picture its name: that file is the drawing's too.
+                let (full, draft) = (full.to_owned(), name.clone());
+                let became = files(store, move |directory| {
+                    let Ok(written) = directory.file_identity(&draft) else {
+                        return Ok(None);
+                    };
+                    let is_it = |name: &String| {
+                        directory
+                            .file_identity(name)
+                            .is_ok_and(|found| found == written)
+                    };
+                    Ok(names(&full).into_iter().find(is_it))
+                })
+                .await?;
+                if let Some(Some(name)) = became {
+                    let (run, digest) = (run.clone(), digest.clone());
+                    change(store, Change::Kept { run, name, digest }).await?;
+                }
+                let draft = name.clone();
+                files(store, move |directory| directory.unlink(&draft)).await?;
+            } else {
+                let file = name.clone();
+                files(store, move |directory| remove(directory, &file, &digest)).await?;
             }
-            let directory = rt.inputs.directory(DIRECTORY)?;
-            if directory
-                .snapshot_optional(&file)?
-                .is_some_and(|kept| kept.digest == digest)
-            {
-                directory.unlink(&file)?;
-                directory.sync()?;
-            }
-            Ok(())
-        })
-        .await?;
-        // One that cannot be read now is tried again and holds up no other.
-        if let Err(error) = removed {
-            kept = Some(error);
-            continue;
+            change(store, Change::Tidied { run, name }).await
+        };
+        if let Err(error) = done.await {
+            failed = Some(error);
         }
-        let change = crate::model::drawing::Change::Tidied { run, name };
-        store
-            .write(crate::store::Mutation::Drawing(Box::new(change)))
-            .await?;
     }
-    kept.map_or(Ok(()), Err)
+    failed.map_or(Ok(()), Err)
+}
+
+/// Does something with the drawings' directory, if it is there.
+async fn files<T: Send + 'static>(
+    store: &Store,
+    work: impl FnOnce(&Root) -> Result<T> + Send + 'static,
+) -> Result<Option<T>> {
+    let rt = runtime(store)?.clone();
+    tokio::task::spawn_blocking(move || {
+        if !rt.workspace.join(DIRECTORY).try_exists()? {
+            return Ok(None);
+        }
+        work(&rt.inputs.directory(DIRECTORY)?).map(Some)
+    })
+    .await?
 }
 
 /// Looks for forgotten drawings while the Host runs, those an earlier process left among them.
 pub(crate) async fn serve(store: Store, mut end: tokio::sync::watch::Receiver<bool>) {
     let mut interval = tokio::time::interval(Duration::from_secs(1));
+    let mut last = Default::default();
     loop {
         tokio::select! {_=end.changed()=>break,_=interval.tick()=>{}}
-        if let Err(error) = tidy(&store).await {
+        if let Err(error) = tidy(&store, &mut last).await {
             eprintln!("Forgotten drawing still in the workspace: {error}");
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
@@ -263,4 +345,35 @@ pub(crate) async fn fetch(store: &Store, address: &str) -> Result<Vec<u8>> {
         return Ok(bytes);
     }
     Err("picture redirect".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_taken_once_and_only_the_drawing_itself_is_removed() {
+        let dir = std::env::temp_dir().join(format!("yuki-drawings-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let root = Root::open(&dir).unwrap();
+        let read = |name: &str| std::fs::read(dir.join(name)).ok();
+        let drawn = Snapshot::new(b"drawn".to_vec()).unwrap();
+        let [short, full] = names("6ccf1ac1-af55-5c6a-bcfd-02241e876715-1.png");
+        assert_eq!(short, "6ccf1ac1-1.png");
+        std::fs::write(dir.join(&short), b"drawn").unwrap();
+        root.stage(&draft(&full), &drawn.data).unwrap();
+        assert!(!root.publish(&draft(&full), &short).unwrap());
+        assert!(root.publish(&draft(&full), &full).unwrap());
+        root.unlink(&draft(&full)).unwrap();
+        remove(&root, &full, &drawn.digest).unwrap();
+        // The other drawing looks the same, and is not this one's file.
+        assert_eq!((read(&full), read(&short)), (None, Some(b"drawn".to_vec())));
+        // Changed since, also while an earlier try had it aside.
+        std::fs::write(dir.join(format!(".{full}.gone")), b"Yuki's").unwrap();
+        remove(&root, &full, &drawn.digest).unwrap();
+        assert_eq!(read(&full), Some(b"Yuki's".to_vec()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        drop(root);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

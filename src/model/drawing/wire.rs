@@ -3,7 +3,13 @@
 //! A request is sent once. Whatever cannot be told apart from an accepted request stays unknown:
 //! several vendors bill a finished picture even when nobody received it.
 use super::vendors::{Defaults, References, defaults};
-use crate::{Result, model::profile_store::runtime::Credentials};
+use crate::{
+    Result,
+    model::{
+        attempt::{plain_refusal, truthy},
+        profile_store::runtime::Credentials,
+    },
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -453,7 +459,8 @@ pub(super) enum Picture {
 /// What one whole answer means.
 pub(super) struct Reply {
     pub outcome: std::result::Result<(Vec<Picture>, usize), Failure>,
-    /// The answer without its pictures, as it is stored.
+    /// What is stored of the answer: its status, our name for a failure, how many pictures and the numbers of its
+    /// usage. The vendor's words may repeat the request or a key, and are not kept.
     pub receipt: String,
     /// Counts and the vendor's own cost, in the shape every model request records. A count or
     /// cost the vendor did not give is null, never zero.
@@ -464,16 +471,6 @@ fn decoded(encoded: &str) -> Picture {
     // Ark may write a data URL here instead of plain base64.
     let plain = encoded.rsplit(',').next().unwrap_or_default();
     Picture::Bytes(STANDARD.decode(plain).unwrap_or_default())
-}
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(yes) => *yes,
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(fields) => !fields.is_empty(),
-        Value::Number(n) => n.as_f64() != Some(0.0),
-    }
 }
 fn gemini_pictures(answer: &Value) -> std::result::Result<(Vec<Picture>, usize), Failure> {
     let candidates = answer["candidates"]
@@ -539,64 +536,33 @@ fn image_pictures(
     }
 }
 
-/// The stored answer: a picture is its digest whatever its size, and an address is not kept where a picture would be
-/// or when it carries a query, which is what signs it.
-fn without_pictures(value: &mut Value) {
-    match value {
-        Value::Array(items) => items.iter_mut().for_each(without_pictures),
-        Value::Object(fields) => {
-            for (key, value) in fields {
-                match value {
-                    Value::String(text)
-                        if matches!(key.as_str(), "b64_json" | "url" | "data")
-                            || text.starts_with("data:")
-                            || text.contains("://") && text.contains('?') =>
-                    {
-                        *text = format!("sha256:{:x}", Sha256::digest(text.as_bytes()));
-                    }
-                    other => without_pictures(other),
-                }
-            }
-        }
-        _ => {}
-    }
+/// Whether Gemini answered in words alone.
+fn spoke(answer: &Value) -> bool {
+    answer["candidates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|candidate| {
+            candidate["content"]["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .all(|part| part["text"].is_string())
 }
-/// Whether an answer holds a picture of any size anywhere, an error object included, or says the request succeeded.
-/// An address inside an error is a picture only where pictures are listed: errors name pages about themselves.
-fn drew(answer: &Value) -> bool {
-    fn shows(value: &Value, listed: bool, excuse: bool) -> bool {
-        match value {
-            Value::Array(items) => items.iter().any(|item| shows(item, listed, excuse)),
-            Value::Object(fields) => fields.iter().any(|(key, value)| {
-                let holder = matches!(
-                    key.as_str(),
-                    "data" | "images" | "image" | "image_url" | "output" | "results"
-                );
-                match value {
-                    Value::String(text) if text.is_empty() => false,
-                    Value::String(text) => match key.as_str() {
-                        "b64_json" => true,
-                        "url" => listed || !excuse,
-                        "status" | "state" | "task_status" => matches!(
-                            text.to_lowercase().as_str(),
-                            "success" | "succeeded" | "completed"
-                        ),
-                        _ => text.starts_with("data:image/"),
-                    },
-                    // Gemini's part, by either of its spellings.
-                    Value::Object(part)
-                        if matches!(key.as_str(), "inlineData" | "inline_data")
-                            && part.get("data").is_some_and(truthy) =>
-                    {
-                        true
-                    }
-                    inner => shows(inner, listed || holder, excuse || key == "error"),
-                }
-            }),
-            _ => false,
-        }
+/// The numbers of a vendor's usage as it counts them, without a word beside them.
+fn counted(usage: &Value) -> Value {
+    match usage {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| (key.clone(), counted(value)))
+            .filter(|(_, value)| !value.is_null())
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        Value::Array(items) => items.iter().map(counted).collect(),
+        Value::Number(_) => usage.clone(),
+        _ => Value::Null,
     }
-    shows(answer, false, false)
 }
 fn usage(raw: &Value) -> Value {
     let count = |names: [&str; 3]| {
@@ -617,8 +583,9 @@ fn usage(raw: &Value) -> Value {
     })
 }
 
-/// Reads one answer once, into one of four: pictures; a refusal, which only a certain one is; `no_image`, a whole
-/// answer that certainly holds nothing; or unknown, for everything that cannot be read or contradicts itself.
+/// Reads one answer once, into one of four: pictures; a refusal, which only a plain one is; `no_image`, a whole
+/// answer that certainly holds nothing; or unknown, for everything that cannot be read or contradicts itself. A
+/// picture that is there is delivered whatever else the answer says, as upstream does: it is paid for.
 fn judge(
     answer: Option<&Value>,
     status: u16,
@@ -627,6 +594,7 @@ fn judge(
 ) -> std::result::Result<(Vec<Picture>, usize), Failure> {
     let unknown = || Failure::new(UNKNOWN);
     let answer = answer.ok_or_else(unknown)?;
+    let plain = plain_refusal(answer);
     if status == 200 {
         let found = if gemini {
             gemini_pictures(answer)
@@ -635,12 +603,12 @@ fn judge(
         };
         return match found {
             Ok((pictures, missing)) if !pictures.is_empty() => Ok((pictures, missing)),
-            _ if drew(answer) => Err(unknown()),
-            Ok(_) => Err(Failure::new("no_image")),
-            Err(failure) => Err(failure),
+            Ok(_) if plain || gemini && spoke(answer) => Err(Failure::new("no_image")),
+            Err(failure) if plain || failure.code == "content_refused" => Err(failure),
+            _ => Err(unknown()),
         };
     }
-    if status < 300 || drew(answer) {
+    if status < 300 || !plain {
         return Err(unknown());
     }
     if answer["error"].is_object() {
@@ -654,19 +622,22 @@ pub(super) fn read(connection: &Connection, status: u16, bytes: &[u8]) -> Reply 
     let provider = connection.provider.to_lowercase();
     let whole: Option<Value> = serde_json::from_slice(bytes).ok().filter(Value::is_object);
     let outcome = judge(whole.as_ref(), status, connection.gemini, &provider);
-    let mut answer = whole.unwrap_or_else(|| json!({}));
-    let counts = usage(
-        &answer[if connection.gemini {
-            "usageMetadata"
-        } else {
-            "usage"
-        }],
-    );
-    without_pictures(&mut answer);
+    let reported = if connection.gemini {
+        "usageMetadata"
+    } else {
+        "usage"
+    };
+    let given = whole.map_or(Value::Null, |mut answer| answer[reported].take());
+    let (pictures, code) = match &outcome {
+        Ok((pictures, _)) => (pictures.len(), None),
+        Err(failure) => (0, Some(failure.code)),
+    };
+    let mut receipt = json!({"status":status,"code":code,"pictures":pictures});
+    receipt[reported] = counted(&given);
     Reply {
         outcome,
-        receipt: answer.to_string(),
-        usage: counts.to_string(),
+        receipt: receipt.to_string(),
+        usage: usage(&given).to_string(),
     }
 }
 
@@ -861,6 +832,18 @@ mod tests {
             (&openai, 503, "<html>busy</html>".into()),
             (&openai, 429, String::new()),
             (&openai, 202, "{}".into()),
+            // Whatever shape it shows its picture in, or the job it took on.
+            (
+                &openai,
+                429,
+                r#"{"success":true,"images":["https://example.com/a.png"],"error":{"code":"insufficient_quota"}}"#.into(),
+            ),
+            (
+                &openai,
+                429,
+                r#"{"image_url":"https://example.com/a.png","error":{"code":"insufficient_quota"}}"#.into(),
+            ),
+            (&openai, 503, r#"{"id":"job-1","status":"processing"}"#.into()),
         ] {
             let failure = read(connection, status, answer.as_bytes())
                 .outcome
@@ -890,7 +873,13 @@ mod tests {
         let answer = br#"{"error":{"code":"x","message":"private words"},"next":"https://a.test/b?sig=secret"}"#;
         let reply = read(&openai, 500, answer);
         assert!(!reply.outcome.unwrap_err().message.contains("private words"));
-        assert!(!reply.receipt.contains("secret"));
+        assert!(!reply.receipt.contains("secret") && !reply.receipt.contains("private words"));
+        let drawn = br#"{"data":[{"b64_json":"YQ==","revised_prompt":"private words"}],"usage":{"cost":0.5,"note":"private words"}}"#;
+        let reply = read(&openai, 200, drawn);
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply.receipt).unwrap(),
+            json!({"status":200,"code":null,"pictures":1,"usage":{"cost":0.5}})
+        );
     }
 
     #[test]
