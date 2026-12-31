@@ -1572,9 +1572,10 @@ def run(ctx):
     evidence["bundled_manager"] = bundled_manager(ctx)
     evidence["image_result"] = image_result(ctx)
     if os.name == "posix":
-        from tests.harness import device_link, turn_commands
+        from tests.harness import command_records, device_link, turn_commands
         evidence["linked_computer"] = device_link.exercise(ctx, Manager, pair, PNG)
         evidence["turn_commands"] = turn_commands.exercise(ctx, Manager)
+        evidence["command_records"] = command_records.exercise(ctx, Manager, pair)
     names = registration(ctx)
     names["approved_v63_install"] = approved_install(ctx)
     names["v63_pending_send"] = v63_pending_send(ctx)
