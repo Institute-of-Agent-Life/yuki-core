@@ -224,13 +224,7 @@ pub(super) async fn write(
                 let target = body["to_person"].as_str().ok_or("validation_error")?;
                 // A paused person can take an account over; it waits with them.
                 identity::read(db, "person.get", &json!({"id":target})).await?;
-                let forgotten: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM persons p JOIN forgotten_people f ON f.person IN(p.id,p.current_root) WHERE p.id=?)",
-                )
-                .bind(target)
-                .fetch_one(&mut *db)
-                .await?;
-                if forgotten {
+                if identity::forgotten(db, target).await? {
                     return Err("precondition_failed".into());
                 }
                 let at = bindings::transition_time(db, &id).await?;

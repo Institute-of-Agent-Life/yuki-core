@@ -397,6 +397,9 @@ pub(super) async fn receive(inner: &Inner, bot: &str, packet: &Value) -> Result<
     if group && message && !accept && !crate::settings::get().qq.observes {
         return Ok(None);
     }
+    if message && admit::paused(&mut *inner.store.readers().acquire().await?, &frame).await? {
+        return Ok(None);
+    }
     if inner.adopted && message {
         super::adopt::meet(
             inner,

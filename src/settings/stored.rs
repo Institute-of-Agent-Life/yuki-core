@@ -7,6 +7,7 @@
 use super::{Env, Settings};
 use crate::{Result, config::Config};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use sqlx::{Connection, Row, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
     collections::HashMap,
@@ -503,7 +504,11 @@ pub(crate) async fn reread(store: &crate::store::Store) -> Result<()> {
 
 /// A merged person's own values go to the person they became, with the changes that can be taken
 /// back; where both have a value, the one that person has stays and the other goes.
-pub(crate) async fn merge(conn: &mut SqliteConnection, source: &str, target: &str) -> Result<()> {
+pub(crate) async fn merge(
+    conn: &mut SqliteConnection,
+    source: &str,
+    target: &str,
+) -> Result<Vec<Value>> {
     for sql in [
         "UPDATE chat_changes SET detail=json_set(detail,'$.scope_id',?2)
          WHERE command LIKE 'config %' AND json_extract(detail,'$.scope')='user' AND json_extract(detail,'$.scope_id')=?1
@@ -523,13 +528,22 @@ pub(crate) async fn merge(conn: &mut SqliteConnection, source: &str, target: &st
             .execute(&mut *conn)
             .await?;
     }
+    let dropped: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key,value FROM config_overrides WHERE scope='user' AND scope_id=? ORDER BY key",
+    )
+    .bind(source)
+    .fetch_all(&mut *conn)
+    .await?;
     for sql in [
         "DELETE FROM config_overrides WHERE scope='user' AND scope_id=?",
         "DELETE FROM config_versions WHERE scope='user' AND scope_id=?",
     ] {
         sqlx::query(sql).bind(source).execute(&mut *conn).await?;
     }
-    Ok(())
+    Ok(dropped
+        .into_iter()
+        .map(|(key, value)| json!({"key":key,"value":value}))
+        .collect())
 }
 
 /// What a setting is for these people now.

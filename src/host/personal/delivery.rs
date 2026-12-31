@@ -2,7 +2,11 @@
 use crate::{
     Result,
     runtime::effects,
-    social::{content::Message, destination::Refused},
+    social::{
+        content::{Canonical, Message, Stored, stored_target},
+        destination::Refused,
+    },
+    tools::contract::{Refusal, Target},
 };
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -11,10 +15,13 @@ pub(crate) struct Route {
     pub entry: String,
     pub platform: String,
     pub stage: String,
-    pub binding: String,
+    /// The recipient's binding; a group has none.
+    pub binding: Option<String>,
     pub native: String,
     pub bot: String,
     pub generation: i64,
+    /// A group's route as it was chosen.
+    pub revision: Option<i64>,
 }
 
 pub(crate) async fn route(
@@ -30,7 +37,10 @@ pub(crate) async fn route(
     .fetch_optional(&mut *db)
     .await?;
     let Some(location) = location else {
-        return conversation(db, exec).await;
+        let Some(home) = conversation(db, exec).await? else {
+            return Ok(None);
+        };
+        return Ok(Some(chosen(db, exec, op, home).await?));
     };
     let r = sqlx::query(
         "SELECT d.id,d.actor_stage,d.bot_stage,c.native,c.platform,b.native AS bot,m.generation
@@ -57,6 +67,7 @@ pub(crate) async fn route(
         native: r.get("native"),
         bot: r.get("bot"),
         generation: r.get("generation"),
+        revision: None,
     }))
 }
 
@@ -84,7 +95,189 @@ async fn conversation(db: &mut SqliteConnection, exec: &str) -> Result<Option<Ro
         native: r.get("native"),
         bot: r.get("bot"),
         generation: r.get("generation"),
+        revision: None,
     }))
+}
+
+/// Where a send of an App or ACP turn goes: home, or the one conversation or binding that it names. A person alone
+/// names none here, as they may be reached in several places: the model is told which there are.
+async fn chosen(db: &mut SqliteConnection, exec: &str, op: &str, home: Route) -> Result<Route> {
+    let asked: Option<(Option<String>, bool)> = sqlx::query_as(
+        "SELECT json_extract(payload,'$.target'),coalesce(json_extract(payload,'$.reply_to'),json_extract(payload,'$.reply_to_event_id')) IS NOT NULL
+         FROM operations WHERE namespace=? AND operation_id=? AND target='send'",
+    )
+    .bind(exec)
+    .bind(op)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some((Some(raw), quotes)) = asked else {
+        return Ok(home);
+    };
+    let target = match stored_target(Some(&serde_json::from_str(&raw)?))? {
+        None => return Ok(home),
+        Some(Stored::Target(Target::Person(id))) => return Err(bindings(db, &id).await),
+        Some(Stored::Target(target)) => Canonical::resolve(db, target).await?,
+        Some(Stored::Canonical(target)) => target,
+        Some(Stored::Legacy { .. }) => return Err(Refused("target_entry_mismatch").into()),
+    };
+    if target.matches(db, &home.entry).await? {
+        if target.kind == "person"
+            && target.conversation_id.is_none()
+            && target.binding_id.is_none()
+        {
+            return Err(bindings(db, &target.target_id).await);
+        }
+        return Ok(home);
+    }
+    if quotes {
+        // Only what was said where the message goes can be quoted there.
+        return Err(Refused("reply_event_unavailable").into());
+    }
+    if target.kind == "space" {
+        return group(db, exec, &home, &target).await;
+    }
+    if target.conversation_id.is_none() && target.binding_id.is_none() {
+        return Err(bindings(db, &target.target_id).await);
+    }
+    if !known(db, &target.target_id).await? {
+        return Err(Refused("contact_not_allowed").into());
+    }
+    let rows = sqlx::query(
+        "SELECT d.id,d.actor_stage,d.bot_stage,c.native,c.platform,b.native AS bot,coalesce(w.generation,1) AS generation
+         FROM entries d JOIN assignments a ON a.id=d.actor_stage AND a.status='active' AND a.kind='person'
+         JOIN persons p ON p.id=a.original_person JOIN persons t ON t.id=lower(?1)
+         JOIN accounts c ON c.id=a.account_id
+         JOIN assignments s ON s.id=d.bot_stage AND s.status='active' AND s.kind='self'
+         JOIN accounts b ON b.id=s.account_id AND b.platform=c.platform AND b.namespace=c.namespace
+         LEFT JOIN main_windows w ON w.conversation=d.id
+         WHERE d.scope='private' AND d.closed_at IS NULL AND p.enabled
+           AND coalesce(p.current_root,p.id)=coalesce(t.current_root,t.id)
+           AND (?2 IS NULL OR d.id=lower(?2)) AND (?3 IS NULL OR a.id=lower(?3)) ORDER BY d.id LIMIT 2",
+    )
+    .bind(&target.target_id)
+    .bind(&target.conversation_id)
+    .bind(target.binding_id.as_ref().filter(|_| target.conversation_id.is_none()))
+    .fetch_all(db)
+    .await?;
+    let r = match rows.as_slice() {
+        [r] => r,
+        [] => return Err(Refused("binding_unavailable").into()),
+        _ => return Err(Refused("conversation_required").into()),
+    };
+    Ok(Route {
+        entry: r.get("id"),
+        platform: r.get("platform"),
+        stage: r.get("bot_stage"),
+        binding: r.get("actor_stage"),
+        native: r.get("native"),
+        bot: r.get("bot"),
+        generation: r.get("generation"),
+        revision: None,
+    })
+}
+
+/// Whether Yuki may write to this person: they are not paused, and have written to her.
+async fn known(db: &mut SqliteConnection, person: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM persons t JOIN persons root ON root.id=coalesce(t.current_root,t.id) AND root.enabled
+           JOIN persons p ON coalesce(p.current_root,p.id)=root.id JOIN events e ON e.raw_actor=p.id
+           WHERE t.id=lower(?) AND t.enabled AND json_extract(e.envelope,'$.kind')='message')",
+    )
+    .bind(person)
+    .fetch_one(db)
+    .await?)
+}
+
+/// The refusal of a send that names only a person, with the bindings to choose from.
+async fn bindings(db: &mut SqliteConnection, person: &str) -> crate::Error {
+    let found: Result<Vec<(String, String, String)>> = async {
+        if !known(db, person).await? {
+            return Err(Refused("contact_not_allowed").into());
+        }
+        Ok(sqlx::query_as(
+            "SELECT a.id,c.platform,coalesce(a.display_name,'') FROM persons t
+             JOIN persons p ON coalesce(p.current_root,p.id)=coalesce(t.current_root,t.id)
+             JOIN assignments a ON a.original_person=p.id AND a.kind='person' AND a.status='active'
+             JOIN accounts c ON c.id=a.account_id WHERE t.id=lower(?) ORDER BY a.id",
+        )
+        .bind(person)
+        .fetch_all(&mut *db)
+        .await?)
+    }
+    .await;
+    match found {
+        Ok(rows) => {
+            let mut refusal = Refusal::new(
+                "binding_required",
+                "请从 bindings 里选一个入口，用 binding_id 再发；未发送。",
+            );
+            refusal.choices = json!({"bindings":rows.into_iter().map(|(id, platform, name)|
+                json!({"binding_id":id,"platform":platform,"display_name":name})).collect::<Vec<_>>()});
+            refusal.into()
+        }
+        Err(error) => error,
+    }
+}
+
+/// The one QQ group a send names, by the route it has now. The person whose turn it is was heard there.
+async fn group(
+    db: &mut SqliteConnection,
+    exec: &str,
+    home: &Route,
+    target: &Canonical,
+) -> Result<Route> {
+    let actor: String = sqlx::query_scalar(
+        "SELECT e.raw_actor FROM executions x JOIN events e ON e.id=x.source WHERE x.id=?",
+    )
+    .bind(exec)
+    .fetch_one(&mut *db)
+    .await?;
+    let scope = crate::history::query::for_person(db, &actor, &home.entry, false).await?;
+    let mut found = None;
+    for entry in scope.entries {
+        if !target.matches(db, &entry).await? {
+            continue;
+        }
+        let (space, generation): (String, i64) = sqlx::query_as(
+            "SELECT d.space,coalesce(w.generation,1) FROM entries d LEFT JOIN main_windows w ON w.conversation=d.id WHERE d.id=?",
+        )
+        .bind(&entry)
+        .fetch_one(&mut *db)
+        .await?;
+        let Ok((platform, namespace, native)) =
+            serde_json::from_str::<(String, String, String)>(&space)
+        else {
+            continue;
+        };
+        if platform != "qq" {
+            continue;
+        }
+        let Some((stage, revision, true)) =
+            crate::host::participation::qq_route(db, &namespace, &native).await?
+        else {
+            continue;
+        };
+        if found.is_some() {
+            return Err(Refused("conversation_required").into());
+        }
+        let bot: String = sqlx::query_scalar(
+            "SELECT a.native FROM assignments s JOIN accounts a ON a.id=s.account_id WHERE s.id=?",
+        )
+        .bind(&stage)
+        .fetch_one(&mut *db)
+        .await?;
+        found = Some(Route {
+            entry,
+            platform,
+            stage,
+            binding: None,
+            native,
+            bot,
+            generation,
+            revision: Some(revision),
+        });
+    }
+    found.ok_or_else(|| Refused("target_entry_mismatch").into())
 }
 
 pub(crate) async fn gateway(
@@ -138,18 +331,38 @@ pub(super) async fn publish(
     .fetch_one(&mut *db)
     .await?;
     let message = Message::delivered(db, exec, op, &payload).await?;
-    if message.target.is_some() || message.reply_to.is_some() {
-        return Err(Refused("work_destination_unavailable").into());
+    if let Some(event) = message.reply_to {
+        // An App shows no quote, so the answer just follows; what it answers must still stand there.
+        let there: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM events e WHERE e.id=? AND e.entry_id=? AND json_extract(e.envelope,'$.kind')='message'
+             AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id))",
+        )
+        .bind(event)
+        .bind(&dest.entry)
+        .fetch_one(&mut *db)
+        .await?;
+        if !there {
+            return Err(Refused("reply_event_unavailable").into());
+        }
     }
     let at = (dest.stage.as_str(), dest.entry.as_str(), dest.generation);
-    crate::social::send::follows(db, exec, op, at, Some(&dest.binding), &dest.native, None).await?;
+    crate::social::send::follows(
+        db,
+        exec,
+        op,
+        at,
+        dest.binding.as_deref(),
+        &dest.native,
+        None,
+    )
+    .await?;
     let text = crate::social::content::outbound_text(&message.text);
     let spoken = !text.is_empty() || message.artifact().is_some();
     if let Some(img) = &message.sticker {
         let at = crate::social::send::Place {
             stage: dest.stage.clone(),
             entry: dest.entry.clone(),
-            recipient: Some(dest.binding.clone()),
+            recipient: dest.binding.clone(),
             native: dest.native.clone(),
             group: false,
             window: dest.generation,
