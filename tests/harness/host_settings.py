@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from uuid import uuid4
 
 from tests.harness.install_image import fetch
 from tests.harness.service import Service
@@ -52,6 +53,36 @@ def kept(ctx, owner, doctor):
               (False, ["PLUGIN_SYSTEM_ENABLED turns plugin added off"]))
     with closing(sqlite3.connect(owner.data / "core.sqlite")) as db, db:
         db.execute("DELETE FROM core_meta WHERE key LIKE 'setting-kept:%'")
+
+
+def decided_plugins(ctx, owner, clean):
+    """apply-plugins (upstream service.py:797-880): a stopped Host takes the decision, a running one keeps its lock."""
+    file = owner.data / "yuki.toml"
+    original = file.read_text(encoding="utf-8")
+    table = {"id": "added", "namespace": "someone.added", "program": sys.executable, "args": [], "grants": []}
+    file.write_text(original + "\n[[plugins]]\n" + "".join(f"{key}={json.dumps(value)}\n" for key, value in table.items()),
+                    encoding="utf-8")
+
+    def decide(**decision):
+        body = {"request_id": str(uuid4()),
+                "plugins": {"added": {"enabled": False, "permissions": [], "declaration": table, **decision}}}
+        done = subprocess.run([*owner.checked_argv(), "apply-plugins"], input=json.dumps(body), capture_output=True,
+                              text=True, timeout=30, env=clean)
+        return done.returncode, json.loads(done.stdout) if done.stdout else done.stderr
+
+    ctx.equal("a declaration that was not shown is not approved",
+              decide(enabled=True, declaration={**table, "args": ["later"]}),
+              (0, {"refused": {"plugin": "added", "reason": "changed"}}))
+    code, done = decide()
+    ctx.equal("a stopped Host's plugin is switched off before its first start", (code, done["changed"]), (0, 1))
+    ctx.equal("the same decision again changes nothing", decide()[1]["changed"], 0)
+    with owner.running(environment=clean):
+        ctx.equal("a running Host holds its directory, and nothing is decided beside it", decide(enabled=True),
+                  (0, {"running": True}))
+        with closing(sqlite3.connect(f"file:{owner.data / 'core.sqlite'}?mode=ro", uri=True)) as db:
+            kept = db.execute("SELECT enabled FROM host_installations WHERE plugin='added'").fetchall()
+        ctx.equal("the start keeps the decision", kept, [(0,)])
+    file.write_text(original, encoding="utf-8")
 
 
 def scenes(ctx):
@@ -104,6 +135,7 @@ def scenes(ctx):
     ctx.equal(off, doctor()[1]["notices"], ["PLUGIN_SYSTEM_ENABLED is not set, so plugin added is off"])
     kept(ctx, owner, doctor)
     file.write_text(original, encoding="utf-8")
+    decided_plugins(ctx, owner, {**clean, "PLUGIN_SYSTEM_ENABLED": "true"})
 
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))

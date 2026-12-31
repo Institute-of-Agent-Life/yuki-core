@@ -37,11 +37,12 @@ pub(crate) async fn original(
     if request.event_id < 1 {
         return Err("invalid_event_id".into());
     }
-    let row=sqlx::query("SELECT o.*,a.platform,s.status,s.kind,d.scope,coalesce(p.original_person,c.id) AS target FROM personal_deliveries e JOIN social_outbound o ON o.id=e.outbound JOIN assignments s ON s.id=o.stage JOIN accounts a ON a.id=s.account_id JOIN entries d ON d.id=o.entry LEFT JOIN assignments p ON p.id=d.actor_stage LEFT JOIN contact_spaces c ON (c.space_key=d.space OR c.id=lower(d.space)) WHERE e.event=? AND o.body!='{}' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.event OR i.source=o.echo_event)")
+    let row=sqlx::query("SELECT o.*,a.platform,s.status,s.kind,d.scope,coalesce(p.original_person,c.id) AS target,EXISTS(SELECT 1 FROM kept_after_forget k WHERE k.outbound=o.id) AS kept FROM personal_deliveries e JOIN social_outbound o ON o.id=e.outbound JOIN assignments s ON s.id=o.stage JOIN accounts a ON a.id=s.account_id JOIN entries d ON d.id=o.entry LEFT JOIN assignments p ON p.id=d.actor_stage LEFT JOIN contact_spaces c ON (c.space_key=d.space OR c.id=lower(d.space)) WHERE e.event=? AND o.body!='{}' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.event OR i.source=o.echo_event)")
         .bind(request.event_id).fetch_optional(&mut *db).await?.ok_or("not_own_message")?;
     // Any message of Yuki's may be taken back wherever she may still write (upstream `social/service.py`, `_recall`);
     // a notice's turn stays with the conversation it was published to.
     let entry: &str = row.get("entry");
+    crate::host::personal::delivery::withheld(db, exec, entry).await?;
     if crate::host::notification::binding(db, exec)
         .await?
         .is_some()
@@ -61,7 +62,9 @@ pub(crate) async fn original(
         }
     }
     let execution: String = row.get("namespace");
-    if crate::privacy::source::execution_erased(db, &execution, None).await? {
+    if !row.get::<bool, _>("kept")
+        && crate::privacy::source::product_erased(db, &execution, None).await?
+    {
         return Err("execution source erased".into());
     }
     if row.get::<&str, _>("kind") != "self" || row.get::<&str, _>("status") != "active" {
@@ -125,7 +128,7 @@ pub(crate) async fn claim(
         .bind(&r.target)
         .execute(&mut *db)
         .await?;
-    sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,?2 UNION SELECT ?1,source FROM executions WHERE id=?3 AND source IS NOT NULL UNION SELECT ?1,event FROM main_dependencies WHERE execution=?3")
+    sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,id FROM events WHERE id IN(SELECT ?2 UNION SELECT source FROM executions WHERE id=?3 UNION SELECT event FROM main_dependencies WHERE execution=?3) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=events.id)")
         .bind(exec).bind(r.event).bind(&r.execution).execute(&mut *db).await?;
     if !granted {
         let prior: String =

@@ -8,6 +8,7 @@ from tests.harness.own_lines import GROUPS
 
 ACTIVATION = "tests/unit/test_current_activation_material.py::"
 FORWARD = "tests/unit/test_forward_history.py::"
+COMPOSITION = "tests/unit/test_main_turn_composition.py::"
 PLATFORM = "tests/integration/test_platform_prompt_context.py::"
 
 
@@ -16,6 +17,7 @@ def exercise(reach):
     forwarded(reach)
     batched(reach)
     paired(reach)
+    noted(reach)
     failed(reach)
 
 
@@ -104,6 +106,66 @@ def paired(reach):
     kept = "the history keeps the conversation and nothing that only a turn was told"
     ctx.equal(kept, private(reach), (True, []))
     ctx.witness(ACTIVATION + "test_parallel_tool_receipts_stay_before_later_inputs", name, order, kept)
+
+
+def noted(reach):
+    """A short note reads as it is now in each turn, whoever writes, and no turn's note is in the conversation."""
+    ctx, o = reach.ctx, reach.o
+
+    def note(slot, text):
+        asked, _, q = reach.turn("记一下", "701")
+        reply(q, calls=[call("note-%d" % asked, "set_short_note", {"slot": slot, "text": text})])
+        _, q = o.wire(reach.model)
+        reach.end(q, asked)
+
+    def turn(text, account=o.user):
+        event = reach.hears(account, text, "--accept", space=GROUPS["700"])
+        wire, q = o.wire(reach.model)
+        reach.end(q, event)
+        return event, wire["messages"], [m["content"] for m in wire["messages"][1:-2]]
+
+    def view(*events):
+        return {row for event in events for row in o.rows(
+            "SELECT v.entry,v.generation,v.checkpoint FROM compact_views v JOIN executions e ON e.id=v.execution"
+            " WHERE e.source=?", event)}
+
+    note(2, "")
+    note(1, "original-snapshot")
+    first, asked, old = turn("第一条")
+    note(1, "fresh-next-activation")
+    second, answered, _ = turn("继续处理")
+    before, after = (json.dumps(messages, ensure_ascii=False) for messages in (asked, answered))
+    fresh = "each turn is given the short note as it is when the turn begins, and never an earlier one"
+    ctx.equal(fresh, ([[word in body for word in ("original-snapshot", "fresh-next-activation")] for body in (before, after)],
+                      first != second), ([[True, False], [False, True]], True))
+    ctx.witness(COMPOSITION + "test_projection_turn_composes_only_the_selected_context_and_refreshes_state", fresh)
+    seen = []
+    for n, value in enumerate(("original-snapshot", "new-value", "", "")):
+        note(1, value)
+        _, messages, _ = turn("继续%d" % n)
+        body = "\n".join(str(m.get("content")) for m in messages)
+        end = body.index("继续%d" % n)
+        seen.append((messages[-1]["content"].endswith("继续%d" % n), body.index("</runtime_context>") < end,
+                     [body.count(word) for word in ("original-snapshot", "new-value", "short_state")],
+                     bool(value) and body.index(value) < end))
+    ctx.equal("a note is told once and before the message, and an emptied one is not told at all", seen,
+              [(True, True, [1, 0, 1], True), (True, True, [0, 1, 1], True)] + [(True, True, [0, 0, 0], False)] * 2)
+
+    third, _, frozen = turn("同一人的第二条原输入")
+    note(1, "second-person-current")
+    _, (other,) = reach.person("71012")
+    fourth, messages, latest = turn("另一人的当前要求", other)
+    same = "another person's turn reads the conversation exactly as the one before it did, each message once"
+    ctx.equal(same, (frozen[:len(old)] == old, latest[:len(frozen)] == frozen,
+                     {[m.get("content") for m in messages].count(text) for text in frozen}), (True, True, {1}))
+    window = "both turns are in the one window of that conversation"
+    ctx.equal(window, (len(view(first, second, third, fourth)), len(view(fourth))), (1, 1))
+    kept = "the kept conversation holds neither the note nor the scene of any of these turns"
+    texts = "\n".join(text for text, in o.rows("SELECT message FROM compact_view_items WHERE message IS NOT NULL"))
+    ctx.equal(kept, (private(reach), [word for word in ("original-snapshot", "new-value", "second-person-current", "short_state")
+                                      if word in texts]), ((True, []), []))
+    ctx.witness(ACTIVATION + "test_subject_switch_keeps_identical_old_chat_without_scene_or_slots", same, window, kept)
+    note(1, "")
 
 
 def failed(reach):
