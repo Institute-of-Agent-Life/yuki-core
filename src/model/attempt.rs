@@ -325,6 +325,7 @@ async fn dispatch(
         .bind(logical).fetch_one(&mut *conn).await?;
     let execution = meta.try_get("execution")?;
     let actor = execution::eligible(conn, execution).await?;
+    crate::context::compact_public::job::may_send(conn, logical).await?;
     if crate::social::model_receipt::stale(conn, execution, &actor).await? {
         return Err(Box::new(crate::social::model_receipt::SourceChanged));
     }

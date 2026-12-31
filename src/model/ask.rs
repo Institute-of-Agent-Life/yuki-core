@@ -376,6 +376,20 @@ pub(crate) fn neutral(p: Protocol, parts: &[Value]) -> Option<Vec<Value>> {
     parts.iter().map(|part| portable(p, part)).collect()
 }
 
+/// A Chat assistant turn that keeps reasoning or structured content is its provider's.
+pub(crate) fn own_chat(turn: &Value) -> bool {
+    turn["role"] == "assistant"
+        && (turn["content"].is_array()
+            || [
+                "reasoning_details",
+                "reasoning",
+                "reasoning_content",
+                "encrypted_content",
+            ]
+            .iter()
+            .any(|field| !turn[*field].is_null()))
+}
+
 fn portable(p: Protocol, part: &Value) -> Option<Value> {
     let text = |role: &str, value: &Value| value.as_str().map(|t| json!({"role":role,"content":t}));
     let only = |object: &Value, keys: &[&str]| {
@@ -384,18 +398,7 @@ fn portable(p: Protocol, part: &Value) -> Option<Value> {
             .is_some_and(|fields| fields.keys().all(|key| keys.contains(&key.as_str())))
     };
     if p.is_chat() {
-        // A Chat assistant turn that keeps reasoning or structured content is its provider's.
-        let own = part["role"] == "assistant"
-            && (part["content"].is_array()
-                || [
-                    "reasoning_details",
-                    "reasoning",
-                    "reasoning_content",
-                    "encrypted_content",
-                ]
-                .iter()
-                .any(|field| !part[*field].is_null()));
-        return (!own).then(|| part.clone());
+        return (!own_chat(part)).then(|| part.clone());
     }
     if p.is_messages() {
         let block = &part["block"];
