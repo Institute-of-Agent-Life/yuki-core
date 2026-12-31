@@ -1,6 +1,7 @@
 """A Python Yuki 4.2.1 deployment directory, taken over in place by deploy/start.sh and `yuki-core upgrade`."""
 from contextlib import closing
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -95,6 +96,7 @@ class Deployment(Container):
         """What an upgrade that was killed while it read leaves: its copy, in a directory only its id names."""
         directory = self.data / (WORK + "k" * 32)
         directory.mkdir()
+        (directory / "begun.json").write_text(json.dumps({"made_by": "yuki-core upgrade", "operation": "k" * 32}))
         (directory / "source.sqlite").write_bytes(b"half a copy")
 
     def unfinished(self):
@@ -407,6 +409,93 @@ def decided(ctx, database):
     ctx.equal("they are kept and nothing is written", python.files(), before)
 
 
+def killed_conversion(python, mark, keys_were_there=False):
+    """The record a conversion of the model file writes before it writes the file."""
+    record = python.converted.with_name(".python-upgrade-models.json")
+    record.write_text(json.dumps({"operation": "m" * 32, "mark": mark, "keys_were_there": keys_were_there}))
+    record.chmod(0o600)
+    return record
+
+
+def conversions(ctx, database):
+    """A conversion of the model file that was killed leaves no copy of a key, and is not called whole without them."""
+    python = Deployment(ctx, "upgrade-conversion", database)
+    python.database.unlink()
+    python.lock.unlink()
+    directory, keys = python.converted.parent, python.converted.with_name("model_profiles.secrets.json")
+    directory.mkdir()
+    digest = hashlib.sha256(SECRETS.encode()).hexdigest()
+    killed_conversion(python, {"revision": 1, "configuration": "0" * 64, "secrets": digest})
+    for name in (keys.name, f".{keys.name}.{'m' * 32}", f".{python.converted.name}.{'m' * 32}"):
+        (directory / name).write_text(SECRETS)
+        (directory / name).chmod(0o600)
+    ctx.equal("a conversion that was killed before its last file is done again", python.upgrade()[0], 0)
+    whole = sorted(path.name for path in directory.iterdir())
+    ctx.equal("no copy of a key and no record of it stays behind", whole, sorted([keys.name, python.converted.name]))
+
+    mark = {"revision": 1, "configuration": hashlib.sha256(python.converted.read_bytes()).hexdigest(), "secrets": digest}
+    record = killed_conversion(python, mark)
+    keys.unlink()
+    # The deployment has its database now, so its takeover asks for the model file too.
+    shutil.copyfile(database, python.database)
+    before = python.files()
+    code, _, errors = python.upgrade(**ACCEPT)
+    ctx.equal("a converted file whose keys are gone stops the upgrade by name",
+              (code, keys.name in errors, "synthetic-" in errors, python.files()), (1, True, False, before))
+    keys.write_text(SECRETS)
+    keys.chmod(0o600)
+    ctx.equal("with the keys back the upgrade goes on", (python.upgrade(**ACCEPT)[0], record.exists()), (0, False))
+
+
+def touched(ctx, database):
+    """What is somebody else's stays, and what the previous image does to its own database stops only what it changes."""
+    python = Deployment(ctx, "upgrade-touched", database)
+    backup = python.data / (WORK + "a" * 32)
+    backup.mkdir()
+    (backup / "core.sqlite").write_bytes(b"somebody's backup")
+    before = python.files()
+    kept = (backup / "core.sqlite").read_bytes()
+    code, _, errors = python.upgrade(**ACCEPT)
+    ctx.equal("a backup under such a name, with a file of such a name, is named and kept",
+              (code, "not this upgrade's" in errors, python.files() == before, (backup / "core.sqlite").read_bytes()),
+              (1, True, True, kept))
+    shutil.rmtree(backup)
+
+    append(python.database, 4)
+    python.database.with_name("yuki.db-shm").unlink()
+    wal = python.database.with_name("yuki.db-wal")
+    whole = wal.read_bytes()
+    wal.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
+    before = python.files()
+    code, _, errors = python.upgrade(**ACCEPT)
+    ctx.equal("without shared memory a WAL whose last commit cannot be read stops the upgrade",
+              (code, "yuki.db-wal" in errors, python.files() == before), (1, True, True))
+    wal.write_bytes(whole)
+    ctx.equal("the same WAL as it was is taken over", (python.upgrade(**ACCEPT)[0], python.history("4")), (0, 1))
+
+    with closing(sqlite3.connect(python.database)) as db, db:
+        db.execute("CREATE TABLE made_by_a_later_start(id INTEGER)")
+        db.execute("ALTER TABLE chat_events ADD COLUMN made_later TEXT")
+    code, output, errors = python.upgrade()
+    report = json.loads(output or "{}")
+    ctx.equal("a database the previous image only opened again does not stop a finished upgrade, and is reported",
+              (code, errors, report.get("status"), report.get("the_previous_image_opened_its_database_again")),
+              (0, "", "complete", True))
+    ctx.equal("the start goes on with the new store", python.start()[0], 0)
+
+    bare = Deployment(ctx, "upgrade-lock-only", database)
+    bare.database.unlink()
+    bare.models.unlink()
+    (bare.data / "yuki.toml").write_text(
+        'format_version = 1\nlisten = "127.0.0.1:0"\n\n[memory]\nmode = "lexical-only"\n')
+    with bare.lock.open("rb") as running:
+        fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        done = subprocess.run([bare.binary, "--data", str(bare.data), "migrate"], env=bare.environment,
+                              capture_output=True, text=True, timeout=30)
+        ctx.equal("no Host makes a store beside a Python Bot that has only its lock yet",
+                  (done.returncode, "still runs" in done.stderr, (bare.data / "core.sqlite").exists()), (1, True, False))
+
+
 def scenes(ctx, database):
     refusals(ctx, database)
     taken_over(ctx, database)
@@ -414,3 +503,5 @@ def scenes(ctx, database):
     compared(ctx, database)
     never_started(ctx, database)
     decided(ctx, database)
+    conversions(ctx, database)
+    touched(ctx, database)

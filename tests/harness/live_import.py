@@ -239,10 +239,10 @@ class Live(Deployment):
             packet["group_id"] = int(GROUP[group])
         return packet
 
-    def asks(self, peer, text, who, group=None, tool="search_memory", **arguments):
+    def asks(self, peer, text, who, group=None, tool="search_memory", sent_as=None, **arguments):
         """One turn that looks through every memory it may read, or what another tool finds: its first request, and
-        what the tool showed."""
-        peer.send(self.packet(text, who, group))
+        what the tool showed. `sent_as` has fields of the packet to replace."""
+        peer.send({**self.packet(text, who, group), **(sent_as or {})})
         raw, answer = self.model.receive(timeout=20)
         reply(answer, calls=[call("look", tool, arguments or {"limit": 100})])
         shown, answer = self.model.receive(timeout=20)
@@ -431,7 +431,19 @@ def used(ctx, live):
     with closing(sqlite3.connect(live.data / "core.sqlite")) as db, db:
         db.execute("UPDATE schedules SET next_due=1777800000000")
         db.execute("DELETE FROM upgrade_members WHERE person=?", (DORA,))
-    with live.host() as host, closing(Peer(host.address, "100", KEY, path=PATH)) as peer:
+    due = f"SELECT status,next_due>{int(time.time() * 1000)},(SELECT opened IS NOT NULL FROM upgrade_imports) FROM schedules"
+    running = live.host()
+
+    def fails():
+        """A start that opens the store and stops before anything runs: the persona's directory is not there."""
+        return subprocess.run([live.binary, "--data", str(live.data), "run"], capture_output=True, timeout=30, env={
+            **live.environment, "MODEL_PROFILES_FILE": str(live.converted), "SOUL_FILE": "/nowhere/SOUL.md"}).returncode
+
+    ctx.equal("a first start that fails settles what fell due, and is not counted as the first",
+              (fails() != 0, live.rows(due)), (True, [("active", 1, 0)]))
+    with closing(sqlite3.connect(live.data / "core.sqlite")) as db, db:
+        db.execute("UPDATE schedules SET next_due=1777800000000")
+    with running as host, closing(Peer(host.address, "100", KEY, path=PATH)) as peer:
         live.silent("nothing is asked of a model because of an upgrade")
         ctx.equal("a time that came before the Host first opened the store is not caught up on", live.rows(
             "SELECT status,next_due>?,(SELECT count(*) FROM schedule_occurrences) FROM schedules",
@@ -439,6 +451,7 @@ def used(ctx, live):
         packet = live.packet("I live in Oslo", ALICE)
         peer.send({**packet, "message_id": 9003, "time": 1777622400 + 180})
         live.silent("a message the previous image had is not answered when it comes again")
+        live.asks(peer, "the same number in another place", ALICE, RED, sent_as={"message_id": 9003, "time": 1777622400 + 180})
         with live.lock.open("rb") as other:
             try:
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -473,6 +486,13 @@ def used(ctx, live):
         while traces(live) and time.monotonic() < until:
             time.sleep(0.2)
     ctx.equal("nothing a forgotten person said or was called is left", traces(live), [])
+    kept = live.rows("SELECT status,next_due FROM schedules")
+    with closing(sqlite3.connect(live.data / "core.sqlite")) as db, db:
+        db.execute("UPDATE schedules SET next_due=1777800000000")
+    ctx.equal("what falls due after the Host has run once is not dropped by a later start",
+              (fails() != 0, live.rows(due)), (True, [("active", 0, 1)]))
+    with closing(sqlite3.connect(live.data / "core.sqlite")) as db, db:
+        db.execute("UPDATE schedules SET next_due=?", (kept[0][1],))
 
 
 def changed(ctx, live, original):
@@ -754,7 +774,7 @@ def as_history(ctx, source):
     ctx.check("the history has what may be kept", any("I collect tangerine stamps" in line for line in lines))
     ctx.equal("history leaves out what was taken back, withdrawn, under review, expired or forgotten",
               [word for word in ("recalled-canary", "recalled-memory-canary", "withdrawn-canary", "review-canary",
-                                 "answer-canary", "Label-canary", "label-canary", "expired-canary")
+                                 "answer-canary", "numbered-canary", "Label-canary", "label-canary", "expired-canary")
                if any(word in line for line in lines)], [])
     return arguments
 
@@ -814,6 +834,156 @@ def proofs(value):
     return next((found for item in value if (found := proofs(item)) is not None), None) if isinstance(value, list) else None
 
 
+def named(name, start, who=GONE, **data):
+    """A mention as upstream keeps it: of somebody who was forgotten, but for the name, unless `data` says who."""
+    return {"type": "mention", "data": {"kind": "person", "display_name": name.lstrip("@"), "person_id": who,
+                                        "text_start": start, "text_end": start + len(name),
+                                        "source": {"type": "at", "data": {"qq": who}}, **data}}
+
+
+def said(text):
+    return {"type": "text", "data": {"text": text}}
+
+
+def planned(number, event, where, bot=BOT, **changes):
+    """A task Alice asked for in a conversation, and what upstream wrote down of it with some of it changed."""
+    space = next((space for space, room in ROOM.items() if room == where), None)
+    written = {**scene(ALICE), "canonical_conversation_id": where, "canonical_space_id": space,
+               "current_group_id": GROUP.get(space), "canonical_presence_id": bot, **changes}
+    first, second = task(number, {"type": "daily", "hour": 9, "minute": 0}, "2099-05-02 01:00:00.000000",
+                         source_event_id=event, canonical_conversation_id=where, canonical_presence_id=bot)
+    second[1].update(authority_snapshot_json=json.dumps({k: v for k, v in written.items() if v != "absent"}),
+                     canonical_presence_id=bot)
+    return [first, second]
+
+
+def derived(ctx):
+    """What was written from a message carries whoever was taken out of it, and what it says otherwise stays."""
+    source = lived_in(ctx, ctx.working / "derived.db")
+    fred, other, chat = "@Fred-canary", uid(29), uid(55)
+    room, rests = ROOM[RED], {"canonical_subject_person_id": ALICE}
+    tool = {"event_id": None, "relation": "confirmation", "authority": "self_report", "confidence": 0.9}
+
+    def cites(*lines):
+        return json.dumps([{"text": text, "fact_ids": [number], "section": "facts"} for text, number in lines])
+
+    segments = lambda *parts: json.dumps(parts)
+    source.write(
+        ("accounts", {"id": uid(77), "platform": "qq", "external_account_id": "101"}),
+        ("account_assignments", {"id": other, "account_id": uid(77), "kind": "yuki", "status": "active"}),
+        # Yuki and Alice on another platform, whose mentions have no such number as QQ's.
+        ("accounts", {"id": uid(60), "platform": "telegram", "external_account_id": "tg-yuki"}),
+        ("account_assignments", {"id": uid(59), "account_id": uid(60), "kind": "yuki", "status": "active"}),
+        ("accounts", {"id": uid(58), "platform": "telegram", "external_account_id": "tg-alice"}),
+        ("account_assignments", {"id": uid(57), "account_id": uid(58), "kind": "person", "person_id": ALICE,
+                                 "status": "active"}),
+        *conversation(chat, 86, kind="private", person_id=ALICE, identity_binding_id=uid(57), entry_presence_id=uid(59)),
+        # One number, Bob's until minute 25 and Dora's from then on.
+        ("accounts", {"id": uid(78), "platform": "qq", "external_account_id": "300"}),
+        *[("account_assignments", {"id": SHARED[n], "account_id": uid(78), "kind": "person", "person_id": who,
+                                   "started_at": moment(n * 25), "first_seen_at": moment(n * 25), **rest})
+          for n, (who, rest) in enumerate(((BOB, {"status": "ended", "ended_at": moment(25)}), (DORA, {"status": "active"})))],
+        message(12, room, ALICE, f"{fred} moved out", segments_json=segments(named(fred, 0), said(" moved out"))),
+        message(13, room, None, "So Fred-canary has left", caused_by_event_id=12, reply_to_event_id=12),
+        message(14, room, ALICE, f"{fred} [voice]", segments_json=segments(
+            named(fred, 0), {"type": "record", "data": {"file": "voice"}}), audio_transcript=json.dumps(
+                [{"source": "current", "segment_index": 1, "text": "Fred-canary kept the lamp"}])),
+        message(15, room, ALICE, f"red{fred}lamp", segments_json=segments(said("red"), named(fred, 3), said("lamp"))),
+        # The second copy of a message, and Yuki's answers to it: by that copy, and by nothing but a number.
+        message(16, room, BOB, "red-canary is our picnic place", native_message_id="7777", canonical_event_id=uid(1006),
+                ingress_presence_id=other, bot_user_id="101", suppression_status="duplicate", utterance_fingerprint="same"),
+        message(17, room, None, "A fine place", reply_to_event_id=16),
+        message(18, room, None, "Bring a rug", reply_to_message_id="9006"),
+        message(19, chat, ALICE, f"[提及Agent] hello {fred}", ingress_presence_id=uid(59), bot_user_id="tg-yuki",
+                sender_user_id="tg-alice", segments_json=segments(
+                    named("[提及Agent]", 0, None, kind="yuki", presence_id=uid(59), account_id=uid(60),
+                          assignment_id=uid(59), source={"type": "mention", "data": {}}), said(" hello "), named(fred, 16))),
+        # Sent before the number changed hands, and seen after.
+        message(20, room, ALICE, "@300", segments_json=segments({"type": "at", "data": {"qq": "300"}}),
+                observed_at=moment(30)),
+        *memory(10, 12, "The flat is empty now", "person", said="moved out", **{**rests, "memory_key": "fred-canary-home",
+                                                                              "category": "Fred-canary"}),
+        *memory(11, 14, "The lamp is still there", "person", said="kept the lamp", **rests),
+        ("memory_tool_receipts", {"id": 1, "trigger_event_id": 1, "success": 1, "canonical_person_id": ALICE,
+                                  "source_event_ids_json": "[12]"}),
+        *memory(12, 1, "cut-tool-canary", "person", **rests)[:1],
+        ("memory_evidence", {"id": 12, "fact_id": 12, "tool_receipt_id": 1, "excerpt": "was there once", **tool}),
+        *memory(13, 1, "Somebody moved", "person", **rests)[:1],
+        ("memory_evidence", {"id": 13, "fact_id": 13, "tool_receipt_id": 1, "excerpt": "moved out", **tool}),
+        *memory(14, 15, "joined-canary", "person", said="redlamp", **rests),
+        *memory(15, 19, "Alice says hello", "person", said="@Mio hello", **rests),
+        ("memory_profiles", {"id": 1, "person_id": ALICE, "audience": "private", "current_version": 1}),
+        ("memory_profile_versions", {"id": 1, "profile_id": 1, "version": 1, "source": "dream", "reason": "first",
+                                     "topics_json": "[]", "entries_json": cites(("Fred-canary left", 10), ("An empty flat", 10))}),
+        ("memory_profiles", {"id": 2, "person_id": BOB, "audience": "private", "current_version": 1}),
+        ("memory_profile_versions", {"id": 2, "profile_id": 2, "version": 1, "source": "dream",
+                                     "reason": "because of Fred-canary", "topics_json": "[]",
+                                     "entries_json": cites(("Knows the flat", 10))}),
+        "UPDATE memory_episode_indexes SET memorable_json='[{\"fact_id\": 62}]'",
+        *planned(2, 1, DM[ALICE]), *planned(4, 10, room), *planned(5, 10, room, bot=other),
+        *planned(6, 10, room, current_group_id="absent"), *planned(7, 1, DM[ALICE], canonical_conversation_id="absent"),
+        *planned(8, 12, room),
+        "UPDATE automation_versions SET authority_snapshot_json='{}' WHERE automation_id=2",
+        "UPDATE automation_versions SET script_json=replace(script_json,'task 8','ask Fred-canary') WHERE automation_id=8")
+    live = Live(ctx, "upgrade-derived", source)
+    report = live.report("what was written from messages is taken over with them")
+    lines = [line for name in STORES for line in dump(live, name)]
+    ctx.equal("no text that was made from a message names whoever was taken out of it",
+              [line[:120] for line in lines if any(word in line.lower() for word in ("fred-canary", "cut-tool-canary",
+                                                                                   "joined-canary"))], [])
+    ctx.equal("an answer keeps its words but for the name", live.rows(
+        "SELECT json_extract(envelope,'$.text') FROM events WHERE id=13"), [(f"So {GONE} has left",)])
+    ctx.equal("a mention is out of a message that has words right beside it", live.rows(
+        "SELECT json_extract(envelope,'$.text') FROM events WHERE id=15"), [(f"red@{GONE}lamp",)])
+    ctx.equal("a transcript keeps its words but for the name", live.rows("SELECT source,text FROM history_transcripts"),
+              [(14, f"{GONE} kept the lamp")])
+    ctx.equal("a memory whose key and category named somebody keeps its text under a neutral key", live.rows(
+        "SELECT f.status,f.fact_key,d.category,v.body FROM memory_facts f JOIN extract_fact_details d ON d.fact=f.id "
+        "JOIN memory_versions v ON v.fact=f.id WHERE f.number=10"), [("active", "memory-10", None, "The flat is empty now")])
+    ctx.equal("a tool's words are looked for in what the tool read, and words around a mention are not one quotation",
+              live.rows("SELECT number,status FROM memory_facts WHERE number BETWEEN 11 AND 15 ORDER BY number"),
+              [(11, "active"), (12, "retracted"), (13, "active"), (14, "retracted"), (15, "active")])
+    ctx.equal("a quotation with Yuki's own mention is found on every platform", live.rows(
+        "SELECT e.quote FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact WHERE f.number=15"), [("[提及Agent] hello",)])
+    ctx.equal("a profile keeps the line that names nobody, and no reason that does", live.rows(
+        "SELECT person,json_extract(entries,'$[0].text'),json_array_length(entries),reason FROM memory_profile_versions "
+        "ORDER BY person"), [(ALICE, "An empty flat", 1, "python-upgrade"),
+                              (BOB, "Knows the flat", 1, "python-upgrade")])
+    ctx.equal("an answer leaves with the message it answers, however it names it", live.rows(
+        "SELECT o.echo_event,d.event FROM social_outbound o JOIN main_dependencies d ON d.execution=o.namespace "
+        "WHERE o.echo_event IN(17,18) ORDER BY o.echo_event"), [(17, 6), (18, 6)])
+    ctx.equal("a number names whoever had it when the message was sent", live.rows(
+        "SELECT json_extract(mentions,'$[0].original') FROM events WHERE id=20"), [(BOB,)])
+    ctx.equal("a task runs only where its last version proves the conversation, the group and the Bot that was asked",
+              live.rows("SELECT id,status FROM schedules WHERE id>1 ORDER BY id"),
+              [(2, "blocked"), (4, "active"), (5, "blocked"), (6, "blocked"), (7, "blocked"), (8, "blocked")])
+    ctx.equal("a task that names somebody who was forgotten keeps no word, and is listed", (
+        live.rows("SELECT goal,name FROM schedule_versions WHERE schedule=8"),
+        report["automations"]["first"]["also_named_somebody_who_was_forgotten"]), ([(None, None)], ["8"]))
+    ctx.equal("a memory's number inside a document is not given again",
+              live.rows("SELECT seq FROM sqlite_sequence WHERE name='memory_facts'"), [(62,)])
+
+
+def family(ctx):
+    """History without somebody who was forgotten under one of two ids."""
+    source = lived_in(ctx, ctx.working / "family.db")
+    source.write(message(12, ROOM[RED], BOB, "@Alice family-canary", segments_json=json.dumps(
+        [named("@Alice", 0, OTHER_ALICE, assignment_id=PERIOD[OTHER_ALICE], account_id=uid(72)), said(" family-canary")])),
+        message(13, ROOM[RED], BOB, "@Alice number-canary", segments_json=json.dumps(
+            [{"type": "at", "data": {"qq": NUMBER[OTHER_ALICE]}}, said(" number-canary")])))
+    host = Service(ctx, ctx.working / "history-of-a-family")
+    host.command("init", "--memory-mode", "lexical-only")
+    snapshot = ctx.working / "family-snapshot.db"
+    snapshot.write_bytes(source.path.read_bytes())
+    host.command("import-history", "--snapshot", str(snapshot), "--sha256", hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+                 "--watermark", "13", "--forgotten", ALICE, name="a database is imported without somebody")
+    with closing(sqlite3.connect((host.data / "handoff.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        lines = list(db.iterdump())
+    ctx.equal("history leaves out what names a forgotten person under any id or number they had",
+              [word for word in ("family-canary", "number-canary") if any(word in line for line in lines)], [])
+    ctx.check("it keeps what names nobody", any("red-canary" in line for line in lines))
+
+
 def broken_sources(ctx):
     source = lived_in(ctx, ctx.working / "circle.db")
     source.write(f"UPDATE persons SET merged_into_person_id='{OTHER_ALICE}' WHERE id='{ALICE}'")
@@ -871,6 +1041,8 @@ def scenes(ctx):
         changed(ctx, live, original)
     left_behind(ctx)
     quoted(ctx)
+    derived(ctx)
+    family(ctx)
     broken_sources(ctx)
     unproven(ctx)
     oldest(ctx)
