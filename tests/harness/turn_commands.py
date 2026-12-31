@@ -34,6 +34,15 @@ class Jobs:
         self.lock, self.frames, self.outbox, self.sequence = threading.Lock(), [], [], 0
         # What the Manager knows of each original request, how a private command ends, and whether it forgets an exit.
         self.known, self.private, self.forgets = {}, {}, True
+        # The name of its store, how it refuses a private command, and what holds its answer to one back.
+        self.name, self.refusal, self.held = None, None, None
+
+    def become(self, name, known=None, outbox=None):
+        """Another Manager answers at the same place; what the last one had, to bring it back."""
+        with self.lock:
+            last = self.name, self.known, self.outbox
+            self.name, self.known, self.outbox = name, known or {}, outbox or []
+            return last
 
     def start(self, request, run):
         with self.lock:
@@ -51,10 +60,20 @@ class Jobs:
             return [f for f in self.frames if f["method"] == method]
 
     def answer(self, frame):
+        result = self.reply(frame)
+        if self.held and frame["method"] == "terminal_exec_private":
+            self.held.wait(30)
+        return {**result, "manager": self.name} if self.name else result
+
+    def reply(self, frame):
         args = frame["args"]
         with self.lock:
             self.frames.append(frame)
             match frame["method"]:
+                case "manager_identity" if self.name:
+                    return {}
+                case "terminal_exec_private" if self.refusal:
+                    return self.refusal
                 case "terminal_exec_private":
                     return {"run_id": "private-" + frame["request_id"], "status": "succeeded", "pending": False,
                             "exit_code": 0, "output": "token [REDACTED]\n", "cursor": 0, "next_cursor": 17, **self.private}
@@ -66,6 +85,8 @@ class Jobs:
                             "next_cursor": events[-1][0] if events else args["after"]}
                 case "ack_code_completion" if not self.forgets:
                     return {"acknowledged": False, "run_id": args["run_id"]}
+                case "ack_code_completion" if self.name and args["run_id"] not in [r["run_id"] for r in self.known.values()]:
+                    return {"acknowledged": False, "run_id": args["run_id"], "error": "unknown_run"}
                 case "ack_code_completion":
                     self.outbox = [(n, e) for n, e in self.outbox if e["run_id"] != args["run_id"]]
                     return {"acknowledged": True, "run_id": args["run_id"]}

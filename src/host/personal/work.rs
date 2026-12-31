@@ -31,7 +31,7 @@ pub async fn apply(
     let mut payload = if cancel {
         json!({"expected_revision":body["expected_revision"]})
     } else {
-        json!({"text":body["text"].as_str().ok_or("validation_error")?.trim()})
+        json!({"text":crate::commands::secrets::hidden(body["text"].as_str().ok_or("validation_error")?.trim())})
     };
     if let Some(target) = body["agent_target"].as_object() {
         let fields: serde_json::Map<String, Value> = target
@@ -85,6 +85,8 @@ pub async fn apply(
         if text.is_empty() || text.len() > 1024 * 1024 {
             return Err("validation_error".into());
         }
+        // A Work reads its input as words, so a credential typed there stays out of it.
+        let text = crate::commands::secrets::hidden(text);
         let target = &body["agent_target"];
         let content = if target.is_null() {
             text.to_string()

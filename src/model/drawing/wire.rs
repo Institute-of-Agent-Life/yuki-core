@@ -607,8 +607,7 @@ pub(super) fn read(connection: &Connection, status: u16, bytes: &[u8]) -> Reply 
     let provider = connection.provider.to_lowercase();
     let read: Option<Value> = serde_json::from_slice(bytes).ok().filter(Value::is_object);
     // An error that cannot be read, or that contradicts itself, proves nothing about the picture.
-    let unclear =
-        status != 200 && (status < 300 || !read.as_ref().is_some_and(|answer| !drew(answer)));
+    let unclear = status != 200 && (status < 300 || read.as_ref().is_none_or(drew));
     let mut answer = read.unwrap_or_else(|| json!({}));
     let counts = usage(
         &answer[if connection.gemini {

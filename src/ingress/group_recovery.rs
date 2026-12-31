@@ -246,6 +246,8 @@ pub(crate) async fn admit_native(
     else {
         return admit::from_gateway(conn, frame, accept).await;
     };
+    // The fingerprint below is kept as well, so a typed credential leaves the message before it is made.
+    crate::commands::secrets::mask(&mut frame);
     let key = native_key(&space);
     let previous = domain::get(conn, &key).await?.unwrap_or_default();
     let disabled = previous["enabled"] == false;

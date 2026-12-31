@@ -496,8 +496,9 @@ async fn change(
     let (sql, done) = match name {
         "edit" | "rollback" => {
             let before = skill.version;
-            let (purpose, body) = match old {
-                Some(old) => (old.purpose, old.body),
+            // A text partly or wholly taken over is also the word of whoever wrote it first.
+            let (purpose, body, from) = match old {
+                Some(old) => (old.purpose, old.body, Some(old.version)),
                 None => {
                     if whole != Some(before) {
                         return Err(refused(
@@ -509,10 +510,11 @@ async fn change(
                     }
                     let kept =
                         |new: &str, old: String| if new.is_empty() { old } else { new.into() };
-                    (kept(&when, skill.purpose), kept(body, skill.body))
+                    let from = (when.is_empty() || body.is_empty()).then_some(before);
+                    (kept(&when, skill.purpose), kept(body, skill.body), from)
                 }
             };
-            let next = skills::write(conn, skill.id, &purpose, &body, &author).await?;
+            let next = skills::write(conn, skill.id, (&purpose, &body), from, &author).await?;
             return Ok(said(
                 who,
                 title,
@@ -552,6 +554,12 @@ async fn change(
                 },
             )
         }
+        "pin" if skill.pinned == on => {
+            return Ok(format!(
+                "技能“{title}”已经是{}，没有修改。",
+                if on { "固定" } else { "不固定" }
+            ));
+        }
         "pin" => {
             let state = |on: bool| if on { "固定" } else { "不固定" };
             (
@@ -577,6 +585,9 @@ async fn change(
                     "只有教的人能用"
                 }
             };
+            if skill.common == on {
+                return Ok(format!("技能“{title}”已经是{}，没有修改。", state(on)));
+            }
             (
                 "UPDATE skills SET common=?3,updated=?2 WHERE id=?1",
                 Done {
@@ -709,7 +720,8 @@ pub(super) async fn impact(store: &Store, who: &Caller, found: &Found) -> Result
     Ok(text)
 }
 
-/// Keep what was shown until its sender confirms it. Asking again in the same message replaces it.
+/// Keep what was shown until its sender confirms it. The same again is a retry; once a number was shown,
+/// anything else needs a message of its own.
 pub(super) async fn keep(conn: &mut SqliteConnection, review: &Review) -> Result<()> {
     let (skill, version, source, purpose, body) = match &review.what {
         What::Delete { skill, version } => (Some(skill), Some(version), None, None, None),
@@ -719,9 +731,17 @@ pub(super) async fn keep(conn: &mut SqliteConnection, review: &Review) -> Result
             body,
         } => (None, None, Some(source), Some(purpose), Some(body)),
     };
-    sqlx::query(
-        "INSERT OR REPLACE INTO skill_reviews(event,person,line,skill,version,source_url,name,purpose,body)
-         VALUES(?,?,?,?,?,?,?,?,?)",
+    let shown = crate::memory::scope::hash(&serde_json::json!([
+        review.affects,
+        review.document,
+        review.what
+    ]));
+    let kept = sqlx::query(
+        "INSERT INTO skill_reviews(event,person,line,skill,version,source_url,name,purpose,body,shown)
+         VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event) DO UPDATE SET person=excluded.person,line=excluded.line,
+          skill=excluded.skill,version=excluded.version,source_url=excluded.source_url,name=excluded.name,
+          purpose=excluded.purpose,body=excluded.body,shown=excluded.shown
+         WHERE shown=excluded.shown OR NOT EXISTS(SELECT 1 FROM chat_commands WHERE event=excluded.event AND state='asked')",
     )
     .bind(review.event)
     .bind(&review.person)
@@ -732,8 +752,16 @@ pub(super) async fn keep(conn: &mut SqliteConnection, review: &Review) -> Result
     .bind(&review.name)
     .bind(purpose)
     .bind(body)
+    .bind(shown)
     .execute(conn)
-    .await?;
+    .await?
+    .rows_affected();
+    if kept == 0 {
+        return Err(refused(
+            "confirmation_pending",
+            "对方要确认的内容已经变了，原来给对方看的那份不变。要用新的内容，请对方另发消息要求。",
+        ));
+    }
     Ok(())
 }
 
@@ -856,7 +884,7 @@ pub(super) async fn screen(store: &Store, found: &Found, confirms: Option<i64>) 
         async move {
             sqlx::query_scalar::<_, String>(
                 "SELECT s.name||char(10)||v.purpose||char(10)||v.body FROM skills s JOIN skill_versions v ON v.skill=s.id
-                 WHERE s.name=? AND v.version=coalesce(?,s.version)",
+                 WHERE s.name=? AND v.version=coalesce(?,s.version) AND v.body IS NOT NULL",
             )
             .bind(name)
             .bind(number)

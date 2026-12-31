@@ -210,9 +210,15 @@ pub(crate) async fn prepare(
     if found.family.name == "secret" {
         let root = who.root.as_deref().ok_or("unauthenticated")?;
         let owners = secrets::family(store, root).await?;
+        if found.command.name == "delete" {
+            let saves = secrets::chosen(store, &owners, &found.rest)
+                .await
+                .map_err(undone)?;
+            return Ok(json!({"saves":saves}));
+        }
         let text = secrets::manage(store, &owners, &found.command.name, &found.rest)
             .await
-            .map_err(|error| refused("not_done", super::refusal(error.as_ref())))?;
+            .map_err(undone)?;
         return Ok(json!(text));
     }
     if !matches!(found.family.name.as_str(), "skill" | "preference") {
@@ -253,9 +259,13 @@ async fn elsewhere(store: &Store, who: &Caller, found: Found) -> Result<Value> {
     }
 }
 
-/// Settings a command changed are read again once its receipt is committed.
+/// Settings a command changed are read again once its receipt is committed, and a deleted secret leaves its files.
 pub(crate) async fn settled(store: &Store, line: &str) -> Result<()> {
     match catalog::parse(line) {
+        Ok(found) if found.title() == "secret delete" => {
+            secrets::clean(store).await;
+            Ok(())
+        }
         Ok(found) => super::reread(store, &found.family.name).await,
         Err(_) => Ok(()),
     }
@@ -308,6 +318,10 @@ pub(crate) async fn execute(
     // Whoever asked may have lost the role since the command was prepared.
     admit(&who, &found)?;
     let Family { name: family, .. } = found.family;
+    if family == "secret" && found.command.name == "delete" {
+        let saves: Vec<String> = serde_json::from_value(prepared["saves"].clone())?;
+        return Ok(json!({"output":secrets::delete(conn, &saves).await?}));
+    }
     if family == "secret" {
         return Ok(json!({"output":prepared.as_str().ok_or("state_mismatch")?}));
     }
@@ -442,7 +456,8 @@ async fn ask(
     };
     let mut view = waiting(event, review.command(), &affects);
     if !review.document.is_empty() {
-        let artifact = file(conn, call, &review.document).await?;
+        // Whatever of the reply is cut, the file says what is installed: the purpose may be one of their own.
+        let artifact = file(conn, call, &affects).await?;
         view["action"] = json!({"send":{"file":{"artifact_id":artifact},
             "text":format!("{}\n核对附件全文后，如同意请单独回复“确认 {event}”。",review.affects)}});
     }

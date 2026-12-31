@@ -48,12 +48,15 @@ pub enum Change {
     /// The reply to an irreversible command that now waits for confirmation, and the line to run then
     /// when it names what was reviewed.
     Ask(i64, String, Option<String>),
-    /// A model about to be tried for a request, or what came of it.
+    /// Something about to be done once for a request outside this store, or what came of it: a model's
+    /// trial, or a change of the private credentials.
     Trial {
         source: String,
         profile: String,
         result: Option<serde_json::Value>,
     },
+    /// A deleted secret: the command's title and the ids of the saves it means. Their files are cleaned after.
+    DeleteSecret(i64, String, Vec<String>),
     /// What an irreversible skill command showed, kept until its sender confirms it.
     Review(Box<skills::Review>),
     /// Its sender may no longer be answered.
@@ -577,6 +580,11 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<serde
             }
             finish(conn, &who, "done", text).await?;
         }
+        Change::DeleteSecret(event, title, saves) => {
+            let (who, _) = caller(conn, *event).await?;
+            let text = secrets::delete(conn, saves).await?;
+            finish(conn, &who, "done", &worded(&who, title, Ok(text.into()))).await?;
+        }
         Change::Trial {
             source,
             profile,
@@ -752,6 +760,15 @@ async fn reread(store: &Store, found: &'static str) -> Result<()> {
     Ok(())
 }
 
+/// A `secret delete` as its writer applies it, or the answer to one that names nothing usable.
+async fn delete_secret(store: &Store, who: &Caller, title: &str, rest: &str) -> Change {
+    let saves = async { secrets::chosen(store, &secrets::owners(store, who).await?, rest).await };
+    match saves.await {
+        Ok(saves) => Change::DeleteSecret(who.event, title.into(), saves),
+        Err(error) => Change::Settle(who.event, worded(who, title, Err(error)), None),
+    }
+}
+
 async fn step(store: &Store, event: i64) -> Result<()> {
     let (who, line) = {
         let mut reader = store.readers().acquire().await?;
@@ -768,6 +785,16 @@ async fn step(store: &Store, event: i64) -> Result<()> {
             ),
             Err(e) => Change::Settle(event, refusal(e.as_ref()), None),
         },
+        Plan::Own("secret", rest)
+            if who.private
+                && word(&rest).0.eq_ignore_ascii_case("delete")
+                && secrets::plain(&rest) =>
+        {
+            delete_secret(store, &who, "secret delete", word(&rest).1).await
+        }
+        Plan::Run(found, _) if found.title() == "secret delete" => {
+            delete_secret(store, &who, "secret delete", &found.rest).await
+        }
         Plan::Own("secret", rest) => {
             let result = secrets::receive(store, &who, &rest).await;
             Change::Settle(event, worded(&who, "secret", result), None)
@@ -788,7 +815,11 @@ async fn step(store: &Store, event: i64) -> Result<()> {
         }
         Plan::Own(..) => Change::Settle(event, run::status(store).await, None),
     };
+    let deleted = matches!(change, Change::DeleteSecret(..));
     store.write(Mutation::Command(Box::new(change))).await?;
+    if deleted {
+        secrets::clean(store).await;
+    }
     if starts(&line, &["secret"]) {
         secrets::settled(store, event).await;
     }

@@ -5,6 +5,7 @@ typed `/ai` line never reaches it. Nights are the operator's `dream begin` and `
 of the directory in a prompt. A public file is served on loopback from an origin the configuration names.
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -133,6 +134,11 @@ class Cast(Lab):
     def texts(self, name):
         return self.o.rows("SELECT v.version,v.purpose,v.body FROM skill_versions v JOIN skills s ON s.id=v.skill"
                            " WHERE s.name=? ORDER BY v.version", name)
+
+    def saves(self, who):
+        """What the file holds for a person: name -> (value, the id of that save)."""
+        saved = json.loads(self.secrets.read_text()).get(self.people[who], {})
+        return {name: (one["value"], one["id"]) for name, one in saved.items()}
 
     def count(self):
         return self.o.rows("SELECT count(*) FROM skills")[0][0]
@@ -270,6 +276,11 @@ def approval(ctx, c):
                 "skills: what a member teaches in a group is listed and read only in their own private chat",
                 "skills: nobody else sees it in a private chat", "skills: nobody else sees it in a group chat",
                 "skills: an administrator approves it, the next night lists it once for everybody, and the teacher no longer changes it")
+    state = "SELECT common,pinned,updated FROM skills WHERE name='查车票'"
+    before = c.o.rows(state)
+    same = c.yuki("owner", "再批准一次，也不要固定", ["skill approve 查车票", "skill pin 查车票 off"])
+    ctx.equal("skills: approving or unpinning what is so already changes nothing and offers no way back",
+              [[["没有修改" in out(a), "撤回" in out(a)] for a in same], c.o.rows(state)], [[[True, False]] * 2, before])
 
 
 def ownership(ctx, c):
@@ -396,6 +407,75 @@ def deletion(ctx, c):
                 "skills: a confirmation deletes the version that was shown and no other")
 
 
+def renamed(ctx, c):
+    """A number shown for one skill is not another's that took its name, though both look the same."""
+    line, new = "skill delete 同名", "/ai admin skill new 同名 做同一件事时\n第一步。"
+    c.typed("owner", new)
+    t = c.turn("owner", "删掉同名")
+    first, = t.tools(call("renamed-1", "yuki", {"command": line}))
+    asked = c.frame("owner", "/ai admin " + line)
+    c.answer(asked)
+    c.typed("owner", "确认 %d" % asked)
+    gone = c.skill("同名")
+    c.typed("owner", new)
+    again, = t.tools(call("renamed-2", "yuki", {"command": line}))
+    t.done()
+    late = c.typed("owner", "确认 " + first["confirm"])
+    ctx.equal("skills: a delete shown for one skill never reaches a later one of the same name",
+              [gone, again.get("error"), late.startswith("没有执行 skill delete："), c.skill("同名")["version"]],
+              [None, "confirmation_pending", True, 1])
+    c.yuki("owner", "不要了", ["skill retire 同名"])
+
+
+def withdrawn(ctx, c):
+    """One message is withdrawn and its author stays: what it taught goes, and nothing else."""
+    def says(*commands):
+        t = c.turn("member", "照这个改")
+        for command in commands:
+            c.calls += 1
+            t.tools(call("skill-call-%d" % c.calls, "yuki", {"command": command}))
+        return t.done().event
+
+    def erase(event):
+        c.o.op("privacy", "erase", "skill-erase-%d" % event, c.people["member"], json.dumps([event]))
+
+    old, line = ("要收拾时", "先扫地。"), "- 收拾「"
+    first = says("skill new 收拾 要收拾时\n先扫地。")
+    second = says("skill edit 收拾 1 要打扫时\n先扫地，再拖地。")
+    c.dream()
+    listed = line in c.system("member")
+    erase(second)
+    ctx.equal("skills: a withdrawn message takes its version and the directory line, and the one before is current",
+              [listed, c.texts("收拾"), c.skill("收拾")["version"], line in c.system("member")],
+              [True, [(1, *old), (2, None, None)], 1, False])
+    third = says("skill edit 收拾 1 要整理时")
+    c.dream()
+    ctx.equal("skills: the next version has a number never used, and is listed again",
+              [[r[0] for r in c.texts("收拾")], c.skill("收拾")["version"], "- 收拾「要整理时」" in c.system("member")],
+              [[1, 2, 3], 3, True])
+    erase(first)
+    ctx.equal("skills: with no version left that holds none of the withdrawn words the skill goes",
+              [c.skill("收拾"), line in c.system("member"), third > second,
+               c.o.rows("SELECT count(*) FROM skill_versions WHERE skill NOT IN(SELECT id FROM skills)")],
+              [None, False, True, [(0,)]])
+    draft = says("skill new 叠衣 要叠衣时\n草稿步骤。")
+    approved = says("skill edit 叠衣 1 要叠衣时\n公开步骤。")
+    c.yuki("owner", "批准", ["skill approve 叠衣"])
+    c.dream()
+    public, = c.yuki("other", "叠衣", ["skill show 叠衣"])
+    listed = "- 叠衣「" in c.system("other")
+    erase(approved)
+    hidden = c.yuki("other", "叠衣", ["skill show 叠衣", "skill list"])
+    own, = c.yuki("member", "叠衣", ["skill show 叠衣"])
+    row = c.skill("叠衣")
+    ctx.equal("skills: a draft nobody approved does not take over for everybody, and its teacher has it again",
+              ["公开步骤" in out(public), listed, "没有" in hidden[0]["message"],
+               any(word in json.dumps(hidden[1], ensure_ascii=False) for word in ("叠衣", "草稿")), "- 叠衣「" in c.system("other"),
+               "草稿步骤" in out(own), row["common"], row["version"]],
+              [True, True, True, False, False, True, 0, 1])
+    erase(draft)
+
+
 def install(ctx, c, site):
     link, count = site.origin + "/weekly/SKILL.md", c.count()
     denied, export = c.yuki("member", "装上", ["skill install " + link, "skill export weekly"])
@@ -446,6 +526,10 @@ def install(ctx, c, site):
     site.document = brief + "替换旧版。"
     twice, = c.yuki("owner", "再安装", ["skill install " + link])
     second = c.typed("owner", "确认 " + twice["confirm"])
+    digest = c.o.rows("SELECT digest FROM media_versions WHERE id=?", shorter["action"]["send"]["file"]["artifact_id"])
+    ctx.equal("skills: the file to read before agreeing holds the purpose that will be stored",
+              ["用途为“每周总结”" in shorter["affects"], digest],
+              [True, [(hashlib.sha256(shorter["affects"].encode()).hexdigest(),)]])
     ctx.equal("skills: a shorter purpose installs the file, and a second install replaces nothing",
               ["每周总结" in shorter["affects"], second.startswith("没有执行 skill install："), "已经有" in second,
                [(v, p, "替换旧版" in b) for v, p, b in c.texts("brief")]], [True, True, True, [(1, "每周总结", False)]])
@@ -472,6 +556,32 @@ def install(ctx, c, site):
                f"{first} {last}" in out(exported)], [True, True, False, True])
     ctx.witness(NODE + "full_description_survives_install_publication_and_export",
                 "skills: a full purpose survives the install, the directory and the export")
+
+
+def reviewed(ctx, c, site):
+    """One number stands for one text, also when the answer to the model is cut to its page."""
+    line = "skill install " + site.origin + "/weekly/SKILL.md"
+    first = REMOTE.replace("name: weekly", "name: big").replace(">\n  写每周总结时", ">2-\n    写长文时\n  逐段检查")
+    first += "第一份正文。\n" * 2000
+    site.document = first
+    t = c.turn("owner", "装上这个大的")
+    view, = t.tools(call("review-1", "yuki", {"command": line}))
+    again, = t.tools(call("review-2", "yuki", {"command": line}))
+    site.document = first.replace("第一份", "第二份")
+    other, = t.tools(call("review-3", "yuki", {"command": line}))
+    t.done()
+    send = view.get("action", {}).get("send", {})
+    ctx.equal("skills: a review cut to its page still names the file to send and the number to confirm",
+              [view.get("truncated"), view["status"], "artifact_id" in send.get("file", {}),
+               send.get("text", "").endswith(f"请单独回复“确认 {view['confirm']}”。")],
+              [True, "confirmation_required", True, True])
+    done = c.typed("owner", "确认 " + view["confirm"])
+    (_, purpose, body), = c.texts("big")
+    ctx.equal("skills: the same review is a retry, another text needs another message, and the first one shown is installed",
+              [again["confirm"] == view["confirm"], other["error"], done.startswith("已执行 skill install。"),
+               "第一份" in body, "第二份" in body], [True, "confirmation_pending", True, True, False])
+    ctx.equal("skills: a purpose is read by the indentation its file names", purpose, "写长文时 逐段检查")
+    c.yuki("owner", "不要了", ["skill retire big"])
 
 
 def authority(ctx, c):
@@ -572,8 +682,9 @@ def secrets(ctx, c):
     envelope = c.o.rows("SELECT envelope FROM events WHERE id=?", event)[0][0]
     ctx.equal("secrets: a typed value is saved for its sender alone and its message is masked before it is stored",
               [listed, saved, again == event, "/ai secret [内容已隐藏]" in envelope,
-               json.loads(c.secrets.read_text()), c.typed("other", "/ai secret list"), c.typed("member", "/ai secret list")],
-              ["没有密钥。", "密钥已保存。请撤回平台上的原消息。", True, True, {other: {"DEPLOY_KEY": {"value": CANARY}}},
+               list(json.loads(c.secrets.read_text())), [(n, v, bool(i)) for n, (v, i) in c.saves("other").items()],
+               c.typed("other", "/ai secret list"), c.typed("member", "/ai secret list")],
+              ["没有密钥。", "密钥已保存。请撤回平台上的原消息。", True, True, [other], [("DEPLOY_KEY", CANARY, True)],
                "DEPLOY_KEY  最近使用 未使用", "没有密钥。"])
     group = c.group()
     before = c.secrets.read_text()
@@ -598,6 +709,63 @@ def secrets(ctx, c):
     ctx.equal("secrets: a value is saved again after a delete",
               [c.typed("member", f"/ai secret set DEPLOY_KEY {CANARY}"), list(json.loads(c.secrets.read_text()))],
               ["密钥已保存。请撤回平台上的原消息。", [member]])
+
+
+def resumed(ctx, c):
+    """The process stopped after the file changed and before the answer was stored, so the command runs again."""
+    kept = "SELECT result FROM chat_trials WHERE source=?"
+
+    def again(**known):
+        rows = []
+        for event, result in ((events[name], result) for name, result in known.items()):
+            rows += [("UPDATE chat_commands SET state='pending' WHERE event=?", (event,)),
+                     ("DELETE FROM operations WHERE operation_id=?", ("memory-reply:%d" % event,)),
+                     ("DELETE FROM memory_command_events WHERE event=?", (event,)),
+                     ("UPDATE chat_trials SET result=? WHERE source=?", (result, str(event)))]
+        c.fixture(*rows)
+        return [c.answer(events[name]) for name in known]
+
+    events = {"save": c.frame("other", f"/ai secret set RETRY_KEY {CANARY}")}
+    saved = c.answer(events["save"])
+    held = c.typed("other", "/ai secret list")
+    first = c.o.rows(kept, str(events["save"]))[0][0]
+    before = c.saves("other")
+    ctx.equal("secrets: a save that runs again after a stop gives its first answer and saves nothing",
+              [saved, held, again(save=first), c.saves("other") == before],
+              ["密钥已保存。请撤回平台上的原消息。", "RETRY_KEY  最近使用 未使用", [saved], True])
+    unsure, = again(save=None)
+    ctx.equal("secrets: a save nobody can prove is called unconfirmed, not refused and not done",
+              ["保存结果尚未确认" in unsure, "密钥已保存" in unsure, "没有收到" in unsure], [True, False, False])
+    # What a stop right after the command's transaction leaves: the delete is done, its file is not.
+    old, open_rows = before["RETRY_KEY"][1], lambda: c.o.rows("SELECT count(*) FROM secret_removals")
+    c.fixture(("INSERT INTO secret_removals VALUES(?)", (old,)))
+    gone = c.typed("other", "/ai secret list")
+    c.o.until(lambda: open_rows() == [(0,)])
+    left = c.saves("other")
+    c.typed("other", f"/ai secret set RETRY_KEY {CANARY}")
+    newer = c.saves("other")
+    c.fixture(("INSERT INTO secret_removals VALUES(?)", (old,)))
+    c.o.until(lambda: open_rows() == [(0,)])
+    ctx.equal("secrets: a delete finished after a stop takes away the save it meant and none made since",
+              [gone, left, newer["RETRY_KEY"][1] != old, c.saves("other") == newer, c.typed("other", "/ai secret list")],
+              ["没有密钥。", {}, True, True, "RETRY_KEY  最近使用 未使用"])
+    dropped, = c.yuki("other", "删掉这个密钥", ["secret delete RETRY_KEY"])
+    ctx.equal("secrets: the model deletes one for its sender, in the file as well",
+              [out(dropped), c.typed("other", "/ai secret list"), c.o.until(lambda: c.saves("other") == {})],
+              ["密钥已删除，后续命令不能再用。需要时请重新设置。", "没有密钥。", True])
+
+
+def forms(ctx, c):
+    """However the line was written, its value is gone before anything stores the message."""
+    lines = {"WIDE_KEY": "／ａｉ　Ｓｅｃｒｅｔ set WIDE_KEY ", "MARK_KEY": "\ufeff/ai\u200b  SECRET set MARK_KEY ",
+             "NAMED_KEY": "@yuki /ai secret set NAMED_KEY "}
+    answers = [c.typed("other", line + CANARY) for line in lines.values()]
+    group = c.typed("member", "@yuki /ai secret set GROUP_KEY " + CANARY, c.group())
+    ctx.equal("secrets: a full-width, marked or mention-led line is saved for its sender, refused in a group and never stored",
+              [answers, group, sorted(json.loads(c.secrets.read_text())[c.people["other"]]), c.stored(CANARY)],
+              [["密钥已保存。请撤回平台上的原消息。"] * 3, "只接受本人私聊设置密钥，未保存。请撤回平台上的原消息。", sorted(lines), []])
+    for name in lines:
+        c.typed("other", "/ai secret delete " + name)
 
 
 def forgotten(ctx, c):
@@ -637,10 +805,11 @@ def run(ctx, model):
             c.member("member")
             c.member("other")
             first = tool(c), directory(c.system("owner"))
-            for part in (teach, versions, names, approval, ownership, groups, stable, shared, uses, deletion, preferences,
-                         secrets, authority):
+            for part in (teach, versions, names, approval, ownership, groups, stable, shared, uses, deletion, renamed, withdrawn, preferences,
+                         secrets, resumed, forms, authority):
                 part(ctx, c)
             install(ctx, c, site)
+            reviewed(ctx, c, site)
             seats(ctx, c, first)
             forgotten(ctx, c)
             c.stop()
