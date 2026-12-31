@@ -76,8 +76,9 @@ pub(super) async fn received(inner: Arc<Inner>, bot: String, session: u64, mut p
         data["media"] = json!(media);
         data["ours"] = json!(ours);
     }
+    let before = takeover::count(&inner);
     if let Ok(None) = frame::receive(&inner, &bot, &packet, true).await
-        && takeover::orphan(&inner, &bot, &packet).await
+        && takeover::missed(&inner, &bot, &packet, before).await
     {
         takeover::late(inner, bot, packet).await;
     }

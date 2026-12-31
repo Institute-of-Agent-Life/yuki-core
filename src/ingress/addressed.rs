@@ -33,8 +33,12 @@ pub(crate) async fn is(conn: &mut SqliteConnection, frame: &Frame) -> Result<boo
                 .fetch_one(&mut *conn)
                 .await?
             }
-            Segment::Reply { native_id, .. } => {
-                answers(conn, &frame.bot_stage, place, native_id).await?
+            Segment::Reply {
+                native_id,
+                snapshot,
+            } => {
+                snapshot.as_ref().is_some_and(|quoted| quoted.ours)
+                    || answers(conn, &frame.bot_stage, place, native_id).await?
             }
             _ => false,
         };

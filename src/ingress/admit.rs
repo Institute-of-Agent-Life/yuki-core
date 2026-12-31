@@ -167,6 +167,9 @@ pub struct ReplySnapshot {
     /// The attachments of a quoted message that this Host never stored. They are the reply's to read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media: Vec<QuotedMedia>,
+    /// The platform said that one of this deployment's Bots wrote it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ours: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -466,13 +469,14 @@ pub(crate) async fn from_gateway(
             accept,
             prepared,
             shared_image: None,
+            heard: None,
             typed,
         },
     )
     .await
 }
 pub async fn record(store: &Store, frame: Frame, accept: bool) -> Result<Value> {
-    record_scoped(store, frame, accept, None).await
+    record_scoped(store, frame, accept, None, None).await
 }
 
 pub(crate) async fn record_scoped(
@@ -480,6 +484,7 @@ pub(crate) async fn record_scoped(
     frame: Frame,
     accept: bool,
     shared_image: Option<String>,
+    heard: Option<(String, String)>,
 ) -> Result<Value> {
     let (frame, group_name, typed, prepared) = {
         let mut conn = store.readers().acquire().await?;
@@ -494,6 +499,7 @@ pub(crate) async fn record_scoped(
             accept,
             prepared,
             shared_image,
+            heard,
             typed,
         })))
         .await
@@ -523,6 +529,8 @@ pub struct Admission {
     accept: bool,
     prepared: Facts,
     shared_image: Option<String>,
+    /// The namespace and number of a QQ group that this Bot was the one to hear.
+    heard: Option<(String, String)>,
     /// A credential taken out of the message, for this process's memory alone.
     typed: Option<String>,
 }
@@ -751,6 +759,11 @@ async fn spell_accounts(conn: &mut SqliteConnection, frame: &mut Frame) -> Resul
 
 pub async fn apply(conn: &mut SqliteConnection, request: &Admission) -> Result<(Value, bool)> {
     let f = &request.frame;
+    if let Some((namespace, group)) = &request.heard
+        && !super::takeover::hears(conn, namespace, group, &f.bot_stage).await?
+    {
+        return Err(group_recovery::Closed.into());
+    }
     let verified = facts(conn, f).await?;
     if let Some(known) = taken_over(conn, f).await? {
         return Ok((known, false));
