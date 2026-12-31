@@ -49,7 +49,8 @@ impl Adoption {
 pub(super) async fn known(store: &Store) -> Result<Known> {
     let bots: Vec<(String, String, String, String)> = sqlx::query_as(
         "SELECT a.namespace,a.native,s.id,s.status FROM assignments s JOIN accounts a ON a.id=s.account_id
-         WHERE s.kind='self' AND a.platform='qq' AND s.status!='ended' LIMIT 2",
+         WHERE s.kind='self' AND a.platform='qq' AND s.status!='ended'
+          AND a.id NOT IN(SELECT account FROM qq_account_spellings) LIMIT 2",
     )
     .fetch_all(store.readers())
     .await?;

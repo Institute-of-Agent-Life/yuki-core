@@ -1125,57 +1125,111 @@ async fn plugins_the_switch_keeps_off_come_back_as_they_were() {
     assert_eq!(enabled(conn).await, none);
 }
 
-/// Two spellings of one QQ number were two accounts of two people. The one that was closed or forgotten
-/// answers for the number; an open number's people become one.
+/// Two spellings of one QQ number were two accounts. One of them has the number afterwards: a Bot's before a
+/// person's, a closed one before an open one of the same person. No two people become one, and a message known
+/// under the other spelling is still known.
 #[tokio::test]
-async fn two_spellings_of_a_qq_number_become_one_account() {
+async fn a_qq_number_has_one_account_and_joins_nobody() {
     use crate::identity::{assignment::Action, person::Change};
+    use crate::ingress::admit::{Frame, from_gateway};
+    const BEFORE: &str = "00000000-0000-4000-8000-000000000";
     let (_temp, mut driver, _readers) = fixture().await;
     let conn = driver.connection();
-    let person = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
-    let mut stages = std::collections::BTreeMap::new();
-    for (n, native, label) in [
-        (1, "0200", "closed"),
-        (2, "200", "seen later"),
-        (3, "0300", ""),
-        (4, "300", "Alice"),
-        (5, "0400", "alone"),
-        (6, "label", "no number"),
-    ] {
-        crate::identity::person::apply(conn, &Change::Create(person(n), label.into()))
+    let person = |n: u32| format!("{BEFORE}{n:03}");
+    for n in 1..=16 {
+        crate::identity::person::apply(conn, &Change::Create(person(n), format!("P{n}")))
             .await
             .unwrap();
-        // As an operator could write them before numbers had one spelling.
+    }
+    // As an operator could write them before numbers had one spelling. No person: a Bot's own account.
+    let mut stages = std::collections::BTreeMap::new();
+    for (native, owner) in [
+        // Two people with a number each, and one number between them.
+        ("0200", Some(1)),
+        ("202", Some(1)),
+        ("200", Some(2)),
+        ("201", Some(2)),
+        // One number of one person, whose first spelling an operator closed.
+        ("0300", Some(3)),
+        ("300", Some(3)),
+        // A closed spelling and somebody else's open one.
+        ("0310", Some(4)),
+        ("310", Some(5)),
+        ("0400", Some(6)),
+        ("label", Some(7)),
+        // The Bot was opened after the person who had its number.
+        ("500", Some(8)),
+        ("0500", None),
+        ("0600", None),
+        ("600", None),
+        // One person's two spellings, both open.
+        ("0700", Some(9)),
+        ("700", Some(9)),
+    ] {
         let opened = crate::identity::assignment::apply(
             conn,
             &Action::Open {
                 platform: "qq".into(),
                 namespace: "spelling".into(),
-                native: format!("before-{n}"),
+                native: format!("before-{native}"),
                 observed: 1,
-                person: Some(person(n)),
-                start: None,
+                person: owner.map(person),
+                start: Some(1),
             },
         )
         .await
         .unwrap();
         sqlx::query("UPDATE accounts SET native=? WHERE native=?")
             .bind(native)
-            .bind(format!("before-{n}"))
+            .bind(format!("before-{native}"))
             .execute(&mut *conn)
             .await
             .unwrap();
-        stages.insert(n, opened["assignment"].as_str().unwrap().to_owned());
+        stages.insert(
+            native,
+            (
+                opened["account"].as_str().unwrap().to_owned(),
+                opened["assignment"].as_str().unwrap().to_owned(),
+            ),
+        );
     }
-    let close = Action::Enabled {
-        stage: stages[&1].clone(),
-        enabled: false,
-        at: 2,
+    for native in ["0300", "0310"] {
+        let close = Action::Enabled {
+            stage: stages[native].1.clone(),
+            enabled: false,
+            at: 2,
+        };
+        crate::identity::assignment::apply(conn, &close)
+            .await
+            .unwrap();
+    }
+    // Merged one after another by a build that left the steps between.
+    for n in 11..=16 {
+        sqlx::query("UPDATE persons SET current_root=? WHERE id=?")
+            .bind(person(n - 1))
+            .bind(person(n))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    let message = |native: &str, source: &str| -> Frame {
+        serde_json::from_value(json!({"source":source,"native_id":source,"account":stages[native].0,
+            "bot_stage":stages["0600"].1,"space":null,"topic":null,"occurred":10,"observed":20,"kind":"message",
+            "segments":[{"type":"text","text":"再说一遍"}]}))
+        .unwrap()
     };
-    crate::identity::assignment::apply(conn, &close)
+    let (first, _) = from_gateway(conn, message("0700", "m1"), true)
         .await
         .unwrap();
-    crate::identity::person::apply(conn, &Change::Admin(person(4), true))
+    assert_eq!(first["accepted"], true);
+    // The plain spelling has messages as well, so it keeps the number.
+    for (native, source) in [("700", "m2"), ("0200", "m3")] {
+        from_gateway(conn, message(native, source), true)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql("DROP TABLE qq_account_spellings")
+        .execute(&mut *conn)
         .await
         .unwrap();
     sqlx::raw_sql(include_str!("../../migrations/0140_qq_account_numbers.sql"))
@@ -1183,53 +1237,68 @@ async fn two_spellings_of_a_qq_number_become_one_account() {
         .await
         .unwrap();
 
-    let current: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT a.native,s.original_person,s.status FROM accounts a JOIN assignments s ON s.account_id=a.id
-         WHERE a.namespace='spelling' AND a.native NOT LIKE '%#%' ORDER BY a.native",
+    let current: Vec<(String, Option<String>, String, String)> = sqlx::query_as(
+        "SELECT a.native,s.original_person,s.status,a.id FROM accounts a JOIN assignments s ON s.account_id=a.id
+         WHERE a.namespace='spelling' ORDER BY a.native",
     )
     .fetch_all(&mut *conn)
     .await
     .unwrap();
-    let is = |n: u32, native: &str, status: &str| (native.to_owned(), person(n), status.to_owned());
-    // Of two equal accounts either may answer: their people are one.
-    assert_eq!(current[0], is(1, "200", "disabled"));
+    let row = |native: &str, owner: Option<u32>, status: &str, was: &str| {
+        (
+            native.to_owned(),
+            owner.map(person),
+            status.to_owned(),
+            stages[was].0.clone(),
+        )
+    };
     assert_eq!(
-        (current[1].0.as_str(), current[1].2.as_str()),
-        ("300", "active")
+        current,
+        [
+            row("0200", Some(1), "disabled", "0200"),
+            // The closed account answers for the number of the one person who has both.
+            row("0300", Some(3), "disabled", "300"),
+            row("0310", Some(4), "disabled", "0310"),
+            row("0500", Some(8), "disabled", "500"),
+            // Of a Bot's two accounts the one that was in use is the Bot.
+            row("0600", None, "disabled", "600"),
+            row("0700", Some(9), "active", "0700"),
+            row("200", Some(2), "active", "200"),
+            row("201", Some(2), "active", "201"),
+            row("202", Some(1), "active", "202"),
+            row("300", Some(3), "disabled", "0300"),
+            row("310", Some(5), "disabled", "310"),
+            row("400", Some(6), "active", "0400"),
+            row("500", None, "active", "0500"),
+            row("600", None, "active", "0600"),
+            row("700", Some(9), "active", "700"),
+            row("label", Some(7), "active", "label"),
+        ]
     );
-    assert_eq!(
-        current[2..],
-        [is(5, "400", "active"), is(6, "label", "active")]
-    );
-    let status: String = sqlx::query_scalar("SELECT status FROM assignments WHERE id=?")
-        .bind(&stages[&2])
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-    assert_eq!(status, "disabled", "another spelling opens a closed number");
-    let joined: Vec<(String, Option<String>, bool)> =
-        sqlx::query_as("SELECT id,current_root,admin FROM persons WHERE id IN(?,?,?) ORDER BY id")
-            .bind(person(2))
-            .bind(person(3))
-            .bind(person(4))
+    let roots: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id,current_root FROM persons WHERE id LIKE ?||'%' ORDER BY id")
+            .bind(BEFORE)
             .fetch_all(&mut *conn)
             .await
             .unwrap();
+    let expected: Vec<_> = (1..=16)
+        .map(|n| (person(n), (n > 10).then(|| person(10))))
+        .collect();
     assert_eq!(
-        joined,
-        [
-            (person(2), None, false),
-            (person(3), Some(person(4)), false),
-            (person(4), None, true)
-        ]
+        roots, expected,
+        "a person was joined, or is more than one step from who they are now"
     );
-    let left: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM sqlite_schema WHERE name LIKE 'qq_account_%' OR name='qq_person_joins'",
-    )
-    .fetch_one(conn)
-    .await
-    .unwrap();
-    assert_eq!(left, 0);
+
+    // A message of the one person is the same message under either spelling, and is not run again. The number
+    // two people have shares nothing.
+    let (again, created) = from_gateway(conn, message("700", "m1"), true)
+        .await
+        .unwrap();
+    assert_eq!((&again, created), (&first, false));
+    let (_, created) = from_gateway(conn, message("200", "m3"), true)
+        .await
+        .unwrap();
+    assert!(created, "one person's message is taken for another's");
 }
 
 /// A minute's requests are all counted, however many there are; commands and chat are counted apart,
