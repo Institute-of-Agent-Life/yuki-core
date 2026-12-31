@@ -206,6 +206,28 @@ def interjected(ctx, r):
     ctx.witness(FILE + "test_interjection_joins_admitted_execution_without_second_main", joined, stale, kept)
 
 
+def corrected_in_a_group(ctx, r):
+    r.group += 1
+    before, hand = known(r), Hand(r)
+    key = str(r._said("记一下颜色是红色", r.group)["message_id"])
+    hand.ask()
+    hand.tell(call=note("group-red", "red"))
+    hand.ask()
+    r.interject("改成蓝色", r.group)
+    hand.tell(call=note("group-red-again", "red-again"))
+    body = hand.ask()
+    hand.tell(call=note("group-blue", "blue"))
+    last = hand.ask()
+    hand.tell(call=("manage_task", {"action": "finish"}, "finish"))
+    hand.over(key)
+    works = new_works(r, before)
+    refused, done = results(body)["red-again"], results(last)["blue"]
+    ctx.equal("a correction said to the Bot in a group stops the call decided before it, and the next request reads it",
+              (len(works), refused.get("error"), refused.get("executed"),
+               "改成蓝色" in json.dumps(body, ensure_ascii=False), "error" in done),
+              (1, "new_input_before_execution", False, True, False))
+
+
 def fenced(ctx, r):
     before, said, hand = known(r), len(r.sent), Hand(r)
     old = str(r._said("先做旧的")["message_id"])
@@ -329,7 +351,7 @@ def hinted(ctx, r):
 def scenes(ctx):
     r = Rounds(ctx, "chat", "continuity")
     with r.running():
-        for scene in (fenced, batch, looked_back, passing, interjected, resumed, incident,
+        for scene in (fenced, batch, looked_back, passing, interjected, corrected_in_a_group, resumed, incident,
                       incident_in_a_group, reminded, bound, hinted):
             scene(ctx, r)
     return r

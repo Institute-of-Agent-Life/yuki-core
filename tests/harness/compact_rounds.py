@@ -221,9 +221,10 @@ class Rounds:
         if "已立即生效" not in done:
             raise AssertionError(f"the trigger was not set: {done}")
 
-    def interject(self, text):
-        """The person says this too, in private, while the model thinks. Returns once their running turn has it."""
-        packet = self._said(text)
+    def interject(self, text, group=None):
+        """The person says this too while the model thinks, in private or to the Bot in the group. Returns once their
+        running turn has it."""
+        packet = self._said(text, group)
         self.d.until(lambda: self.d.rows("SELECT 1 FROM main_inputs i JOIN events e ON e.id=i.event "
                                          "WHERE e.source_key=? AND NOT i.consumed", str(packet["message_id"])))
 
