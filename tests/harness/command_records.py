@@ -38,6 +38,8 @@ OLD = {
     "seen": ({"command": "x"}, "confirmed", "run-seen"),
     "failing": ({"command": "x"}, "failed", "run-failing"),
     "unbound": ({"command": "x"}, "failed", None),
+    "late": ({"command": "x"}, "unknown", "run-late"),
+    "dead": ({"command": "x"}, "failed", None),
 }
 # What was stored as the answers to them, by call.
 TOLD = {
@@ -47,12 +49,26 @@ TOLD = {
     "failing": {"ok": False, "error": "timeout",
                 "data": {"run_id": "run-failing", "status": "failed", "pending": False, "exit_code": -9}},
     "unbound": {"ok": False, "error": "observation_failed", "data": {"run_id": "run-x", "status": "running", "pending": True}},
+    "dead": {"ok": False, "error": "timeout",
+             "data": {"run_id": "run-dead", "status": "failed", "pending": False, "exit_code": -9}},
+}
+# What came after its call was given up.
+LATE = {
+    "late": {"ok": True, "data": {"run_id": "run-late", "status": "succeeded", "pending": False, "exit_code": 4}},
 }
 # Commands of that store on a computer had no record: the turn, the arguments, the answer.
 AWAY = {
     "far-over": ("turn", {"command": "x"}, {"status": "succeeded", "pending": False, "exit_code": 0}),
     "far-runs": ("turn", {"command": "x", "on_finish": "close"}, {"status": "running", "pending": True}),
     "far-loose": ("loose", {"command": "x"}, {"status": "running", "pending": True}),
+    "far-early": ("early", {"command": "x"}, {"status": "running", "pending": True}),
+    "far-read": ("turn", {"command": "x"}, {"status": "running", "pending": True}),
+    "far-moved": ("turn", {"command": "x"}, {"status": "running", "pending": True}),
+}
+# Later looks at them: the run, the computer that answered, the answer.
+LOOKS = {
+    "look-read": ("far-read", "laptop", {"status": "failed", "pending": False, "exit_code": 5}),
+    "look-moved": ("far-moved", "desktop", {"status": "failed", "pending": False, "exit_code": 6}),
 }
 
 
@@ -83,6 +99,15 @@ def upgrade(ctx):
               VALUES(2,'scope','other','private','a','{ACTOR}','human','self',1,'{{}}','[]');
             INSERT INTO accepted_sources VALUES(2);
             INSERT INTO executions(id,source,original_actor,state) VALUES('loose',2,'{ACTOR}','held');
+            INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+              VALUES(3,'scope','early','private','a','{ACTOR}','human','self',1,'{{}}','[]');
+            INSERT INTO accepted_sources VALUES(3);
+            INSERT INTO executions(id,source,original_actor,state) VALUES('early',3,'{ACTOR}','held');
+            INSERT INTO root_budgets(root,max_requests,max_units) VALUES('early',2,400);
+            INSERT INTO work_nodes(id,root,owner_execution,principal,entry,budget,profile,status,updated)
+              VALUES('after','after','early','{ACTOR}','private','early','{{}}','cancelled',1);
+            UPDATE executions SET work_id='after' WHERE id='early';
+            INSERT INTO work_runs VALUES('early','after','accepted','accept');
             INSERT INTO device_origins VALUES('laptop','{ACTOR}');
             INSERT INTO personal_devices(id,token_hash,purpose,label,created) VALUES('laptop','hash','connector','laptop',1);
             COMMIT;""")
@@ -104,6 +129,15 @@ def upgrade(ctx):
                        " VALUES(?,'env','r1','g1',?,?,'tool.call',?,'confirmed',?)",
                        (name, turn, name, json.dumps({**args, "device_id": "laptop"}),
                         json.dumps({"ok": True, "data": {"run_id": name, **data}})))
+        for name, (run, device, data) in LOOKS.items():
+            db.execute("INSERT INTO operations(namespace,operation_id,action,target,payload,state,result)"
+                       " VALUES('turn',?,'external','read_command','{}','confirmed','{}')", (name,))
+            db.execute("INSERT INTO host_calls(handle,plugin,revision,generation,execution,operation,method,args,state,result)"
+                       " VALUES(?,'env','r1','g1','turn',?,'tool.call',?,'confirmed',?)",
+                       (name, name, json.dumps({"run_id": run, "device_id": device}),
+                        json.dumps({"ok": True, "data": {"run_id": run, **data}})))
+        for name, body in LATE.items():
+            db.execute("INSERT INTO host_late_receipts VALUES(?,'confirmed',?)", (name, json.dumps(body)))
         db.commit()
         ctx.equal("the older store's commands have no foreign key violation",
                   db.execute("PRAGMA foreign_key_check").fetchall(), [])
@@ -119,12 +153,15 @@ def upgrade(ctx):
         "read": (None, None, 0, None, "tty"),
         "over": ("wait", "ended", 0, "run-over", None), "seen": ("wait", "ended", 0, "run-seen", None),
         "failing": ("wait", "ended", 0, "run-failing", None), "unbound": ("wait", "sent", 0, None, None),
-        "look": (None, None, 0, None, "seen"),
+        "look": (None, None, 0, None, "seen"), "late": ("wait", "ended", 0, "run-late", None),
+        "dead": ("wait", "ended", 0, "run-dead", None), "far-read": ("wait", "ended", 1, "far-read", None),
+        "far-moved": ("wait", "bound", 0, "far-moved", None),
         "far-over": ("wait", "ended", 1, "far-over", None), "far-runs": ("close", "bound", 0, "far-runs", None)})
     ctx.equal("an older command's end is the one its stored answers tell", ends, {
-        "over": ("succeeded", 0), "seen": ("failed", 7), "failing": ("failed", -9), "far-over": ("succeeded", 0)})
+        "over": ("succeeded", 0), "seen": ("failed", 7), "failing": ("failed", -9), "far-over": ("succeeded", 0),
+        "late": ("succeeded", 4), "dead": ("failed", -9), "far-read": ("failed", 5)})
     ctx.equal("an older command on a computer has a record only where its Work is proven", places,
-              {"far-over": "laptop", "far-runs": "laptop"})
+              dict.fromkeys(("far-over", "far-runs", "far-read", "far-moved"), "laptop"))
     return kept
 
 
