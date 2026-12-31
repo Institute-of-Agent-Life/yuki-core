@@ -1,6 +1,7 @@
 use crate::{
     Result,
     ingress::admit::{Frame, Segment},
+    media::handles,
 };
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -427,13 +428,22 @@ fn render(text: &str, places: &[Place], character: &str) -> String {
 /// view_file takes. Only the turn itself reads it; the line history keeps goes without.
 async fn index(conn: &mut SqliteConnection, id: i64) -> Result<String> {
     let rows = sqlx::query(
-        "SELECT h.slot,h.source,h.source_slot,s.kind,s.mime,s.digest,t.platform,t.summary,b.size,
+        "SELECT h.slot,s.kind,s.digest,t.platform,s.mime AS seen,f.name AS named,e.entry_id,
+           coalesce(f.mime,s.mime) AS mime,coalesce(f.size,b.size) AS size,coalesce(t.summary,f.summary) AS summary,
+           CASE WHEN t.event IS NOT NULL THEN 1 WHEN f.event IS NOT NULL THEN f.sticker
+             WHEN s.kind='image' AND a.platform='qq' AND s.segment<json_array_length(e.envelope,'$.segments') THEN 0 END AS sticker,
            CASE WHEN s.state='unprepared' THEN 'uncached' WHEN s.state='expired' OR s.expires<=unixepoch('subsec')*1000
              THEN 'expired' ELSE s.state END AS cache,
            json_extract(e.envelope,'$.segments['||s.segment||'].name') AS name,
-           EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot) AS own
+           EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot) AS own,
+           s.segment>=json_array_length(e.envelope,'$.segments') AS observed,
+           coalesce((SELECT original FROM media_edits WHERE event=h.source),h.source) AS target,
+           (SELECT o.slot FROM own_media_handles o WHERE o.source=h.source AND o.source_slot=h.source_slot
+             AND o.event=coalesce((SELECT original FROM media_edits WHERE event=h.source),h.source)) AS number
          FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
-         JOIN events e ON e.id=s.event LEFT JOIN media_objects b ON b.digest=s.digest
+         JOIN events e ON e.id=s.event JOIN assignments bot ON bot.id=s.stage JOIN accounts a ON a.id=bot.account_id
+         LEFT JOIN media_objects b ON b.digest=s.digest
+         LEFT JOIN media_facts f ON f.event=s.event AND f.slot=s.slot
          LEFT JOIN sticker_sources t ON t.event=s.event AND t.slot=s.slot
          WHERE h.event=? AND s.state!='erased'
            AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=h.source) ORDER BY own DESC,h.slot",
@@ -443,23 +453,32 @@ async fn index(conn: &mut SqliteConnection, id: i64) -> Result<String> {
     .await?;
     let mut found = Vec::new();
     for row in rows {
-        let own: bool = row.try_get("own")?;
-        let kind: &str = row.try_get("kind")?;
-        let name: Option<&str> = row.try_get("name")?;
-        let name = name.unwrap_or_default().replace('\\', "/");
-        let (event, slot) = if own {
-            (id, row.try_get::<i64, _>("slot")?)
-        } else {
-            (row.try_get("source")?, row.try_get("source_slot")?)
+        let (own, observed): (bool, bool) = (row.try_get("own")?, row.try_get("observed")?);
+        let name: Option<&str> = match row.try_get("name")? {
+            Some(name) => Some(name),
+            None => row.try_get("named")?,
         };
+        let name = name.unwrap_or_default().replace('\\', "/");
+        let slot: i64 = row.try_get("slot")?;
+        // By the number view_file takes: what another message has is by that message's own.
+        let (event, slot) = match (own || observed, row.try_get::<Option<i64>, _>("number")?) {
+            (false, Some(number)) => (row.try_get("target")?, number),
+            _ => (id, slot),
+        };
+        let cache: &str = row.try_get("cache")?;
+        let directory = format!(
+            "{}{}/{event}/",
+            handles::CACHE,
+            row.try_get::<&str, _>("entry_id")?
+        );
         let mut item = serde_json::json!({
             "source":if own { "current" } else { "reply" },"event_id":event,"attachment":slot,
-            "kind":if kind == "record" { "audio" } else { kind },
+            "kind":row.try_get::<&str, _>("kind")?,
             "filename":name.rsplit('/').next().unwrap_or_default(),
-            "cache_status":row.try_get::<&str, _>("cache")?,
+            "cache_status":cache,"cache_directory":&directory,
         });
         // Read from the platform with the quote: the quoted message itself was never stored.
-        if !own && event == id {
+        if observed {
             item["origin"] = "reply_observed".into();
         }
         if let Some(mime) = row.try_get::<Option<&str>, _>("mime")? {
@@ -468,12 +487,22 @@ async fn index(conn: &mut SqliteConnection, id: i64) -> Result<String> {
         if let Some(size) = row.try_get::<Option<i64>, _>("size")? {
             item["file_size"] = size.into();
         }
-        if row.try_get::<Option<&str>, _>("platform")?.is_some() {
-            item["is_sticker"] = true.into();
-            if let Some(summary) = row.try_get::<Option<&str>, _>("summary")?
-                && !summary.is_empty()
-            {
-                item["summary"] = summary.into();
+        if let Some(sticker) = row.try_get::<Option<bool>, _>("sticker")? {
+            item["is_sticker"] = sticker.into();
+        }
+        if let Some(summary) = row.try_get::<Option<&str>, _>("summary")?
+            && !summary.is_empty()
+        {
+            item["summary"] = summary.into();
+        }
+        if let Some(digest) = row.try_get::<Option<&str>, _>("digest")? {
+            if own && let Some(platform) = row.try_get::<Option<&str>, _>("platform")? {
+                item["sticker_index_candidate"] = handles::sticker_index(platform, digest).into();
+            }
+            if cache == "cached" {
+                let mime: Option<&str> = row.try_get("seen")?;
+                let file = handles::cache_name(slot, digest, mime.unwrap_or_default());
+                item["cache_path"] = format!("{directory}{file}").into();
             }
         }
         found.push(item);

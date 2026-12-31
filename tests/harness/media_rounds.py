@@ -243,6 +243,33 @@ def resumed(ctx, loop):
                 f"test_resumed_activation_withholds_old_observation[{named}]", gone)
 
 
+def awoken(ctx, loop):
+    """A Work waits in the same round in which it looked at a picture: the run that goes on has seen neither."""
+    named = WIRES[loop.protocol][2][0]
+    seen, unseen = picture((60, 20, 190)), picture((60, 190, 20))
+    for name, data in (("seen.png", seen), ("unseen.png", unseen)):
+        (loop.room.folder / name).write_bytes(data)
+    loop.open("看完两张图再继续")
+    loop.step(("start-awoken", "manage_task", START))
+    loop.step(look("seen-view", "seen.png"))
+    before, sent = loop.pictures(), len(loop.bodies)
+    loop.step(look("unseen-view", "unseen.png"), ("wait-awoken", "wait", {"for": [{"seconds": 2}]}))
+    evidence = [text for text in loop.said("work_unobserved_tool_round") if "unseen-view" in text]
+    once = f"{named}: a Work that is woken starts from what is so now, with its last results as evidence, once"
+    ctx.equal(once, (before, loop.extends(loop.bodies[sent - 1], loop.body), len(evidence)), ([address(seen)], False, 1))
+    follows = f"{named}: the picture of those results follows once, and none that was seen before is sent again"
+    ctx.equal(follows, (loop.pictures(), len(loop.said(f"{TITLE}unseen-view；")), len(loop.said(f"{TITLE}seen-view；"))),
+              ([address(unseen)], 1, 0))
+    looks = loop.o.rows("SELECT count(*) FROM operations WHERE target='view_file' AND namespace IN(SELECT r.execution FROM "
+                        "work_runs r JOIN work_runs a ON a.work=r.work JOIN executions x ON x.id=a.execution WHERE x.source=?)",
+                        loop.event)
+    loop.step(("after-waking", "read_chat", {}))
+    kept = f"{named}: it stays there for the run, and nothing was looked at again"
+    ctx.equal(kept, (loop.pictures(), looks), ([address(unseen)], [(2,)]))
+    loop.say()
+    loop.o.until(lambda: not loop.o.rows("SELECT 1 FROM executions WHERE state IN('pending','running') AND NOT cancelled"))
+
+
 def together(ctx, loop, named):
     """What the model has not seen yet comes before what it has, when there is not room for both."""
     shots = {n: picture((n * 10, 77, 200 - n)) for n in range(1, 23)}
@@ -321,6 +348,7 @@ def play(ctx, protocol):
                                   if protocol != "chat" or case[0] in ("permission", "manager_down")])
             if protocol in ("chat", "openai_responses"):
                 resumed(ctx, loop)
+                awoken(ctx, loop)
             for named in names:
                 loop.reasoning = named == "chat_completions_reasoning"
                 if named != "chat_completions":
