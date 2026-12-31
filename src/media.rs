@@ -1,6 +1,7 @@
 pub mod blob;
 pub(crate) mod drawings;
 pub(crate) mod handles;
+pub(crate) mod previews;
 pub(crate) mod stickers;
 pub(crate) mod tools;
 use crate::{
@@ -313,6 +314,12 @@ pub enum Change {
         proof: Value,
         data: Snapshot,
     },
+    /// The still picture of the sticker at this event and slot.
+    Preview {
+        source: (i64, i64),
+        gate: crate::host::gateway_media::Gate,
+        data: Snapshot,
+    },
     Cache {
         exec: String,
         actor: String,
@@ -371,6 +378,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             proof,
             data,
         } => stickers::keep(conn, *event, *slot, proof, data).await,
+        Change::Preview { source, gate, data } => previews::keep(conn, *source, gate, data).await,
         Change::Cache {
             exec,
             actor,

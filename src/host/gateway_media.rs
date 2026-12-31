@@ -3,7 +3,7 @@ use crate::{
     Result,
     media::{
         blob::{MAX_BYTES, Snapshot},
-        handles,
+        handles, previews,
     },
     store::Store,
 };
@@ -89,6 +89,9 @@ pub(crate) struct Gate {
     reader: Option<(String, String)>,
     event: i64,
     slot: i64,
+    /// The still picture the platform gives with it, not the original.
+    #[serde(default)]
+    preview: bool,
     plugin: String,
     generation: String,
     descriptor: Value,
@@ -121,9 +124,12 @@ impl Gate {
         reader: Option<(String, String)>,
         event: i64,
         slot: i64,
+        preview: bool,
     ) -> Result<Self> {
-        let proof = original(db, reader.as_ref(), event, slot).await?;
-        if proof["state"] != "unprepared" {
+        let mut proof = original(db, reader.as_ref(), event, slot).await?;
+        if preview {
+            proof = previews::proof(db, &proof).await?;
+        } else if proof["state"] != "unprepared" {
             return Err("original attachment unavailable".into());
         }
         let (plugin, generation, descriptor) = descriptor(db, &proof).await?;
@@ -131,6 +137,7 @@ impl Gate {
             reader,
             event,
             slot,
+            preview,
             plugin,
             generation,
             descriptor,
@@ -145,7 +152,10 @@ impl Gate {
         if self.plugin != id || self.generation != generation {
             return Err("different gateway generation".into());
         }
-        let proof = original(db, self.reader.as_ref(), self.event, self.slot).await?;
+        let mut proof = original(db, self.reader.as_ref(), self.event, self.slot).await?;
+        if self.preview {
+            proof = previews::proof(db, &proof).await?;
+        }
         if !matches!(proof["state"].as_str(), Some("unprepared" | "cached")) {
             return Err("original attachment unavailable".into());
         }
@@ -165,9 +175,27 @@ pub(crate) async fn fetch(
     event: i64,
     slot: i64,
 ) -> Result<(Snapshot, Gate)> {
+    transfer(store, reader, event, slot, false).await
+}
+/// The still picture of the sticker there, by the same way and under the same checks.
+pub(crate) async fn fetch_preview(
+    store: &Store,
+    reader: Option<(String, String)>,
+    event: i64,
+    slot: i64,
+) -> Result<(Snapshot, Gate)> {
+    transfer(store, reader, event, slot, true).await
+}
+async fn transfer(
+    store: &Store,
+    reader: Option<(String, String)>,
+    event: i64,
+    slot: i64,
+    preview: bool,
+) -> Result<(Snapshot, Gate)> {
     let gate = {
         let mut tx = store.readers().begin().await?;
-        Gate::new(&mut tx, reader, event, slot).await?
+        Gate::new(&mut tx, reader, event, slot, preview).await?
     };
     let install = store
         .host

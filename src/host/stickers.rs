@@ -777,6 +777,17 @@ impl Hub {
         if known["known"] == true {
             return Ok(None);
         }
+        // The message may have been forgotten or edited while its picture was on the way.
+        let wanted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sticker_sources WHERE event=? AND slot=? AND state='queued')",
+        )
+        .bind(event)
+        .bind(slot)
+        .fetch_one(store.readers())
+        .await?;
+        if !wanted {
+            return Ok(None);
+        }
         let mut offset = 0;
         for part in data.data.chunks(PART) {
             let answer = self
@@ -798,6 +809,7 @@ impl Hub {
             digest: data.digest.clone(),
             mime: crate::media::mime(&data),
             size: data.data.len(),
+            slot: *slot,
         }))
     }
 }
