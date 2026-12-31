@@ -13,6 +13,7 @@ from itertools import count
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from tests.harness.compact import call, reply
 from tests.harness.drawing import inline, picture, shown
 
 PREVIEWS = "tests/integration/test_sticker_preview_cache.py::"
@@ -110,6 +111,88 @@ def lifetimes(ctx, stage, telegram):
               ([False, False], [], 1, 1, [(None, None)]))
     ctx.witness(PREVIEWS + "test_forgetting_source_cleans_original_and_provided_preview[attachment_tools0]",
                 before, gone)
+
+
+def edited(ctx, stage, telegram):
+    """An edit that leaves the sticker leaves its original and still picture. Another still picture is another sticker."""
+    o = stage.o
+
+    def edit(native, name, still):
+        """Another caption, and the sticker with the still picture of this name; returns the edit's event."""
+        return telegram.say([{"type": "text", "text": "新增图注"}, {
+            "type": "media", "kind": "file", "reference": name, "sticker": {"summary": "笑", "preview": still}}], edits=native)
+
+    def replaced(name, number):
+        still = picture((9, 60 + 40 * number, 120))
+        (telegram.folder / "originals" / f"still-{name}-{number}").write_bytes(still)
+        return still, f"still-{name}-{number}"
+
+    def ends(event):
+        return o.rows("SELECT s.expires FROM media_handles h JOIN media_sources s ON s.event=h.source AND "
+                      "s.slot=h.source_slot WHERE h.event=? AND h.slot=0", event)[0][0]
+
+    old = picture((9, 120, 60))
+    event, data = give(telegram, "recaptioned", old)
+    native = telegram.native
+    taken(stage, event)
+    _, before = view(stage, telegram, event, "look-before-caption")
+    expiry = ends(event)
+    edit(native, "recaptioned", "still-recaptioned")
+    _, after = view(stage, telegram, event, "look-after-caption")
+    same = "editing a sticker's caption keeps its original, its still picture and the time they last"
+    ctx.equal(same, (before, after, ends(event) == expiry, telegram.read("recaptioned"),
+                     telegram.read("still-recaptioned")), ([old], [old], True, 1, 1))
+    new, name = replaced("recaptioned", 1)
+    taken(stage, edit(native, "recaptioned", name))
+    _, after = view(stage, telegram, event, "look-after-thumbnail")
+    other = "a sticker edited to another still picture is fetched anew and shown by that one"
+    ctx.equal(other, (after, telegram.read("recaptioned"), telegram.read("still-recaptioned"), telegram.read(name)),
+              ([new], 2, 1, 1))
+
+    # One look has ended and another of the same step has not when the sticker is edited again.
+    beside = picture((77, 8, 8))
+    (telegram.folder / "originals" / "beside").write_bytes(beside)
+    slow = telegram.say([{"type": "media", "kind": "image", "reference": "beside"}])
+    hold = telegram.folder / "hold-beside"
+    hold.touch()
+    execution = telegram.ask("一起看这两张")
+    look = {"attachment": 0, "question": "画面"}
+    reply(stage.studio.answer, calls=[call("look-replaced", "view_file", {"event_id": event, **look}),
+                                      call("look-beside", "view_file", {"event_id": slow, **look})])
+    o.until(lambda: o.rows("SELECT 1 FROM media_reads WHERE execution=?", execution))
+    o.until(lambda: telegram.read("beside"))
+    _, name = replaced("recaptioned", 2)
+    edit(native, "recaptioned", name)
+    hold.unlink()
+    stage.studio.body, stage.studio.answer = o.wire(stage.http)
+    withheld = "a picture that an edit replaced after it was looked at does not reach the model"
+    ctx.equal(withheld, (shown(stage.studio.body, "look-replaced"), shown(stage.studio.body, "look-beside")),
+              ([], [beside]))
+    stage.close()
+    o.op("media", "gc")
+    stays = "the still picture from before the edit is kept as long as it was to be"
+    ctx.equal(stays, held(stage, old), [True])
+    ctx.witness(PREVIEWS + "test_native_caption_edit_reuses_preview_but_thumbnail_edit_replaces_pixels",
+                same, other, withheld, stays)
+
+    old = picture((9, 121, 61))
+    event, data = give(telegram, "outlived", old)
+    native = telegram.native
+    taken(stage, event)
+    expiry = time.time_ns() // 1_000_000 + 3_600_000
+    change(stage, "UPDATE media_sources SET expires=? WHERE event=?", expiry, event)
+    _, before = view(stage, telegram, event, "look-at-old-still")
+    new, name = replaced("outlived", 3)
+    taken(stage, edit(native, "outlived", name))
+    _, after = view(stage, telegram, event, "look-at-new-still")
+    renewed = "a new still picture has a new sticker's time and does not lengthen the old one's"
+    ctx.equal(renewed, (before, after, ends(event) - expiry > 20 * 3_600_000, o.rows(
+        "SELECT expires FROM media_sources WHERE event=?", event)), ([old], [new], True, [(expiry,)]))
+    change(stage, "UPDATE media_sources SET expires=1 WHERE event=?", event)
+    o.op("media", "gc")
+    over = "when the old time is over the old still picture goes, and the original and the new one stay"
+    ctx.equal(over, held(stage, data, old, new), [True, False, True])
+    ctx.witness(PREVIEWS + "test_thumbnail_replacement_does_not_renew_old_preview_lifetime", renewed, over)
 
 
 def underway(ctx, stage, telegram):
