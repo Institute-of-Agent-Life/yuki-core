@@ -697,12 +697,16 @@ pub(crate) async fn environment_snapshot(store: &Store, path: &str) -> Result<Sn
 fn in_workspace(path: &str) -> &str {
     path.strip_prefix("/workspace/").unwrap_or(path)
 }
-/// The basis a send's file path is frozen under.
-pub(crate) fn path_basis(path: &str) -> String {
-    fingerprint(&json!(["send_path", path]))
+/// The basis a send's file path is frozen under, on Yuki's side or on a computer.
+pub(crate) fn path_basis(path: &str, device: Option<&str>) -> String {
+    fingerprint(&match device {
+        Some(device) => json!(["send_path", path, device]),
+        None => json!(["send_path", path]),
+    })
 }
 /// A send naming a file path freezes that file under its operation before anything is delivered,
-/// from the root view_file reads. A path on a computer is left for validation to refuse.
+/// from the root view_file reads, or from the computer it names, as the person the turn acts for.
+/// A computer that is not theirs is left for validation to refuse.
 pub(crate) async fn freeze_send_path(
     store: &Store,
     exec: &str,
@@ -712,20 +716,36 @@ pub(crate) async fn freeze_send_path(
 ) -> Result<()> {
     let call: Value = serde_json::from_str(args)?;
     let file = &call["file"];
-    let Some(path) = file["path"]
-        .as_str()
-        .filter(|_| file.get("device").is_none())
-    else {
+    let Some(path) = file["path"].as_str() else {
         return Ok(());
     };
+    let device = file["device"].as_str();
     parts_authorized(store, exec, actor).await?;
-    let basis = path_basis(path);
+    let basis = path_basis(path, device);
     let v = if let Some(v) = existing(store, exec, op, &basis).await? {
         v
     } else {
-        let data = environment_snapshot(store, path).await.map_err(|_| {
-            crate::tools::contract::Refusal::new("file_unavailable", "读不到这个文件，未发送")
-        })?;
+        let data = if let Some(device) = device {
+            use crate::host::{devices, personal::device_link};
+            let named = json!({"device_id":device});
+            let mut db = store.readers().acquire().await?;
+            let owner = devices::owner(&mut db, exec, &named).await?;
+            drop(db);
+            if !matches!(owner, devices::Devices::Owned(_)) {
+                return Ok(());
+            }
+            let handle = format!("send:{}", fingerprint(&json!([exec, op])));
+            match device_link::fetch(store, &handle, device, path).await? {
+                Ok(data) => data,
+                Err((code, message)) => {
+                    return Err(crate::tools::contract::Refusal::new(&code, message).into());
+                }
+            }
+        } else {
+            environment_snapshot(store, path).await.map_err(|_| {
+                crate::tools::contract::Refusal::new("file_unavailable", "读不到这个文件，未发送")
+            })?
+        };
         let kind = if mime(&data).starts_with("image/") {
             "image"
         } else {
