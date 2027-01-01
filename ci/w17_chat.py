@@ -177,11 +177,22 @@ class Trial:
                 tb = tb.tb_next
             self.failures[name] = dict(type=type(exc).__name__, source=Path(tb.tb_frame.f_code.co_filename).name,
                                        line=tb.tb_lineno)
+            if isinstance(exc, ReplyFailure):
+                self.failures[name]["reply"] = exc.diagnostic
             for path in self.actions.keys() - before:
                 del self.actions[path]
         finally:
             self.running = outer
         self.guard()
+
+
+class ReplyFailure(AssertionError):
+    """Only fixed phase names and counters may enter the report, never arguments or reply text."""
+
+    def __init__(self, phase, mid, event, parts, skipped, cause):
+        super().__init__(phase)
+        self.diagnostic = dict(phase=phase, message=mid, event=event, parts=parts, skipped=skipped,
+                               cause=type(cause).__name__)
 
 
 class Scene:
@@ -379,34 +390,81 @@ class Chat:
         from backend_lifecycle import wait
         self.number += 1
         mid = self.number
-        self.post(text, user, mid)
-        event = wait(lambda: self.scene.rows("""SELECT l.event_id FROM event_locators l JOIN events e ON e.id=l.event_id
-                     WHERE l.native_id=? AND json_extract(e.envelope,'$.kind')='message'""", str(mid)), "message not admitted")
-        self.event = event[0][0]
-        expected = self.scene.answer(self.event)
-        # social::split::sections trims each non-empty line when forming groups.
-        # Match the exact wire text or those complete lines at frame boundaries.
-        lines = [line.strip() for line in expected.split("\n") if line.strip()]
-        got, groups = "", []
-        for _ in range(64):
-            frame = self.peer.receive()
-            check(frame is not None, "OneBot unavailable")
-            data = {}
-            if frame["action"].startswith("send_"):
-                part = "".join(s["data"]["text"] for s in frame["params"]["message"] if s["type"] == "text") \
-                    if isinstance(frame["params"]["message"], list) else frame["params"]["message"]
-                data = {"message_id": 100000 + mid * 64 + _}
-                if str(frame["params"].get("user_id")) == str(user):
-                    got += part
-                    groups.extend(part.split("\n"))
-            self.peer.send(dict(echo=frame["echo"], status="ok", retcode=0, data=data))
-            if got == expected or (len(lines) > 1 and groups == lines):
-                break
+        self.event = None
+        received, skipped = [], 0
+        phase = "post"
+        try:
+            self.post(text, user, mid)
+            phase = "admission"
+            event, = wait(lambda: self.scene.rows("""SELECT l.event_id FROM event_locators l
+                         JOIN events e ON e.id=l.event_id WHERE l.native_id=? AND l.receiver=?
+                         AND json_extract(e.envelope,'$.kind')='message'""", str(mid), self.scene.bot),
+                         "message not admitted")
+            self.event = event[0]
+            phase = "command"
+            expected = self.scene.answer(self.event)
+            phase = "delivery"
+            for index in range(64):
+                # A timeout inside socket.makefile().read would poison this peer for every later case.
+                check(not self.peer.idle(5), "no OneBot frame")
+                frame = self.peer.receive()
+                check(frame is not None, "OneBot unavailable")
+                sending = frame["action"].startswith("send_")
+                data = {"message_id": 100000 + mid * 64 + index} if sending else {}
+                # Offline fixture commands and notifications can be queued for this very recipient.
+                # Acknowledge them too, but count only children of the current event's send.
+                plan = self.scene.rows("""SELECT p.ordinal, count(*) OVER (), 'social:'||p.child
+                    FROM memory_command_events c JOIN social_parts p ON p.namespace=c.execution
+                    AND p.operation_id='memory-reply:'||c.event WHERE c.event=? ORDER BY p.ordinal""", self.event)
+                self.peer.send(dict(echo=frame["echo"], status="ok", retcode=0, data=data))
+                if not any(echo == frame["echo"] for _, _, echo in plan):
+                    skipped += 1
+                    continue
+                phase = "recipient"
+                check(frame["action"] == "send_private_msg" and str(frame["params"].get("user_id")) == str(user),
+                      "command sent to wrong destination")
+                phase = "sequence"
+                ordinal, total, echo = plan[len(received)]
+                check(ordinal == len(received) and echo == frame["echo"], "command part out of order")
+                message = frame["params"]["message"]
+                part = "".join(s["data"]["text"] for s in message if s["type"] == "text") \
+                    if isinstance(message, list) else message
+                received.append(part)
+                if len(received) == total:
+                    break
+                phase = "delivery"
+            else:
+                raise AssertionError("missing command reply")
+            phase = "content"
+            self.verify_parts(expected, received)
+            phase = "confirmation"
+            wait(lambda: self.scene.rows("SELECT 1 FROM memory_command_events WHERE event=? AND reply_state='confirmed'",
+                                         self.event), "reply not confirmed")
+            return expected
+        except Exception as exc:
+            raise ReplyFailure(phase, mid, self.event, len(received), skipped, exc) from exc
+
+    @staticmethod
+    def verify_parts(expected, received):
+        # social::content::outbound_text and social::split::sections, with the default QQ limits.
+        import re
+        text = expected.rsplit("<yuki-state>", 1)[0].replace("\r\n", "\n").replace("\r", "\n")
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
+        text = "\n".join(line.rstrip() for line in text.split("\n")).strip()
+        structured = re.search(r"(?m)^[ \t]*(?:`{3}|~~~|[-*+]\s+|\d+[.)、]\s+|>\s+|#{1,6}\s+|\|.*\|[ \t]*$)", text)
+        lines = [line.strip() for line in text.split("\n") if line.strip()]
+        sections = [text]
+        if not structured and len(lines) > 1:
+            groups = [[] for _ in range(min(10, len(lines)))]
+            for i, line in enumerate(lines):
+                groups[i * len(groups) // len(lines)].append(line)
+            sections = ["\n".join(group) for group in groups]
+        if all(len(section) <= 1800 for section in sections):
+            check(received == sections, "wrong command reply sections")
         else:
-            raise AssertionError("missing command reply")
-        wait(lambda: self.scene.rows("SELECT 1 FROM memory_command_events WHERE event=? AND reply_state='confirmed'",
-                                     self.event), "reply not confirmed")
-        return expected
+            # Long sections can split again at punctuation or the transport limit.
+            check(all(0 < len(part) <= 1800 for part in received) and
+                  "".join(received) == "".join(sections), "wrong long command reply")
 
     def data(self, text, user=200):
         answer = self.ask(text, user)
@@ -1080,16 +1138,24 @@ def night_model():
                                        usage=dict(prompt_tokens=1)))
             data, _ = json.JSONDecoder().raw_decode(body["messages"][-1]["content"])
             broken = False
-            if "events" in data:
+            # Distillation can include both events and memories. Answer the requested
+            # output schema, not a task guessed from overlapping input keys.
+            function = body["tools"][0]["function"]
+            fields = function["parameters"]["properties"]
+            if "episodes" in fields:
                 kind, answer = "reflect", dict(episodes=[dict(title="a talk", importance=3, passages=[
                     dict(evidence_refs=[row["ref"]], content="I heard: " + row["rendered"]) for row in data["events"]])])
-            elif "memories" in data:
+            elif "actions" in fields:
                 refs = [row["ref"] for row in data["memories"]]
                 kind, answer = "cluster", dict(actions=[dict(operation="merge", source_refs=refs, anchor_ref=refs[0])])
-            elif "facts" in data:
+            elif "memories" in fields:
+                kind, answer = "distill", dict(memories=[])
+            elif "entries" in fields:
                 kind, answer = "profile", dict(entries=[], topics=[])
-            else:
+            elif "selected" in fields:
                 kind, answer = "select", dict(selected=[])
+            else:
+                raise ValueError("unknown night task")
             state["calls"].append((kind, data))
             if kind in ("reflect", "cluster") and state["broken"]:
                 state["broken"] -= 1
@@ -1098,7 +1164,7 @@ def night_model():
                 accepted.set()
                 release.wait(40)
             self.reply(dict(choices=[dict(index=0, finish_reason="tool_calls", message=dict(role="assistant", content=None,
-                tool_calls=[dict(id="call-1", type="function", function=dict(name=body["tools"][0]["function"]["name"],
+                tool_calls=[dict(id="call-1", type="function", function=dict(name=function["name"],
                     arguments=json.dumps(dict(actions="broken", episodes="broken") if broken else answer)))]))],
                 usage=dict(prompt_tokens=9, completion_tokens=3, total_tokens=12)))
 
@@ -1184,6 +1250,15 @@ def night(trial, scene, ext):
     def talk(words):
         return host.op("ingress", "record", json.dumps(dict(source=key(), account=scene.users[0], bot_stage=scene.bot,
             observed=200, occurred=200, kind="message", segments=[dict(type="text", text=words)])))["event"]
+
+    def failure(phase, chat, identity):
+        error = ReplyFailure(phase, chat.number, chat.event, None, None, AssertionError())
+        error.diagnostic.pop("parts")
+        error.diagnostic.pop("skipped")
+        error.diagnostic.update(calls=run(identity)[2], clusters=len(clusters()),
+                                reflections=sum(kind == "reflect" for kind, _ in calls),
+                                pending=state["broken"])
+        return error
 
     def ended(identity, seconds=90):
         until = time.monotonic() + seconds
@@ -1294,7 +1369,16 @@ token_env="CLI_CHAT_QQ"
                 scene.answer(scene.send(asked, group="700")["event"])
                 check(scene.rows("SELECT 1 FROM memory_upkeep_items WHERE preview IS NOT NULL") == [], "previewed in a group")
                 text = chat.ask(asked)
-                check("尚未写入" in text and "merge" in text and len(clusters()) == 1, "wrong preview")
+                item, = scene.rows("""SELECT state,preview,reason FROM memory_upkeep_items
+                                      WHERE run=? AND number=?""", identity, groups[0])
+                if item != ("open", "ready", None) or len(clusters()) != 1:
+                    error = failure("dream preview", chat, identity)
+                    error.diagnostic.update(ready=item[1] == "ready", opened=item[0] == "open",
+                                            not_sent=item[2] == "not_sent", changed=item[2] == "changed",
+                                            unknown=item[2] == "reply_unknown", invalid=item[2] == "unreadable")
+                    raise error
+                check("尚未写入" in text, "preview did not state it was read-only")
+                check("merge" in text, "preview did not show the proposed merge")
                 check(chat.ask(asked) == text and len(clusters()) == 1, "the same preview was bought twice")
                 check(status(*numbers) == before and run(identity)[0] == "planned", "a preview changed memory")
                 chat.proved(memory + "dream preview", calls=1, group_refused=True)
@@ -1313,12 +1397,16 @@ token_env="CLI_CHAT_QQ"
                 chat.proved(memory + "dream cancel", later_calls=0)
                 check("[cancelled]" in chat.ask(memory + "dream status " + identity), "wrong status")
                 chat.proved(memory + "dream status")
-                accepted.clear()
-                release.clear()
 
+        # A failed cancellation check must not leave a blocked fixture request
+        # behind or let its acceptance satisfy the next scenario.
+        state["hold"] = False
+        release.set()
+        accepted.clear()
         with online(interrupt=True) as chat:
             with trial.run("dream resume"):
                 check(run(identity)[0] == "cancelled" and len(clusters()) == 2, "a restart went on by itself")
+                release.clear()
                 state["hold"] = True
                 check("已进入 running" in chat.ask(memory + "dream resume " + identity), "not resumed")
                 chat.proved(memory + "dream resume")
@@ -1378,7 +1466,9 @@ token_env="CLI_CHAT_QQ"
                 check("[partial_failed]" in text and "lighthouses" not in text, "wrong reflection status")
                 batch, = scene.rows("SELECT number FROM memory_upkeep_items WHERE run=? AND state='failed'", third)[0]
                 check(chat.ask(memory + f"self-reflection retry {batch}") == "已登记原批次重试，保留预算和回执。", "not retried")
-                check(ended(third) == "completed" and scene.rows(
+                if ended(third) != "completed":
+                    raise failure("reflection retry", chat, third)
+                check(scene.rows(
                     "SELECT count(*) FROM memory_versions v JOIN memory_facts f ON f.id=v.fact WHERE f.kind='self' AND v.body LIKE '%lighthouses%'")
                       != [(0,)], "the batch was not read")
                 chat.proved(memory + "self-reflection retry", batch=batch)
@@ -1544,7 +1634,9 @@ merge_ms=2
                 check(set(listed["profiles"]) == {"head", "backup"} and url not in json.dumps(listed), "wrong list")
                 check(json.loads(ask("")) == listed, "default list differs")
                 proved("list", "")
-                check(json.loads(ask("show"))["routes"]["chat_agent"] == "head", "wrong routes")
+                shown = json.loads(ask("show"))
+                check(listed["routes"]["chat_agent"] == "head" and shown["main"]["profile"] == "head"
+                      and shown["routes"]["chat_agent"] == ["head"], "wrong routes")
                 proved("show")
                 json.loads(ask("stats all"))
                 proved("stats")
@@ -1558,9 +1650,9 @@ merge_ms=2
                 proved("inspect")
                 check(json.loads(ask("test head"))["ok"] is True and seen == ["head-model"], "wrong probe")
                 proved("test", requests=1)
-                source, sent = key(), len(seen)
+                probe_source, sent = key(), len(seen)
                 for _ in range(2):
-                    check(json.loads(ask("test backup", source=source))["ok"] is True, "wrong probe")
+                    check(json.loads(ask("test backup", source=probe_source))["ok"] is True, "wrong probe")
                 check(seen[sent:] == ["backup-model"], "a repeated message was sent twice")
                 check("fixture-listed" in ask("discover head") and seen[-1] == "/v1/models", "wrong discovery")
                 proved("discover", requests=1)
@@ -1652,9 +1744,9 @@ merge_ms=2
                 check("spare" not in saved()["profiles"], "the profile as it was added was not deleted")
                 change("add last head last-model", lambda d: d["profiles"]["last"]["model"], "last-model")
                 last, = scene.rows("SELECT max(id) FROM chat_changes")[0]
-                source = key()
+                undo_source = key()
                 for _ in range(2):
-                    json.loads(scene.answer(scene.send("/ai admin undo", source=source)["event"]))
+                    json.loads(scene.answer(scene.send("/ai admin undo", source=undo_source)["event"]))
                 check("last" not in saved()["profiles"], "an undo did not delete the added profile")
                 kept = saved()["profiles"]
                 json.loads(scene.answer(scene.send("/ai admin undo")["event"]))
@@ -1751,7 +1843,7 @@ merge_ms=2
             raw = b"".join(p.read_bytes() for p in host.data.glob("core.sqlite*"))
             check(not any(value.encode() in raw for value in [*typed, "fixture-canary"])
                   and not list(host.data.glob(".profile-*")), "a key in the database, or a staged file left")
-            probed = scene.send(f"{admin} test backup", source=source)["event"]
+            probed = scene.send(f"{admin} test backup", source=probe_source)["event"]
             edited = scene.send(f"{admin} edit backup timeout_seconds 11.5")["event"]
             first = scene.answer(edited)
             check(saved()["profiles"]["backup"]["timeout_seconds"] == 11.5, "model file unchanged")
@@ -2720,7 +2812,15 @@ def collected(trial, scene, room, turns, described, workspace, env, python, resu
                              destination="stickers/qq/files/主动收藏.png")
         answer.put([])
         original = files / "主动收藏.png"
-        check(original.read_bytes() == content and "error" not in saved, "the original was not saved")
+        if "error" in saved or not original.is_file():
+            failure = ReplyFailure("copy_file", room.number, event, len(room.fetched), 0, ValueError())
+            codes = ("attachment_not_found", "artifact_unavailable", "tool_input_validation_failed",
+                     "not_supported", "tool_unavailable", "choose_one_source", "source_changed",
+                     "invalid_destination", "permission_denied", "workspace_unavailable")
+            failure.diagnostic.update(exists=original.is_file(), refused="error" in saved,
+                                      reason=next((code for code in codes if saved.get("error") == code), "other"))
+            raise failure
+        check(original.read_bytes() == content, "the original bytes changed")
         check(not index.exists() or not list(index.glob("*.json")), "saving a file made an index entry")
         asset = terminal("update", "stickers/qq/files/主动收藏.png", "--tag", "开心", "--tag", "反应")["asset"]
         check(asset["relative_path"] == "stickers/qq/files/主动收藏.png" and asset["tags"] == ["开心", "反应"], "wrong tags")
