@@ -168,6 +168,30 @@ def speech(o, bot):
     o.ctx.equal("a word spoken only in the quoted message finds nothing",
                 read(view="search", keyword="引用独有")["events"], [])
 
+    # A linked voice is read from its own source, never from the caller's supplied reply text.
+    speaker = o.person()
+    original = o.say(speaker, [text("原文"), media("record")], bot, 3110, accept=True, native_id="voice-original")
+    o.transcribe(o.reader(speaker, original), speaker, ("current", 1, "引用独有"))
+    before = o.say(who, "ordinary context", bot, 3110)
+    quote = {"type": "reply", "native_id": "voice-original"}
+    center = o.say(who, [quote, media("image"), media("image"), media("record")], bot, 3110, accept=True)
+    after = o.say(who, "other context", bot, 3110, accept=True)
+    o.transcribe(o.reader(who, center), who, ("current", 3, "電動車"), ("reply", 1, "伪造的引用"))
+    # Erasure may revoke the replying execution itself. Read from its independent neighbour.
+    read = o.reader(who, after)
+    query = dict(view="search", keyword="电动车", context_before=1, context_after=1)
+    page = read(**query)
+    current = {"segment_index": 3, "text": "電動車", "source": "current"}
+    linked = {"segment_index": 1, "text": "引用独有", "source": "reply"}
+    o.ctx.equal("a speech hit includes the visible original voice without changing hits or neighbours",
+                (ids(page), page["matched_fields"], page["events"][0]["asr"], ids(page, "context")),
+                ([center], {str(center): ["audio_transcript:3"]}, [current, linked], [before, after]))
+    o.ctx.equal("quoted speech finds only its original author",
+                ids(read(view="search", keyword="引用独有")), [original])
+    o.erase(speaker, original)
+    o.ctx.equal("erasing the original removes its speech from the reply",
+                read(**query)["events"][0]["asr"], [current])
+
 
 def metadata(o, bot):
     quoted = {"type": "reply", "native_id": "outside-image",
