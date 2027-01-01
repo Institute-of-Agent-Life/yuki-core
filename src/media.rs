@@ -1,6 +1,7 @@
 pub mod blob;
 pub(crate) mod drawings;
 pub(crate) mod facts;
+pub(crate) mod forwards;
 pub(crate) mod handles;
 pub(crate) mod previews;
 mod public;
@@ -490,7 +491,8 @@ async fn original_file(store: &Store, proof: &Value) -> Result<(&'static str, Va
     let mut conn = store.readers().acquire().await?;
     let r=sqlx::query(
         "SELECT d.space,a.native,b.namespace,coalesce(json_extract(e.envelope,'$.segments['||s.segment||'].onebot'),
-           (SELECT q.onebot FROM quoted_media q WHERE q.event=s.event AND q.slot=s.slot)) AS locator
+           (SELECT q.onebot FROM quoted_media q WHERE q.event=s.event AND q.slot=s.slot),
+           (SELECT f.onebot FROM forward_media f WHERE f.event=s.event AND f.slot=s.slot)) AS locator
          FROM media_sources s JOIN events e ON e.id=s.event AND s.stage=e.bot_stage
          JOIN entries d ON d.id=e.entry_id AND d.closed_at IS NULL
          JOIN assignments bot ON bot.id=e.bot_stage AND bot.status='active' AND bot.kind='self'

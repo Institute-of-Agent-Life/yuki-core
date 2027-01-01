@@ -111,7 +111,8 @@ pub(super) fn segment(index: usize, item: &Value) -> Result<Option<Named>> {
             onebot: None,
             sticker: None,
             name: None,
-            reference: id(&data["id"]).ok_or("forward lacks reference")?,
+            // One that lacks it cannot be opened, and is still a message (upstream `forward_locator_missing`).
+            reference: id(&data["id"]).unwrap_or_default(),
         },
         Some("reply") => Segment::Reply {
             native_id: id(&data["id"]).ok_or("reply lacks locator")?,

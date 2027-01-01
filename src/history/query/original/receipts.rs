@@ -209,6 +209,7 @@ pub(super) async fn replay(
         result["receipt_anchor"]["status"] = json!("missing");
         result["anchor_status"] = json!("missing");
     }
+    super::forwards::lift(&mut result);
     Ok(Some(result))
 }
 pub(crate) async fn material(
@@ -310,6 +311,7 @@ fn model_view(mut result: Value) -> Value {
             map.insert("receipt".into(), receipt);
         }
     }
+    super::forwards::fail(&mut result);
     result
 }
 

@@ -43,6 +43,18 @@ impl Hub {
         params: Value,
         binding: Option<(u64, &str)>,
     ) -> Result<Value> {
+        self.request_within(stage, action, params, binding, Duration::from_secs(3))
+            .await
+    }
+
+    pub(super) async fn request_within(
+        &self,
+        stage: &str,
+        action: &str,
+        params: Value,
+        binding: Option<(u64, &str)>,
+        wait: Duration,
+    ) -> Result<Value> {
         let inner = self.inner().ok_or(NotEnqueued("QQ not configured"))?;
         let bot = inner
             .bot_of(stage)
@@ -75,6 +87,6 @@ impl Hub {
             peer.probes.insert(echo, tx);
             rx
         };
-        Ok(tokio::time::timeout(Duration::from_secs(3), reply).await??)
+        Ok(tokio::time::timeout(wait, reply).await??)
     }
 }

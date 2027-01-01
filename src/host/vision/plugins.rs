@@ -217,7 +217,8 @@ async fn pictures(conn: &mut SqliteConnection, event: i64) -> Result<Vec<Picture
           EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot) AS own
          FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
          LEFT JOIN sticker_sources t ON t.event=s.event AND t.slot=s.slot
-         WHERE h.event=? AND s.kind='image' AND s.state!='erased' ORDER BY own DESC,h.slot",
+         WHERE h.event=? AND s.kind='image' AND s.state!='erased'
+          AND NOT EXISTS(SELECT 1 FROM forward_media f WHERE f.event=h.source AND f.slot=h.source_slot) ORDER BY own DESC,h.slot",
     )
     .bind(event)
     .fetch_all(&mut *conn)

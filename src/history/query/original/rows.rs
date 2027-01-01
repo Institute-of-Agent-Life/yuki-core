@@ -186,7 +186,7 @@ pub(super) async fn around(
     .0;
     Ok((earlier, Some(center), later))
 }
-fn timestamp(ms: Option<i64>) -> Result<Value> {
+pub(super) fn timestamp(ms: Option<i64>) -> Result<Value> {
     ms.map(|ms| {
         chrono::DateTime::from_timestamp_millis(ms)
             .ok_or("invalid original clock")

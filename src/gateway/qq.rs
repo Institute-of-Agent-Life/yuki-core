@@ -1,11 +1,13 @@
 mod actions;
 pub use actions::NotEnqueued;
+pub(crate) use forward::Node;
 pub(crate) use snowluma::PATH as SNOWLUMA_PATH;
 mod activity;
 mod adopt;
 mod card;
 mod credentials;
 mod early;
+mod forward;
 mod frame;
 mod joining;
 pub(crate) fn native_id(v: &serde_json::Value) -> Option<String> {
