@@ -1268,10 +1268,17 @@ def migration(ctx, s):
     # The upstream downgrade by meaning: the derived tables, their triggers and the title column go;
     # the facts stay. Then this reader's upgrade runs again over that store.
     with closing(sqlite3.connect(o.svc.data / "core.sqlite")) as db:
+        # DROP TABLE also removes triggers from later, independent features. Their migrations
+        # still own live tables, so preserve only the hooks attached to the dropped tables.
+        hooks = db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name IN "
+                           "('forget_upkeep_read','forget_profile_cites','forget_dream_profile',"
+                           "'erase_terminal_run_memory','forget_drawing_memory','forget_drawing_memory_later')"
+                           " ORDER BY rowid").fetchall()
+        ctx.equal("all later redaction hooks are present before the downgrade", len(hooks), 6)
         db.executescript("DROP TRIGGER erase_prompt_title; DROP TRIGGER dream_fact_contested;"
                          " DROP TRIGGER dream_fact_resolved; DROP INDEX pending_memory_titles;"
                          " ALTER TABLE memory_facts DROP COLUMN prompt_before_title;"
-                         " DELETE FROM _sqlx_migrations WHERE version IN(85,89);"
+                         " DELETE FROM _sqlx_migrations WHERE version IN(85,89,238);"
                          " DROP TABLE maintenance_dream_facts; DROP TABLE maintenance_dream_operations;"
                          " DROP TABLE maintenance_dream_runs;"
                          " DROP TRIGGER dream_fact_created; DROP TRIGGER dream_fact_changed;"
@@ -1288,6 +1295,16 @@ def migration(ctx, s):
                          " DROP TABLE memory_reads; ALTER TABLE memory_facts DROP COLUMN title;"
                          " DELETE FROM _sqlx_migrations WHERE version=67;")
     ctx.equal("the upgrade runs again over the downgraded store", o.svc.command("migrate")["schema_version"], shipped)
+    # 238 belongs entirely to maintenance_dream_runs and replays above. Restore the
+    # 271 column and hooks for the unrelated tables this partial downgrade kept.
+    with closing(sqlite3.connect(o.svc.data / "core.sqlite")) as db, db:
+        sql = (ctx.root / "migrations/0271_overheard_drawings.sql").read_text()
+        db.execute(sql[sql.index("ALTER TABLE memory_read_redactions"):sql.index("DROP TRIGGER")])
+        for _, statement in hooks:
+            db.execute(statement)
+        ctx.equal("the upgraded store retains the later redaction hooks",
+                  [db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)).fetchone()
+                   for name, _ in hooks], [(statement,) for _, statement in hooks])
     s.start()
     ctx.equal("the upgrade starts the read record empty", [o.rows("SELECT count(*) FROM " + table)[0][0]
                                                          for table in READS], [0, 0])
