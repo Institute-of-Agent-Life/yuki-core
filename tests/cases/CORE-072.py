@@ -19,10 +19,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from itertools import count
 
-from tests.harness import (CaseFailure, adopted_bot, conversation_settings, drawing, group_names, group_recovery,
+from tests.harness import (CaseFailure, adopted_bot, closed_group, conversation_settings, drawing, group_names, group_recovery,
                            media_rounds, message_views, outcome, plugin_vision, reconnection, route_takeover,
                            separate_pictures, social_delivery, sticker_descriptions, sticker_platforms, sticker_recovery,
-                           tool_settings)
+                           tool_settings, without_participation)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -185,7 +185,7 @@ class Scene:
         main = "" if model is None else (
             f"\n[main]\nendpoint={json.dumps(model.url)}\nmodel=\"fixture\"\nname=\"Yuki\"\nmax_output=256\n"
             "root_slots=8\nmax_input_units=4000000\nmerge_ms=1\n")
-        groups = "".join(f'"{group}"="open"\n' for group in range(700, 713))
+        groups = "".join(f'"{group}"="open"\n' for group in range(700, 715))
         (self.data / "yuki.toml").write_text(
             self.base + main + f'\n[qq]\nnamespace="{NAMESPACE}"\ndesignated_ingress="{BOT}"\n'
             f'[qq.groups]\n{groups}'
@@ -1302,11 +1302,11 @@ def model(s):
                     o.finished(event)
                     ctx.equal("the file goes first as one file segment, then its caption",
                               [layout([file]), layout([caption])], [[["file"]], [["text"]]])
-                    data = result.get("data") or {}
-                    evidence["as_file"] = {"attachment_kind": data.get("attachment_kind"),
-                                           "texts": [p.get("delivered_text") for p in data.get("parts") or []]}
+                    evidence["as_file"] = {"artifact_id": result.get("artifact_id"), "words": "图片说明" in json.dumps(
+                        result, ensure_ascii=False), "parts": [(p["kind"], p["status"]) for p in result.get("parts") or []]}
                     ctx.equal("a PNG sent as a file reads back as a file and its caption", evidence["as_file"],
-                              {"attachment_kind": "file", "texts": ["", "图片说明"]})
+                              {"artifact_id": "pic-f", "words": False,
+                               "parts": [("file", "succeeded"), ("text", "succeeded")]})
 
                 def as_file_lines():
                     message = s.packet("send me the picture as a file with two lines", private=True)
@@ -1329,11 +1329,11 @@ def model(s):
                     o.finished(event)
                     ctx.equal("a file and two caption lines leave as three messages", layout(frames),
                               [["file"], ["text"], ["text"]])
-                    data = result.get("data") or {}
-                    evidence["as_file_lines"] = {"attachment_kind": data.get("attachment_kind"),
-                                                 "texts": [p.get("delivered_text") for p in data.get("parts") or []]}
+                    evidence["as_file_lines"] = {"artifact_id": result.get("artifact_id"),
+                                                 "parts": [(p["kind"], p["status"]) for p in result.get("parts") or []]}
                     ctx.equal("a file with a two-line caption reads back as a file and both lines",
-                              evidence["as_file_lines"], {"attachment_kind": "file", "texts": ["", "图片说明", "第二行"]})
+                              evidence["as_file_lines"], {"artifact_id": "pic-l", "parts": [
+                                  ("file", "succeeded"), ("text", "succeeded"), ("text", "succeeded")]})
 
                 def as_file_alone():
                     """r3 B8: a file with no caption line reads back as a file with its own receipt."""
@@ -1353,12 +1353,12 @@ def model(s):
                     reply(q, "done")
                     o.finished(event)
                     ctx.equal("a file with no caption leaves as one file message", layout([file]), [["file"]])
-                    data = result.get("data") or {}
-                    evidence["as_file_alone"] = {"attachment_kind": data.get("attachment_kind"),
-                                                 "parts": [(p.get("artifact_id"), p.get("delivered_text"))
-                                                           for p in data.get("parts") or []]}
+                    evidence["as_file_alone"] = {**result, "event_id": s.rows(
+                        "SELECT d.event FROM personal_deliveries d JOIN social_outbound a ON a.id=d.outbound"
+                        " WHERE a.namespace=?", execution) == [(result.get("event_id"),)]}
+                    evidence["as_file_alone"].pop("operation_id", None)
                     ctx.equal("a file with no caption reads back as a file with its own receipt",
-                              evidence["as_file_alone"], {"attachment_kind": "file", "parts": [("pic-z", "")]})
+                              evidence["as_file_alone"], {"status": "succeeded", "artifact_id": "pic-z", "event_id": True})
 
                 def named_text():
                     """What the model is told of a text that mentions somebody: the words as sent, and whom they name."""
@@ -1371,14 +1371,14 @@ def model(s):
                     ack(peer, sent, {"message_id": 8330})
                     wire, q = o.wire(http)
                     data = json.loads(next(m["content"] for m in wire["messages"]
-                                           if m.get("tool_call_id") == "named-text")).get("data") or {}
+                                           if m.get("tool_call_id") == "named-text"))
                     reply(q, "done")
                     o.finished(event)
                     account = o.user["account"]
                     ctx.equal("the model reads whom its text mentioned, and which account it named is none here",
-                              (sent["params"]["message"][0], data.get("delivered_text"), data.get("mentioned_accounts"),
+                              (sent["params"]["message"][0], "delivered_text" in data, data.get("mentioned_accounts"),
                                data.get("unresolved_mentions")),
-                              ({"type": "at", "data": {"qq": "200"}}, "@ Alice 收到 @{account:%s}" % MEMBER,
+                              ({"type": "at", "data": {"qq": "200"}}, False,
                                [{"account_id": account, "display_name": "Alice", "reference": "@{account:%s}" % account}],
                                [{"text": "@{account:%s}" % MEMBER, "error": "account_unavailable"}]))
 
@@ -1790,6 +1790,7 @@ def run(ctx):
               ("B3", keyfile, "key-file-writes.json"), ("B4", rotations, "rotate-identities.json"),
               ("B5", bare, "bare-group-spaces.json"), ("B6", closed, "closed-group-commands.json"),
               ("B7", two_bots, "two-bot-group-switch.json"), ("B8", notices, "closed-group-notifications.json"),
+              ("closed", lambda s: closed_group.scenes(s, space, NAMESPACE, expect, ack, quiet), "closed-group-calls.json"),
               ("B9", control_replay, "group-control-replays.json"),
               ("r2-B3", restarted_notice, "restarted-group-notification.json"),
               ("r3-B2-B4", spellings, "group-spellings.json"), ("r3-rows", older_rows, "older-group-rows.json"),
@@ -1805,6 +1806,7 @@ def run(ctx):
              ("boundaries", reconnection.boundaries, "history-boundaries.json"),
              ("adoption", adopted_bot.scenes, "adopted-bot.json"),
              ("called", adopted_bot.called, "called-by-name.json"),
+             ("alone", without_participation.scenes, "without-participation.json"),
              ("limits", adopted_bot.limits, "deployment-limits.json"),
              ("conversation", conversation_settings.scenes, "conversation-settings.json"),
              ("tools", tool_settings.scenes, "tool-settings.json"),

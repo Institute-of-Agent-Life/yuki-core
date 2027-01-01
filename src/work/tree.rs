@@ -91,12 +91,19 @@ pub(super) async fn provenance(
     sqlx::query("INSERT OR IGNORE INTO work_sources(work,event) SELECT ?1,id FROM events WHERE id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)").bind(work).bind(source).execute(conn).await?;
     Ok(())
 }
-/// The state of a row of `work_nodes` as a reader is told it. What an error stopped has failed: nothing goes on
+/// The state of a row of `work_nodes` as a reader is told it, by upstream's names (work_schema_v1.py `WORK_STATES`,
+/// work_control.py `task_view`): running, queued behind its next run, or waiting for what is named. What an error stopped has failed: nothing goes on
 /// by itself, and it can be resumed or given up, whether its request ended for good or its run was cut off.
 pub(super) fn shown() -> String {
     format!(
         "CASE WHEN status IN('active','need_input','queued') AND EXISTS(SELECT 1 FROM work_suspensions s WHERE s.work=work_nodes.id) THEN 'suspended'
-          WHEN {} THEN 'failed' ELSE status END",
+          WHEN {} THEN 'failed'
+          WHEN status='need_input' THEN CASE WHEN parent IS NULL THEN 'waiting_user' ELSE 'waiting_parent' END
+          WHEN status='active' THEN CASE
+           WHEN EXISTS(SELECT 1 FROM work_waits a WHERE a.work=work_nodes.id AND a.state IN('armed','proposed')) THEN 'waiting_external'
+           ELSE coalesce((SELECT CASE e.state WHEN 'pending' THEN 'queued' WHEN 'held' THEN 'suspended' END FROM work_runs n
+            JOIN executions e ON e.id=n.execution WHERE n.work=work_nodes.id ORDER BY n.rowid DESC LIMIT 1),'running') END
+          ELSE status END",
         crate::runtime::main::watchdog::stopped_work("work_nodes.id")
     )
 }
@@ -224,6 +231,7 @@ pub async fn wake(
         if delegated { "child" } else { "resume" },
     )
     .await?;
+    unread(conn, work, &exec).await?;
     // Why it had failed is over with that.
     sqlx::query("UPDATE work_admin_metadata SET reason=NULL WHERE work=?1 AND EXISTS(SELECT 1 FROM work_nodes WHERE id=?1 AND status='failed')")
         .bind(work)
@@ -241,6 +249,36 @@ pub async fn wake(
         .execute(conn)
         .await?;
     Ok(exec)
+}
+/// What an ended run of `work` had put into a request no provider took is said to `run` (oracle: it stays `staged`):
+/// the messages, which the run's own first words already hold, and the private mail.
+pub(crate) async fn unread(conn: &mut SqliteConnection, work: &str, run: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE main_inputs SET execution=?2,consumed=0,asked=NULL WHERE consumed AND asked IN(SELECT logical FROM unread_requests WHERE work=?1)
+         AND event IS NOT (SELECT source FROM executions WHERE id=main_inputs.execution)
+         AND event NOT IN(SELECT source FROM invalidated_sources)",
+    )
+    .bind(work)
+    .bind(run)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT execution,event FROM main_inputs WHERE execution=?")
+        .bind(run)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "UPDATE work_consumption SET watermark=min(watermark,coalesce((SELECT min(r.mail_before) FROM unread_requests u
+          JOIN model_requests r ON r.id=u.logical WHERE u.work=?1),watermark)) WHERE work=?1",
+    )
+    .bind(work)
+    .execute(&mut *conn)
+    .await?;
+    // It is given back once.
+    sqlx::query("UPDATE model_requests SET mail_before=NULL WHERE mail_before IS NOT NULL AND id IN(SELECT logical FROM unread_requests WHERE work=?)")
+        .bind(work)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 pub async fn terminal(
     conn: &mut SqliteConnection,

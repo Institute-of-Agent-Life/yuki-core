@@ -5,7 +5,7 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from tests.harness import abandon_nodes, schedule_nodes, watchdog_nodes
+from tests.harness import abandon_nodes, fallback_notice, schedule_nodes, watchdog_nodes
 from tests.peers.onebot.peer import Peer
 from tests.peers.chat.recorder import Recorder
 
@@ -146,6 +146,12 @@ def first(ctx, helpers, model):
     watchdog(ctx, scene, model, helpers)
 
 
+def last(ctx, helpers, model):
+    """Two short scenes, one after the other."""
+    abandon_nodes.run(ctx, helpers, model)
+    fallback_notice.run(ctx)
+
+
 def run(ctx):
     helpers = runpy.run_path(str(ctx.root / "tests/cases/CORE-018.py"))
 
@@ -156,5 +162,5 @@ def run(ctx):
     # Each has a store, an owner and a model peer of its own, so they share nothing but the clock.
     with ThreadPoolExecutor(max_workers=4) as pool:
         for ended in [pool.submit(alone, scene) for scene in
-                      (first, schedule_nodes.run, watchdog_nodes.run, abandon_nodes.run)]:
+                      (first, schedule_nodes.run, watchdog_nodes.run, last)]:
             ended.result()

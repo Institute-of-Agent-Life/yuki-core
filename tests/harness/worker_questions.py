@@ -414,7 +414,7 @@ def scenes(Bench, results, texts, armed):
         t.equal("the worker reads its parent, without what was done in it, and may not stop it",
                 (seen[t.id("read")].get("id"), seen[t.id("read")].get("status"), "recent_activity" in seen[t.id("read")],
                  "error" in seen[t.id("stop")] or seen[t.id("stop")].get("ok") is False, t.status(t.P)[0]),
-                (t.P, "active", False, True, "active"))
+                (t.P, "running", False, True, "active"))
         for action, state in (("fail", "failed"), ("resume", "active"), ("cancel", "cancelled")):
             reply(worker, calls=[call(t.id(action), "manage_task", {"action": action, "id": nested})])
             asked = [t.wire(f"the worker is asked after its {action}") for _ in range(2 if action == "resume" else 1)]

@@ -114,6 +114,31 @@ pub async fn recover(
     .await?;
     Ok(Some(json!({"compact_committed":true})))
 }
+/// Whose request it is, in the words of upstream's `turn_execution.py`: the Work of the turn, or none, and what the
+/// turn answers. A Work that waits beside the turn is not named, so its goal is not taken for the turn's.
+async fn purpose(conn: &mut SqliteConnection, exec: &str) -> Result<String> {
+    let (work, goal, source): (Option<String>, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT w.id,w.goal,x.source FROM executions x LEFT JOIN work_runs r ON r.execution=x.id
+         LEFT JOIN work_nodes w ON w.id=r.work AND w.goal IS NOT NULL WHERE x.id=?",
+    )
+    .bind(exec)
+    .fetch_one(conn)
+    .await?;
+    let work = work.map_or_else(
+        || "null".to_owned(),
+        |id| {
+            format!(
+                r#"{{"id": {}, "goal": {}}}"#,
+                json!(id),
+                json!(goal.unwrap_or_default())
+            )
+        },
+    );
+    Ok(format!(
+        r#"{{"current_work": {work}, "source_event_id": {}}}"#,
+        json!(source)
+    ))
+}
 /// `target` is the hop the Main request goes to: `continuation`, the one holding its provider
 /// state, or the head. The body is in its protocol and must fit its limits. E's own request is
 /// sent wherever its own body may go (`own`).
@@ -179,11 +204,7 @@ pub async fn consider(
             &marker(r.get("summary"), r.get("covered"), r.get("logical")),
         )
     });
-    let focus = crate::work::context(conn, exec)
-        .await?
-        .get("goal")
-        .cloned()
-        .unwrap_or(Value::Null);
+    let focus = purpose(conn, exec).await?;
     let instruction =
         format!("{INSTRUCTION}\n本轮程序持有的目标归属（null 表示没有当前业务 Work）：{focus}");
     // What was said to this turn is source as any other once a request has carried it (upstream keeps `public_tail`,

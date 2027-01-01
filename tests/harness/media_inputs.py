@@ -357,6 +357,66 @@ def forgotten(ctx, stage, event, data):
     ctx.witness(FROZEN + "test_real_person_forget_still_revokes_selected_pixels", gone)
 
 
+def stopped(ctx, stage, telegram, other):
+    """Two turns want an original on its way, and the one that asked the platform for it is stopped. What came is kept
+    for the other only while that one may read it."""
+    o = stage.o
+
+    def two(name, data):
+        """The picture's event, the first turn and the second, which both look at it while it is on its way."""
+        (telegram.folder / "originals" / name).write_bytes(data)
+        (telegram.folder / f"hold-{name}").touch()
+        event = telegram.say([{"type": "media", "kind": "image", "reference": name}])
+        look = {"event_id": event, "attachment": 0, "question": "画面"}
+        first = telegram.ask("看看这张图")
+        reply(stage.studio.answer, calls=[call("look-first", "view_file", look)])
+        o.until(lambda: telegram.read(name))
+        stage.studio.event = other.say([{"type": "text", "text": "看看那边的图"}], accept=True)
+        stage.studio.body, stage.studio.answer = o.wire(stage.http)
+        reply(stage.studio.answer, calls=[call("look-second", "view_file", look)])
+        time.sleep(1)
+        return event, first, stage.studio.execution()
+
+    def stop(bot, execution):
+        bot.say([{"type": "text", "text": "/ai stop"}], accept=True)
+        o.until(lambda: o.rows("SELECT 1 FROM executions WHERE id=? AND cancelled", execution))
+
+    data = picture((7, 77, 177))
+    _, first, _ = two("stopped", data)
+    waits = "a second turn that wants an original on its way asks nobody for it"
+    ctx.equal(waits, (stage.http.wires.empty(), telegram.read("stopped")), (True, 1))
+    stop(telegram, first)
+    (telegram.folder / "hold-stopped").unlink()
+    stage.studio.body, stage.studio.answer = o.wire(stage.http)
+    shared = "stopping the turn that began the download leaves it to the other, which is shown the picture it brought"
+    ctx.equal(shared, (shown(stage.studio.body, "look-second"), telegram.read("stopped")), ([data], 1))
+    ended(stage)
+    ctx.witness(SHARED + "test_consumer_cancel_does_not_cancel_other_original_reader", waits, shared)
+
+    for name, data in (("both-stopped", picture((8, 78, 178))), ("forgotten-on-its-way", picture((9, 79, 179)))):
+        event, first, second = two(name, data)
+        if name == "both-stopped":
+            stop(telegram, first)
+            stop(other, second)
+        else:
+            o.op("privacy", "erase", name, o.actor, json.dumps([event]), name="erase a message two turns wait for")
+        (telegram.folder / f"hold-{name}").unlink()
+        seen, until = [], time.monotonic() + 12
+        while o.rows("SELECT 1 FROM executions WHERE id IN(?,?) AND state IN('pending','running') AND NOT cancelled",
+                     first, second) and time.monotonic() < until:
+            if stage.http.wires.empty():
+                time.sleep(0.05)
+                continue
+            body, answer = o.wire(stage.http)
+            seen += [data in inline(body)]
+            reply(answer, "好的")
+        time.sleep(1.5)
+        ctx.equal(f"an original no waiting turn may read is not kept and shown to none: {name}",
+                  (held(stage, data), any(seen), telegram.read(name),
+                   o.rows("SELECT count(*) FROM media_sources WHERE event=? AND state='cached'", event)),
+                  ([False], False, 1, [(0,)]))
+
+
 def receivers(ctx, stage, telegram, other, told):
     """A sticker belongs to the bot that received it. Ends with that bot's gateway gone, and with nobody to answer."""
     o, still = stage.o, picture((5, 105, 55))

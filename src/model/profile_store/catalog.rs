@@ -12,6 +12,9 @@ pub(super) const TASKS: [&str; 6] = [
     "utility_structured",
 ];
 
+/// The tasks that ask for a structured answer in the way their profile says (oracle _MEMORY_TASKS).
+pub(crate) const MEMORY: [&str; 2] = ["memory_dream", "memory_self_reflection"];
+
 static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
     let mut api: Value = serde_json::from_str(include_str!(
         "../../../protocol/baseline-v4/admin-openapi.json"
@@ -23,6 +26,11 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
     // So is what bounds a profile's connect phase alone.
     api["components"]["schemas"]["ModelProfileDocument"]["properties"]["connect_timeout_seconds"] =
         json!({"title":"Connect Timeout Seconds","type":"number"});
+    // And at what resolution a tool's picture is read (oracle llm/vendor_policy.py ChatWireOptions).
+    api["components"]["schemas"]["ChatWireOptions"]["properties"]
+        .as_object_mut()
+        .expect("fixed v4 Admin schema")
+        .extend(tool_image_options());
     // Keep the v4 fixture intact. Yuki 704dd0b domain/audio.py defines the
     // persisted ASR protocol names independently of chat and runtime support.
     let fields = &mut api["components"]["schemas"]["ASRConnection"]["properties"];
@@ -38,17 +46,35 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
     api
 });
 
+fn tool_image_options() -> Map<String, Value> {
+    let one_of = |title: &str, choices: &[&str]| json!({"anyOf":[{"type":"string","enum":choices},{"type":"null"}],"default":null,"title":title});
+    [
+        (
+            "tool_image_detail",
+            one_of("Tool Image Detail", &["low", "high", "auto", "original"]),
+        ),
+        (
+            "tool_image_media_resolution",
+            one_of(
+                "Tool Image Media Resolution",
+                &["low", "medium", "high", "ultra_high"],
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, schema)| (name.to_owned(), schema))
+    .collect()
+}
+
 pub(super) fn metadata() -> Result<Value> {
     let mut metadata: Value =
         serde_json::from_str(include_str!("../../../protocol/admin/model-metadata.json"))?;
     metadata["profile_schema"]["properties"]["connect_timeout_seconds"] = json!({"default":10.0,
         "exclusiveMinimum":0,"title":"Connect Timeout Seconds","type":"number"});
-    // The later form of the wire options has two hints on the pictures of tool results (upstream vendor_policy.py:29-30).
-    let hints = &mut metadata["profile_schema"]["$defs"]["ChatWireOptions"]["properties"];
-    hints["tool_image_detail"] = json!({"default":null,"title":"Tool Image Detail",
-        "anyOf":[{"enum":["low","high","auto","original"],"type":"string"},{"type":"null"}]});
-    hints["tool_image_media_resolution"] = json!({"default":null,"title":"Tool Image Media Resolution",
-        "anyOf":[{"enum":["low","medium","high","ultra_high"],"type":"string"},{"type":"null"}]});
+    metadata["profile_schema"]["$defs"]["ChatWireOptions"]["properties"]
+        .as_object_mut()
+        .ok_or("invalid model metadata")?
+        .extend(tool_image_options());
     metadata["connection_schemas"]["asr"] = schema("ASRConnection").clone();
     Ok(metadata)
 }
@@ -512,6 +538,44 @@ fn validate_document(document: &Value) -> Result<()> {
     Ok(())
 }
 
+/// What a profile has to declare to give a structured answer the way it says it does.
+pub(crate) fn needed(profile: &Value) -> Option<&'static str> {
+    match profile["structured_output_mode"]
+        .as_str()
+        .unwrap_or("function_tool")
+    {
+        "function_tool" => Some("tools"),
+        "json_schema" => Some("structured_output"),
+        _ => None,
+    }
+}
+
+/// The memory tasks whose profile cannot give the structured answer they ask for, and what it lacks
+/// (oracle ModelProfileCatalog.missing_capabilities).
+pub(crate) fn lacking(public: &Value) -> BTreeMap<&'static str, Vec<&'static str>> {
+    MEMORY
+        .into_iter()
+        .filter_map(|task| {
+            let profile = &public["profiles"][public["routes"][task].as_str()?];
+            let capability = needed(profile)?;
+            let declared = profile["capabilities"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|name| name == capability));
+            (!declared).then(|| (task, vec![capability]))
+        })
+        .collect()
+}
+
+/// Whether a change brings a memory route that cannot work. One that was there before stays, so that
+/// other settings can be changed beside it (oracle validate_changes).
+pub(super) fn newly_lacking(before: Option<&Value>, after: &Value) -> bool {
+    let old = before.map(lacking).unwrap_or_default();
+    lacking(after).into_iter().any(|(task, missing)| {
+        old.get(task) != Some(&missing)
+            || before.is_some_and(|before| before["routes"][task] != after["routes"][task])
+    })
+}
+
 /// The chains of the document's `[fallbacks]` table, each one that could work.
 fn fallbacks(public: &Value) -> Result<BTreeMap<String, Vec<String>>> {
     let mut chains = BTreeMap::new();
@@ -725,6 +789,34 @@ mod tests {
             );
             assert_eq!(Catalog::parse(&text).is_ok(), ok, "{chain} with {tools}");
         }
+    }
+
+    #[test]
+    fn a_memory_route_that_cannot_answer_is_kept_but_never_new() {
+        let good = json!({"routes":{"memory_dream":"a","memory_self_reflection":"a"},"profiles":{
+            "a":{"capabilities":["tools"]},"b":{"capabilities":[]},
+            "c":{"capabilities":["tools"],"structured_output_mode":"json_schema"},
+            "d":{"capabilities":[],"structured_output_mode":"text_json"}}});
+        let routed = |name: &str| {
+            let mut changed = good.clone();
+            changed["routes"]["memory_dream"] = json!(name);
+            changed
+        };
+        assert!(lacking(&good).is_empty() && lacking(&routed("d")).is_empty());
+        assert_eq!(
+            lacking(&routed("c")),
+            BTreeMap::from([("memory_dream", vec!["structured_output"])])
+        );
+        let old = routed("b");
+        assert!(newly_lacking(Some(&good), &old) && newly_lacking(None, &old));
+        let mut beside = old.clone();
+        beside["profiles"]["a"]["timeout_seconds"] = json!(12);
+        assert!(!newly_lacking(Some(&old), &beside));
+        let mut other = old.clone();
+        other["profiles"]["e"] = json!({"capabilities":[]});
+        other["routes"]["memory_dream"] = json!("e");
+        assert!(newly_lacking(Some(&old), &other));
+        assert!(!newly_lacking(Some(&old), &routed("d")));
     }
 
     #[test]

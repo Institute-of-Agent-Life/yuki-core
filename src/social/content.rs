@@ -173,20 +173,25 @@ impl Message {
     ) -> Result<Self> {
         let mut msg = Self::read(payload)?;
         if let Some(file) = &mut msg.file
-            && file.device.is_none()
-            && let Some(path) = file.path.take()
+            && let Some(path) = &file.path
         {
             let version: Option<String> = sqlx::query_scalar(
                 "SELECT id FROM media_versions WHERE execution=? AND operation=? AND basis=? AND digest IS NOT NULL",
             )
             .bind(exec)
             .bind(op)
-            .bind(crate::media::path_basis(&path))
+            .bind(crate::media::path_basis(path, file.device.as_deref()))
             .fetch_optional(&mut *conn)
             .await?;
-            file.artifact_id = Some(version.ok_or_else(|| {
-                crate::tools::contract::Refusal::new("file_unavailable", "这个文件没有冻结，未发送")
-            })?);
+            if version.is_some() {
+                (file.artifact_id, file.path, file.device) = (version, None, None);
+            } else if file.device.is_none() {
+                return Err(crate::tools::contract::Refusal::new(
+                    "file_unavailable",
+                    "这个文件没有冻结，未发送",
+                )
+                .into());
+            }
         }
         msg.validate()?;
         Ok(msg)
@@ -195,8 +200,8 @@ impl Message {
         if let Some(file) = &self.file
             && (file.path.is_some() || file.device.is_some())
         {
-            // A path is delivered only as the version frozen from it; a computer's path has no
-            // file bridge here.
+            // A path is delivered only as the version frozen from it, and one on a computer that is
+            // not this person's never is.
             return Err(crate::tools::contract::Refusal::new(
                 "not_supported",
                 "按电脑路径发送文件在本部署尚不可用，未发送",

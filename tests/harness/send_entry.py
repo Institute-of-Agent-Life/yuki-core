@@ -75,12 +75,12 @@ def run(ctx):
                     # A contract-41 target names one ID; the ACK names the subject it resolves to.
                     kind,subject_id=subject or (None,None)
                     if action:
-                        data=observed['data']
-                        expected=owner.rows("SELECT o.operation_id,d.event,p.entry,p.stage FROM model_tool_intents i JOIN operations o ON o.namespace=i.execution AND o.operation_id=i.operation_id JOIN social_plans p ON p.namespace=o.namespace AND p.operation_id=o.operation_id JOIN social_parts t ON t.namespace=p.namespace AND t.operation_id=p.operation_id JOIN social_outbound a ON a.namespace=t.namespace AND a.child=t.child JOIN personal_deliveries d ON d.outbound=a.id WHERE i.call_id=?", key)
-                        ctx.equal('original model-visible ACK and internal event for '+key,(data['operation_id'],data['original_event_id'],data['original_conversation_id'],data['presence_id']),expected[0])
+                        data=observed
+                        expected=owner.rows("SELECT o.operation_id,d.event,CASE p.scope WHEN 'group' THEN (SELECT c.id FROM contact_spaces c JOIN entries e ON e.space=c.space_key WHERE e.id=p.entry) ELSE (SELECT coalesce(w.current_root,w.id) FROM persons w JOIN assignments a ON a.original_person=w.id WHERE a.id=p.recipient_stage) END FROM model_tool_intents i JOIN operations o ON o.namespace=i.execution AND o.operation_id=i.operation_id JOIN social_plans p ON p.namespace=o.namespace AND p.operation_id=o.operation_id JOIN social_parts t ON t.namespace=p.namespace AND t.operation_id=p.operation_id JOIN social_outbound a ON a.namespace=t.namespace AND a.child=t.child JOIN personal_deliveries d ON d.outbound=a.id WHERE i.call_id=?", key)
+                        ctx.equal('original model-visible ACK and internal event for '+key,(data['operation_id'],data['event_id'],len(expected)),(*expected[0][:2],1))
                         ctx.equal('actual delivered text, target and success on '+key,
-                                  [observed['ok'],observed['mutation_committed'],observed['retryable'],observed['tool_name'],observed['provider_id'],data['status'],data['action'],data['event_id'],data['target'],data['delivered_text_available'],data['delivered_text']],
-                                  [True,True,False,'send','core','succeeded','send_message',data['original_event_id'],{'kind':kind,'id':subject_id},True,key])
+                                  [data,{'kind':kind,'id':expected[0][2]},[part['data']['text'] for part in packet['params']['message'] if part['type']=='text']],
+                                  [{'status':'succeeded','operation_id':expected[0][0],'event_id':expected[0][1]},{'kind':kind,'id':subject_id},[key]])
                         proof[key]=data
                         state='confirmed'
                     else:
@@ -126,14 +126,14 @@ def run(ctx):
                 captured=proof['original-before-recall'];later=proof['later-distinct-send']
                 execution=owner.rows('SELECT id FROM executions WHERE source=?',trigger)[0][0]
                 attempts=owner.rows('SELECT count(*) FROM model_attempts')[0][0]
-                recall_after_reserve(owner,execution,captured['original_event_id'])
+                recall_after_reserve(owner,execution,captured['event_id'])
                 reply(answer,calls=[call('after-privacy-change','get_schedules',{})])
                 owner.until(lambda: owner.rows("SELECT diagnostic FROM main_turns JOIN executions x ON x.id=execution WHERE x.id=? AND x.state='held'", execution)==[('send_receipt_source_changed',)])
                 original_logical=owner.rows("SELECT reserved_logical FROM send_receipt_fault")[0][0]
                 ctx.check('normal admission reserved the logical request before the source was withdrawn',bool(original_logical))
                 ctx.equal('no physical attempt can be acquired by that reservation',owner.rows("SELECT count(*) FROM model_attempts WHERE logical=?",original_logical),[(0,)])
                 ctx.equal('old confirmed text cannot leave in a copied Chat body',owner.rows('SELECT count(*) FROM model_attempts'),[(attempts,)])
-                ctx.equal('later ACK is still attached only to its own content',owner.rows("SELECT json_extract(body,'$.message[0].data.text') FROM personal_live_deliveries WHERE event=?",later['original_event_id']),[('later-distinct-send',)])
+                ctx.equal('later ACK is still attached only to its own content',owner.rows("SELECT json_extract(body,'$.message[0].data.text') FROM personal_live_deliveries WHERE event=?",later['event_id']),[('later-distinct-send',)])
                 ctx.equal('a held invocation did not redispatch the QQ send',select.select([qq.socket],[],[],0)[0],[])
                 # A Work whose source changed goes on by itself (upstream work_supervisor.py recover_failure): the old
                 # run stays as it was, and a new one asks with what stands now.
@@ -154,13 +154,13 @@ def run(ctx):
                 _,answer,run,work=working('Send one line and go on')
                 invoke('work-line',{'space_id':space},'send_group_msg',('space',space))
                 with closing(sqlite3.connect(owner.svc.data/'core.sqlite')) as again:
-                    again.execute('UPDATE send_receipt_fault SET execution=?,original_event=?,reserved_logical=NULL',(run,proof['work-line']['original_event_id']));again.commit()
+                    again.execute('UPDATE send_receipt_fault SET execution=?,original_event=?,reserved_logical=NULL',(run,proof['work-line']['event_id']));again.commit()
                 reply(answer,calls=[call('after-the-change','get_schedules',{})])
                 goes_on('a withdrawn line of the Work',run,work,'send_receipt_source_changed','work-line')
                 wire,answer,run,work=working('Go on with the group')
                 ctx.check('her earlier line stands in what the Work was told','later-distinct-send' in json.dumps(wire,ensure_ascii=False))
                 private_recall=owner.human('Recall your later line in the group');_,recalling=owner.wire(model)
-                reply(recalling,calls=[call('recall-later','recall_message',{'event_id':later['original_event_id']})])
+                reply(recalling,calls=[call('recall-later','recall_message',{'event_id':later['event_id']})])
                 packet=qq.receive();ctx.equal('the later line is recalled on QQ',packet['action'],'delete_msg')
                 qq.send({'status':'ok','retcode':0,'data':{},'echo':packet['echo']})
                 _,recalling=owner.wire(model);reply(recalling);owner.finished(private_recall)
@@ -168,4 +168,4 @@ def run(ctx):
                 goes_on('a recalled line of the history',run,work,'public_source_changed','later-distinct-send')
             finally:
                 qq.close()
-    return {'source_commit':fixture['source_commit'],'oracle_sha256':hashlib.sha256((ctx.root/'fixtures/social/v4-send-target.json').read_bytes()).hexdigest(),'physical_calls':6,'model_send_receipt':{'schema':'v4-confirmed-single-text','original_anchor':captured['original_event_id'],'later_anchor':later['original_event_id'],'withdrawn_source_held':True,'reserved_dispatch_refused':True,'oracle_sha256':hashlib.sha256((ctx.root/'fixtures/social/v4-model-send-receipt.json').read_bytes()).hexdigest()},'zero_dispatch_refusals':5,'cases':results}
+    return {'source_commit':fixture['source_commit'],'oracle_sha256':hashlib.sha256((ctx.root/'fixtures/social/v4-send-target.json').read_bytes()).hexdigest(),'physical_calls':6,'model_send_receipt':{'schema':'v4-confirmed-single-text','original_anchor':captured['event_id'],'later_anchor':later['event_id'],'withdrawn_source_held':True,'reserved_dispatch_refused':True,'oracle_sha256':hashlib.sha256((ctx.root/'fixtures/social/v4-model-send-receipt.json').read_bytes()).hexdigest()},'zero_dispatch_refusals':5,'cases':results}

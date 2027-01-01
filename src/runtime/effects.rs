@@ -180,7 +180,7 @@ async fn authorize_run(
     }
     if dispatch && !resuming && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM executions x JOIN work_held h ON h.work=x.work_id WHERE x.id=?)").bind(execution).fetch_one(&mut *conn).await?{return Err(Suspended.into());}
     let erased = crate::privacy::source::execution_erased(conn, execution, None).await?;
-    if erased {
+    if erased && !(resuming && crate::work::failed::rebased(conn, execution).await?) {
         return Err("execution source erased".into());
     }
     if let Some(origin) =

@@ -220,6 +220,22 @@ struct Tool {
     message: Option<String>,
 }
 
+/// The turn goes on without an answer to `logical`, for a person said something new or resumed its Work: another
+/// request may be reserved after it, in this same transaction. One that never ended is not passed.
+pub(crate) async fn pass(conn: &mut SqliteConnection, logical: &str) -> Result<()> {
+    let passed = sqlx::query(
+        "UPDATE model_requests SET passed=1 WHERE id=?1 AND EXISTS(SELECT 1 FROM model_attempts WHERE logical=?1)
+         AND NOT EXISTS(SELECT 1 FROM model_attempts WHERE logical=?1 AND state IN('response','paired'))",
+    )
+    .bind(logical)
+    .execute(conn)
+    .await?;
+    if passed.rows_affected() != 1 {
+        return Err("the original logical request has not ended".into());
+    }
+    Ok(())
+}
+
 /// A new exclusive owner cannot know whether the previous HTTP write reached a provider.
 pub async fn recover_unanswered(conn: &mut SqliteConnection) -> Result<()> {
     sqlx::query(
@@ -305,7 +321,7 @@ async fn reserve(conn: &mut SqliteConnection, reservation: &Reservation) -> Resu
             "SELECT EXISTS(SELECT 1 FROM model_requests prior
              JOIN activations previous ON previous.id=prior.activation
              WHERE previous.execution=? AND NOT EXISTS(SELECT 1 FROM closed_local_compacts c WHERE c.logical=prior.id)
-             AND NOT EXISTS(SELECT 1 FROM model_requests again WHERE again.retry_of=prior.id) AND NOT EXISTS(
+             AND NOT prior.passed AND NOT EXISTS(SELECT 1 FROM model_requests again WHERE again.retry_of=prior.id) AND NOT EXISTS(
                 SELECT 1 FROM model_attempts t WHERE t.logical=prior.id AND
                 (t.state='paired' OR (t.state='response' AND NOT EXISTS(
                   SELECT 1 FROM model_tool_intents i WHERE i.logical=prior.id)))))",
@@ -1204,6 +1220,10 @@ async fn pair(conn: &mut SqliteConnection, logical: &str, ordinal: i64) -> Resul
             row.try_get("target")?,
             &tool_receipt(conn, &exec, &actor, &id).await?,
         );
+        let receipt = match crate::social::model_receipt::view(conn, &exec, &id).await? {
+            Some(view) => view,
+            None => receipt,
+        };
         let policy: Option<(i64, i64)> = sqlx::query_as(
             "SELECT page_budget,storage_quota FROM execution_tool_views WHERE execution=?",
         )

@@ -44,6 +44,13 @@ def send(text, call):
     return "send", {"text": text}, call
 
 
+def ending(r, source):
+    """What the trace says of the end of the turn that this message began."""
+    turn, = r.d.rows("SELECT x.id FROM executions x JOIN events e ON e.id=x.source WHERE e.source_key=?", source)[0]
+    end, = [item["payload"]["data"]["result"] for item in trace(r, turn) if item["kind"] == "turn_end"]
+    return end
+
+
 def new_works(r, before):
     return [row for row in r.d.rows("SELECT w.id,w.goal,w.status,a.admission,e.source_key FROM work_nodes w "
                                     "LEFT JOIN work_accept_sources a ON a.work=w.id LEFT JOIN events e ON e.id=a.event "
@@ -196,6 +203,10 @@ def interjected(ctx, r):
     ctx.equal(joined, ([row[2] for row in works], "放到 Documents 目录" in json.dumps(body, ensure_ascii=False),
                        len(hand.bodies), owned(r, works[0][0])[0], r.sent[said:]),
               (["completed"], True, 4, 4, [(None, "已按补充改用正确路径")]))
+    end = ending(r, key)
+    ctx.equal("a turn that finished its Work ends with that Work named as completed and nothing to deliver",
+              [end[name] for name in ("work_id", "work_state", "suppress_delivery", "messages_sent", "outcome")],
+              [works[0][0], "completed", True, 1, None])
     refused = results(body)["write"]
     stale = "the call decided before it was said is not carried out, and says so"
     ctx.equal(stale, (refused["error"], refused["executed"], refused["message"], facts(body).get("short_state")),
@@ -375,7 +386,9 @@ def hinted(ctx, r):
     for case, found in ends.items():
         ended = f"the end of a turn is traced once with its counts, never with its final text: {case}"
         ctx.equal(ended, found, ({"tool_calls_used": 0, "model_requests": 1, "messages_sent": 0,
-                                  "has_final_text": case == "internal"}, False))
+                                  "has_final_text": case == "internal", "response_status": "completed",
+                                  "suppress_delivery": False, "work_state": None, "work_id": None, "outcome": None,
+                                  "native_tool_event_count": 0, "citation_count": 0}, False))
         ctx.witness(FILE + f"test_private_reply_hint_keeps_internal_text_private[{case}]", private, ended)
 
 

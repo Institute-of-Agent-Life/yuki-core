@@ -419,8 +419,23 @@ def actual_partial(ctx):
                 if m.get("tool_call_id") == "partial"
             )
             fields = json.loads(receipt)
-            # An unknown send hands the model its failure shape with the delivery rows beside it.
-            parts = fields["deliveries"]
+            # An unknown send hands the model its failure shape and what became of each part (upstream
+            # social/repository.py `part_views`); the ledger keeps the platform's own numbers.
+            parts = [dict(zip(("child", "state", "locator", "event", "outbound_id"), row)) for row in o.rows(
+                "SELECT p.child,p.state,p.locator,d.event,s.id FROM social_parts p"
+                " LEFT JOIN social_outbound s ON s.namespace=p.namespace AND s.child=p.child"
+                " LEFT JOIN personal_deliveries d ON d.outbound=s.id"
+                " JOIN model_tool_intents i ON i.execution=p.namespace AND i.operation_id=p.operation_id"
+                " WHERE i.call_id='partial' ORDER BY p.ordinal")]
+            ctx.equal(
+                "the model reads each part's own outcome and none of the words again",
+                (fields["ok"], fields["status"], fields["error"], fields["parts"], "part one" in receipt),
+                (False, "unknown", "delivery_uncertain", [
+                    {"index": 0, "kind": "text", "status": "succeeded", "operation_id": parts[0]["child"],
+                     "event_id": parts[0]["event"]},
+                    {"index": 1, "kind": "text", "status": "unknown", "operation_id": parts[1]["child"]},
+                    {"index": 2, "kind": "text", "status": "not_sent"}], False),
+            )
             ctx.equal(
                 "partial native delivery keeps original confirmed/unknown/unattempted boundaries",
                 [(r["state"], r["locator"]) for r in parts],

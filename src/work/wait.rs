@@ -630,7 +630,7 @@ pub async fn settle(conn: &mut SqliteConnection, exec: &str, logical: &str) -> R
         .await?;
     // Whatever came for the Work while it decided to wait is read before it waits (upstream
     // `_business_input_clause`): more results than one request takes would else lie there unread.
-    let unread = super::has_mail(conn, exec).await?;
+    let unread = super::has_mail(conn, exec, true).await?;
     if unread {
         sqlx::query("UPDATE work_waits SET state='cancelled' WHERE id=?")
             .bind(&id)

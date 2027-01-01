@@ -90,7 +90,7 @@ static PROFILE: [Field; 18] = [
     field("image_format", Choice(&["png", "jpeg", "webp"]), none, true),
 ];
 /// What belongs to a protocol's own request; the vendor decides what holds unset.
-static WIRE: [Field; 11] = [
+static WIRE: [Field; 13] = [
     field("reasoning", Text, none, true),
     field(
         "token_field",
@@ -112,9 +112,20 @@ static WIRE: [Field; 11] = [
         none,
         true,
     ),
+    field(
+        "tool_image_detail",
+        Choice(&["low", "high", "auto", "original"]),
+        none,
+        true,
+    ),
+    field(
+        GEMINI_RESOLUTION,
+        Choice(&["low", "medium", "high", "ultra_high"]),
+        none,
+        true,
+    ),
 ];
-/// Upstream's hints on the pictures of tool results, which this Host does not send.
-const WITHOUT_EFFECT: [&str; 2] = ["tool_image_detail", "tool_image_media_resolution"];
+const GEMINI_RESOLUTION: &str = "tool_image_media_resolution";
 
 pub(super) fn protocol(profile: &Value) -> &str {
     profile["protocol"].as_str().unwrap_or("chat_completions")
@@ -123,17 +134,25 @@ pub(super) fn protocol(profile: &Value) -> &str {
 /// The wire options and ways of reasoning a protocol takes.
 fn wire(protocol: &str) -> (Vec<&'static str>, &'static [&'static str]) {
     match protocol {
-        "responses" => (Vec::new(), &[]),
+        "responses" => (vec!["tool_image_detail"], &[]),
         "anthropic_messages" => (
             vec!["reasoning", "thinking_budget_tokens"],
             &["effort", "budget"],
         ),
         "gemini" => (
-            vec!["reasoning", "thinking_budget_tokens", "send_temperature"],
+            vec![
+                "reasoning",
+                "thinking_budget_tokens",
+                "send_temperature",
+                GEMINI_RESOLUTION,
+            ],
             &["gemini", "budget"],
         ),
         _ => (
-            WIRE.iter().map(|field| field.name).collect(),
+            WIRE.iter()
+                .map(|field| field.name)
+                .filter(|name| *name != GEMINI_RESOLUTION)
+                .collect(),
             &[
                 "effort",
                 "thinking",
@@ -292,11 +311,14 @@ pub(super) fn submitted(name: &str, value: &Value) -> Result<()> {
 fn set(file: &File, name: &str, field: &str, after: Value) -> Result<Plan> {
     let profile = file.profile(name)?;
     let mut edits = Vec::new();
-    if WITHOUT_EFFECT.contains(&field) {
-        return Err(said(format!("{field} 在这里不起作用，不能修改。")));
-    }
     if WIRE.iter().any(|known| known.name == field) {
-        let (allowed, modes) = wire(protocol(profile));
+        let protocol = protocol(profile);
+        let (allowed, modes) = wire(protocol);
+        if field == GEMINI_RESOLUTION && protocol == "chat_completions" && !after.is_null() {
+            return Err(said(
+                "该分辨率提示只用于 Gemini。聊天兼容协议使用 tool_image_detail。",
+            ));
+        }
         if !allowed.contains(&field)
             || field == "reasoning" && after.as_str().is_some_and(|mode| !modes.contains(&mode))
         {
@@ -385,9 +407,6 @@ fn parameter(file: &File, action: &str, words: &[&str]) -> Result<Plan> {
         _ => return Err(usage("edit <模型配置名> <参数> <值>")),
     };
     file.profile(name)?;
-    if WITHOUT_EFFECT.contains(&field) {
-        return set(file, name, field, Value::Null);
-    }
     let known = PROFILE
         .iter()
         .chain(&WIRE)

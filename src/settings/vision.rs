@@ -98,8 +98,7 @@ impl Family for Settings {
                     |seconds| seconds > 0.0 && seconds <= 86400.0,
                 )?
                 .map_or(Duration::from_secs(120), Duration::from_secs_f64),
-            // Upstream's default is above it too, and is not worth a notice.
-            clamped: download > MAX_BYTES && env.differs(DOWNLOAD_BYTES, &["20971520"]),
+            clamped: download > MAX_BYTES,
             max_prepared_bytes: bytes("VISION_MAX_PREPARED_BYTES")?,
             connection,
         })
@@ -130,7 +129,7 @@ mod tests {
     fn a_download_is_never_larger_than_a_stored_file() {
         for (value, bytes, clamped) in [
             ("100", 100, false),
-            ("20971520", MAX_BYTES, false),
+            ("20971520", 20_971_520, false),
             ("30000000", MAX_BYTES, true),
         ] {
             let vision = given(&[(DOWNLOAD_BYTES, value)]).unwrap().vision;

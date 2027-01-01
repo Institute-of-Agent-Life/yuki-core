@@ -880,7 +880,7 @@
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "length": {
             "type": "integer",
@@ -916,12 +916,12 @@
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "size": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "sha256": {
             "type": "string",

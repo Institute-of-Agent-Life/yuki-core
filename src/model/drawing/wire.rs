@@ -257,7 +257,7 @@ pub(super) async fn send(
         let connect = connection
             .connect_timeout_seconds
             .min(connection.timeout_seconds);
-        let client = reqwest::Client::builder()
+        let client = crate::https::client()?
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .pool_max_idle_per_host(0)

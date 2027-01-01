@@ -926,7 +926,7 @@ def run(ctx):
                 peer.send({"echo": notice.get("echo"), "status": "ok", "retcode": 0, "data": {}})
             peer.send({"echo": notice["echo"], "status": "ok", "retcode": 0, "data": {"message_id": 777}})
             sent, q = wire()
-            partial_question = pair(sent, "partial-send")["result"]["data"]["event_id"]
+            partial_question = pair(sent, "partial-send")["result"]["event_id"]
             answer(
                 q,
                 call("partial-all", "wait", {"all": True, "for": [{"question_event_id": partial_question}, {"seconds": 3600}]}),
@@ -1001,14 +1001,13 @@ def run(ctx):
             peer.send({"echo": notice["echo"], "status": "ok", "retcode": 0, "data": {"message_id": 784}})
             sent, q = wire()
             receipt = pair(sent, "precise-send")["result"]
-            delivered = receipt["data"]
-            asked_event = delivered["event_id"]
+            asked_event = receipt["event_id"]
             ctx.equal(
                 "send reports the canonical confirmed question event",
-                (receipt["ok"], receipt["mutation_committed"], delivered["status"],
-                 delivered["delivered_text"], delivered["original_event_id"],
+                (receipt["status"], sorted(receipt), notice["params"]["message"],
                  rows("SELECT event FROM personal_live_deliveries WHERE locator='784'")),
-                (True, True, "succeeded", "which ledger?", asked_event, [(asked_event,)]),
+                ("succeeded", ["event_id", "operation_id", "status"],
+                 [{"type": "text", "data": {"text": "which ledger?"}}], [(asked_event,)]),
             )
             answer(q, call("not-delivered", "wait", {"for": [{"question_event_id": source}]}))
             rejected, q = wire()

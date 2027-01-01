@@ -300,7 +300,7 @@ def run(ctx):
             ctx.equal(
                 "worker reads what a Work outside its tree is, and nothing of its progress",
                 (seen["goal"], seen["status"], seen["progress_available"], "recent_activity" in seen),
-                ("parent goal", "active", False, False),
+                ("parent goal", "running", False, False),
             )
             answer(child_q, *[call("report-" + str(n), "message_task", text="report-" + str(n))
                               for n in range(1, 4)])

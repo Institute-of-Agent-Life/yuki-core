@@ -4,7 +4,8 @@ use crate::Result;
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
 
-pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// One stored file, as upstream takes one (config.py:320, services/native_media.py:18).
+pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 #[cfg(test)]
 thread_local! {
     /// Fails the directory sync that follows a rename on this thread, as a lost device would.

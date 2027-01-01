@@ -282,6 +282,13 @@ async fn inbound(
             .await?;
     let mut said = p["segments"].clone();
     let previews = crate::media::previews::take(&mut said)?;
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM host_ingress WHERE plugin=? AND source=?)")
+            .bind(id)
+            .bind(&key)
+            .fetch_one(&mut *conn)
+            .await?;
+    let facts = crate::media::facts::take(p, &mut said, known);
     let mut segments: Vec<admit::Segment> = serde_json::from_value(said)?;
     for segment in &mut segments {
         if let admit::Segment::Mention {
@@ -354,10 +361,11 @@ async fn inbound(
     .await?;
     if created && let Some(event) = result["event"].as_i64() {
         if p["kind"] == "edit" {
-            crate::media::previews::edited(conn, event, &previews).await?;
+            crate::media::previews::edited(conn, event, &previews, facts.quotes()).await?;
         } else {
             crate::media::previews::record(conn, event, &previews).await?;
         }
+        facts.record(conn, event).await?;
     }
     if let Some(identity) = media {
         super::gateway_media::record(

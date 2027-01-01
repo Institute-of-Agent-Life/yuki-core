@@ -239,7 +239,7 @@ async fn health(State(store): State<store::Store>) -> std::result::Result<Json<V
     let (_, vector_running) = worker("memory_vectors");
     health["runtime_work"] = store.active_turns.runtime_status(work, work_running);
     health["watchdog"] = store.active_turns.watchdog.status();
-    health["plugin_system_enabled"] = json!(store.host.is_some());
+    health["plugin_system_enabled"] = json!(settings::get().plugins.on());
     health["llm_configured"] = json!(model::profile_store::runtime::configured(&store).await);
     health["web_configured"] = json!(
         store
@@ -399,6 +399,7 @@ async fn execute(args: Args) -> Result<()> {
         | Action::Setup { .. }
         | Action::RenderSnowlumaConfig { .. }
         | Action::RenderSnowlumaRuntime { .. }
+        | Action::Gateway { .. }
         | Action::SnowlumaRuntime
         | Action::CheckModel
         | Action::CheckInstall
@@ -646,6 +647,7 @@ async fn execute(args: Args) -> Result<()> {
             if let Some(runner) = runner {
                 runner.abort();
                 let _ = runner.await;
+                runtime::main::cut(&store).await;
             }
             control.abort();
             let _ = control.await;

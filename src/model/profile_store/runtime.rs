@@ -103,7 +103,8 @@ pub(super) fn options(profile: &Value) -> Result<Value> {
     let mut options = json!({"reasoning":"effort","token_field":"max_tokens",
         "send_temperature":false,"send_tool_choice":true,"replay_reasoning":true,
         "reasoning_split":false,"send_reasoning_effort":false,"native_web_search":false,
-        "thinking_budget_tokens":4096,"include_reasoning":null,"reasoning_format":null});
+        "thinking_budget_tokens":4096,"include_reasoning":null,"reasoning_format":null,
+        "tool_image_detail":null,"tool_image_media_resolution":null});
     match vendor.as_str() {
         "openai" | "azure_openai" => {
             options["token_field"] = json!("max_completion_tokens");
@@ -319,11 +320,7 @@ fn fits(task: &str, head: &Config, fallback: &Config) -> Result<()> {
         .as_str()
         .unwrap_or("function_tool")
         .to_owned();
-    let needed = match mode.as_str() {
-        "function_tool" => Some("tools"),
-        "json_schema" => Some("structured_output"),
-        _ => None,
-    };
+    let needed = super::catalog::needed(&profile(head)?);
     let offered = profile(fallback)?["capabilities"].clone();
     if needed.is_some_and(|needed| {
         !offered
@@ -553,6 +550,15 @@ pub(crate) async fn select(
     project(baseline, selected)
 }
 
+/// A memory task is not asked of a profile that cannot give its structured answer: an older model file may
+/// still route it there.
+pub(crate) fn answers(cfg: &Config, task: &str) -> bool {
+    !super::catalog::MEMORY.contains(&task)
+        || cfg.profile_binding.as_ref().is_none_or(|binding| {
+            super::catalog::needed(&binding.profile).is_none_or(|needed| binding.declares(needed))
+        })
+}
+
 pub(crate) fn project(baseline: &Config, selected: &Config) -> Result<Config> {
     let mut cfg = baseline.clone();
     cfg.protocol = selected.protocol;
@@ -685,10 +691,12 @@ pub(crate) async fn search(
             .ok_or("search_profile_unavailable")?;
         // What can search is told by vendor and protocol, not by what the profile declares
         // (oracle vendor_policy.supports_native_search).
-        if matches!(
-            selected.protocol,
-            Protocol::Chat | Protocol::DeepseekResponses | Protocol::DeepseekResponsesLegacy
-        ) {
+        let searches = match selected.protocol {
+            Protocol::Chat => binding.profile["wire_options"]["native_web_search"] == true,
+            Protocol::DeepseekResponses | Protocol::DeepseekResponsesLegacy => false,
+            _ => true,
+        };
+        if !searches {
             return Err("search_profile_capability_unavailable".into());
         }
         // The oracle does not cut what a search may write down to the limit: it makes no such search
@@ -846,18 +854,14 @@ mod tests {
     // Upstream: test_native_setup_commits_provider_search_without_tavily, for what the setup's model file runs with.
     #[test]
     fn a_search_is_offered_only_where_the_vendor_has_one() {
-        let work = tempfile::tempdir().unwrap();
+        let work = std::env::temp_dir().join(format!("yuki-own-search-{}", std::process::id()));
+        std::fs::create_dir_all(&work).unwrap();
         let mut baseline = profile("base", "before", 9, 0.4);
         baseline.bridge_search = true;
         baseline.bridge_search_limit = Some(5);
         baseline.profile_binding = None;
-        let mut service = Service::open(
-            work.path(),
-            std::path::Path::new("models.toml"),
-            None,
-            baseline,
-        )
-        .unwrap();
+        let mut service =
+            Service::open(&work, std::path::Path::new("models.toml"), None, baseline).unwrap();
         for own in [true, false] {
             Arc::get_mut(&mut service).unwrap().own_search = own;
             for (vendor, offered) in [
@@ -877,6 +881,7 @@ mod tests {
                 assert_eq!(main.bridge_search_limit, wanted.then_some(5), "{vendor}");
             }
         }
+        std::fs::remove_dir_all(work).unwrap();
     }
 
     #[test]

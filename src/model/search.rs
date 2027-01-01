@@ -9,7 +9,10 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -67,7 +70,8 @@ impl Config {
             && let Some(p) = &self.connection
         {
             p.validate()?;
-            if p.protocol.is_chat()
+            // A Chat model searches where its profile says so (`profile_store::runtime::search` has looked).
+            if p.protocol.is_chat() && p.profile_binding.is_none()
                 || p.tool_choice
                     .as_deref()
                     .is_some_and(|choice| !matches!(choice, "auto" | "required"))
@@ -91,19 +95,35 @@ impl Config {
 pub struct Engine {
     cfg: Config,
     client: reqwest::Client,
-    locks: [tokio::sync::Mutex<()>; 32],
+    /// The searches being made, by what they ask of whom: only the same one waits, for its answer.
+    asking: std::sync::Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+}
+impl Engine {
+    fn asking(&self, key: String) -> Arc<tokio::sync::Mutex<()>> {
+        let mut asking = self
+            .asking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        asking.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = asking.get(&key).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::default();
+        asking.insert(key, Arc::downgrade(&lock));
+        lock
+    }
 }
 pub fn start(cfg: Option<Config>) -> Result<Option<Arc<Engine>>> {
     cfg.map(|cfg| -> Result<_> {
         cfg.validate()?;
         Ok(Arc::new(Engine {
             cfg,
-            client: reqwest::Client::builder()
+            client: crate::https::client()?
                 .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
                 .timeout(crate::settings::get().web.timeout)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
-            locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
+            asking: std::sync::Mutex::default(),
         }))
     })
     .transpose()

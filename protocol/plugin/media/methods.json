@@ -144,7 +144,7 @@
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "length": {
             "type": "integer",
@@ -169,12 +169,12 @@
           "total": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "mime": {
             "type": "string",
@@ -240,12 +240,12 @@
           "size": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "bytes": {
             "type": "string",
@@ -276,7 +276,7 @@
           "next_offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "complete": {
             "type": "boolean"

@@ -13,7 +13,7 @@ IDENTITY = "tests/unit/test_message_transport_identity.py::"
 GROUPS = {name: str(840 + n) for n, name in enumerate(
     ("unknown", "time", "same", "explicit", "target", "invoking", "moved", "split", "wait", "partial", "files", "moving",
      "keys", "longest", "nested", "none", "arrived", "outsider", "physical", "silent", "all", "acks", "twice", "slow", "calm",
-     "both", "again", "paced"))}
+     "both", "again", "namesake", "alone", "paced"))}
 QUERIES = "tests/unit/test_social_content_queries.py::"
 PLATFORMS = "tests/integration/test_social_mention_platforms.py::"
 LONG = "tests/integration/test_long_text_split_delivery.py::"
@@ -162,6 +162,8 @@ def scenes(ctx):
         receipts(ctx, talk)
         identity(ctx, talk)
         merged(ctx, talk)
+        from tests.harness import own_name  # it builds on this module
+        own_name.scenes(ctx, talk)
     settings = talk.o.svc.data / "yuki.toml"
     with Site() as site:
         settings.write_text(settings.read_text(encoding="utf-8").replace(

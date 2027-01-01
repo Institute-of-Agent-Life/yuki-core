@@ -375,13 +375,47 @@ pub async fn append_image(
     }
     request_media::append(cfg.protocol, body, &title, images)
 }
+/// The pictures of the last calls a Work made before this run, which no request has carried yet: they follow the
+/// evidence of those calls once (upstream `turn_transcript.py` on a root's wake). What each is known by.
+pub(crate) async fn append_unobserved(
+    conn: &mut SqliteConnection,
+    cfg: &Profile,
+    exec: &str,
+    round: &Value,
+    body: &mut Value,
+) -> Result<Vec<String>> {
+    let mut known = Vec::new();
+    for call in round["calls"].as_array().into_iter().flatten() {
+        let (Some(op), Some(id)) = (call["effect_key"].as_str(), call["call_id"].as_str()) else {
+            continue;
+        };
+        let earlier: Option<String> = sqlx::query_scalar(&format!(
+            "SELECT o.namespace FROM operations o WHERE o.operation_id=?2 AND o.namespace!=?1
+              AND o.namespace IN({RUNS}) ORDER BY o.rowid DESC LIMIT 1"
+        ))
+        .bind(exec)
+        .bind(op)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some(earlier) = earlier {
+            append_image(conn, cfg, &earlier, op, id, body).await?;
+            known.push(crate::context::request_media::identity(id, op));
+        }
+    }
+    Ok(known)
+}
+/// SQL: this execution and the run of its Work that was answered last before it, whose last pictures it may carry.
+const RUNS: &str = "SELECT ?1 UNION SELECT execution FROM(SELECT b.execution FROM work_runs a
+  JOIN work_runs b ON b.work=a.work AND b.rowid<a.rowid JOIN model_requests q ON q.activation='main:'||b.execution
+  JOIN model_attempts t ON t.logical=q.id AND t.state IN('response','paired')
+  WHERE a.execution=?1 ORDER BY q.rowid DESC LIMIT 1)";
 /// Whether an edit has replaced what this operation looked at.
 async fn replaced(conn: &mut SqliteConnection, exec: &str, op: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM media_reads r WHERE r.execution=? AND r.operation=? AND r.digest IS NOT NULL
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM media_reads r WHERE r.execution IN({RUNS}) AND r.operation=?2 AND r.digest IS NOT NULL
          AND NOT EXISTS(SELECT 1 FROM media_handles h WHERE h.source=r.source AND h.source_slot=r.slot
-          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=r.source),r.source)))",
-    )
+          AND h.event=coalesce((SELECT original FROM media_edits WHERE event=r.source),r.source)))"
+    ))
     .bind(exec)
     .bind(op)
     .fetch_one(conn)
@@ -475,20 +509,27 @@ async fn version_now(store: &Store, path: &str) -> std::result::Result<String, S
     }
 }
 
-/// Yuki's own files this turn looked at by path and that are gone, changed or out of reach now: operation and reason.
-pub(crate) async fn changed_files(store: &Store, exec: &str) -> Result<HashMap<String, String>> {
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+/// Adds Yuki's own files this turn looked at by path and that are gone, changed or out of reach now: operation and
+/// reason. A look already known to show nothing any more is not checked again.
+pub(crate) async fn changed_files(
+    store: &Store,
+    exec: &str,
+    changed: &mut HashMap<String, String>,
+) -> Result<()> {
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(&format!(
         "SELECT r.operation,o.target,o.payload,v.digest FROM media_version_reads r
          JOIN operations o ON o.namespace=r.execution AND o.operation_id=r.operation
          JOIN media_versions v ON v.id=r.version
-         WHERE r.execution=? AND o.action='external' AND v.digest IS NOT NULL",
-    )
+         WHERE r.execution IN({RUNS}) AND o.action='external' AND v.digest IS NOT NULL"
+    ))
     .bind(exec)
     .fetch_all(store.readers())
     .await?;
     let mut now: HashMap<String, std::result::Result<String, String>> = HashMap::new();
-    let mut changed = HashMap::new();
     for (op, target, payload, digest) in rows {
+        if changed.contains_key(&op) {
+            continue;
+        }
         let Ok(crate::tools::lower::Request::View(View::Path(path))) =
             crate::tools::lower::stored(&target, &payload)
         else {
@@ -512,7 +553,7 @@ pub(crate) async fn changed_files(store: &Store, exec: &str) -> Result<HashMap<S
             }
         }
     }
-    Ok(changed)
+    Ok(())
 }
 pub(crate) fn image_block(p: Protocol, mime: &str, encoded: &str) -> Value {
     if p.is_messages() {
@@ -529,7 +570,9 @@ pub(crate) fn image_block(p: Protocol, mime: &str, encoded: &str) -> Value {
     }
 }
 pub(crate) fn native_image(p: Protocol, body: &mut Value, mime: &str, encoded: &str) -> Result<()> {
-    let image = image_block(p, mime, encoded);
+    push_image(p, body, image_block(p, mime, encoded))
+}
+pub(crate) fn push_image(p: Protocol, body: &mut Value, image: Value) -> Result<()> {
     let (key, part) = if p.is_chat() {
         ("messages", json!({"role":"user","content":[image]}))
     } else if p.is_gemini() {

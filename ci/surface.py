@@ -136,8 +136,13 @@ def canonical(root):
     return result, {p.relative_to(root).as_posix(): sha(p.read_bytes()) for p in paths}
 
 
+# The one limit that grew after it was accepted: a stored file, from 16 to upstream's 20 MiB. A plugin built before
+# refuses a larger file itself. Any other changed limit is a changed schema.
+GROWN = (16777216, 20971520)
+
+
 def additive(previous, current):
-    """Only optional object properties can extend an existing accepted schema."""
+    """Only optional object properties, and the file limit that grew, can extend an existing accepted schema."""
     if previous == current:
         return
     require(
@@ -155,6 +160,8 @@ def additive(previous, current):
             )
             for name, field in value.items():
                 additive(field, current[key][name])
+        elif key == "maximum":
+            require(current[key] == value or (value, current[key]) == GROWN, "changed accepted maximum")
         else:
             additive(value, current[key])
 
