@@ -413,6 +413,32 @@ impl Dispatch {
                     }
                 }
                 if provider.is_some() || cfg.binding_endpoint.is_some() {
+                    // media.open serves a cached original. A manual copy can be the first
+                    // consumer of a chat attachment and must not require a model inspection.
+                    if method == Method::Copy
+                        && state == "intent"
+                        && let Some(plugin) = provider.as_deref()
+                        && let (Some(event), Some(slot)) = (
+                            wire["media"]["event"].as_i64(),
+                            wire["media"]["slot"].as_i64(),
+                        )
+                        && sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS(SELECT 1 FROM host_installations i,json_each(i.grants) g
+                             WHERE i.plugin=? AND i.online AND g.value='media.open')",
+                        )
+                        .bind(plugin)
+                        .fetch_one(store.readers())
+                        .await?
+                        && let Err(error) =
+                            crate::media::acquire(store, &hub, exec, actor, event, slot, None).await
+                    {
+                        let unavailable = crate::tools::contract::Refusal::new(
+                            "attachment_unavailable",
+                            "附件原件暂时取不到，未复制",
+                        );
+                        let refusal = error.downcast_ref().unwrap_or(&unavailable);
+                        return crate::tools::refuse(store, exec, actor, id, refusal).await;
+                    }
                     // A copied artifact is the version this execution may read, or nothing.
                     if let Some(artifact) = wire["media"]["artifact_id"].as_str().map(str::to_owned)
                     {
