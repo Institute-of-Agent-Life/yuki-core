@@ -26,7 +26,7 @@ pub(super) enum Control {
     Disable,
 }
 
-/// The words of a group message that holds nothing but text, after a mention of the Bot in front of them.
+/// The words of a group message that holds nothing but text, after the mentions of the Bot in front of them.
 fn words(packet: &Value, bot: &str) -> Option<String> {
     // The same words in private are a command like any other, which says where a switch belongs.
     if packet["post_type"] != "message" || packet["message_type"] != "group" {
@@ -36,17 +36,12 @@ fn words(packet: &Value, bot: &str) -> Option<String> {
         Value::String(s) => Some(s.clone()),
         Value::Array(parts) => {
             let mut text = String::new();
-            let mut addressed = false;
             for part in parts {
                 match part["type"].as_str() {
                     Some("text") => text.push_str(part["data"]["text"].as_str().unwrap_or("")),
                     Some("at")
-                        if !addressed
-                            && text.trim().is_empty()
-                            && user(&part["data"]["qq"]).as_deref() == Some(bot) =>
-                    {
-                        addressed = true
-                    }
+                        if text.trim().is_empty()
+                            && user(&part["data"]["qq"]).as_deref() == Some(bot) => {}
                     _ => return None,
                 }
             }

@@ -82,9 +82,7 @@ pub(super) async fn received(inner: Arc<Inner>, bot: String, session: u64, mut p
         Ok(None) if takeover::missed(&inner, &bot, &packet, before).await => {
             takeover::late(inner, bot, packet).await;
         }
-        Err(error) => {
-            super::conflicts(&bot, &error);
-        }
+        Err(error) => super::untaken(&bot, &error),
         Ok(_) => {}
     }
 }

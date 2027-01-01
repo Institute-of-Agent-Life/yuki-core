@@ -11,6 +11,7 @@ from tests.harness.compact import Owner
 from tests.peers.onebot.peer import Peer
 
 UPSTREAM = "tests/unit/test_group_route_recovery.py::"
+ADDRESSED = "tests/unit/test_native_mention_commands.py::test_"
 BOTS = ("100", "101", "102")
 KEYS = {bot: "group-recovery-synthetic-key-" + bot for bot in BOTS}
 MEMBER = "00000000-0000-4000-8000-000000000724"
@@ -134,6 +135,7 @@ def scenes(ctx):
         room.connect("100")
         opened(ctx, room)
         registered(ctx, room)
+        addressed(ctx, room)
         repeated(ctx, room)
         unwritten(ctx, room)
         for kind, first in (("paused", None), ("new", 490100)):
@@ -201,6 +203,55 @@ def registered(ctx, room):
               room.route(group)[:2], before[:2])
     ctx.witness(UPSTREAM + "test_recovery_creates_missing_routes_only_for_the_proven_existing_group",
                 "a known group whose route is missing gets the route of the Bot proved to be there")
+
+
+def addressed(ctx, room):
+    """A mention of the Bot in front of a command is its address. Nothing else in front of one is."""
+    group, unknown = "490020", "490021"
+
+    def say(where, *parts):
+        """A string is text, a number is a mention of that account."""
+        room.mid += 1
+        return room.send(where, repeat={
+            "post_type": "message", "message_type": "group", "sub_type": "normal", "group_id": int(where), "self_id": 100,
+            "user_id": 200, "message_id": room.mid, "time": 1_700_000_000 + room.mid, "sender": {"nickname": "Alice"},
+            "message": [{"type": "at", "data": {"qq": str(part)}} if isinstance(part, int) else
+                        {"type": "text", "data": {"text": part}} for part in parts]})
+
+    def kept(packet):
+        """The words of the message as the store has them."""
+        rows = room.o.until(lambda: room.o.rows("SELECT envelope FROM events WHERE source_key=?", str(packet["message_id"])))
+        return [part["text"] for part in json.loads(rows[0][0])["segments"] if part["type"] == "text"]
+
+    say(unknown, "@Yuki " + ENABLE)
+    literal = (room.quiet(), room.route(unknown))
+    say(group, " \t", 100, "  " + ENABLE)
+    room.answer(room.probe("100", group))
+    opened_by = OPENED in room.said()
+    name = "a group opens for its command after a mention of the Bot, and not after words that look like one"
+    ctx.equal(name, (literal, opened_by, room.route(group)[1]), ((True, None), True, 1))
+    ctx.witness(ADDRESSED + "native_bot_address_works_for_disabled_group_recovery", name)
+    asked = say(group, " \t", 100, "  /ai ping")
+    answer = room.said()
+    whole = "a command after a mention of the Bot runs, and the message is kept as it was written"
+    ctx.equal(whole, (answer.startswith("pong"), kept(asked)), (True, [" \t", "  /ai ping"]))
+    ctx.witness(ADDRESSED + "native_current_bot_address_precedes_group_control_without_rewriting[yuki]", name, whole)
+
+    before = room.route(group)
+    for parts, test in ((("@Yuki " + ENABLE,), "[original0]"), ((10055, " " + ENABLE), "[original1]"),
+                        (("hello ", 100, " " + ENABLE), "[original2]"), ((100, " hello, how are you?"), "[original3]"),
+                        ((100, " ", 10055, " " + ENABLE), None)):
+        said = say(group, *parts)
+        words = [part for part in parts if isinstance(part, str)]
+        name = "what only looks like a command to the Bot is a message as it was written: " + (test or "another's mention")
+        ctx.equal(name, (kept(said), room.quiet(), room.route(group)), (words, True, before))
+        ctx.witness(ADDRESSED + ("literal_member_and_ordinary_chat_keep_the_original_body" + test if test else
+                                 "real_member_after_bot_address_is_not_removed"), name)
+    room.pause(group)
+    say(group, 100, " ", 100, " " + ENABLE)
+    room.answer(room.probe("100", group))
+    ctx.equal("a group opens for its command after two mentions of the Bot", (OPENED in room.said(), room.route(group)[1]),
+              (True, 1))
 
 
 def repeated(ctx, room):
