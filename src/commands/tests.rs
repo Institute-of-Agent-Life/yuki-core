@@ -19,6 +19,7 @@ const SEED: &str = r#"PRAGMA foreign_keys=OFF;
  INSERT INTO assignments(id,account_id,original_person,kind,status,first_observed,started_at) VALUES
   ('bot-stage','bot',NULL,'self','active',1,1),
   ('alice-stage','alice','00000000-0000-4000-8000-000000000001','person','active',1,1);
+ INSERT INTO assignment_states(stage,at,status) VALUES('bot-stage',1,'active'),('alice-stage',1,'active');
  INSERT INTO entries(id,scope,actor_stage,bot_stage) VALUES('private','private','alice-stage','bot-stage');
  INSERT INTO entries(id,scope,space) VALUES('group','group','["qq","qq","700"]');
  WITH m(id,words) AS(VALUES(1,'first'),(2,'/ai admin session stop'),(3,'later'))
