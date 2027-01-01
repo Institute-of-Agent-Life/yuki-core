@@ -31,6 +31,14 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
         .as_object_mut()
         .expect("fixed v4 Admin schema")
         .extend(tool_image_options());
+    // And the memory routes that their profile cannot answer (oracle model_models.py missing_capabilities).
+    let bundle = &mut api["components"]["schemas"]["ValidModelBundle"];
+    bundle["properties"]["missing_capabilities"] = json!({"title":"Missing Capabilities","type":"object",
+        "additionalProperties":{"type":"array","items":{"$ref":"#/components/schemas/ModelCapability"}}});
+    bundle["required"]
+        .as_array_mut()
+        .expect("fixed v4 Admin schema")
+        .push(json!("missing_capabilities"));
     // Keep the v4 fixture intact. Yuki 704dd0b domain/audio.py defines the
     // persisted ASR protocol names independently of chat and runtime support.
     let fields = &mut api["components"]["schemas"]["ASRConnection"]["properties"];

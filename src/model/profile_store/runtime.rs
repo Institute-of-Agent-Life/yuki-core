@@ -316,18 +316,13 @@ fn fits(task: &str, head: &Config, fallback: &Config) -> Result<()> {
             .profile
             .clone())
     };
-    let mode = profile(head)?["structured_output_mode"]
-        .as_str()
-        .unwrap_or("function_tool")
-        .to_owned();
     let needed = super::catalog::needed(&profile(head)?);
     let offered = profile(fallback)?["capabilities"].clone();
     if needed.is_some_and(|needed| {
         !offered
             .as_array()
             .is_some_and(|caps| caps.iter().any(|cap| cap == needed))
-    }) || mode == "text_json" && fallback.protocol.is_messages()
-    {
+    }) {
         return Err("validation_error".into());
     }
     Ok(())
@@ -994,13 +989,13 @@ mod tests {
         fits("memory_dream", &gemini, &head).unwrap();
         assert!(fits("chat_agent", &gemini, &head).is_err());
         assert!(fits("plugin_agent_session", &gemini, &head).is_err());
-        // Messages has no plain JSON format: a text_json head cannot fall back to it.
+        // text_json is asked for in the prompt, which every protocol carries.
         let mut plain = head.clone();
         plain.profile_binding.as_mut().unwrap().profile["structured_output_mode"] =
             json!("text_json");
         let mut messages = profile("messages", "messages-model", 4, 0.4);
         messages.protocol = Protocol::AnthropicMessages;
-        assert!(fits("chat_agent", &plain, &messages).is_err());
+        fits("chat_agent", &plain, &messages).unwrap();
         fits("chat_agent", &plain, &responses).unwrap();
         // A head that builds its structured requests with tools needs a fallback with tools.
         let mut bare = profile("bare", "bare-model", 3, 0.4);

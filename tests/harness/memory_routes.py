@@ -161,6 +161,8 @@ def repaired(ctx, s):
                      [inventory["routes"][task] for task in TASKS],
                      [inventory["running"]["routes"][task] for task in TASKS], s.file.read_bytes() == original),
               (dict.fromkeys(TASKS, ["tools"]), "function_tool", [], ["notebook"] * 2, [["notebook"]] * 2, True))
+    ctx.equal("the Admin's view of the model file tells them as well", s.o.op("profiles", "read")["missing_capabilities"],
+              dict.fromkeys(TASKS, ["tools"]))
     before = s.vendor.requests
     refused = ["error" in s.ask(task, ok=False) for task in TASKS]
     never = "its requests are refused before they are sent"

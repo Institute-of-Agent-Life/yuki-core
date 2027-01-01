@@ -375,6 +375,8 @@ pub enum Change {
     Hold(String, String),
     /// The process stops by itself with requests of turns still out: nobody will read their answers.
     Cut,
+    /// The process starts: Works another one left in the middle, without a word, wait a moment.
+    Interrupted(i64),
     /// A paid send waits for its receiver: the turn sleeps until then, never held.
     Reconnect(String, i64),
 }
@@ -419,6 +421,12 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
         }
         Change::Cut => {
             crate::model::retry::cut(conn).await?;
+            // What was between requests waits as a cut request does.
+            crate::model::retry::interrupted(conn, now()?, crate::model::ended::CANCELLED).await?;
+            Ok(Value::Null)
+        }
+        Change::Interrupted(now) => {
+            crate::model::retry::interrupted(conn, *now, crate::model::retry::INTERRUPTED).await?;
             Ok(Value::Null)
         }
         Change::Hold(exec, reason) => step::stop(conn, exec, reason).await,
@@ -628,6 +636,7 @@ impl Runner {
                 let lost = watchdog::Step::Lost(self.since, timestamp);
                 write(&self.store, &self.cfg, Change::Watchdog(lost)).await?;
             }
+            write(&self.store, &self.cfg, Change::Interrupted(timestamp)).await?;
             self.opened = true;
         }
         self.wake(timestamp).await?;

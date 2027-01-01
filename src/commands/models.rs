@@ -137,11 +137,7 @@ impl File {
             needed.push("structured_output");
         }
         needed.retain(|name| !declares(&profiles[spare], name));
-        if !needed.is_empty() {
-            return Some(format!("{spare} 缺少 {}，不能兜底", needed.join(", ")));
-        }
-        (mode == "text_json" && profiles[spare]["protocol"] == "anthropic_messages")
-            .then(|| format!("{spare} 的协议不支持 {head} 的输出方式，不能兜底"))
+        (!needed.is_empty()).then(|| format!("{spare} 缺少 {}，不能兜底", needed.join(", ")))
     }
 }
 

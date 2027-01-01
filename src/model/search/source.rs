@@ -482,6 +482,36 @@ mod tests {
         assert!(found.get("provider_summary").is_none());
     }
 
+    /// T3881, but for the excerpt of the citation, which no Responses answer carries.
+    #[test]
+    fn a_page_the_provider_opened_is_a_source_and_one_it_could_not_is_none() {
+        let answer = json!({"status":"completed","output":[
+            {"type":"web_search_call","id":"opened","status":"completed",
+                "action":{"type":"open_page","url":"https://example.com/opened"}},
+            {"type":"web_search_call","id":"failed","status":"failed",
+                "action":{"type":"open_page","url":"https://example.com/failed"}},
+            {"type":"message","content":[{"type":"output_text","text":"Original upstream synthesis",
+                "annotations":[{"type":"url_citation","url":"https://example.com/cited"}]}]}]});
+        let found = collect(
+            Protocol::OpenaiResponses,
+            &answer,
+            &asked(json!({"query":"query"})),
+        );
+        let urls: Vec<&Value> = found["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|source| &source["url"])
+            .collect();
+        assert_eq!(
+            urls,
+            ["https://example.com/cited", "https://example.com/opened"]
+        );
+        assert_eq!(found["provider_summary"], "Original upstream synthesis");
+        assert_eq!(found["partial_failure"], true);
+        assert!(found["sources"][0].get("relevant_content").is_none());
+    }
+
     #[test]
     fn a_search_within_days_is_whole_and_says_the_days_were_not_checked() {
         let answer = json!({"status":"completed","output":[

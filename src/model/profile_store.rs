@@ -739,7 +739,7 @@ async fn view(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
         "revision":bundle.revision,"apply_mode":"hot_reload","matches_loaded":loaded == bundle.revision.to_string(),
         "semantic_matches_loaded":null,"semantic_valid":true,"semantic_providers":metadata["semantic_providers"],
         "provider_presets":metadata["provider_presets"],"task_requirements":metadata["task_requirements"],
-        "writable_directory":service.root.writable()?,"valid":false,"error_category":"validation_error"});
+        "writable_directory":service.root.writable()?,"missing_capabilities":{},"valid":false,"error_category":"validation_error"});
     let parsed = bundle
         .configuration
         .as_ref()
@@ -805,6 +805,7 @@ async fn view(db: &mut SqliteConnection, service: &Service) -> Result<Value> {
         Ok((name.clone(),json!({"base_url":profile["base_url"],"model":profile["model"],"reasoning_effort":profile["reasoning_effort"]})))
     }).collect::<Result<serde_json::Map<String,Value>>>();
     view["resolved_profiles"] = resolved.map(Value::Object).unwrap_or(Value::Null);
+    view["missing_capabilities"] = lacking(&catalog.public);
     view["document"] = catalog.public;
     catalog::validate("ValidModelBundle", &view)?;
     Ok(view)

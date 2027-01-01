@@ -83,10 +83,8 @@ pub fn request(layout: Value, cfg: &Config, task: Option<&Task>) -> Result<Value
             Mode::JsonSchema => {
                 body["output_config"]["format"] = json!({"type":"json_schema","schema":task.schema})
             }
-            Mode::TextJson => {
-                return Err("Messages native response format requires JSON Schema".into());
-            }
-            Mode::FunctionTool => {}
+            // Asked for in the prompt alone (chat::configure; oracle structured.py).
+            Mode::TextJson | Mode::FunctionTool => {}
         }
     }
     cache_last(&mut body)?;

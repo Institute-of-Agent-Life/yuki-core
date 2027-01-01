@@ -47,10 +47,8 @@ impl Ask {
         let mode = match self.task.as_ref().map(|task| &task.mode) {
             Some(Mode::FunctionTool) => declared("tools"),
             Some(Mode::JsonSchema) => declared("structured_output"),
-            // Any other hop is asked in the prompt alone (Protocol::request); Messages has no
-            // plain JSON format (messages::request).
-            Some(Mode::TextJson) => !cfg.protocol.is_messages(),
-            None => true,
+            // A hop that declares nothing is asked in the prompt alone (Protocol::request).
+            Some(Mode::TextJson) | None => true,
         };
         let tools = self.layout["tools"].as_array().is_none_or(Vec::is_empty) || declared("tools");
         mode && tools && (!self.native || cfg.native_web_search) && self.carries_media(cfg)
@@ -258,7 +256,9 @@ fn append(cfg: &Config, body: &mut Value, turn: &Value) -> Result<()> {
 
 /// Has the pictures a tool made in a Chat turn read at the resolution `cfg` asks for, not the one another hop did.
 fn rehint(cfg: &Config, turn: &mut Value) {
-    if !crate::context::request_media::made(turn) {
+    let made = crate::context::request_media::made(turn);
+    crate::context::request_media::unmark(turn);
+    if !made {
         return;
     }
     for part in turn["content"].as_array_mut().into_iter().flatten() {
@@ -646,6 +646,28 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_first_sent_without_a_hint_gets_one_from_a_later_hop() {
+        use crate::context::request_media::{header, mark};
+        let shown = |op: &str, data: &str| {
+            json!({"role":"user","content":[
+                {"type":"text","text":header("c", op, &["artifact_id=v".to_owned()])},
+                {"type":"image_url","image_url":{"url":format!("data:image/png;base64,{data}")}}]})
+        };
+        let mut turns = vec![shown("drawn", "AAAA"), shown("own", "BBBB")];
+        mark(&mut turns, &["drawn".to_owned()]);
+        let mut cfg = on("chat", true, &["tools"]);
+        let mut profile = json!({"id":"p","provider":"openai","wire_options":{}});
+        profile["wire_options"] = crate::model::profile_store::options(&profile).unwrap();
+        cfg.profile_binding.as_mut().unwrap().profile = profile;
+        let body = ask(json!(turns), vec![]).encode(&cfg).unwrap();
+        let sent = body["messages"].as_array().unwrap();
+        assert_eq!(sent[0]["content"][1]["image_url"]["detail"], "original");
+        assert!(sent[1]["content"][1]["image_url"]["detail"].is_null());
+        // The mark itself stays here.
+        assert!(!body.to_string().contains("tool_made"), "{body}");
+    }
+
+    #[test]
     fn a_hop_carries_the_task_mode_it_declares() {
         let task = |mode: Mode| Ask {
             task: Some(Task {
@@ -658,7 +680,7 @@ mod tests {
         assert!(!task(Mode::JsonSchema).admits(&on("chat", false, &["tools"])));
         assert!(task(Mode::JsonSchema).admits(&on("chat", false, &["structured_output"])));
         assert!(!task(Mode::FunctionTool).admits(&on("chat", false, &["structured_output"])));
-        assert!(!task(Mode::TextJson).admits(&on("anthropic_messages", false, &["tools"])));
+        assert!(task(Mode::TextJson).admits(&on("anthropic_messages", false, &["tools"])));
     }
 
     #[test]
@@ -697,8 +719,22 @@ mod tests {
             let declared = on(protocol, false, &["structured_output"]);
             assert!(format(&request.encode(&declared).unwrap()), "{protocol}");
         }
-        // Messages has no plain JSON format: it never takes text_json.
-        assert!(!request.admits(&on("anthropic_messages", false, &["structured_output"])));
+        // Messages has no plain JSON format: it is asked in the prompt whatever it declares.
+        for declared in [&["tools"][..], &["structured_output"]] {
+            let cfg = on("anthropic_messages", false, declared);
+            assert!(request.admits(&cfg));
+            let body = request.encode(&cfg).unwrap();
+            assert!(
+                body["system"]
+                    .to_string()
+                    .contains("Return one JSON object"),
+                "{body}"
+            );
+            assert!(
+                body["output_config"]["format"].is_null() && body["tools"].is_null(),
+                "{body}"
+            );
+        }
     }
 
     #[test]

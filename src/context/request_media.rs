@@ -22,9 +22,35 @@ fn parts(p: Protocol) -> &'static str {
 pub(crate) fn identity(call: &str, operation: &str) -> String {
     format!("{PREFIX}{call}；operation={operation}；")
 }
-/// Whether the pictures of a Chat turn were made by a tool: they carry a hint of their profile, or are read again as
-/// a tool's result.
+/// What a turn of the logical request says of its pictures when a tool made them. No hop sends it.
+const MADE: &str = "tool_made";
+/// Marks the turns that show what `operations` made. A device's file and a drawing read like Yuki's own files in
+/// their title, and a hop that asks for no resolution leaves no hint on them.
+pub(crate) fn mark(turns: &mut [Value], operations: &[String]) {
+    for turn in turns {
+        let shown = turn["content"][0]["text"].as_str().is_some_and(|title| {
+            title.starts_with(PREFIX)
+                && operations
+                    .iter()
+                    .any(|operation| title.contains(&format!("；operation={operation}；")))
+        });
+        if shown {
+            turn[MADE] = json!(true);
+        }
+    }
+}
+/// Takes that mark off a turn that is about to be sent.
+pub(crate) fn unmark(turn: &mut Value) {
+    if let Some(turn) = turn.as_object_mut() {
+        turn.remove(MADE);
+    }
+}
+/// Whether the pictures of a Chat turn were made by a tool: they are marked so, carry a hint of their profile, or are
+/// read again as a tool's result.
 pub(crate) fn made(turn: &Value) -> bool {
+    if turn[MADE] == true {
+        return true;
+    }
     turn["content"].as_array().is_some_and(|parts| {
         parts.first().is_some_and(|title| {
             title["text"].as_str().is_some_and(|title| {

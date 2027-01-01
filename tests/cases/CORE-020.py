@@ -393,12 +393,21 @@ def run(ctx):
                     run = trigger(
                         "unsupported-text-json", {**task, "mode": "text_json"}
                     )
-                    state(run, "held")
+                    # Upstream asks for text_json in the prompt alone, on every protocol (structured.py L132-155).
+                    wire, q = receive()
                     ctx.equal(
-                        "unsupported wire shape costs no physical attempt",
-                        len(op("main", "inspect", run)["attempts"]),
-                        0,
+                        "text_json asks Messages in the prompt alone, without a format or tools",
+                        [
+                            "Return one JSON object" in json.dumps(wire["system"]),
+                            wire.get("output_config", {}).get("format"),
+                            wire.get("tools"),
+                        ],
+                        [True, None, None],
                     )
+                    q.put(
+                        (answer([{"type": "text", "text": '{"answer":4}'}], "end_turn"), 0)
+                    )
+                    state(run, "completed")
                     run = trigger("exhausted-pause")
                     for i in range(4):
                         _, q = receive()
