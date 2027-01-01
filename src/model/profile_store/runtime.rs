@@ -865,8 +865,14 @@ mod tests {
                 ("deepseek", true),
                 ("zhipu", false),
             ] {
-                let text = super::super::catalog::ORIGINAL
-                    .replace("provider = 'fixture'", &format!("provider = '{vendor}'"));
+                // Zhipu accepts a thinking toggle but not the default medium effort.
+                let provider = if vendor == "zhipu" {
+                    "provider = 'zhipu'\nreasoning_effort = 'low'".to_owned()
+                } else {
+                    format!("provider = '{vendor}'")
+                };
+                let text =
+                    super::super::catalog::ORIGINAL.replace("provider = 'fixture'", &provider);
                 let catalog = Catalog::parse(&text).unwrap();
                 let keys = BTreeMap::from([("MODEL_TEST_KEY".to_owned(), "secret".to_owned())]);
                 let main = &compile(&service, &catalog, &keys).unwrap()["chat_agent"];
