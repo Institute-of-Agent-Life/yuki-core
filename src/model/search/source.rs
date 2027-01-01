@@ -112,11 +112,11 @@ impl Proof {
                 for source in i["action"]["sources"].as_array().into_iter().flatten() {
                     self.add(source, "url", "")
                 }
-                if matches!(i["action"]["type"].as_str(), Some("open_page" | "find")) {
-                    if let Some((url, _)) = i["action"]["url"].as_str().and_then(public) {
-                        self.opened.insert(url);
-                        opened.push(&i["action"]);
-                    }
+                if matches!(i["action"]["type"].as_str(), Some("open_page" | "find"))
+                    && let Some((url, _)) = i["action"]["url"].as_str().and_then(public)
+                {
+                    self.opened.insert(url);
+                    opened.push(&i["action"]);
                 }
             } else if i["type"] == "message" {
                 for part in i["content"]

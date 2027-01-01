@@ -554,9 +554,9 @@ pub(crate) async fn fetching(source: i64, slot: i64) -> tokio::sync::OwnedMutexG
 }
 /// A turn that wants an original: its execution and actor, and the message and number it asks by.
 pub(crate) type Reader = (String, String, i64, i64);
-static WANTED: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<(i64, i64), Vec<Reader>>>,
-> = std::sync::LazyLock::new(std::sync::Mutex::default);
+type ReadersBySource = std::collections::HashMap<(i64, i64), Vec<Reader>>;
+static WANTED: std::sync::LazyLock<std::sync::Mutex<ReadersBySource>> =
+    std::sync::LazyLock::new(std::sync::Mutex::default);
 /// Those who want the original at `source` now. A download goes on, and its original is kept, while one of them may read
 /// it, whatever became of who began it (upstream `prepared_media`: one reader's cancel does not cancel another's).
 pub(crate) fn wanted(source: (i64, i64)) -> Vec<Reader> {

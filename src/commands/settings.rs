@@ -605,7 +605,9 @@ struct Asked {
     /// How often the value was changed when the operator looked.
     expected_revision: Option<i64>,
     request_id: Option<String>,
-    principal_id: Option<String>,
+    // settings_principal validates the wire field before passing the authenticated principal.
+    #[serde(rename = "principal_id")]
+    _principal_id: Option<String>,
 }
 
 fn everybody() -> String {
