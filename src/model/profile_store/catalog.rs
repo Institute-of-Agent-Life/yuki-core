@@ -51,8 +51,14 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
         "gemini"
     ]);
     fields["base_url_env"] = json!({"type":["string", "null"], "default":null});
+    api["components"]["schemas"]["EmbeddingConnection"]["properties"]["document_template_version"] = json!({"default":embedding_template(), "minimum":1, "maximum":2,
+            "title":"Document Template Version", "type":"integer"});
     api
 });
+
+pub(super) fn embedding_template() -> u8 {
+    crate::memory::embedding::profile::Profile::upstream().template_version
+}
 
 fn tool_image_options() -> Map<String, Value> {
     let one_of = |title: &str, choices: &[&str]| json!({"anyOf":[{"type":"string","enum":choices},{"type":"null"}],"default":null,"title":title});
@@ -84,6 +90,8 @@ pub(super) fn metadata() -> Result<Value> {
         .ok_or("invalid model metadata")?
         .extend(tool_image_options());
     metadata["connection_schemas"]["asr"] = schema("ASRConnection").clone();
+    metadata["connection_schemas"]["embedding"]["properties"]["document_template_version"] =
+        schema("EmbeddingConnection")["properties"]["document_template_version"].clone();
     Ok(metadata)
 }
 

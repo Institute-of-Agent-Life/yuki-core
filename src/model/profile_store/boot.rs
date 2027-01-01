@@ -6,6 +6,17 @@ use crate::{
 };
 use std::sync::Arc;
 
+pub(super) fn template_version(connection: &serde_json::Value) -> Result<u8> {
+    match connection.get("document_template_version") {
+        None => Ok(super::catalog::embedding_template()),
+        Some(version) => match version.as_u64() {
+            Some(1) => Ok(1),
+            Some(2) => Ok(2),
+            _ => Err("unsupported_embedding_document_template".into()),
+        },
+    }
+}
+
 impl Service {
     /// Project restart-only connections into already enabled native consumers.
     /// Installing or enabling optional plugin owners remains a deployment action.
@@ -63,13 +74,7 @@ impl Service {
                 };
                 profile.dimensions =
                     usize::try_from(connection["dimensions"].as_u64().unwrap_or(1024))?;
-                if connection["document_template_version"]
-                    .as_u64()
-                    .unwrap_or(1)
-                    != 1
-                {
-                    return Err("unsupported_embedding_document_template".into());
-                }
+                profile.template_version = template_version(connection)?;
                 if let Some(instruction) = connection["query_instruct"].as_str() {
                     profile.query_instruction = instruction.into();
                 }
