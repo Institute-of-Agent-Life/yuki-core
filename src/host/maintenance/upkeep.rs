@@ -262,9 +262,7 @@ async fn begin(
     prepared: &upkeep::Prepared,
 ) -> Result<upkeep::Item> {
     let item = upkeep::item(db, &c.plugin, id).await?;
-    let execution = run(db, c, revision, &item, &prepared.entry).await?;
-    upkeep::bind(db, &execution, prepared).await?;
-    upkeep::opened(db, &c.plugin, id, &execution, prepared).await
+    run(db, c, revision, &item, &prepared.entry, Some(prepared)).await
 }
 /// An execution for the item's one call, kept under that call's own key.
 async fn run(
@@ -273,7 +271,8 @@ async fn run(
     revision: &str,
     item: &upkeep::Item,
     entry: &str,
-) -> Result<String> {
+    prepared: Option<&upkeep::Prepared>,
+) -> Result<upkeep::Item> {
     let route_name = name(&item.kind);
     let route = route(db, &c.plugin, route_name)
         .await?
@@ -302,6 +301,15 @@ async fn run(
         .bind(params.to_string())
         .execute(&mut *db)
         .await?;
+    // Register the item and its sources first. Budget admission authorizes the
+    // maintenance root by looking up its open item under this execution.
+    let opened = if let Some(prepared) = prepared {
+        upkeep::bind(db, &execution, prepared).await?;
+        upkeep::opened(db, &c.plugin, &item.id, &execution, prepared).await?
+    } else {
+        upkeep::repaired(db, item, &execution).await?;
+        upkeep::item(db, &c.plugin, &item.id).await?
+    };
     execution::root(
         db,
         &execution,
@@ -310,7 +318,7 @@ async fn run(
         Some(0),
     )
     .await?;
-    Ok(execution)
+    Ok(opened)
 }
 /// The one repair gets an execution of its own: the first call's keeps a reply that will never be settled.
 async fn repair(
@@ -325,9 +333,7 @@ async fn repair(
     .bind(&item.execution)
     .fetch_one(&mut *db)
     .await?;
-    let execution = run(db, c, revision, item, &entry).await?;
-    upkeep::repaired(db, item, &execution).await?;
-    upkeep::item(db, &c.plugin, &item.id).await
+    run(db, c, revision, item, &entry, None).await
 }
 /// Whether a reflection only waits for people to stop talking, or for the next day.
 async fn waits(db: &mut SqliteConnection, c: &Change, here: &Here) -> Result<bool> {
@@ -426,9 +432,23 @@ async fn settle(
     };
     let (mut item, again) = upkeep::settle(db, &c.plugin, id, reply).await?;
     if again {
+        sqlx::query("SAVEPOINT upkeep_repair")
+            .execute(&mut *db)
+            .await?;
         match repair(db, c, revision, &item).await {
-            Ok(renewed) => item = renewed,
+            Ok(renewed) => {
+                sqlx::query("RELEASE upkeep_repair")
+                    .execute(&mut *db)
+                    .await?;
+                item = renewed;
+            }
             Err(_) => {
+                sqlx::query("ROLLBACK TO upkeep_repair")
+                    .execute(&mut *db)
+                    .await?;
+                sqlx::query("RELEASE upkeep_repair")
+                    .execute(&mut *db)
+                    .await?;
                 upkeep::unavailable(db, id).await?;
                 return Ok(settled(&upkeep::item(db, &c.plugin, id).await?, false));
             }

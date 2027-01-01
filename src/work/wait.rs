@@ -382,12 +382,13 @@ fn asks(hit: &Value) -> bool {
     hit.as_str()
         .is_some_and(|h| h.starts_with("request:") || h.starts_with("mail:request:"))
 }
-/// What the wait of a paused Work still takes: a time that comes, and a run it watches that ends. A message is
-/// left to the chat, where the person may ask for the resume.
-fn meanwhile(hit: &str) -> bool {
-    ["time:", "child:", "run:"]
-        .iter()
-        .any(|kind| hit.starts_with(kind))
+/// A paused Work keeps matched events, timers and completed runs in its inbox.
+/// A delegation asking for action must still wait for the operator to resume it.
+fn meanwhile(hit: &str, event: Option<i64>) -> bool {
+    event.is_some()
+        || ["time:", "child:", "run:"]
+            .iter()
+            .any(|kind| hit.starts_with(kind))
 }
 /// Whether a delegation the wait watches has a question for this Work still open, whatever hit its
 /// term first: a control's result may have hit it before the question came. A question goes to the
@@ -425,8 +426,8 @@ pub async fn ready(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bo
     let mut hits = 0;
     for term in &conditions {
         if term["hit"].is_null() {
-            let (hit, _) = candidate(conn, id, &work, term, now).await?;
-            if hit.is_some_and(|hit| !paused || meanwhile(&hit)) {
+            let (hit, event) = candidate(conn, id, &work, term, now).await?;
+            if hit.is_some_and(|hit| !paused || meanwhile(&hit, event)) {
                 return Ok(true);
             }
         } else if asks(&term["hit"]) {
@@ -489,7 +490,7 @@ async fn refresh(
             continue;
         }
         let (hit, event) = candidate(conn, id, work, &term, now).await?;
-        if let Some(hit) = hit.filter(|hit| !paused || meanwhile(hit)) {
+        if let Some(hit) = hit.filter(|hit| !paused || meanwhile(hit, event)) {
             match event {
                 // Talk of a group becomes the Work's input when it ends the wait, and else is answered as any other.
                 Some(event) if term["kind"] == "conversation" && !handling::only_seen(&hit) => {
@@ -689,10 +690,17 @@ pub async fn route_event(conn: &mut SqliteConnection, event: i64) -> Result<bool
 }
 /// Show the message to the waits of its conversation. One said to Yuki is shown after its own turn has it.
 pub async fn deliver(conn: &mut SqliteConnection, event: i64) -> Result<()> {
-    let rows=sqlx::query("SELECT w.id,w.work,w.state FROM work_waits w JOIN work_nodes n ON n.id=w.work JOIN events e ON e.entry_id=n.entry WHERE e.id=? AND e.id>w.since_event AND w.state IN('proposed','armed') AND n.goal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=n.id)").bind(event).fetch_all(&mut *conn).await?;
+    let rows=sqlx::query("SELECT w.id,w.work,w.state,EXISTS(SELECT 1 FROM work_suspensions WHERE work=n.id) AS paused FROM work_waits w JOIN work_nodes n ON n.id=w.work JOIN events e ON e.entry_id=n.entry WHERE e.id=? AND e.id>w.since_event AND w.state IN('proposed','armed') AND n.goal IS NOT NULL").bind(event).fetch_all(&mut *conn).await?;
     for r in rows {
         let id: String = r.try_get("id")?;
         let work: String = r.try_get("work")?;
+        if r.try_get::<bool, _>("paused")? {
+            let now = clock()?;
+            if r.try_get::<String, _>("state")? == "armed" && ready(conn, &id, now).await? {
+                reconcile(conn, &id, now).await?;
+            }
+            continue;
+        }
         refresh(conn, &id, &work, clock()?, false).await?;
         let matched: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM work_wait_terms WHERE wait=? AND event=?)",
@@ -711,6 +719,70 @@ pub async fn deliver(conn: &mut SqliteConnection, event: i64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn paused_wait_keeps_message_answer_and_plugin_event_once_without_starting_a_run() {
+        crate::commands::tests::opened("paused-events", async |db| {
+            sqlx::raw_sql(
+                "INSERT INTO work_runs(execution,work,occurrence,kind) VALUES('turn-1','work-1','first','root');
+                 INSERT INTO main_turns(execution,conversation,window,ready_after) VALUES('turn-1','private',1,0),('turn-3','private',1,0);
+                 INSERT INTO operations(namespace,operation_id,action,target,payload,state,result)
+                  VALUES('turn-1','ask','external','yuki','{}','confirmed','{}');
+                 INSERT INTO social_outbound(id,stage,entry,locator,namespace,child,original_actor,body,observed_at)
+                  SELECT 1,'bot-stage','private','q','turn-1','ask',principal,'{\"message\":\"which?\"}',4000
+                  FROM work_nodes WHERE id='work-1';
+                 INSERT INTO work_waits(id,work,execution,logical,operation,mode,generation,since_event,created,state)
+                  VALUES('wait','work-1','turn-1','l','o','all',1,2,4000,'armed');
+                 INSERT INTO work_suspensions VALUES('work-1','operator_paused');
+                 INSERT INTO work_wait_terms(wait,ordinal,kind,target,detail) VALUES
+                  ('wait',0,'conversation',NULL,NULL),('wait',1,'question','4',NULL),('wait',2,'plugin_event','news','data');
+                 INSERT INTO main_inputs(event,execution) VALUES(3,'turn-3');",
+            )
+            .execute(&mut *db)
+            .await?;
+            assert!(ready(db, "wait", 10).await?);
+            deliver(db, 3).await?;
+            assert!(!ready(db, "wait", 10).await?);
+            sqlx::raw_sql(
+                "INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,envelope,mentions)
+                  SELECT n.i,'fixture',n.i,entry_id,account_id,raw_actor,actor_stage,bot_stage,n.i*1000,n.i*1000,
+                   json_set(envelope,'$.source',cast(n.i AS TEXT),'$.observed',n.i*1000,'$.occurred',n.i*1000,
+                    '$.kind',n.kind,'$.segments',json(n.parts)),mentions
+                  FROM events JOIN (SELECT 5 i,'message' kind,'[{\"type\":\"reply\",\"native_id\":\"q\"},{\"type\":\"text\",\"text\":\"green\"}]' parts
+                    UNION ALL SELECT 6,'data','[]') n WHERE events.id=3;
+                 INSERT INTO accepted_sources VALUES(5),(6);
+                 INSERT INTO host_installations(plugin,namespace,revision,grants,tools,enabled)
+                  VALUES('news','news','1','[]','[]',0);
+                 INSERT INTO host_ingress(plugin,source,event,accepted) VALUES('news','6',6,1);",
+            )
+            .execute(&mut *db)
+            .await?;
+            deliver(db, 5).await?;
+            assert!(!ready(db, "wait", 10).await?);
+            sqlx::query("UPDATE host_installations SET enabled=1 WHERE plugin='news'")
+                .execute(&mut *db)
+                .await?;
+            deliver(db, 6).await?;
+            deliver(db, 6).await?;
+            let hits: Vec<String> =
+                sqlx::query_scalar("SELECT hit FROM work_wait_terms WHERE wait='wait' ORDER BY ordinal")
+                    .fetch_all(&mut *db)
+                    .await?;
+            assert_eq!(hits, ["direct:3", "answer:5", "event:6"]);
+            let held: bool = sqlx::query_scalar(
+                "SELECT state='woke' AND wake_execution IS NULL
+                  AND EXISTS(SELECT 1 FROM work_suspensions WHERE work='work-1')
+                  AND (SELECT count(*) FROM work_mail WHERE work='work-1' AND kind='wait_signal')=1
+                  AND (SELECT count(*) FROM work_runs WHERE work='work-1')=1
+                 FROM work_waits WHERE id='wait'",
+            )
+            .fetch_one(db)
+            .await?;
+            assert!(held);
+            Ok(())
+        })
+        .await;
+    }
 
     #[tokio::test]
     async fn waiting_work_sees_the_next_message_once_its_turn_has_it_and_never_a_command() {

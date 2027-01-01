@@ -798,6 +798,11 @@ def manager(ctx):
                                   execution, outcome.effect(owner, execution, key))
             for c in foreign:
                 key = c["id"]
+                guidance = refused_devices[key]["message"]
+                ctx.equal(key + " gives no hint about device ownership",
+                          guidance, refused_devices["unknown-device"]["message"])
+                ctx.check(key + " explains how to list devices and reconnect before retrying",
+                          all(step in guidance for step in ("没有产生效果", "get_tasks(agents={})", "Yuki Desktop")))
                 ctx.equal(key + " is refused as device_not_authorized",
                           (refused_devices[key].get("ok"), refused_devices[key].get("error")), (False, "device_not_authorized"))
                 ctx.equal(key + " never reaches the effect provider", hosted_calls(key), [(0,)])

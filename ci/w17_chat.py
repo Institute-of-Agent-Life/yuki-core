@@ -177,6 +177,8 @@ class Trial:
                 tb = tb.tb_next
             self.failures[name] = dict(type=type(exc).__name__, source=Path(tb.tb_frame.f_code.co_filename).name,
                                        line=tb.tb_lineno)
+            if isinstance(exc, ReplyFailure):
+                self.failures[name]["reply"] = exc.diagnostic
             for path in self.actions.keys() - before:
                 del self.actions[path]
         finally:
@@ -184,11 +186,24 @@ class Trial:
         self.guard()
 
 
+class ReplyFailure(AssertionError):
+    """Only fixed phase names and counters may enter the report, never arguments or reply text."""
+
+    def __init__(self, phase, mid, event, parts, skipped, cause):
+        super().__init__(phase)
+        self.diagnostic = dict(phase=phase, message=mid, event=event, parts=parts, skipped=skipped,
+                               cause=type(cause).__name__)
+
+
 class Scene:
     def __init__(self, directory):
         from assembled_backend import Candidate
         directory.mkdir()
         self.host = host = Candidate(directory)
+        # Match the unpaced command harness. One synthetic user exercises many
+        # independent commands within a minute, including across restarts.
+        host.env.update(PER_USER_REQUESTS_PER_MINUTE="1000000", PER_GROUP_REQUESTS_PER_MINUTE="1000000",
+                        DAILY_CHAT_MESSAGE_DELAY_MIN_SECONDS="0", DAILY_CHAT_MESSAGE_DELAY_MAX_SECONDS="0")
         self.actor, self.other = key(), key()
         with host.running():
             self.users = []
@@ -213,9 +228,12 @@ class Scene:
     def answer(self, event):
         """The reply the command stored. Management commands run after admission, so it is waited for."""
         from backend_lifecycle import wait
-        result, = wait(lambda: self.rows("""SELECT o.payload FROM memory_command_events c JOIN operations o
+        def reply():
+            check(not self.rows("SELECT 1 FROM limited_inputs WHERE event=?", event), "command rate limited")
+            return self.rows("""SELECT o.payload FROM memory_command_events c JOIN operations o
                                ON o.namespace=c.execution AND o.operation_id='memory-reply:'||c.event
-                               WHERE c.event=? AND o.target='send'""", event), "missing command answer")
+                               WHERE c.event=? AND o.target='send'""", event)
+        result, = wait(reply, "missing command answer")
         return json.loads(result[0])["text"]
 
 
@@ -294,6 +312,7 @@ def controls(trial, scene):
     from backend_personal_checks import scripted
     from backend_lifecycle import wait
 
+    scene.host.env["PLUGIN_SYSTEM_ENABLED"] = "true"  # scripted() waits for its connector to connect.
     with scripted(scene.host) as (driver, marker, _):
         def control(command):
             event = scene.send(command)["event"]
@@ -372,31 +391,81 @@ class Chat:
         from backend_lifecycle import wait
         self.number += 1
         mid = self.number
-        self.post(text, user, mid)
-        event = wait(lambda: self.scene.rows("""SELECT l.event_id FROM event_locators l JOIN events e ON e.id=l.event_id
-                     WHERE l.native_id=? AND json_extract(e.envelope,'$.kind')='message'""", str(mid)), "message not admitted")
-        self.event = event[0][0]
-        expected = self.scene.answer(self.event)
-        got = ""
-        for _ in range(64):
-            frame = self.peer.receive()
-            check(frame is not None, "OneBot unavailable")
-            data = {}
-            if frame["action"].startswith("send_"):
-                part = "".join(s["data"]["text"] for s in frame["params"]["message"] if s["type"] == "text") \
-                    if isinstance(frame["params"]["message"], list) else frame["params"]["message"]
-                data = {"message_id": 100000 + mid * 64 + _}
-                if frame["params"].get("user_id") is not None and str(frame["params"]["user_id"]) == str(user) \
-                        and expected.startswith(got + part):
-                    got += part
-            self.peer.send(dict(echo=frame["echo"], status="ok", retcode=0, data=data))
-            if got == expected:
-                break
+        self.event = None
+        received, skipped = [], 0
+        phase = "post"
+        try:
+            self.post(text, user, mid)
+            phase = "admission"
+            event, = wait(lambda: self.scene.rows("""SELECT l.event_id FROM event_locators l
+                         JOIN events e ON e.id=l.event_id WHERE l.native_id=? AND l.receiver=?
+                         AND json_extract(e.envelope,'$.kind')='message'""", str(mid), self.scene.bot),
+                         "message not admitted")
+            self.event = event[0]
+            phase = "command"
+            expected = self.scene.answer(self.event)
+            phase = "delivery"
+            for index in range(64):
+                # A timeout inside socket.makefile().read would poison this peer for every later case.
+                check(not self.peer.idle(5), "no OneBot frame")
+                frame = self.peer.receive()
+                check(frame is not None, "OneBot unavailable")
+                sending = frame["action"].startswith("send_")
+                data = {"message_id": 100000 + mid * 64 + index} if sending else {}
+                # Offline fixture commands and notifications can be queued for this very recipient.
+                # Acknowledge them too, but count only children of the current event's send.
+                plan = self.scene.rows("""SELECT p.ordinal, count(*) OVER (), 'social:'||p.child
+                    FROM memory_command_events c JOIN social_parts p ON p.namespace=c.execution
+                    AND p.operation_id='memory-reply:'||c.event WHERE c.event=? ORDER BY p.ordinal""", self.event)
+                self.peer.send(dict(echo=frame["echo"], status="ok", retcode=0, data=data))
+                if not any(echo == frame["echo"] for _, _, echo in plan):
+                    skipped += 1
+                    continue
+                phase = "recipient"
+                check(frame["action"] == "send_private_msg" and str(frame["params"].get("user_id")) == str(user),
+                      "command sent to wrong destination")
+                phase = "sequence"
+                ordinal, total, echo = plan[len(received)]
+                check(ordinal == len(received) and echo == frame["echo"], "command part out of order")
+                message = frame["params"]["message"]
+                part = "".join(s["data"]["text"] for s in message if s["type"] == "text") \
+                    if isinstance(message, list) else message
+                received.append(part)
+                if len(received) == total:
+                    break
+                phase = "delivery"
+            else:
+                raise AssertionError("missing command reply")
+            phase = "content"
+            self.verify_parts(expected, received)
+            phase = "confirmation"
+            wait(lambda: self.scene.rows("SELECT 1 FROM memory_command_events WHERE event=? AND reply_state='confirmed'",
+                                         self.event), "reply not confirmed")
+            return expected
+        except Exception as exc:
+            raise ReplyFailure(phase, mid, self.event, len(received), skipped, exc) from exc
+
+    @staticmethod
+    def verify_parts(expected, received):
+        # social::content::outbound_text and social::split::sections, with the default QQ limits.
+        import re
+        text = expected.rsplit("<yuki-state>", 1)[0].replace("\r\n", "\n").replace("\r", "\n")
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
+        text = "\n".join(line.rstrip() for line in text.split("\n")).strip()
+        structured = re.search(r"(?m)^[ \t]*(?:`{3}|~~~|[-*+]\s+|\d+[.)、]\s+|>\s+|#{1,6}\s+|\|.*\|[ \t]*$)", text)
+        lines = [line.strip() for line in text.split("\n") if line.strip()]
+        sections = [text]
+        if not structured and len(lines) > 1:
+            groups = [[] for _ in range(min(10, len(lines)))]
+            for i, line in enumerate(lines):
+                groups[i * len(groups) // len(lines)].append(line)
+            sections = ["\n".join(group) for group in groups]
+        if all(len(section) <= 1800 for section in sections):
+            check(received == sections, "wrong command reply sections")
         else:
-            raise AssertionError("missing command reply")
-        wait(lambda: self.scene.rows("SELECT 1 FROM memory_command_events WHERE event=? AND reply_state='confirmed'",
-                                     self.event), "reply not confirmed")
-        return expected
+            # Long sections can split again at punctuation or the transport limit.
+            check(all(0 < len(part) <= 1800 for part in received) and
+                  "".join(received) == "".join(sections), "wrong long command reply")
 
     def data(self, text, user=200):
         answer = self.ask(text, user)
@@ -507,7 +576,11 @@ token_env="CLI_CHAT_QQ"
             chat.proved("/ai admin")
             check("person merge" in chat.ask(admin + "search 合并"), "search missed a command")
             chat.proved(admin + "search")
-            check(chat.ask("/ai nonsense") == "未知命令，请使用 /ai help 查看帮助。", "unknown command accepted")
+            # An unknown first word is ordinary chat. It has no command reply to await.
+            unknown = scene.send("/ai nonsense")["event"]
+            check(scene.rows("SELECT ask FROM message_readings WHERE event=?", unknown) == [("chat",)]
+                  and not scene.rows("SELECT 1 FROM memory_command_events WHERE event=?", unknown),
+                  "unknown command entered management")
             people = scene.rows("SELECT count(*) FROM persons")
             for text in ("person create stolen", f"person grant {actor}", "character name stolen",
                          "presence list", "binding attach x qq 1"):
@@ -564,14 +637,20 @@ token_env="CLI_CHAT_QQ"
                 changed = chat.data(prefix + "memory profile diff private 1 2")
                 check(len(changed["added"]) == 1 and not changed["removed"], "wrong profile difference")
                 chat.proved(prefix + "memory profile diff")
-            # Back to the empty version under one prefix, then to the full one under the other.
-            for prefix, target, now, lines in (("/ai ", 1, 3, 0), (admin, 2, 4, 1)):
-                chat.data(prefix + f"memory profile rollback private {target}")
-                row, = scene.rows("""SELECT p.version,json_array_length(v.entries) FROM memory_profiles p
+            # Version 2 cites an explicit /ai memory add. Private profiles recheck citations
+            # on rollback, so restoring it drops the fact and leaves the empty version unchanged.
+            cited_number, = scene.rows("SELECT number FROM memory_facts WHERE id=?", cited)[0]
+            for prefix, target, written, dropped in (("/ai ", 1, True, []), (admin, 2, False, [cited_number])):
+                reply = chat.data(prefix + f"memory profile rollback private {target}")
+                result = reply["result"]
+                check(reply["change"]["to"] == target and result["person_id"] == actor
+                      and result["written"] is written and result["dropped"] == dropped
+                      and result["version"] == 3 and result["locked"] is True, "wrong rollback receipt")
+                row, = scene.rows("""SELECT p.version,json_array_length(v.entries),p.locked FROM memory_profiles p
                     JOIN memory_profile_versions v USING(person,audience,version)
                     WHERE p.person=? AND p.audience='private'""", actor)
-                check(row == (now, lines), "profile not rolled back")
-                chat.proved(prefix + "memory profile rollback", version=now)
+                check(row == (3, 0, 1), "profile not rolled back")
+                chat.proved(prefix + "memory profile rollback", version=3, written=written, dropped=len(dropped))
             for prefix in ("/ai ", admin):
                 check(chat.data(prefix + "memory profile show private")["person_id"] == actor, "wrong profile")
                 chat.proved(prefix + "memory profile show")
@@ -663,7 +742,8 @@ token_env="CLI_CHAT_QQ"
             check(scene.rows("SELECT person,status FROM memory_facts WHERE id=?", given) == [(other, "active")],
                   "memory not written for that person")
             facts = scene.rows("SELECT count(*) FROM memory_facts")
-            check("只限超级管理员" in chat.ask(admin + f"memory add user {actor} stolen", 201)
+            refused = chat.ask(admin + f"memory add user {actor} stolen", 201)
+            check(refused == "此操作無法使用，請核對原 ID、參數及目前權限。"
                   and scene.rows("SELECT count(*) FROM memory_facts") == facts, "member wrote another person's memory")
             chat.proved(admin + "memory add", for_person=True)
             check("operation_unavailable" in chat.ask(admin + "memory embedding doctor"), "checked a missing connection")
@@ -801,8 +881,11 @@ token_env="CLI_CHAT_QQ"
             chat.proved(admin + "character soul")
 
         with trial.run("platform"):
-            before = chat.data(admin + "platform list")
-            check("qq_official" in before and "settings" not in before["qq_official"], "wrong platforms")
+            # The health list only includes registered bots and installed gateways, plus QQ.
+            host.op("account", "open", "qq_official", "102000001", "100", "1", "--start", "1")
+            before = chat.data(admin + "platform list")["platforms"]
+            check(before["qq"]["connected"] is True and before["qq_official"]["connected"] is False
+                  and all("settings" not in row for row in before.values()), "wrong platforms")
             chat.proved(admin + "platform list", admin + "platform")
             # Credentials are saved by the desktop, never from chat.
             found = host.op("control", "read", "platform.list", "{}")
@@ -1066,16 +1149,24 @@ def night_model():
                                        usage=dict(prompt_tokens=1)))
             data, _ = json.JSONDecoder().raw_decode(body["messages"][-1]["content"])
             broken = False
-            if "events" in data:
+            # Distillation can include both events and memories. Answer the requested
+            # output schema, not a task guessed from overlapping input keys.
+            function = body["tools"][0]["function"]
+            fields = function["parameters"]["properties"]
+            if "episodes" in fields:
                 kind, answer = "reflect", dict(episodes=[dict(title="a talk", importance=3, passages=[
                     dict(evidence_refs=[row["ref"]], content="I heard: " + row["rendered"]) for row in data["events"]])])
-            elif "memories" in data:
+            elif "actions" in fields:
                 refs = [row["ref"] for row in data["memories"]]
                 kind, answer = "cluster", dict(actions=[dict(operation="merge", source_refs=refs, anchor_ref=refs[0])])
-            elif "facts" in data:
+            elif "memories" in fields:
+                kind, answer = "distill", dict(memories=[])
+            elif "entries" in fields:
                 kind, answer = "profile", dict(entries=[], topics=[])
-            else:
+            elif "selected" in fields:
                 kind, answer = "select", dict(selected=[])
+            else:
+                raise ValueError("unknown night task")
             state["calls"].append((kind, data))
             if kind in ("reflect", "cluster") and state["broken"]:
                 state["broken"] -= 1
@@ -1084,7 +1175,7 @@ def night_model():
                 accepted.set()
                 release.wait(40)
             self.reply(dict(choices=[dict(index=0, finish_reason="tool_calls", message=dict(role="assistant", content=None,
-                tool_calls=[dict(id="call-1", type="function", function=dict(name=body["tools"][0]["function"]["name"],
+                tool_calls=[dict(id="call-1", type="function", function=dict(name=function["name"],
                     arguments=json.dumps(dict(actions="broken", episodes="broken") if broken else answer)))]))],
                 usage=dict(prompt_tokens=9, completion_tokens=3, total_tokens=12)))
 
@@ -1170,6 +1261,17 @@ def night(trial, scene, ext):
     def talk(words):
         return host.op("ingress", "record", json.dumps(dict(source=key(), account=scene.users[0], bot_stage=scene.bot,
             observed=200, occurred=200, kind="message", segments=[dict(type="text", text=words)])))["event"]
+
+    def failure(phase, chat, identity):
+        error = ReplyFailure(phase, chat.number, chat.event, None, None, AssertionError())
+        error.diagnostic.pop("parts")
+        error.diagnostic.pop("skipped")
+        error.diagnostic.update(calls=run(identity)[2], clusters=len(clusters()),
+                                reflections=sum(kind == "reflect" for kind, _ in calls),
+                                pending=state["broken"], unavailable=scene.rows(
+                                    "SELECT count(*) FROM memory_upkeep_items WHERE run=? AND reason='unavailable'",
+                                    identity)[0][0])
+        return error
 
     def ended(identity, seconds=90):
         until = time.monotonic() + seconds
@@ -1280,7 +1382,16 @@ token_env="CLI_CHAT_QQ"
                 scene.answer(scene.send(asked, group="700")["event"])
                 check(scene.rows("SELECT 1 FROM memory_upkeep_items WHERE preview IS NOT NULL") == [], "previewed in a group")
                 text = chat.ask(asked)
-                check("尚未写入" in text and "merge" in text and len(clusters()) == 1, "wrong preview")
+                item, = scene.rows("""SELECT state,preview,reason FROM memory_upkeep_items
+                                      WHERE run=? AND number=?""", identity, groups[0])
+                if item != ("open", "ready", None) or len(clusters()) != 1 or run(identity)[2] != 1:
+                    error = failure("dream preview", chat, identity)
+                    error.diagnostic.update(ready=item[1] == "ready", opened=item[0] == "open",
+                                            not_sent=item[2] == "not_sent", changed=item[2] == "changed",
+                                            unknown=item[2] == "reply_unknown", invalid=item[2] == "unreadable")
+                    raise error
+                check("尚未写入" in text, "preview did not state it was read-only")
+                check("merge" in text, "preview did not show the proposed merge")
                 check(chat.ask(asked) == text and len(clusters()) == 1, "the same preview was bought twice")
                 check(status(*numbers) == before and run(identity)[0] == "planned", "a preview changed memory")
                 chat.proved(memory + "dream preview", calls=1, group_refused=True)
@@ -1299,12 +1410,16 @@ token_env="CLI_CHAT_QQ"
                 chat.proved(memory + "dream cancel", later_calls=0)
                 check("[cancelled]" in chat.ask(memory + "dream status " + identity), "wrong status")
                 chat.proved(memory + "dream status")
-                accepted.clear()
-                release.clear()
 
+        # A failed cancellation check must not leave a blocked fixture request
+        # behind or let its acceptance satisfy the next scenario.
+        state["hold"] = False
+        release.set()
+        accepted.clear()
         with online(interrupt=True) as chat:
             with trial.run("dream resume"):
                 check(run(identity)[0] == "cancelled" and len(clusters()) == 2, "a restart went on by itself")
+                release.clear()
                 state["hold"] = True
                 check("已进入 running" in chat.ask(memory + "dream resume " + identity), "not resumed")
                 chat.proved(memory + "dream resume")
@@ -1359,12 +1474,16 @@ token_env="CLI_CHAT_QQ"
                 text = chat.ask(memory + "self-reflection run")
                 third = re.match(r"Self Reflection (\S+) 已开始", text).group(1)
                 check(ended(third) == "partial_failed", "an unusable reflection was applied")
+                if state["broken"] or run(third)[2] < 2:
+                    raise failure("reflection repair", chat, third)
                 chat.proved(memory + "self-reflection run")
                 text = chat.ask(memory + "self-reflection status " + third)
                 check("[partial_failed]" in text and "lighthouses" not in text, "wrong reflection status")
                 batch, = scene.rows("SELECT number FROM memory_upkeep_items WHERE run=? AND state='failed'", third)[0]
                 check(chat.ask(memory + f"self-reflection retry {batch}") == "已登记原批次重试，保留预算和回执。", "not retried")
-                check(ended(third) == "completed" and scene.rows(
+                if ended(third) != "completed":
+                    raise failure("reflection retry", chat, third)
+                check(scene.rows(
                     "SELECT count(*) FROM memory_versions v JOIN memory_facts f ON f.id=v.fact WHERE f.kind='self' AND v.body LIKE '%lighthouses%'")
                       != [(0,)], "the batch was not read")
                 chat.proved(memory + "self-reflection retry", batch=batch)
@@ -1530,7 +1649,9 @@ merge_ms=2
                 check(set(listed["profiles"]) == {"head", "backup"} and url not in json.dumps(listed), "wrong list")
                 check(json.loads(ask("")) == listed, "default list differs")
                 proved("list", "")
-                check(json.loads(ask("show"))["routes"]["chat_agent"] == "head", "wrong routes")
+                shown = json.loads(ask("show"))
+                check(listed["routes"]["chat_agent"] == "head" and shown["main"]["profile"] == "head"
+                      and shown["routes"]["chat_agent"] == ["head"], "wrong routes")
                 proved("show")
                 json.loads(ask("stats all"))
                 proved("stats")
@@ -1544,9 +1665,9 @@ merge_ms=2
                 proved("inspect")
                 check(json.loads(ask("test head"))["ok"] is True and seen == ["head-model"], "wrong probe")
                 proved("test", requests=1)
-                source, sent = key(), len(seen)
+                probe_source, sent = key(), len(seen)
                 for _ in range(2):
-                    check(json.loads(ask("test backup", source=source))["ok"] is True, "wrong probe")
+                    check(json.loads(ask("test backup", source=probe_source))["ok"] is True, "wrong probe")
                 check(seen[sent:] == ["backup-model"], "a repeated message was sent twice")
                 check("fixture-listed" in ask("discover head") and seen[-1] == "/v1/models", "wrong discovery")
                 proved("discover", requests=1)
@@ -1638,9 +1759,9 @@ merge_ms=2
                 check("spare" not in saved()["profiles"], "the profile as it was added was not deleted")
                 change("add last head last-model", lambda d: d["profiles"]["last"]["model"], "last-model")
                 last, = scene.rows("SELECT max(id) FROM chat_changes")[0]
-                source = key()
+                undo_source = key()
                 for _ in range(2):
-                    json.loads(scene.answer(scene.send("/ai admin undo", source=source)["event"]))
+                    json.loads(scene.answer(scene.send("/ai admin undo", source=undo_source)["event"]))
                 check("last" not in saved()["profiles"], "an undo did not delete the added profile")
                 kept = saved()["profiles"]
                 json.loads(scene.answer(scene.send("/ai admin undo")["event"]))
@@ -1737,7 +1858,7 @@ merge_ms=2
             raw = b"".join(p.read_bytes() for p in host.data.glob("core.sqlite*"))
             check(not any(value.encode() in raw for value in [*typed, "fixture-canary"])
                   and not list(host.data.glob(".profile-*")), "a key in the database, or a staged file left")
-            probed = scene.send(f"{admin} test backup", source=source)["event"]
+            probed = scene.send(f"{admin} test backup", source=probe_source)["event"]
             edited = scene.send(f"{admin} edit backup timeout_seconds 11.5")["event"]
             first = scene.answer(edited)
             check(saved()["profiles"]["backup"]["timeout_seconds"] == 11.5, "model file unchanged")
@@ -1874,6 +1995,8 @@ token_env="CLI_CHAT_QQ"
             old = ask("get " + limit)
             check("需要重启" in ask(f"set {limit} 37"), "restart not announced")
             check(ask("get " + limit) == old, "a restart setting changed at once")
+    # Remove the fixture override so the persisted rate limit is observable.
+    host.env.pop("PER_USER_REQUESTS_PER_MINUTE")
     with host.running():
         with trial.run("config after restart"):
             check(f"{limit} = 37" in ask("get " + limit), "restart setting not loaded")
@@ -2040,7 +2163,8 @@ for line in sys.stdin.buffer:
     if frame.get("method") == "plugin.observe":
         send(id=frame["id"], result=dict(fixture="observed"))
     elif frame.get("id") == 2:
-        (folder / "published.json").write_text(json.dumps(frame))
+        (folder / "published.new").write_text(json.dumps(frame))
+        (folder / "published.new").replace(folder / "published.json")
 """
 
 
@@ -2212,32 +2336,68 @@ agent=false
                 chat.proved(admin + "enable")
                 check(chat.data(admin + "observe " + name) == {"fixture": "observed"}, "wrong observation")
                 chat.proved(admin + "observe")
-        with trial.run("plugin outbox"):
+        with trial.run("plugin offline"):
+            import time
             wait(lambda: not host.op("qq", "status", "100")["online"], "OneBot still online")
             body = dict(event_key=key(), event_type="fixture", external_source="w17",
                         target=dict(target_type="private", target_id=actor, conversation_id=entry),
                         occurred_at="2026-11-05T00:00:00Z", summary="fixture", text=FIXTURE + "notice")
             (folder / "publish.new").write_text(json.dumps(body))
             (folder / "publish.new").rename(folder / "publish.json")
-            wait(lambda: [n for n in notice() if n[1] == "failed"], "offline notice not refused")
-            (number, _, reason), = notice()
-            with connect() as peer:
-                chat = Chat(trial, scene, peer)
-                chat.number += 200
-                item, = chat.data(admin + "outbox " + name)["items"]
-                check((item["id"], item["status"], item["last_error_category"]) == (number, "failed", reason), "wrong notice")
-                check(chat.data(admin + f"outbox {name} {number}")["items"] == [], "cursor ignored")
-                check("数字" in chat.ask(admin + f"outbox {name} soon"), "wrong cursor accepted")
-                chat.proved(admin + "outbox", private_text=False)
-                check("只限超级管理员" in chat.ask(admin + f"retry {number}", 201), "member retried")
-                chat.data(admin + f"retry {number}")
-                chat.proved(admin + "retry", notice=number)
-                # The notice goes out on the same connection: the next answer's loop acknowledges it.
-                for _ in range(10):
-                    chat.ask("/ai ping")
-                    if notice()[0][1] == "confirmed":
-                        break
-                check(notice()[0][1] == "confirmed" and chat.data(admin + "outbox " + name)["items"] == [], "not sent")
+            wait((folder / "published.json").is_file, "publisher did not receive a receipt")
+            receipt = json.loads((folder / "published.json").read_bytes())["result"]
+            check(receipt["event_created"] and receipt["delivery_enqueued"], "notification not queued")
+            publication = receipt["notification_id"]
+            # Do not have the restarted plugin publish the same fixture a second time.
+            (folder / "publish.json").rename(folder / "consumed.json")
+            time.sleep(1.5)  # Give the transport at least one offline pass.
+            (number, state, reason), = notice()
+            check((state, reason) == ("pending", None), "offline delivery should wait without an error")
+            (execution, operation, attempts, effect, plans), = scene.rows("""
+                SELECT d.execution,d.operation,c.attempts,o.state,
+                       (SELECT count(*) FROM social_plans s WHERE s.namespace=d.execution AND s.operation_id=d.operation)
+                FROM notification_deliveries d JOIN notification_outbox_control c USING(publication,ordinal)
+                JOIN operations o ON o.namespace=d.execution AND o.operation_id=d.operation
+                WHERE d.publication=?""", publication)
+            check((attempts, effect, plans) == (0, "intent", 0), "offline notification dispatched")
+
+    with trial.run("plugin outbox"):
+        check("plugin offline" not in trial.failures, "offline notification fixture unavailable")
+        # Seed the stopped fixture as tests/harness/control_outbox.py::left_failed does.
+        # An older Host could leave an untouched delivery failed. Current offline sends stay pending.
+        with closing(sqlite3.connect(host.data / "core.sqlite")) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            for sql, value in (
+                ("UPDATE notification_deliveries SET state='failed' WHERE publication=? AND state='pending'", publication),
+                ("UPDATE notification_outbox_control SET attempts=1,error_category='bot_unavailable' WHERE id=? AND attempts=0", number),
+                ("UPDATE executions SET state='held' WHERE id=? AND state='running'", execution),
+            ):
+                check(db.execute(sql, (value,)).rowcount == 1, "legacy outbox fixture precondition failed")
+        with host.running(), connect() as peer:
+            chat = Chat(trial, scene, peer)
+            chat.number += 200
+            item, = chat.data(admin + "outbox " + name)["items"]
+            check((item["id"], item["status"], item["last_error_category"]) == (number, "failed", "bot_unavailable"),
+                  "wrong notice")
+            check(chat.data(admin + f"outbox {name} {number}")["items"] == [], "cursor ignored")
+            check("数字" in chat.ask(admin + f"outbox {name} soon"), "wrong cursor accepted")
+            chat.proved(admin + "outbox", private_text=False, fixture="legacy predispatch failure")
+            check("只限超级管理员" in chat.ask(admin + f"retry {number}", 201), "member retried")
+            check(notice() == [(number, "failed", "bot_unavailable")], "member changed the failed notification")
+            chat.data(admin + f"retry {number}")
+            check(notice() == [(number, "pending", "manual_retry")], "original notification not requeued")
+            # The first manual retry has a ten-second delay. Acknowledge only the original physical send.
+            check(not peer.idle(15), "no notification after retry delay")
+            wire = peer.receive()
+            check(wire["action"] == "send_private_msg" and str(wire["params"]["user_id"]) == "200"
+                  and wire["params"]["message"] == [dict(type="text", data=dict(text=body["text"]))]
+                  and scene.rows("SELECT 'social:'||child FROM social_parts WHERE namespace=? AND operation_id=?",
+                                 execution, operation) == [(wire["echo"],)], "retry replaced the original send")
+            peer.send(dict(echo=wire["echo"], status="ok", retcode=0, data=dict(message_id=37001)))
+            wait(lambda: notice() == [(number, "confirmed", None)], "retry not confirmed")
+            check(chat.data(admin + "outbox " + name)["items"] == [], "confirmed notice still in outbox")
+            chat.proved(admin + "retry", notice=number, fixture="legacy predispatch failure", confirmed=True)
+    with host.running():
         with trial.run("plugin stop"), connect() as peer:
             chat = Chat(trial, scene, peer)
             chat.number += 400
@@ -2271,6 +2431,7 @@ def work(trial, scene):
     def state(identity):
         return scene.rows("SELECT status FROM work_nodes WHERE id=?", identity)[0][0]
 
+    host.env["PLUGIN_SYSTEM_ENABLED"] = "true"  # scripted() waits for its connector to connect.
     with scripted(host) as (driver, marker, connector):
         def turn(**kw):
             """A turn of its own: requests that earlier turns left behind are let go."""
@@ -2591,13 +2752,25 @@ def collection(trial, scene, ext):
     with zipfile.ZipFile(wheel) as packed:
         packed.extractall(libs)
     paths = [str(python / "src"), str(libs)]
-    spec, = [row for row in tomllib.loads((python / "deploy/yuki-plugins.toml").read_text())["plugins"]
-             if row["id"] == "stickers"]
-    check(spec["args"] == ["-P", "-m", "yuki.emoji.host_bridge"], "the image starts another sticker plugin")
-    start = f"import sys; sys.path[:0]={paths!r}; from yuki.emoji.host_bridge import main; main()"
-    spec.update(program=sys.executable, args=["-I", "-B", "-c", start], erasure_args=["-I", "-B", "-c", start])
-    declared, = spec.pop("tools")
-    check(declared["schema"] == {"type": "object"}, "the image offers the sticker tool in another form")
+    plugins = tomllib.loads((python / "deploy/yuki-plugins.toml").read_text())["plugins"]
+
+    def bridge(identity, module):
+        spec, = [row for row in plugins if row["id"] == identity]
+        check(spec["args"] == ["-P", "-m", module], "the image starts another plugin")
+        start = f"import sys; sys.path[:0]={paths!r}; from {module} import main; main()"
+        args = ["-I", "-B", "-c", start]
+        spec.update(program=sys.executable, args=args, erasure_args=args)
+        tools = spec.pop("tools")
+        lines = ["[[plugins]]", *(f"{k}={json.dumps(v)}" for k, v in spec.items())]
+        for declared in tools:
+            check(declared.pop("schema") == {"type": "object"}, "unexpected tool schema")
+            lines.extend(["[[plugins.tools]]", *(f"{k}={json.dumps(v)}" for k, v in declared.items()),
+                          'schema={type="object"}'])
+        return "\n".join(lines) + "\n"
+
+    # The sticker catalogue reads the collection. Only the environment bridge can
+    # execute the model's copy_file request against the same Manager.
+    bridges = bridge("env", "yuki.sandbox.host_bridge") + bridge("stickers", "yuki.emoji.host_bridge")
     host.env["COLLECTION_QQ"] = key()
 
     with tempfile.TemporaryDirectory(prefix="w17-") as short, seeing_model() as (url, turns, described):
@@ -2626,19 +2799,12 @@ designated_ingress="100"
 self_id="100"
 stage={json.dumps(scene.bot)}
 token_env="COLLECTION_QQ"
-[[plugins]]
-""" + "".join(f"{name}={json.dumps(value)}\n" for name, value in spec.items()) + f"""[[plugins.tools]]
-name="{declared["name"]}"
-description="{declared["description"]}"
-parallel_read=false
-cacheable=false
-schema={{type="object"}}
-""")
+""" + bridges)
             with host.running():
                 room = Room(host.port, host.env["COLLECTION_QQ"])
                 try:
-                    wait(lambda: scene.rows("SELECT 1 FROM host_installations WHERE plugin='stickers' AND online"),
-                         "sticker plugin offline")
+                    wait(lambda: scene.rows("SELECT count(*) FROM host_installations WHERE plugin IN ('stickers','env') AND online") == [(2,)],
+                         "collection or environment plugin offline")
                     wait(lambda: host.op("qq", "status", "100")["online"], "OneBot offline")
                     collected(trial, scene, room, turns, described, workspace, env, python, result, tool, wait)
                 finally:
@@ -2699,7 +2865,15 @@ def collected(trial, scene, room, turns, described, workspace, env, python, resu
                              destination="stickers/qq/files/主动收藏.png")
         answer.put([])
         original = files / "主动收藏.png"
-        check(original.read_bytes() == content and "error" not in saved, "the original was not saved")
+        if "error" in saved or not original.is_file():
+            failure = ReplyFailure("copy_file", room.number, event, len(room.fetched), 0, ValueError())
+            codes = ("attachment_not_found", "artifact_unavailable", "tool_input_validation_failed",
+                     "not_supported", "tool_unavailable", "choose_one_source", "source_changed",
+                     "invalid_destination", "permission_denied", "workspace_unavailable")
+            failure.diagnostic.update(exists=original.is_file(), refused="error" in saved,
+                                      reason=next((code for code in codes if saved.get("error") == code), "other"))
+            raise failure
+        check(original.read_bytes() == content, "the original bytes changed")
         check(not index.exists() or not list(index.glob("*.json")), "saving a file made an index entry")
         asset = terminal("update", "stickers/qq/files/主动收藏.png", "--tag", "开心", "--tag", "反应")["asset"]
         check(asset["relative_path"] == "stickers/qq/files/主动收藏.png" and asset["tags"] == ["开心", "反应"], "wrong tags")

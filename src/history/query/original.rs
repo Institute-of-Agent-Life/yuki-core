@@ -472,7 +472,7 @@ pub async fn run(
         if let Some(key) = operation
             && let Some(mut saved) = receipts::replay(&mut tx, exec, key, &canonical, &s).await?
         {
-            receipts::quoted_speech(&mut tx, &mut saved, None).await?;
+            receipts::live_media(&mut tx, &mut saved, None).await?;
             return Ok(saved);
         }
         let unread:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM history_items WHERE visible AND indexed!=revision AND id<=?)").bind(item_cutoff).fetch_one(&mut *tx).await?;
@@ -498,7 +498,7 @@ pub async fn run(
                 })))
                 .await?;
         } else {
-            receipts::quoted_speech(&mut tx, &mut result, None).await?;
+            receipts::live_media(&mut tx, &mut result, None).await?;
             strip(&mut result);
             return Ok(result);
         }

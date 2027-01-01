@@ -16,7 +16,7 @@ from contextlib import closing
 from urllib.request import Request, urlopen
 
 from tests.harness.compact import call
-from tests.harness.drawing import Studio, base, profile
+from tests.harness.drawing import Studio, base, picture, profile, shown
 from tests.peers.chat.recorder import Recorder
 
 E2E = "tests/integration/test_model_fallback_chain_e2e.py::"
@@ -355,6 +355,39 @@ def resends(ctx, chain, seen):
                 sent("refused", head)
 
 
+def image_failure(ctx, seen):
+    """T1187: skipping the last hop preserves the last dispatched failure and its physical attempts."""
+    chain = Chain(ctx, "fallback-image")
+    image = picture((15, 60, 210))
+    chain.studio.file("/workspace/look.png").write_bytes(image)
+    look = call("look", "view_file", {"path": "look.png", "question": "看清画面"})
+    images = ["tools", "image_input"]
+    with Vendor(chat(calls=[look]), 503) as fallback, Vendor(chat()) as never:
+        with chain.running({"head": spare(refused_url(), "head", capabilities=images),
+                            "fallback": spare(base(fallback), capabilities=images, max_retries=1),
+                            "textonly": spare(base(never), "textonly")}):
+            execution, state = chain.turn("look")
+            # The first logical request obtains the picture. Count only the request carrying it.
+            _, (hops, error) = chain.walked(execution)
+            attempts = chain.o.rows(
+                "SELECT t.profile_id FROM model_attempts t WHERE t.logical=("
+                "SELECT q.id FROM model_requests q JOIN activations a ON a.id=q.activation "
+                "WHERE a.execution=? ORDER BY q.rowid DESC LIMIT 1) ORDER BY t.ordinal", execution)
+        seen["image-failure"] = {"hops": hops, "error": error, "physical": len(attempts)}
+        sent = "both sends to the fallback carry the picture and the text-only vendor gets nothing"
+        ctx.equal(sent, (never.requests, [shown(body, "look") == [image] for body in fallback.bodies[1:]]),
+                  (0, [True, True]))
+        walked = "the image request makes three physical attempts and skips the text-only hop"
+        ctx.equal(walked, ([row[0] for row in attempts], hops),
+                  (["head", "fallback", "fallback"],
+                   [hop(0, "head", "failed_not_accepted", 1, "connect_failed"),
+                    hop(1, "fallback", "failed_not_accepted", 2, "unavailable"),
+                    hop(2, "textonly", "skipped_capability")]))
+        last = "the skipped hop leaves the turn held with the last dispatched 503"
+        ctx.equal(last, (state, error), ("held", failure("fallback", "unavailable", 503)))
+        ctx.witness(E2E + "test_all_hops_failing_raise_the_last_dispatched_error", sent, walked, last)
+
+
 def prechecks(ctx, chain, seen):
     """T1188: hops that cannot carry a request are passed over, and the request says why."""
     with Vendor(DONE) as capable, Vendor(DONE) as never:
@@ -611,5 +644,6 @@ def run(ctx):
     for scene in (served, refusing, keyless, resends, prechecks, budget, interrupted, invalid, structured,
                   worked_on):
         scene(ctx, chain, seen)
+    image_failure(ctx, seen)
     watched(ctx, seen)
     ctx.write("model-fallback.json", seen)

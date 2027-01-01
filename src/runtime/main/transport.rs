@@ -384,7 +384,7 @@ impl Dispatch {
                         crate::host::devices::Devices::Refused => {
                             let refusal = crate::tools::contract::Refusal::new(
                                 "device_not_authorized",
-                                "这台电脑不属于本轮的请求者，未执行",
+                                "本轮无法使用指定设备，操作没有产生效果。请用 get_tasks(agents={}) 查看可用设备。如果自己的设备未列出，请在 Yuki Desktop 中重新连接。",
                             );
                             return crate::tools::refuse(store, exec, actor, id, &refusal).await;
                         }
@@ -413,6 +413,32 @@ impl Dispatch {
                     }
                 }
                 if provider.is_some() || cfg.binding_endpoint.is_some() {
+                    // media.open serves a cached original. A manual copy can be the first
+                    // consumer of a chat attachment and must not require a model inspection.
+                    if method == Method::Copy
+                        && state == "intent"
+                        && let Some(plugin) = provider.as_deref()
+                        && let (Some(event), Some(slot)) = (
+                            wire["media"]["event"].as_i64(),
+                            wire["media"]["slot"].as_i64(),
+                        )
+                        && sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS(SELECT 1 FROM host_installations i,json_each(i.grants) g
+                             WHERE i.plugin=? AND i.online AND g.value='media.open')",
+                        )
+                        .bind(plugin)
+                        .fetch_one(store.readers())
+                        .await?
+                        && let Err(error) =
+                            crate::media::acquire(store, &hub, exec, actor, event, slot, None).await
+                    {
+                        let unavailable = crate::tools::contract::Refusal::new(
+                            "attachment_unavailable",
+                            "附件原件暂时取不到，未复制",
+                        );
+                        let refusal = error.downcast_ref().unwrap_or(&unavailable);
+                        return crate::tools::refuse(store, exec, actor, id, refusal).await;
+                    }
                     // A copied artifact is the version this execution may read, or nothing.
                     if let Some(artifact) = wire["media"]["artifact_id"].as_str().map(str::to_owned)
                     {
