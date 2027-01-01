@@ -989,7 +989,7 @@ mod tests {
     }
     impl Deployment {
         async fn new(name: &str) -> Self {
-            let folder = format!("yuki-secret-{name}-{}", std::process::id());
+            let folder = format!("yuki-secret-deployment-{name}-{}", std::process::id());
             let root = std::env::temp_dir().join(folder);
             for below in ["data", "now", "former"] {
                 std::fs::create_dir_all(root.join(below)).unwrap();
