@@ -91,6 +91,20 @@ class Hand:
                                              "AND x.state='completed'", key))
 
 
+def ordinary_ownership(ctx, r, turn, work, scope):
+    owner = f"{scope}: each request after the first is recorded under the admitted Work"
+    owners = []
+    for item in turn:
+        (original,), = r.d.rows("SELECT original_work_id FROM model_requests WHERE id=?", item["logical"])
+        owners.append(original)
+    ctx.equal(owner, owners, [None] + [work] * (len(turn) - 1))
+    visible = f"{scope}: Main keeps the initial activation without a Work ID or goal"
+    states = [facts(item["body"]) for item in turn]
+    ctx.equal(visible, [(state["state"], state["state_scope"], "work_id" in state, "goal" in state)
+                        for state in states], [("no_active_work", "current_activation", False, False)] * len(turn))
+    return owner, visible
+
+
 def incident(ctx, r):
     before, said = known(r), len(r.sent)
     steps = [note(f"step-{n}", f"s{n}") for n in range(1, 31)]
@@ -99,14 +113,11 @@ def incident(ctx, r):
     count, calls = owned(r, work)
     one = "a private request of 32 requests ends in the one Work the Host admitted for it, which has no goal of its own"
     ctx.equal(one, (kinds(turn), admitted, count), (["main"] * 32, ["", "completed", "host", r.said], 32))
-    contexts = [facts(fact["body"]) for fact in turn[:2]]
-    owner = "the request before the admission has no Work, and the next one is told the Work without a goal"
-    ctx.equal(owner, [(told["state"], told.get("work_id"), told.get("goal")) for told in contexts],
-              [("no_active_work", None, None), ("active", work, "")])
+    owner, visible = ordinary_ownership(ctx, r, turn, work, "private")
     effects = "its 31 calls each ran once, and one message was sent"
     ctx.equal(effects, ([call for call, _, _ in calls], {state for _, _, state in calls}, r.sent[said:]),
               ([f"s{n}" for n in range(1, 31)] + ["deliver"], {"confirmed"}, [(None, "报告已经传到电脑上了")]))
-    ctx.witness(FILE + "test_incident_private_execution_beyond_24_requests_completes_in_host_work", one, owner, effects)
+    ctx.witness(FILE + "test_incident_private_execution_beyond_24_requests_completes_in_host_work", one, owner, visible, effects)
 
 
 def incident_in_a_group(ctx, r):
@@ -119,10 +130,8 @@ def incident_in_a_group(ctx, r):
     one = "a group request said to the Bot runs its 28 requests in the one Work the Host admitted for it"
     ctx.equal(one, (kinds(turn), [row[1:] for row in works], count, len(calls), r.sent[said:]),
               (["main"] * 28, [("", "completed", "host", r.said)], 28, 27, [(r.group, "完成")]))
-    told = [facts(fact["body"]).get("work_id") for fact in turn]
-    ctx.equal("every request after the first is told that Work", told, [None] + [works[0][0]] * 27)
-    ctx.witness(FILE + "test_group_direct_turn_is_admitted_and_runs_beyond_24", one,
-                "every request after the first is told that Work")
+    owner, visible = ordinary_ownership(ctx, r, turn, works[0][0], "group")
+    ctx.witness(FILE + "test_group_direct_turn_is_admitted_and_runs_beyond_24", one, owner, visible)
 
 
 def batch(ctx, r):

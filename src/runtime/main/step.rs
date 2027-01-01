@@ -376,16 +376,31 @@ pub async fn prepare(
             return Ok(Value::Null);
         }
         if crate::work::bound(conn, exec).await?.is_some() {
+            // Always check the Work lease. Host admission owns the effects and compaction,
+            // but leaves Main's initial activation intact (turn_execution._finalize_initial_layout).
             let mut state = crate::work::context(conn, exec).await?;
+            let ordinary = state["kind"] == "accept"
+                && state["goal"] == ""
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM work_accept_sources WHERE work=? AND admission='host')",
+                )
+                .bind(state["work_id"].as_str())
+                .fetch_one(&mut *conn)
+                .await?;
             let (inbox, last) = crate::work::private_input(conn, exec).await?;
             private = last;
-            if !inbox.is_empty() {
-                state["private_inbox"] = json!(inbox);
+            if !ordinary || !inbox.is_empty() {
+                if ordinary {
+                    state = json!({"state":"no_active_work","state_scope":"current_activation"});
+                }
+                if !inbox.is_empty() {
+                    state["private_inbox"] = json!(inbox);
+                }
+                p.user(
+                    &mut body,
+                    &format!("\n\n<runtime_context>\n{state}\n</runtime_context>\n\n"),
+                )?;
             }
-            p.user(
-                &mut body,
-                &format!("\n\n<runtime_context>\n{state}\n</runtime_context>\n\n"),
-            )?;
         }
         observed = super::observed::read(conn, exec, zone).await?;
         for line in

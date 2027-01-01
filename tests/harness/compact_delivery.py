@@ -80,9 +80,7 @@ def delivered(ctx, r, case):
 
 
 def beside_a_wait(ctx, r):
-    """A Work waits in the group while an ordinary turn there is compacted: the compaction is told whose request it is.
-    Upstream's later requests of that turn still say no Work is active, and these name the one the Host admitted, so
-    the upstream test is not witnessed here."""
+    """Ordinary Main keeps its initial activation while private compaction follows the admitted Work."""
     r.group += 1
     r.trigger(FAR)
     before, goal = known(r), "BACKGROUND_ONLY: monitor astronomy updates after the timer."
@@ -100,18 +98,33 @@ def beside_a_wait(ctx, r):
     turn = r.turn(question, script(send(ANSWER, "ordinary-original-send"), (
         "read_chat", {"limit": 1, "query": "explain fanout"}, "ordinary-followup-read"), "NO_REPLY"), r.group,
         private=summary)
-    ctx.equal("a long send its turn has seen is compacted in private", (kinds(turn), facts(turn[0]["body"])["state"]),
-              (["main", "main", "execution_compact", "main"], "no_active_work"))
-    (ordinary, name, *_), = [row for row in new_works(r, before) if row[0] != waiting]
+    layout = "a long send its turn has seen is compacted in private"
+    ctx.equal(layout, kinds(turn), ["main", "main", "execution_compact", "main"])
+    (ordinary, name, status, admission, source), = [row for row in new_works(r, before) if row[0] != waiting]
     line = turn[2]["body"]["messages"][-1]["content"].rsplit("\n", 1)[-1]
     (event,), = r.d.rows("SELECT id FROM events WHERE source_key=?", r.said)
-    ctx.equal("the compaction is told the turn's own Work and message, and not the Work that waits beside it",
-              json.loads(line[line.index("{"):]),
+    focus = "private compaction receives the admitted Work and the ordinary message"
+    ctx.equal(focus, json.loads(line[line.index("{"):]),
               {"current_work": {"id": ordinary, "goal": name}, "source_event_id": event})
-    ctx.equal("the request after it has the question, the summary and the round it has not seen",
-              (name, says(turn[3]["body"], question), says(turn[3]["body"], summary),
-               "ordinary-followup-read" in results(turn[3]["body"])), ("", True, True, True))
-    ctx.equal("the Work that waits is left as it was", background(), left)
+    context = "every ordinary Main retains its activation and original question across compaction"
+    main = [item["body"] for item in turn if item["kind"] == "main"]
+    ctx.equal(context, [(state["state"], state["state_scope"], "work_id" in state, says(body, question))
+                        for body in main for state in [facts(body)]],
+              [("no_active_work", "current_activation", False, True)] * 3)
+    binding = "the read admits the turn before compaction and subsequent Main retains that Work"
+    ctx.equal(binding, [r.d.rows("SELECT original_work_id FROM model_requests WHERE id=?", item["logical"])
+                        for item in turn], [[(None,)], [(None,)], [(ordinary,)], [(ordinary,)]])
+    owner = "the ordinary Work owns the two calls and finishes without adopting the summary goal"
+    ctx.equal(owner, (name, status, admission, source, [call for call, _, _ in owned(r, ordinary)[1]]),
+              ("", "completed", "host", r.said, ["ordinary-original-send", "ordinary-followup-read"]))
+    retained = "the request after compaction keeps the summary and the round it has not seen"
+    ctx.equal(retained, (says(turn[3]["body"], summary), "ordinary-followup-read" in results(turn[3]["body"])),
+              (True, True))
+    separate = "the Work that waits is left as it was"
+    ctx.equal(separate, background(), left)
+    ctx.witness("tests/integration/test_compact_delivery_e2e.py::"
+                "test_ordinary_compact_keeps_its_goal_beside_real_waiting_work",
+                layout, focus, context, binding, owner, retained, separate)
 
 
 @contextmanager
