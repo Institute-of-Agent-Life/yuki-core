@@ -106,7 +106,9 @@ pub(super) async fn read(
             }
         }
         for batch in asking.chunks(BATCH_SIZE) {
-            let answers = batch.iter().map(|&(_, locator)| hub.forward(&stage, locator));
+            let answers = batch
+                .iter()
+                .map(|&(_, locator)| hub.forward(&stage, locator));
             for (&(segment, locator), answer) in batch.iter().zip(join_all(answers).await) {
                 match answer {
                     Ok(nodes) => found.push((segment, locator, nodes)),
