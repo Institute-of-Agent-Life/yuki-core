@@ -1,6 +1,6 @@
 """W17 E61/E62 deployment, environment and command-line items, offline in one container.
 
-python3 -B ci/w17_deploy.py --preparation --out artifacts/ci/w17-deploy-01
+python3 -B ci/w17_deploy.py --upstream YUKI --preparation --out artifacts/ci/w17-deploy-01
 
 The Mac packs committed sources, the locked upstream files and hash-pinned wheels. The guest builds
 the candidate Host and deployment bundle, runs them, and compares each item with upstream 704dd0bb.
@@ -122,7 +122,7 @@ def launch():
     p.add_argument("--core", type=Path, default=win.ROOT.parent / "core-main-final186")
     p.add_argument("--desk", type=Path, default=win.ROOT.parent / "desk-main-044-locked")
     p.add_argument("--ext", type=Path, default=win.ROOT.parent / "ext-main-046-check")
-    p.add_argument("--upstream", type=Path, default=Path("/private/tmp/ymain.5swy2x3o/upstream"))
+    p.add_argument("--upstream", type=Path, required=True)
     p.add_argument("--items", type=Path,
                    default=Path.home() / ".yuki-v41/operator/evidence/nodes/deploy-items.json")
     p.add_argument("--preparation", action="store_true")
@@ -1231,48 +1231,95 @@ def connector_items(ledger, commands, host, person, url, work):
 
 # ---- what the candidate does not have -------------------------------------------------------
 
-def absent_commands(ledger, commands, yuki, interfaces):
-    """Run every upstream command path on both candidate programs named yuki."""
-    folder = commands.work / "absent"
+def initialize_items(ledger, commands, yuki, interfaces):
+    """Use a fresh, stopped Host. Check the persisted character independently of the CLI output."""
+    folder = commands.work / "initialize"
     folder.mkdir()
-    present = {"yuki client", "yuki acp", "yuki render-snowluma-config", "yuki setup"}
+    data = folder / "data"
+    env = dict(YUKI_CORE_BIN=str(yuki), YUKI_CORE_DATA=str(data))
+
+    def initialize(*args):
+        done = commands.call("yuki", "init-db", *args, env=env, cwd=folder)
+        check(done.returncode == 0, "init-db failed in the isolated deployment")
+        return done.stdout
+
+    spec = interfaces["commands"]["yuki init-db"]
+    candidate = ["ext:plugins/client/python/yuki/deployment_cli.py", "core:src/main.rs",
+                 "core:src/operator/domain/character.rs"]
+    output = initialize()
+    database = data / "core.sqlite"
+    check(not output.strip() and database.is_file() and (data / "yuki.toml").is_file(),
+          "bare init-db must initialize an empty directory silently")
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        check(db.execute("PRAGMA quick_check").fetchall() == [("ok",)] and
+              db.execute("SELECT count(*) FROM core_meta").fetchone() is not None, "unusable initialized database")
+    ledger.prove("cli/yuki init-db", given="empty directory", candidate=candidate,
+                 actual=dict(stdout=output.decode(), database="ok"), expected=dict(stdout="", database="ok"),
+                 scope="Python CLI and Rust Host create a readable migrated SQLite store", upstream=[spec["source"]])
+
+    first = json.loads(initialize("--character-name", "小雪"))
+    second = json.loads(initialize("--character-name", "另一個"))
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        stored = json.loads(db.execute("SELECT value FROM core_meta WHERE key='character-profile'").fetchone()[0])
+    fields = ("id", "display_name", "revision", "avatar_revision")
+    check(first == second == {name: stored[name] for name in fields} and first["id"]
+          and first["display_name"] == "小雪", "init-db did not preserve the original character")
+    ledger.prove("arg/yuki init-db/--character-name", given=["小雪", "另一個"], candidate=candidate,
+                 actual=[first["display_name"], second["display_name"], stored["display_name"]],
+                 expected=["小雪"] * 3, scope="first assignment, second invocation and durable profile agree",
+                 upstream=[spec["source"], spec["arguments"][0]["source"]])
+
+
+def command_items(ledger, commands, yuki, interfaces):
+    """Probe parser paths without executing management operations. Help alone is never acceptance."""
+    folder = commands.work / "commands"
+    folder.mkdir()
+    present = {"yuki client", "yuki acp", "yuki render-snowluma-config", "yuki setup", "yuki init-db"}
     wanted = {name: spec for name, spec in interfaces["commands"].items()
               if name.startswith("yuki ") and not any(name == p or name.startswith(p + " ") for p in present)}
 
     def attempt(name):
-        words = name.split()[1:]
-        python, rust = commands.call("yuki", *words, cwd=folder), run([yuki, *words], cwd=folder)
-        return dict(python=dict(exit=python.returncode, unknown=b"invalid choice" in python.stderr),
-                    rust=dict(exit=rust.returncode, unknown=b"unrecognized subcommand" in rust.stderr))
+        words = [*name.split()[1:], "--help"]
+        python = commands.call("yuki", *words, cwd=folder)
+        rust = run([yuki, *words], cwd=folder)
+        return dict(python=dict(exit=python.returncode, unknown=b"invalid choice" in python.stderr,
+                                help=b"usage:" in python.stdout.lower()),
+                    rust=dict(exit=rust.returncode, unknown=b"unrecognized subcommand" in rust.stderr,
+                              help=b"usage:" in rust.stdout.lower()))
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = dict(zip(wanted, pool.map(attempt, wanted)))
-    refused = dict(exit=2, unknown=True)
+    refused = dict(exit=2, unknown=True, help=False)
+    recognized = dict(exit=0, unknown=False, help=True)
     for name, result in results.items():
-        check(result == dict(python=refused, rust=refused), "candidate now recognizes " + name)
+        check(all(value in (refused, recognized) for value in result.values()), "unexpected CLI probe: " + name)
         spec = wanted[name]
-        root = name.split()[1]
         entries = ["cli/" + name] if spec["leaf"] else []
         entries += [item for item in ledger.items if item.startswith("arg/" + name + "/")]
+        programs = [program for program, value in result.items() if value == recognized]
         for item in entries:
-            ledger.lack(item, given=name, actual=result, expected="command accepted", upstream=[spec["source"]],
-                        candidate=["ext:plugins/client/python/yuki/__main__.py:8", "core:src/main.rs:42"],
-                        reason=f"neither candidate yuki program has the {root} command")
+            if programs:
+                ledger.pend(item, f"{name} recognized by {', '.join(programs)}; behavior not exercised")
+            else:
+                ledger.lack(item, given=name + " --help", actual=result, expected="command accepted",
+                            upstream=[spec["source"]], candidate=["ext:plugins/client/python/yuki/__main__.py",
+                            "core:src/main.rs"], reason=f"neither candidate yuki parser recognizes {name}")
+
+    # The Python entry point delegates these actions to yuki-setup. The bare Rust Host's
+    # snowluma-only parser cannot establish which of them the deployment program implements.
     actions = {"configure", "validate", "apply-pending", "verify", "environment-check", "desktop-configure",
                "desktop-pair", "provider-presets", "platforms-migrate"}
-    common = dict(candidate=["core:src/gateway/snowluma.rs:12"], upstream=["src/yuki/deployment_setup/command.py#L110-L144"])
+    setup = "arg/yuki setup/"
     for action in sorted(actions):
-        done = run([yuki, "setup", action], cwd=folder)
-        check(done.returncode == 2 and b"unrecognized subcommand" in done.stderr, "candidate now recognizes " + action)
-        for item in ("arg/yuki setup/setup_action/" + action, "arg/yuki setup/setup_action", "cli/yuki setup"):
-            ledger.lack(item, given="setup " + action, actual="unrecognized subcommand", expected="action accepted",
-                        reason="candidate setup has only the snowluma action", **common)
-    for flag, value in (("--no-color", []), ("--health-url", ["http://127.0.0.1:1"]), ("--timeout", ["1"]),
-                        ("--json", []), ("--network", []), ("--url", ["http://127.0.0.1:1"])):
-        done = run([yuki, "setup", "snowluma", "--deployment-root", folder, "--disable", flag, *value], cwd=folder)
-        check(done.returncode == 2 and b"unexpected argument" in done.stderr, "candidate now accepts " + flag)
-        ledger.lack("arg/yuki setup/" + flag, given=flag, actual="unexpected argument", expected="option accepted",
-                    reason="candidate setup does not take this option", **common)
+        # Pin an absent executable inside the empty probe directory: no setup action can run.
+        done = commands.call("yuki", "setup", action, "--help", cwd=folder,
+                             env={"YUKI_SETUP_BIN": str(folder / "unbuilt-yuki-setup")})
+        check(done.returncode == 1 and b"unbuilt-yuki-setup" in done.stderr,
+              "setup delegation not observed for " + action)
+        ledger.pend(setup + "setup_action/" + action, "forwarded to yuki-setup; action not exercised")
+    for suffix in ("setup_action", "--no-color", "--health-url", "--timeout", "--json", "--network", "--url"):
+        ledger.pend(setup + suffix, "deployment setup program not exercised for this option")
+    ledger.pend("cli/yuki setup", "only the snowluma action was exercised")
 
 
 PROFILE_ALIASES = {"LLM_BASE_URL", "LLM_MODEL", "LLM_API_KEY", "LLM_REASONING_EFFORT", "LLM_FLASH_BASE_URL",
@@ -1374,8 +1421,10 @@ def scenarios(root, source, lease):
         commands = Commands(root, work)
         with ledger.group("http environment"):
             http_items(ledger, root, commands, work)
-        with ledger.group("absent commands"):
-            absent_commands(ledger, commands, yuki, interfaces)
+        with ledger.group("init-db"):
+            initialize_items(ledger, commands, yuki, interfaces)
+        with ledger.group("command paths"):
+            command_items(ledger, commands, yuki, interfaces)
         with ledger.group("absent readers"):
             absent_readers(ledger, root, interfaces, review["items"], compose_names)
         with ledger.group("host"):
@@ -1390,12 +1439,10 @@ def scenarios(root, source, lease):
             ledger.lack("cli/yuki-bot", given="installed commands", actual=["yuki-core", "yuki"], expected="yuki-bot",
                         candidate=["core:deploy/core.Dockerfile"], upstream=["src/yuki/main.py#L183"],
                         reason="no yuki-bot command is installed, yuki-core run is the only server entry")
-        for name, line in (("YUKI_RUNTIME_UID", "scripts/start.sh#L4"),
-                           ("YUKI_CONTROL_CREDENTIAL", "src/yuki/admin_api/client.py#L18"),
-                           ("YUKI_CONTROL_OPERATOR_TOKEN", "src/yuki/deployment_setup/service.py#L154")):
-            ledger.lack("input/" + name, given=name, actual="its reader is absent", expected="read by the command",
-                        candidate=["core:src/gateway/snowluma.rs:12", "ext:plugins/client/python/yuki/__main__.py:8"],
-                        upstream=[line], reason="the candidate has no start script, environment-check or admin command")
+        for name, reader in (("YUKI_RUNTIME_UID", "tools/yuki-setup/src/deploy.rs"),
+                             ("YUKI_CONTROL_CREDENTIAL", "plugins/client/python/yuki/admin_api/client.py"),
+                             ("YUKI_CONTROL_OPERATOR_TOKEN", "tools/yuki-setup/src/deploy.rs")):
+            ledger.pend("input/" + name, f"ext:{reader} input behavior not exercised")
     guard()
     check(sha(Path(os.environ["YUKI_HOST_BINARY"]).read_bytes()) == pin["host_sha256"], "Host changed during checks")
     records = {}
