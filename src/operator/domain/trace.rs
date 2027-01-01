@@ -1,5 +1,6 @@
 //! Project original execution facts. Provider secrets and transport media are omitted.
 use super::*;
+use crate::model::answered;
 use sqlx::Row;
 
 const EXPORT_SCHEMA: &str = "yuki.trace.export/1";
@@ -98,8 +99,11 @@ async fn payload(
                 data["http_status"] = json!(row.try_get::<Option<i64>, _>("status_code")?);
             }
         }
+        "turn_end" => data["result"] = ended(db, execution).await?,
         _ => (),
     }
+    // The answer of /ai link holds its code until it is sent.
+    crate::commands::secrets::kept(&mut data);
     let mut paths = Vec::new();
     let mut data = redact(&data, "$", &mut paths, 0, false);
     // Bound independent sections so a large tool declaration never hides a small response.
@@ -119,6 +123,76 @@ async fn payload(
         return Ok(None);
     }
     Ok(Some(value))
+}
+
+/// What a turn came to: its counts, how its Work stood when it ended, and whether it ended with words of its own.
+/// The words are not told. A turn that failed is no `completed` execution and has no such entry, so `outcome`,
+/// which upstream fills for a failure, is always null here.
+async fn ended(db: &mut SqliteConnection, execution: &str) -> Result<Value> {
+    let row = sqlx::query(
+        "SELECT t.result,coalesce((SELECT work FROM work_runs WHERE execution=x.id),x.work_id) AS work,
+          (SELECT p.kind FROM work_proposals p WHERE p.execution=x.id AND p.logical=(SELECT m.id FROM model_requests m
+            JOIN activations a ON a.id=m.activation WHERE a.execution=x.id ORDER BY m.rowid DESC LIMIT 1)
+            ORDER BY p.rowid DESC LIMIT 1) AS proposed,
+          x.work_id IS NOT NULL OR EXISTS(SELECT 1 FROM work_runs w WHERE w.execution=x.id) AS worked,
+          (SELECT count(*) FROM model_requests m JOIN activations a ON a.id=m.activation WHERE a.execution=x.id) AS requests,
+          (SELECT coalesce(sum(charged),0) FROM tool_charges WHERE execution=x.id) AS calls,
+          (SELECT count(*) FROM operations o LEFT JOIN social_parts p ON p.namespace=o.namespace AND p.operation_id=o.operation_id
+            WHERE o.namespace=x.id AND o.target='send' AND o.parent IS NULL AND coalesce(p.state,o.state)='confirmed') AS sent
+         FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.id=?",
+    )
+    .bind(execution)
+    .fetch_one(&mut *db)
+    .await?;
+    let result: Value = row
+        .try_get::<Option<&str>, _>("result")?
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or(Value::Null);
+    let text = [&result, &result["content"], &result["text"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    // What the turn itself decided about its Work; its last words alone decide nothing that is told here.
+    let state = match row.try_get::<Option<&str>, _>("proposed")? {
+        _ if result["wait_id"].is_string() => Some("waiting_external"),
+        _ if result["suspended"].is_string() => Some("suspended"),
+        Some("need_input") => Some("waiting_user"),
+        other => other,
+    };
+    let (mut status, mut searches, mut pages) = ("completed", 0, 0);
+    if state.is_none() {
+        let answers: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT p.response,m.native_tools FROM model_attempts p JOIN model_requests m ON m.id=p.logical
+             JOIN activations a ON a.id=m.activation
+             WHERE a.execution=? AND p.response IS NOT NULL AND p.state IN('response','paired') ORDER BY m.rowid,p.ordinal",
+        )
+        .bind(execution)
+        .fetch_all(db)
+        .await?;
+        for (raw, native) in &answers {
+            let (made, cited) = answered::counted(raw, *native);
+            searches += made;
+            pages += cited;
+        }
+        if answers
+            .last()
+            .is_some_and(|(raw, _)| answered::incomplete(raw).is_some())
+        {
+            status = "incomplete";
+        }
+    }
+    // A question to the person and a wait are no final text.
+    let silent = !matches!(state, None | Some("completed"))
+        || text.is_empty()
+        || (text == "NO_REPLY" && !row.try_get::<bool, _>("worked")?);
+    Ok(json!({"tool_calls_used":row.try_get::<i64,_>("calls")?,
+        "model_requests":row.try_get::<i64,_>("requests")?,
+        "messages_sent":row.try_get::<i64,_>("sent")?,"has_final_text":!silent,
+        "response_status":status,"suppress_delivery":state.is_some(),"work_state":state,
+        "work_id":row.try_get::<Option<&str>,_>("work")?,"outcome":null,
+        "native_tool_event_count":searches,"citation_count":pages}))
 }
 pub(super) async fn read(
     db: &mut SqliteConnection,
@@ -364,6 +438,32 @@ pub(crate) async fn authorize_artifact(
         config::person_access(actor.to_owned(), admin, "control.execution.content.read")?;
     }
     Ok(())
+}
+
+/// Entries already kept follow a changed time as new ones do.
+pub(crate) async fn retain(conn: &mut SqliteConnection, days: Option<i64>) -> Result<Value> {
+    let before: Option<i64> = sqlx::query_scalar("SELECT days FROM control_trace_retention")
+        .fetch_optional(&mut *conn)
+        .await?;
+    if before != days {
+        sqlx::query("DELETE FROM control_trace_retention")
+            .execute(&mut *conn)
+            .await?;
+        if let Some(days) = days {
+            sqlx::query("INSERT INTO control_trace_retention(id,days) VALUES(1,?)")
+                .bind(days)
+                .execute(&mut *conn)
+                .await?;
+        }
+        sqlx::query("UPDATE control_trace_entries SET expires=created+86400*?")
+            .bind(days.unwrap_or(30))
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("DELETE FROM control_trace_entries WHERE expires<=unixepoch()")
+            .execute(conn)
+            .await?;
+    }
+    Ok(Value::Null)
 }
 
 #[cfg(test)]

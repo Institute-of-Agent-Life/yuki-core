@@ -1,0 +1,2802 @@
+[
+ {
+  "key": "storage.protocol_total_max_bytes",
+  "display_name": "协议对象总容量（字节）",
+  "description": "全局物理存储政策，下一次协议检查点准备生效；不改变模型窗口或触发语义压缩。降低容量不删除已有对象，仅暂停超限的新对象发布。单件上限不得超过总额。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "work_protocol_total_max_bytes"
+  ],
+  "category": "storage",
+  "default": "2147483648"
+ },
+ {
+  "key": "storage.protocol_object_max_bytes",
+  "display_name": "协议对象单件上限（字节）",
+  "description": "全局物理存储政策，下一次协议检查点准备生效；不改变模型窗口或触发语义压缩。降低容量不删除已有对象，仅暂停超限的新对象发布。单件上限不得超过总额。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "work_protocol_object_max_bytes"
+  ],
+  "category": "storage",
+  "default": "67108864"
+ },
+ {
+  "key": "storage.protocol_disk_reserve_bytes",
+  "display_name": "协议存储磁盘预留（字节）",
+  "description": "全局物理存储政策，下一次协议检查点准备生效；不改变模型窗口或触发语义压缩。降低容量不删除已有对象，仅暂停超限的新对象发布。单件上限不得超过总额。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "work_protocol_disk_reserve_bytes"
+  ],
+  "category": "storage",
+  "default": "67108864"
+ },
+ {
+  "key": "watchdog.check_interval_seconds",
+  "display_name": "看门狗检查间隔（秒）",
+  "description": "只读事实检查的节奏，也是一批新问题的合并窗口；0 关闭看门狗。只是汇报节奏，不改变任何执行。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "watchdog_check_interval_seconds"
+  ],
+  "category": "watchdog",
+  "default": "300.0"
+ },
+ {
+  "key": "watchdog.no_progress_seconds",
+  "display_name": "看门狗无进展间隔（秒）",
+  "description": "一个卡住状态持续多久才告诉主人；问题清除后在此间隔内重现视为同一次出现。只是汇报节奏，不是完成或失败的判据。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "watchdog_no_progress_seconds"
+  ],
+  "category": "watchdog",
+  "default": "900.0"
+ },
+ {
+  "key": "watchdog.notify_min_interval_seconds",
+  "display_name": "看门狗每人通知最小间隔（秒）",
+  "description": "同一人两次主动私聊激活（含重试）之间至少相隔的秒数；期间的新问题合并到下一次。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "watchdog_notify_min_interval_seconds"
+  ],
+  "category": "watchdog",
+  "default": "1800.0"
+ },
+ {
+  "key": "watchdog.protocol_storage_warn_ratio",
+  "display_name": "协议存储预警比例",
+  "description": "协议存储用量达到总容量的该比例时提醒一次；只是汇报，不改变准入。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "watchdog_protocol_storage_warn_ratio"
+  ],
+  "category": "watchdog",
+  "default": "0.8"
+ },
+ {
+  "key": "context.compact_trigger_tokens",
+  "display_name": "自动 Compact 触发水位（tokens）",
+  "description": "聊天与 Work 共用的自动 Compact 触发水位；模型实际输入和联合窗口容量由 Profile 声明。",
+  "aliases": [
+   "压缩阈值",
+   "自动压缩"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "context_compact_trigger_tokens"
+  ],
+  "category": "context",
+  "default": "96000"
+ },
+ {
+  "key": "memory.retrieval_enabled",
+  "display_name": "查询驱动记忆检索",
+  "description": "是否按当前问题检索相关 Memory V2 事实。关闭时仅加载有界当前主体事实。",
+  "aliases": [
+   "记忆检索"
+  ],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_retrieval_enabled"
+  ],
+  "category": "memory",
+  "default": "true"
+ },
+ {
+  "key": "memory.lexical_candidate_limit",
+  "display_name": "记忆词法候选上限",
+  "description": "每个实体从 FTS 派生索引读取的最大候选数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_lexical_candidate_limit"
+  ],
+  "category": "memory",
+  "default": "50"
+ },
+ {
+  "key": "memory.context_limit_per_entity",
+  "display_name": "每实体记忆上下文上限",
+  "description": "普通相关检索中每个实体块最多选择的事实数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_context_limit_per_entity"
+  ],
+  "category": "memory",
+  "default": "4"
+ },
+ {
+  "key": "memory.overview_limit_per_entity",
+  "display_name": "每实体记忆概览上限",
+  "description": "明确询问记忆概览时每个实体块最多选择的事实数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_overview_limit_per_entity"
+  ],
+  "category": "memory",
+  "default": "10"
+ },
+ {
+  "key": "memory.query_term_limit",
+  "display_name": "记忆查询每批词数",
+  "description": "FTS 每批处理的词项数，所有词都会参与查询。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_query_term_limit"
+  ],
+  "category": "memory",
+  "default": "12"
+ },
+ {
+  "key": "memory.semantic_enabled",
+  "display_name": "记忆语义检索",
+  "description": "是否在身份硬过滤范围内使用当前 Embedding Profile，并与 FTS 融合。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_semantic_enabled"
+  ],
+  "category": "memory",
+  "default": "true"
+ },
+ {
+  "key": "memory.semantic_candidate_limit",
+  "display_name": "记忆语义候选上限",
+  "description": "每个实体完成 SQL 身份过滤后最多保留的语义候选数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_semantic_candidate_limit"
+  ],
+  "category": "memory",
+  "default": "50"
+ },
+ {
+  "key": "memory.hybrid_lexical_weight",
+  "display_name": "记忆词法融合权重",
+  "description": "RRF 中 FTS 词法候选的权重。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_hybrid_lexical_weight"
+  ],
+  "category": "memory",
+  "default": "1.0"
+ },
+ {
+  "key": "memory.hybrid_semantic_weight",
+  "display_name": "记忆语义融合权重",
+  "description": "RRF 中 Embedding 语义候选的权重。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_hybrid_semantic_weight"
+  ],
+  "category": "memory",
+  "default": "1.0"
+ },
+ {
+  "key": "memory.hybrid_rrf_k",
+  "display_name": "记忆 RRF 平滑常数",
+  "description": "词法和语义候选 Reciprocal Rank Fusion 的稳定平滑常数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_hybrid_rrf_k"
+  ],
+  "category": "memory",
+  "default": "60"
+ },
+ {
+  "key": "memory.maintenance_enabled",
+  "display_name": "记忆生命周期维护",
+  "description": "是否运行只改变事实状态的本地维护 Worker。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_maintenance_enabled"
+  ],
+  "category": "memory",
+  "default": "true"
+ },
+ {
+  "key": "memory.maintenance_interval_seconds",
+  "display_name": "记忆维护间隔",
+  "description": "生命周期维护 Worker 的扫描间隔秒数。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_maintenance_interval_seconds"
+  ],
+  "category": "memory",
+  "default": "300.0"
+ },
+ {
+  "key": "memory.maintenance_batch_limit",
+  "display_name": "记忆维护批量",
+  "description": "单次生命周期维护最多处理的事实数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_maintenance_batch_limit"
+  ],
+  "category": "memory",
+  "default": "100"
+ },
+ {
+  "key": "memory.skill_directory_seats",
+  "display_name": "技能目录名额",
+  "description": "提示词里的技能目录最多列多少个技能，内置和固定的不会因为名额离开。满了先让从没用过的退役，再让最久没用的退役。每日整理结束时按它重排。",
+  "aliases": [
+   "技能目录条数",
+   "技能名额"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_skill_directory_seats"
+  ],
+  "category": "memory",
+  "default": "30"
+ },
+ {
+  "key": "context.local_event_limit",
+  "display_name": "近期本地事件数量",
+  "description": "主 Agent 每轮读取近期本地事件的资源上限；语义窗口和压缩水位按 token 热配置计算。",
+  "aliases": [
+   "上下文消息数量",
+   "近期聊天条数"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "local_context_event_limit"
+  ],
+  "category": "context",
+  "default": "2048"
+ },
+ {
+  "key": "reply.delay_min_seconds",
+  "display_name": "连续消息最短延迟",
+  "description": "连续发送 QQ 消息之间的最短随机等待秒数。",
+  "aliases": [
+   "消息最短延迟"
+  ],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "daily_chat_message_delay_min_seconds"
+  ],
+  "category": "reply",
+  "default": "1.0"
+ },
+ {
+  "key": "reply.delay_max_seconds",
+  "display_name": "连续消息最长延迟",
+  "description": "连续发送 QQ 消息之间的最长随机等待秒数。",
+  "aliases": [
+   "消息最长延迟"
+  ],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "daily_chat_message_delay_max_seconds"
+  ],
+  "category": "reply",
+  "default": "2.0"
+ },
+ {
+  "key": "reply.max_qq_message_chars",
+  "display_name": "单条 QQ 消息字符上限",
+  "description": "发送前对超长文本做最终切分的字符数。",
+  "aliases": [
+   "QQ消息长度"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "max_qq_message_chars"
+  ],
+  "category": "reply",
+  "default": "1800"
+ },
+ {
+  "key": "agent.tool_result_max_characters",
+  "display_name": "普通工具结果字符上限",
+  "description": "普通 Agent 单个工具结果回传模型前的字符上限。",
+  "aliases": [
+   "工具结果长度"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "agent_tool_result_max_characters"
+  ],
+  "category": "agent",
+  "default": "64000"
+ },
+ {
+  "key": "web.search_max_results",
+  "display_name": "联网搜索结果上限",
+  "description": "单次联网搜索最多请求的候选结果数。",
+  "aliases": [
+   "搜索结果数量"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "web_search_max_results"
+  ],
+  "category": "web",
+  "default": "5"
+ },
+ {
+  "key": "vision.max_images_per_turn",
+  "display_name": "每轮视觉图片上限",
+  "description": "每轮最多选择并分析的当前消息或回复图片数量。",
+  "aliases": [
+   "视觉图片上限",
+   "每轮图片数量"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_max_images_per_turn"
+  ],
+  "category": "vision",
+  "default": "5"
+ },
+ {
+  "key": "vision.max_frames_per_turn",
+  "display_name": "每轮视觉总帧数上限",
+  "description": "一次请求里静态图片、动态图片和视频采样合计允许发送的帧数；工具看过的旧图超限时一次放掉较旧的一半。",
+  "aliases": [
+   "视觉总帧数"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_max_frames_per_turn"
+  ],
+  "category": "vision",
+  "default": "32"
+ },
+ {
+  "key": "vision.video_max_download_bytes",
+  "display_name": "视频下载字节上限",
+  "description": "单个视频的下载预算，不改变普通图片下载限制或处理后帧预算。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_video_max_download_bytes"
+  ],
+  "category": "vision",
+  "default": "209715200"
+ },
+ {
+  "key": "vision.video_max_duration_seconds",
+  "display_name": "视频时长上限",
+  "description": "可读取视频的最长秒数；下载、帧数和处理超时仍独立限制。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_video_max_duration_seconds"
+  ],
+  "category": "vision",
+  "default": "600"
+ },
+ {
+  "key": "vision.video_sample_interval_seconds",
+  "display_name": "视频采样间隔",
+  "description": "按时长和期望间隔计算帧数；达到预算后均匀覆盖视频首尾。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_video_sample_interval_seconds"
+  ],
+  "category": "vision",
+  "default": "5"
+ },
+ {
+  "key": "vision.video_max_frames",
+  "display_name": "单视频采样帧数上限",
+  "description": "单个视频的最大采样帧数，仍受每轮视觉总帧数和字节预算限制。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_video_max_frames"
+  ],
+  "category": "vision",
+  "default": "16"
+ },
+ {
+  "key": "vision.gif_max_frames",
+  "display_name": "单张动态图片抽帧上限",
+  "description": "每张 GIF 或动态 WEBP 最多均匀抽取的帧数。",
+  "aliases": [
+   "GIF抽帧上限",
+   "动态图片帧数"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_gif_max_frames"
+  ],
+  "category": "vision",
+  "default": "8"
+ },
+ {
+  "key": "vision.thinking_enabled",
+  "display_name": "视觉动态思考开关",
+  "description": "是否向视觉模型请求启用思考；Provider 按当前 profile 支持的格式发送。",
+  "aliases": [
+   "识图思考",
+   "视觉深度思考"
+  ],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_thinking_enabled"
+  ],
+  "category": "vision",
+  "default": "true"
+ },
+ {
+  "key": "vision.thinking_budget",
+  "display_name": "视觉思考预算",
+  "description": "每次视觉深度思考允许使用的最大推理 Token 数。",
+  "aliases": [
+   "识图思考长度"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_thinking_budget"
+  ],
+  "category": "vision",
+  "default": "6144"
+ },
+ {
+  "key": "vision.per_user_requests_per_minute",
+  "display_name": "每用户视觉请求频率",
+  "description": "每位用户每分钟允许触发的视觉消息请求数量。",
+  "aliases": [
+   "用户视觉限流"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_per_user_requests_per_minute"
+  ],
+  "category": "vision",
+  "default": "20"
+ },
+ {
+  "key": "vision.per_group_requests_per_minute",
+  "display_name": "每群视觉请求频率",
+  "description": "每个群每分钟允许触发的视觉消息请求数量。",
+  "aliases": [
+   "群视觉限流"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_per_group_requests_per_minute"
+  ],
+  "category": "vision",
+  "default": "60"
+ },
+ {
+  "key": "reply.hard_max_messages",
+  "display_name": "回复消息硬上限",
+  "description": "按行分条时一次发送最多合成的消息数；超过单条字符上限的长文仍按长度继续分条。",
+  "aliases": [
+   "单轮发送硬上限",
+   "单轮消息上限"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group",
+   "user"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "reply_hard_max_messages"
+  ],
+  "category": "reply",
+  "default": "10"
+ },
+ {
+  "key": "conversation.auto_reply_enabled",
+  "display_name": "自动接话",
+  "description": "允许新的群聊开放接话、持续接话和语义邀请；原 Work、明确呼叫与定时安排不受此开关影响。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "conversation_auto_reply_enabled"
+  ],
+  "category": "conversation",
+  "default": "true"
+ },
+ {
+  "key": "conversation.proactive_wakeup_enabled",
+  "display_name": "主动唤醒",
+  "description": "允许 SELF 新的无消息苏醒；原 run、Work 和定时安排不受此开关影响。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "conversation_proactive_wakeup_enabled"
+  ],
+  "category": "conversation",
+  "default": "true"
+ },
+ {
+  "key": "conversation.self_wakeup_interval_seconds",
+  "display_name": "SELF 定时唤醒间隔（秒）",
+  "description": "按这个节奏让 SELF 在每位超级管理员已设主动路由的私聊里醒一次，与其他自主唤醒同一条执行链；0 关闭。同样受 SELF 总开关与主动唤醒开关约束，不看群热度和语义参与开关。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "conversation_self_wakeup_interval_seconds"
+  ],
+  "category": "conversation",
+  "default": "0.0"
+ },
+ {
+  "key": "conversation.autonomous_enabled",
+  "display_name": "群聊自主参与",
+  "description": "SELF 新机会总开关；须同时满足 Space 自主资格。普通原 Work 与定时安排保持原路径。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "conversation_autonomous_enabled"
+  ],
+  "category": "conversation",
+  "default": "true"
+ },
+ {
+  "key": "conversation.semantic_participation_enabled",
+  "display_name": "语义参与控制器",
+  "description": "开启 Jev 语义参与。关闭后停止群自主提议，开放群仍按普通接话设置处理。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "conversation_semantic_participation_enabled"
+  ],
+  "category": "conversation",
+  "default": "false"
+ },
+ {
+  "key": "conversation.autonomous_debounce_seconds",
+  "display_name": "群聊接话去抖",
+  "description": "合并尚未开始的开放群聊与续聊机会；原 Work 输入与明确邀请即时尝试。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "conversation_autonomous_debounce_seconds"
+  ],
+  "category": "conversation",
+  "default": "3.0"
+ },
+ {
+  "key": "conversation.interrupt_autonomous_on_new_message",
+  "display_name": "新消息中断自主轮次",
+  "description": "群内新消息是否中断旧的自主轮次和未发送回复。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global",
+   "group"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "conversation_interrupt_autonomous_on_new_message"
+  ],
+  "category": "conversation",
+  "default": "true"
+ },
+ {
+  "key": "plugins.hook_timeout_seconds",
+  "display_name": "插件 Hook 超时",
+  "description": "单个插件事件 Hook 的最长执行秒数。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "plugin_hook_timeout_seconds"
+  ],
+  "category": "plugins",
+  "default": "3.0"
+ },
+ {
+  "key": "plugins.enabled",
+  "display_name": "外部插件系统",
+  "description": "重启后是否发现和启动已批准的本地插件。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "plugin_system_enabled"
+  ],
+  "category": "plugins",
+  "default": "false"
+ },
+ {
+  "key": "plugins.directory",
+  "display_name": "插件目录",
+  "description": "重启后扫描的本地可信插件目录。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "plugin_directory"
+  ],
+  "category": "plugins",
+  "default": "plugins"
+ },
+ {
+  "key": "web.source_retention_days",
+  "display_name": "联网来源保留天数",
+  "description": "之后运行的清理任务使用的新保留天数。",
+  "aliases": [
+   "来源保留时间"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "future_only",
+  "sensitive": false,
+  "settings_fields": [
+   "web_source_retention_days"
+  ],
+  "category": "web",
+  "default": "7"
+ },
+ {
+  "key": "vision.analysis_retention_days",
+  "display_name": "视觉分析缓存保留天数",
+  "description": "之后执行的清理任务使用的新视觉分析缓存保留天数。",
+  "aliases": [
+   "视觉缓存保留时间"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "future_only",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_analysis_retention_days"
+  ],
+  "category": "vision",
+  "default": "7"
+ },
+ {
+  "key": "memory.embedding_enabled",
+  "display_name": "记忆向量检索服务",
+  "description": "默认尝试启用；缺少 Embedding 地址或密钥时降级为全文检索。保存后重启 Bot 生效。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_embedding_enabled"
+  ],
+  "category": "memory",
+  "default": "true"
+ },
+ {
+  "key": "execution_trace.retention_days",
+  "display_name": "执行诊断保留天数",
+  "description": "重启后生效；仅影响诊断记录，不影响任务恢复。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "execution_trace_retention_days"
+  ],
+  "category": "diagnostics",
+  "default": "14"
+ },
+ {
+  "key": "execution_trace.max_payload_bytes",
+  "display_name": "执行诊断单项字节上限",
+  "description": "重启后生效；仅影响诊断记录，不影响任务恢复。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "execution_trace_max_payload_bytes"
+  ],
+  "category": "diagnostics",
+  "default": "16777216"
+ },
+ {
+  "key": "global.llm_concurrency",
+  "display_name": "全局模型并发",
+  "description": "重启后全局同时执行的模型请求数。",
+  "aliases": [
+   "模型并发数"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "global_llm_concurrency"
+  ],
+  "category": "global",
+  "default": "4"
+ },
+ {
+  "key": "web.global_concurrency",
+  "display_name": "联网全局并发",
+  "description": "重启后 Tavily 客户端同时请求数。",
+  "aliases": [
+   "联网并发数"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "web_global_concurrency"
+  ],
+  "category": "web",
+  "default": "4"
+ },
+ {
+  "key": "rate_limit.per_user_per_minute",
+  "display_name": "每用户每分钟请求上限",
+  "description": "重启后用户级滑动窗口限流值。",
+  "aliases": [
+   "用户限流"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "per_user_requests_per_minute"
+  ],
+  "category": "rate_limit",
+  "default": "10"
+ },
+ {
+  "key": "rate_limit.per_group_per_minute",
+  "display_name": "每群每分钟请求上限",
+  "description": "重启后群级滑动窗口限流值。",
+  "aliases": [
+   "群限流"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "per_group_requests_per_minute"
+  ],
+  "category": "rate_limit",
+  "default": "30"
+ },
+ {
+  "key": "vision.enabled",
+  "display_name": "视觉功能开关",
+  "description": "重启后决定是否创建并启用视觉服务。",
+  "aliases": [
+   "图片识别开关",
+   "视觉开关"
+  ],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_enabled"
+  ],
+  "category": "vision",
+  "default": "false"
+ },
+ {
+  "key": "vision.base_url",
+  "display_name": "视觉 API 地址",
+  "description": "重启后视觉 Provider 使用的 OpenAI-compatible API 基础地址。",
+  "aliases": [
+   "视觉接口地址"
+  ],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_base_url"
+  ],
+  "category": "vision"
+ },
+ {
+  "key": "vision.model",
+  "display_name": "视觉模型名称",
+  "description": "重启后视觉 Provider 使用的模型名称。",
+  "aliases": [
+   "图片识别模型"
+  ],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_model"
+  ],
+  "category": "vision",
+  "default": "qwen3.7-plus"
+ },
+ {
+  "key": "vision.global_concurrency",
+  "display_name": "视觉全局并发",
+  "description": "重启后独立视觉请求信号量允许的并发数。",
+  "aliases": [
+   "视觉并发数"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_global_concurrency"
+  ],
+  "category": "vision",
+  "default": "4"
+ },
+ {
+  "key": "vision.queue_max_pending",
+  "display_name": "视觉排队上限",
+  "description": "重启后允许等待视觉流水线的最大请求数；超出后立即降级，避免无限堆积。",
+  "aliases": [
+   "识图队列长度",
+   "视觉等待上限"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_queue_max_pending"
+  ],
+  "category": "vision",
+  "default": "32"
+ },
+ {
+  "key": "vision.queue_timeout_seconds",
+  "display_name": "视觉排队超时",
+  "description": "重启后视觉请求等待流水线并发槽位的最长秒数，不包含 Provider 请求时间。",
+  "aliases": [
+   "识图排队超时",
+   "视觉等待时间"
+  ],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_queue_timeout_seconds"
+  ],
+  "category": "vision",
+  "default": "120.0"
+ },
+ {
+  "key": "vision.media_download_timeout_seconds",
+  "display_name": "图片下载超时",
+  "description": "重启后下载 QQ 图片或调用 OneBot get_image 等待资源时允许的最长秒数。",
+  "aliases": [
+   "媒体下载超时",
+   "QQ图片下载时间"
+  ],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_media_download_timeout_seconds"
+  ],
+  "category": "vision",
+  "default": "120.0"
+ },
+ {
+  "key": "vision.timeout_seconds",
+  "display_name": "视觉请求超时",
+  "description": "重启后视觉 Provider 请求的总超时秒数。",
+  "aliases": [
+   "视觉超时时间"
+  ],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_timeout_seconds"
+  ],
+  "category": "vision",
+  "default": "120.0"
+ },
+ {
+  "key": "vision.max_output_tokens",
+  "display_name": "视觉输出 Token 上限",
+  "description": "重启后视觉模型的思考与最终结构化输出 Token 上限。",
+  "aliases": [
+   "识图输出长度"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_max_output_tokens"
+  ],
+  "category": "vision",
+  "default": "8192"
+ },
+ {
+  "key": "automation.enabled",
+  "display_name": "自动化功能开关",
+  "description": "重启后控制新自动化接纳与调度；原工具声明和已有执行收尾保留。",
+  "aliases": [
+   "定时任务开关",
+   "自动任务开关"
+  ],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "automation_enabled"
+  ],
+  "category": "automation",
+  "default": "true"
+ },
+ {
+  "key": "automation.poll_seconds",
+  "display_name": "自动化轮询间隔",
+  "description": "Worker 查询到期任务的间隔秒数。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "automation_poll_seconds"
+  ],
+  "category": "automation",
+  "default": "2.0"
+ },
+ {
+  "key": "automation.lease_seconds",
+  "display_name": "自动化租约时长",
+  "description": "一个 Worker 领取任务后的数据库租约秒数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "automation_lease_seconds"
+  ],
+  "category": "automation",
+  "default": "120"
+ },
+ {
+  "key": "memory.self_reflection_enabled",
+  "display_name": "Self Reflection 开关",
+  "description": "在每天设定的整点运行自省。首次启用不会回看历史聊天。",
+  "aliases": [
+   "自省开关"
+  ],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_enabled"
+  ],
+  "category": "memory",
+  "default": "true"
+ },
+ {
+  "key": "memory.dream_enabled",
+  "display_name": "Memory Dream 开关",
+  "description": "重启后启用每日长期记忆整理；只为已处理的实际 operation 保存检查点。",
+  "aliases": [
+   "Dream 开关"
+  ],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_enabled"
+  ],
+  "category": "memory",
+  "default": "true"
+ },
+ {
+  "key": "agent.subagents_enabled",
+  "display_name": "允许派发子任务",
+  "description": "关闭后暂停派发新的 Yuki 子任务。已接收的任务继续执行，外部委派不受影响。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "subagents_enabled"
+  ],
+  "category": "agent",
+  "default": "true"
+ },
+ {
+  "key": "agent.subagent_concurrency",
+  "display_name": "子任务并发数",
+  "description": "同时运行的子任务数量。全局模型并发和单批工具并发分别设置。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "subagent_concurrency"
+  ],
+  "category": "agent",
+  "default": "2"
+ },
+ {
+  "key": "agent.recent_history_tool_limit",
+  "display_name": "近期聊天记录默认条数",
+  "description": "读取近期聊天记录时，未指定条数采用这个值。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "recent_history_tool_limit"
+  ],
+  "category": "agent",
+  "default": "20"
+ },
+ {
+  "key": "conversation.history_around_context",
+  "display_name": "消息前后默认条数",
+  "description": "围绕一条消息读聊天记录时，前后各取多少条。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "conversation_history_around_context"
+  ],
+  "category": "conversation",
+  "default": "6"
+ },
+ {
+  "key": "diagnostics.model_stats_recent_error_limit",
+  "display_name": "最近模型错误条数",
+  "description": "管理员查询模型统计时附带的最近错误数量。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "model_stats_recent_error_limit"
+  ],
+  "category": "diagnostics",
+  "default": "5"
+ },
+ {
+  "key": "plugins.ai_session_max_history_messages",
+  "display_name": "插件 AI 会话历史条数",
+  "description": "插件独立 AI 会话每次请求最多读取多少条历史消息。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "plugin_ai_session_max_history_messages"
+  ],
+  "category": "plugins",
+  "default": "200"
+ },
+ {
+  "key": "web.search_depth",
+  "display_name": "Tavily 搜索深度",
+  "description": "仅 Tavily 搜索使用，basic 为基础搜索，advanced 为深入搜索。",
+  "aliases": [],
+  "value_type": "enum",
+  "choices": [
+   "basic",
+   "advanced"
+  ],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "web_search_depth"
+  ],
+  "category": "web",
+  "default": "advanced"
+ },
+ {
+  "key": "web.timeout_seconds",
+  "display_name": "网页请求超时",
+  "description": "网页读取和 Tavily 请求的超时秒数。模型搜索使用所选模型的超时。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "web_timeout_seconds"
+  ],
+  "category": "web",
+  "default": "180.0"
+ },
+ {
+  "key": "web.max_retries",
+  "display_name": "Tavily 重试次数",
+  "description": "Tavily 请求失败后的最多重试次数，0 表示不重试。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "web_max_retries"
+  ],
+  "category": "web",
+  "default": "1"
+ },
+ {
+  "key": "vision.max_download_bytes",
+  "display_name": "图片下载大小",
+  "description": "单张图片下载的最大字节数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_max_download_bytes"
+  ],
+  "category": "vision",
+  "default": "20971520"
+ },
+ {
+  "key": "vision.max_prepared_bytes",
+  "display_name": "视觉输入大小",
+  "description": "预处理后的图片和视频帧送入视觉模型时允许的字节数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_max_prepared_bytes"
+  ],
+  "category": "vision",
+  "default": "16777216"
+ },
+ {
+  "key": "vision.max_dimension",
+  "display_name": "图片最长边",
+  "description": "视觉预处理后的最长边像素数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_max_dimension"
+  ],
+  "category": "vision",
+  "default": "4096"
+ },
+ {
+  "key": "vision.max_pixels",
+  "display_name": "图片总像素数",
+  "description": "视觉预处理后每张图片的总像素上限。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "vision_max_pixels"
+  ],
+  "category": "vision",
+  "default": "16777216"
+ },
+ {
+  "key": "memory.self_reflection_schedule_hours",
+  "display_name": "自省时间",
+  "description": "每天在哪些整点自省。小时为 0 到 23，用英文逗号分隔，例如 4,12,20。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_schedule_hours"
+  ],
+  "category": "memory",
+  "default": "4,12,20"
+ },
+ {
+  "key": "memory.self_reflection_timezone",
+  "display_name": "自省时区",
+  "description": "自省时间和每日请求统计采用的 IANA 时区，例如 Asia/Shanghai。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_timezone"
+  ],
+  "category": "memory",
+  "default": "Asia/Shanghai"
+ },
+ {
+  "key": "memory.self_reflection_poll_seconds",
+  "display_name": "自省调度检查间隔",
+  "description": "检查自省计划和未完成批次的间隔秒数。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_poll_seconds"
+  ],
+  "category": "memory",
+  "default": "60.0"
+ },
+ {
+  "key": "memory.self_reflection_quiet_seconds",
+  "display_name": "自省前等待时间",
+  "description": "前台空闲多少秒后开始准备下一批自省。0 表示空闲后不额外等待。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_quiet_seconds"
+  ],
+  "category": "memory",
+  "default": "300.0"
+ },
+ {
+  "key": "memory.self_reflection_max_batches_per_run",
+  "display_name": "自省每轮批次上限",
+  "description": "一轮自省最多尝试处理多少批事件。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_max_batches_per_run"
+  ],
+  "category": "memory",
+  "default": "32"
+ },
+ {
+  "key": "memory.self_reflection_max_daily_calls",
+  "display_name": "自省每日调用上限",
+  "description": "按自省时区累计每天发出的模型请求，重试也计入。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_max_daily_calls"
+  ],
+  "category": "memory",
+  "default": "96"
+ },
+ {
+  "key": "memory.self_reflection_event_threshold",
+  "display_name": "自省待处理事件数",
+  "description": "会话积累多少条新事件可以纳入自省。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_event_threshold"
+  ],
+  "category": "memory",
+  "default": "50"
+ },
+ {
+  "key": "memory.self_reflection_character_threshold",
+  "display_name": "自省待处理字符数",
+  "description": "会话积累多少字符的新内容可以纳入自省。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_character_threshold"
+  ],
+  "category": "memory",
+  "default": "8000"
+ },
+ {
+  "key": "memory.self_reflection_max_wait_seconds",
+  "display_name": "自省最长等待时间",
+  "description": "会话积压达到多少秒后，即使条数或字符数较少也可以纳入自省。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_max_wait_seconds"
+  ],
+  "category": "memory",
+  "default": "28800.0"
+ },
+ {
+  "key": "memory.self_reflection_max_events",
+  "display_name": "自省单批事件数",
+  "description": "一批最多读取多少条事件。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_max_events"
+  ],
+  "category": "memory",
+  "default": "200"
+ },
+ {
+  "key": "memory.self_reflection_max_characters",
+  "display_name": "自省单批字符数",
+  "description": "一批事件的文本字符预算。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_max_characters"
+  ],
+  "category": "memory",
+  "default": "16000"
+ },
+ {
+  "key": "memory.self_reflection_max_output_tokens",
+  "display_name": "自省模型输出预算",
+  "description": "一次自省请求允许模型输出的最大 token 数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_max_output_tokens"
+  ],
+  "category": "memory",
+  "default": "32768"
+ },
+ {
+  "key": "memory.self_reflection_timeout_seconds",
+  "display_name": "自省模型超时",
+  "description": "自省模型请求的超时秒数。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_timeout_seconds"
+  ],
+  "category": "memory",
+  "default": "180.0"
+ },
+ {
+  "key": "memory.self_reflection_tool_receipt_characters",
+  "display_name": "自省工具回执摘录长度",
+  "description": "为自省保留的每条工具回执摘录的字符上限。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_tool_receipt_characters"
+  ],
+  "category": "memory",
+  "default": "2000"
+ },
+ {
+  "key": "memory.self_reflection_tool_receipt_retention_days",
+  "display_name": "自省工具回执保留时间",
+  "description": "为自省保留工具回执的天数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_self_reflection_tool_receipt_retention_days"
+  ],
+  "category": "memory",
+  "default": "7"
+ },
+ {
+  "key": "memory.dream_schedule_hour",
+  "display_name": "Dream 调度小时",
+  "description": "夜间整理在指定时区内的启动小时。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_schedule_hour"
+  ],
+  "category": "memory",
+  "default": "5"
+ },
+ {
+  "key": "memory.dream_timezone",
+  "display_name": "Dream 时区",
+  "description": "夜间整理使用的 IANA 时区，例如 Asia/Shanghai。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_timezone"
+  ],
+  "category": "memory",
+  "default": "Asia/Shanghai"
+ },
+ {
+  "key": "memory.dream_poll_seconds",
+  "display_name": "Dream 检查间隔",
+  "description": "检查夜间整理计划的间隔秒数。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_poll_seconds"
+  ],
+  "category": "memory",
+  "default": "60.0"
+ },
+ {
+  "key": "memory.dream_max_clusters_per_run",
+  "display_name": "Dream 每轮簇上限",
+  "description": "夜间增量整理每轮最多尝试的候选簇数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_max_clusters_per_run"
+  ],
+  "category": "memory",
+  "default": "48"
+ },
+ {
+  "key": "memory.dream_max_model_calls_per_run",
+  "display_name": "Dream 每轮调用上限",
+  "description": "提炼和合并的实际请求共用本轮预算，包括格式修复与传输重试。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_max_model_calls_per_run"
+  ],
+  "category": "memory",
+  "default": "48"
+ },
+ {
+  "key": "memory.dream_similarity_threshold",
+  "display_name": "Dream 相似度阈值",
+  "description": "构造分区内候选相似图的余弦阈值。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_similarity_threshold"
+  ],
+  "category": "memory",
+  "default": "0.7"
+ },
+ {
+  "key": "memory.dream_max_cluster_size",
+  "display_name": "Dream 每簇大小",
+  "description": "一簇最多一起整理多少条记忆。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_max_cluster_size"
+  ],
+  "category": "memory",
+  "default": "6"
+ },
+ {
+  "key": "memory.dream_max_input_characters",
+  "display_name": "Dream 输入预算",
+  "description": "每次夜间整理的模型输入材料字符预算。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_max_input_characters"
+  ],
+  "category": "memory",
+  "default": "24000"
+ },
+ {
+  "key": "memory.dream_max_output_tokens",
+  "display_name": "Dream 模型输出预算",
+  "description": "每次夜间整理请求的模型输出 token 上限，包括收尾时的挑选。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_max_output_tokens"
+  ],
+  "category": "memory",
+  "default": "16384"
+ },
+ {
+  "key": "memory.dream_evidence_per_fact",
+  "display_name": "Dream 每条记忆的依据数",
+  "description": "整理一条记忆时最多带入几条依据。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_evidence_per_fact"
+  ],
+  "category": "memory",
+  "default": "2"
+ },
+ {
+  "key": "memory.dream_evidence_excerpt_characters",
+  "display_name": "Dream 依据摘录长度",
+  "description": "每条依据的摘录字符上限。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_dream_evidence_excerpt_characters"
+  ],
+  "category": "memory",
+  "default": "300"
+ },
+ {
+  "key": "memory.resident_max_selections_per_run",
+  "display_name": "Dream 收尾挑选次数",
+  "description": "每次收尾更新常驻记忆、画像和经历目录时共用的挑选次数上限。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_resident_max_selections_per_run"
+  ],
+  "category": "memory",
+  "default": "24"
+ },
+ {
+  "key": "memory.embedding_request_timeout_seconds",
+  "display_name": "向量请求超时",
+  "description": "记忆向量服务的 HTTP 请求超时秒数。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_embedding_request_timeout_seconds"
+  ],
+  "category": "memory",
+  "default": "20.0"
+ },
+ {
+  "key": "memory.embedding_max_text_characters",
+  "display_name": "向量文本长度",
+  "description": "记忆向量化前的文本字符上限。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_embedding_max_text_characters"
+  ],
+  "category": "memory",
+  "default": "4000"
+ },
+ {
+  "key": "memory.embedding_worker_enabled",
+  "display_name": "后台向量索引开关",
+  "description": "有向量连接时，是否在后台处理记忆向量索引任务。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_embedding_worker_enabled"
+  ],
+  "category": "memory",
+  "default": "true"
+ },
+ {
+  "key": "memory.embedding_worker_interval_seconds",
+  "display_name": "向量索引检查间隔",
+  "description": "后台检查向量索引任务的间隔秒数。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_embedding_worker_interval_seconds"
+  ],
+  "category": "memory",
+  "default": "5.0"
+ },
+ {
+  "key": "memory.embedding_worker_claim_limit",
+  "display_name": "向量索引每批任务数",
+  "description": "后台一次最多领取多少条向量索引任务。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_embedding_worker_claim_limit"
+  ],
+  "category": "memory",
+  "default": "100"
+ },
+ {
+  "key": "memory.embedding_retry_initial_seconds",
+  "display_name": "向量索引首次重试等待",
+  "description": "向量索引任务失败后，首次重试前等待的秒数。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_embedding_retry_initial_seconds"
+  ],
+  "category": "memory",
+  "default": "30.0"
+ },
+ {
+  "key": "memory.embedding_http_concurrency",
+  "display_name": "向量请求并发数",
+  "description": "同时请求向量服务的 HTTP 请求数量上限。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_embedding_http_concurrency"
+  ],
+  "category": "memory",
+  "default": "2"
+ },
+ {
+  "key": "memory.embedding_query_cache_ttl_seconds",
+  "display_name": "查询向量缓存有效期",
+  "description": "相同查询的向量在内存中可复用的秒数。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_embedding_query_cache_ttl_seconds"
+  ],
+  "category": "memory",
+  "default": "600.0"
+ },
+ {
+  "key": "memory.embedding_query_cache_max_entries",
+  "display_name": "查询向量缓存容量",
+  "description": "内存中最多缓存多少条查询向量。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "memory_embedding_query_cache_max_entries"
+  ],
+  "category": "memory",
+  "default": "512"
+ },
+ {
+  "key": "asr.protocol",
+  "display_name": "语音识别协议",
+  "description": "显式选择聊天音频或 multipart 转写接口；重启后生效。",
+  "aliases": [],
+  "value_type": "enum",
+  "choices": [
+   "chat_completions",
+   "audio_transcriptions",
+   "deepseek",
+   "minimax",
+   "xai",
+   "gemini"
+  ],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "asr_protocol"
+  ],
+  "category": "asr",
+  "default": "chat_completions"
+ },
+ {
+  "key": "asr.enabled",
+  "display_name": "语音识别开关",
+  "description": "自动识别触发回复的语音消息；独立保留，不依赖语音输出。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "asr_enabled"
+  ],
+  "category": "asr",
+  "default": "true"
+ },
+ {
+  "key": "asr.base_url",
+  "display_name": "语音识别地址",
+  "description": "留空时与 API Key 一起复用现有千问连接。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "asr_base_url"
+  ],
+  "category": "asr"
+ },
+ {
+  "key": "asr.model",
+  "display_name": "语音识别模型",
+  "description": "使用所选转写接口实际支持的模型。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "asr_model"
+  ],
+  "category": "asr",
+  "default": "qwen3-asr-flash"
+ },
+ {
+  "key": "asr.timeout_seconds",
+  "display_name": "语音识别超时",
+  "description": "包含排队、下载、转码与识别的总时限。",
+  "aliases": [],
+  "value_type": "number",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "asr_timeout_seconds"
+  ],
+  "category": "asr",
+  "default": "60"
+ },
+ {
+  "key": "asr.max_download_bytes",
+  "display_name": "语音下载上限",
+  "description": "单个语音允许下载的最大字节数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "asr_max_download_bytes"
+  ],
+  "category": "asr",
+  "default": "10485760"
+ },
+ {
+  "key": "asr.max_duration_seconds",
+  "display_name": "语音时长上限",
+  "description": "单个语音最大秒数，不超过 300。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "asr_max_duration_seconds"
+  ],
+  "category": "asr",
+  "default": "180"
+ },
+ {
+  "key": "asr.global_concurrency",
+  "display_name": "语音识别并发",
+  "description": "同时处理的语音消息数量。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "asr_global_concurrency"
+  ],
+  "category": "asr",
+  "default": "2"
+ },
+ {
+  "key": "asr.queue_max_pending",
+  "display_name": "语音队列容量",
+  "description": "包含执行中的最大待处理消息数量。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "restart_required",
+  "sensitive": false,
+  "settings_fields": [
+   "asr_queue_max_pending"
+  ],
+  "category": "asr",
+  "default": "8"
+ },
+ {
+  "key": "asr.api_key",
+  "display_name": "语音识别 API Key",
+  "description": "仅显示配置状态；留空复用千问连接。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "secret",
+  "sensitive": true,
+  "settings_fields": [],
+  "category": "secret"
+ },
+ {
+  "key": "tooling.max_parallel_calls",
+  "display_name": "工具并发数",
+  "description": "同一 Agent 工具批次允许并发执行的 parallel_safe 工具数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "tooling_max_parallel_calls"
+  ],
+  "category": "tooling",
+  "default": "8"
+ },
+ {
+  "key": "tooling.result_token_budget",
+  "display_name": "工具结果 Token 预算",
+  "description": "非空时乘 4 覆盖工具结果字符预算；为空时使用字符配置。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "tooling_result_token_budget"
+  ],
+  "category": "tooling"
+ },
+ {
+  "key": "tooling.result_item_limit",
+  "display_name": "工具结果条目预算",
+  "description": "为空时不额外限制结构化结果条目。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "tooling_result_item_limit"
+  ],
+  "category": "tooling"
+ },
+ {
+  "key": "tooling.result_artifact_enabled",
+  "display_name": "超长结果 Artifact",
+  "description": "是否把超出模型预算的完整工具结果写入短期 Artifact。",
+  "aliases": [],
+  "value_type": "boolean",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "tooling_result_artifact_enabled"
+  ],
+  "category": "tooling",
+  "default": "true"
+ },
+ {
+  "key": "tooling.result_artifact_retention_seconds",
+  "display_name": "Artifact 保留时间",
+  "description": "完整工具结果 Artifact 的保留秒数。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "tooling_result_artifact_retention_seconds"
+  ],
+  "category": "tooling",
+  "default": "86400"
+ },
+ {
+  "key": "computer.screenshot_max_dimension",
+  "display_name": "电脑截图长边上限",
+  "description": "computer 与 browser 截图（Yuki 自己的电脑与本人电脑）由来源直接产出的最长边像素；与聊天图片的 vision 上限分开，下一张截图起生效。",
+  "aliases": [
+   "截图长边上限"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "computer_screenshot_max_dimension"
+  ],
+  "category": "tooling",
+  "default": "1568"
+ },
+ {
+  "key": "computer.screenshot_max_pixels",
+  "display_name": "电脑截图像素上限",
+  "description": "computer 与 browser 截图的总像素上限；默认 115 万像素，与长边上限一起只缩不放。",
+  "aliases": [
+   "截图像素上限"
+  ],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "hot",
+  "sensitive": false,
+  "settings_fields": [
+   "computer_screenshot_max_pixels"
+  ],
+  "category": "tooling",
+  "default": "1150000"
+ },
+ {
+  "key": "app.host",
+  "display_name": "服务监听地址",
+  "description": "仅能通过启动环境修改。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "immutable",
+  "sensitive": false,
+  "settings_fields": [
+   "app_host"
+  ],
+  "category": "app"
+ },
+ {
+  "key": "app.port",
+  "display_name": "服务监听端口",
+  "description": "仅能通过启动环境修改。",
+  "aliases": [],
+  "value_type": "integer",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "immutable",
+  "sensitive": false,
+  "settings_fields": [
+   "app_port"
+  ],
+  "category": "app"
+ },
+ {
+  "key": "database.url",
+  "display_name": "数据库连接",
+  "description": "数据库地址不可通过管理员工具读取或修改。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "immutable",
+  "sensitive": true,
+  "settings_fields": [],
+  "category": "database"
+ },
+ {
+  "key": "groups.startup_enabled",
+  "display_name": "启动默认群列表",
+  "description": "只作为尚未落库群的启动默认值。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "immutable",
+  "sensitive": true,
+  "settings_fields": [],
+  "category": "groups"
+ },
+ {
+  "key": "web.tavily_api_key",
+  "display_name": "Tavily API Key",
+  "description": "只能确认是否已配置，不能读取或修改。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "secret",
+  "sensitive": true,
+  "settings_fields": [],
+  "category": "secret"
+ },
+ {
+  "key": "onebot.access_token",
+  "display_name": "OneBot Access Token",
+  "description": "只能确认是否已配置，不能读取或修改。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "secret",
+  "sensitive": true,
+  "settings_fields": [],
+  "category": "secret"
+ },
+ {
+  "key": "database.password",
+  "display_name": "数据库密码",
+  "description": "只能确认数据库 URL 是否包含密码，不能读取或修改。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "secret",
+  "sensitive": true,
+  "settings_fields": [],
+  "category": "secret"
+ },
+ {
+  "key": "qq.login_credentials",
+  "display_name": "QQ 登录凭据",
+  "description": "QQ 登录态属于所选网关 Provider，应用不能读取或修改。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "secret",
+  "sensitive": true,
+  "settings_fields": [],
+  "category": "secret"
+ },
+ {
+  "key": "vision.api_key",
+  "display_name": "视觉 API Key",
+  "description": "只能确认是否已配置，不能读取或修改。",
+  "aliases": [],
+  "value_type": "string",
+  "choices": [],
+  "allowed_scopes": [
+   "global"
+  ],
+  "apply_mode": "secret",
+  "sensitive": true,
+  "settings_fields": [],
+  "category": "secret"
+ }
+]

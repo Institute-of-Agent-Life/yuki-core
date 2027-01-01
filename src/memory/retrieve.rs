@@ -3,7 +3,7 @@ use super::{
     rank::{self, Hit},
     scope::{self, Reader},
 };
-use crate::{Result, store::Store};
+use crate::{Result, store::Store, tools::contract::Refusal};
 use chrono::DateTime;
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
@@ -30,12 +30,18 @@ pub struct Query {
     pub end: Option<String>,
     #[arg(long, default_value_t = 10)]
     pub limit: usize,
-    #[arg(long, default_value_t = 50)]
-    pub candidates: usize,
+    /// How many facts each path keeps. Unset, what the settings say and never fewer than the limit.
+    #[arg(long)]
+    pub candidates: Option<usize>,
     #[arg(long, value_enum, default_value = "exact")]
     pub backend: Backend,
     #[arg(long)]
     pub explain: bool,
+}
+impl Query {
+    fn candidates(&self, setting: usize) -> usize {
+        self.candidates.unwrap_or(setting.max(self.limit))
+    }
 }
 fn date(raw: &Option<String>) -> Result<Option<i64>> {
     raw.as_deref()
@@ -68,13 +74,10 @@ async fn authorized(
     let reader = Reader::at(conn, &q.execution, &q.actor, false, false).await?;
     let ids = scope::visible(conn, &reader, None, "", i64::MAX).await?;
     let ids = serde_json::to_string(&ids)?;
-    match target {
-        Some(t) => t.select(conn, &reader, &q.execution, &ids).await,
-        None => Ok(ids),
-    }
+    super::search_tool::within(conn, target, &reader, &q.execution, ids).await
 }
-/// search_memory without a query: the memories in scope, newest first, in the shape a search
-/// returns.
+/// search_memory without a query: the memories in scope, most important first, in the shape a
+/// search returns.
 pub(super) async fn recent(
     store: &Store,
     q: &Query,
@@ -95,7 +98,7 @@ pub(super) async fn recent(
         .bind(end)
         .fetch_one(&mut *tx)
         .await?;
-    let rows = sqlx::query(&format!("{ELIGIBLE} ORDER BY d.number DESC LIMIT ?4"))
+    let rows = sqlx::query(&format!("{ELIGIBLE} ORDER BY d.importance DESC,coalesce(d.confidence,0) DESC,d.created_at DESC,d.number LIMIT ?4"))
         .bind(&ids)
         .bind(start)
         .bind(end)
@@ -106,12 +109,12 @@ pub(super) async fn recent(
         .iter()
         .map(|r| {
             let h = hit(r)?;
-            Ok(json!({"fact_id":h.number,"revision":h.revision,"fact":h.id,"text":h.text,"conflict_state":h.conflict,"key":h.key,"selection_reason":"recent"}))
+            Ok(json!({"fact_id":h.number,"revision":h.revision,"fact":h.id,"text":h.text,"conflict_state":h.conflict,"key":h.key,"selection_reason":"listed"}))
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(
         json!({"items":items,"mode":"list","authorized":count,"stale_count":0,"approximate":false,
-        "truncated":count>i64::try_from(items.len())?,"partial_failure":false}),
+        "candidate_truncated":false,"truncated":count>i64::try_from(items.len())?,"partial_failure":false}),
     )
 }
 pub async fn retrieve(store: &Store, q: &Query) -> Result<Value> {
@@ -124,11 +127,10 @@ pub(super) async fn scoped(
 ) -> Result<Value> {
     let text = rank::normalize(&q.text);
     if text.is_empty()
-        || text.chars().count() > 8192
         || q.operation.trim().is_empty()
-        || !(1..=200).contains(&q.candidates)
         || q.limit == 0
-        || q.limit > q.candidates
+        || q.candidates
+            .is_some_and(|candidates| !(q.limit..=200).contains(&candidates))
     {
         return Err("invalid retrieval bounds".into());
     }
@@ -136,7 +138,10 @@ pub(super) async fn scoped(
     if matches!((start,end),(Some(a),Some(b)) if a>=b) {
         return Err("invalid half-open dates".into());
     }
-    let index = store.vectors.as_ref().map(|e| Index {
+    let settings = &crate::settings::get().retrieval;
+    let candidates = q.candidates(settings.lexical_candidates);
+    let vectors = store.vectors.as_ref().filter(|_| settings.semantic());
+    let index = vectors.map(|e| Index {
         profile: e.profile.identity(),
         dimension: e.profile.dimensions,
         max_chars: e.profile.max_characters,
@@ -171,7 +176,14 @@ pub(super) async fn scoped(
     let mut tx = store.readers().begin().await?;
     let ids = authorized(&mut tx, q, target).await?;
     let eligible = format!("WITH eligible AS MATERIALIZED ({ELIGIBLE})");
-    let (count,lexical_missing):(i64,i64)=sqlx::query_as(&format!("{eligible} SELECT count(*),count(*)-count(f.rowid) FROM eligible d LEFT JOIN memory_retrieval_fts f ON f.rowid=d.number")).bind(&ids).bind(start).bind(end).fetch_one(&mut *tx).await?;
+    // A search without its index is refused by one stable code; it never falls back to a scan.
+    let (count,lexical_missing):(i64,i64)=sqlx::query_as(&format!("{eligible} SELECT count(*),count(*)-count(f.rowid) FROM eligible d LEFT JOIN memory_retrieval_fts f ON f.rowid=d.number")).bind(&ids).bind(start).bind(end).fetch_one(&mut *tx).await.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+        if e.to_string().contains("memory_retrieval_fts") {
+            Refusal::new("memory_index_unavailable", "记忆索引暂不可用").into()
+        } else {
+            e.into()
+        }
+    })?;
     let mut flags = Flags {
         eligible: count,
         covered: 0,
@@ -194,17 +206,7 @@ pub(super) async fn scoped(
     // all terms: the batch size is not a limit on the query.
     let mut indexed = std::collections::BTreeSet::new();
     if !terms.index.is_empty() {
-        let expressions: Vec<_> = terms
-            .index
-            .chunks(12)
-            .map(|words| {
-                words
-                    .iter()
-                    .map(|v| format!("\"{v}\""))
-                    .collect::<Vec<_>>()
-                    .join(" OR ")
-            })
-            .collect();
+        let expressions = expressions(&terms.index, settings.query_terms);
         let sql = format!(
             "{eligible} SELECT d.number FROM json_each(?4) words CROSS JOIN memory_retrieval_fts ON memory_retrieval_fts MATCH words.value JOIN eligible d ON d.number=memory_retrieval_fts.rowid WHERE memory_retrieval_fts.rank MATCH 'bm25(1.0,4.0,2.0)' GROUP BY d.number ORDER BY sum(memory_retrieval_fts.rank),d.number LIMIT ?5"
         );
@@ -213,18 +215,20 @@ pub(super) async fn scoped(
             .bind(start)
             .bind(end)
             .bind(serde_json::to_string(&expressions)?)
-            .bind(i64::try_from(q.candidates + 1)?)
+            .bind(i64::try_from(candidates + 1)?)
             .fetch_all(&mut *tx)
             .await?;
-        flags.truncated |= ids_in_order.len() > q.candidates;
-        indexed.extend(ids_in_order.into_iter().take(q.candidates));
+        flags.truncated |= ids_in_order.len() > candidates;
+        indexed.extend(ids_in_order.into_iter().take(candidates));
     }
     {
         let mut scanned = BTreeMap::new();
         // Names and episode titles are mutable and are read in the same
         // authorization snapshot. A private document never contributes to IDF.
+        // A person_group fact is about the person, so its group's name does not find it.
         let sql=format!("{eligible} SELECT d.*,coalesce(f.title,'') AS title,
-            coalesce(root.name,'')||' '||coalesce((SELECT group_concat(n.name,' ') FROM person_names n WHERE n.person=root.id),'') AS entity
+            CASE WHEN d.scope_type='group' THEN coalesce((SELECT c.name FROM contact_spaces c WHERE c.space_key=d.space OR c.id=lower(d.space)),'')
+            ELSE coalesce(root.name,'')||' '||coalesce((SELECT group_concat(n.name,' ') FROM person_names n WHERE n.person=root.id),'') END AS entity
             FROM eligible d JOIN memory_facts f ON f.id=d.id
             LEFT JOIN persons p ON p.id=d.person AND p.enabled
             LEFT JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled
@@ -245,7 +249,7 @@ pub(super) async fn scoped(
             let score = terms.scan_score(&doc);
             if score != 0 {
                 scanned.insert((score, h.importance, h.number), (h, doc));
-                if scanned.len() > q.candidates {
+                if scanned.len() > candidates {
                     flags.truncated = true;
                     let (_, (removed, doc)) = scanned.pop_first().unwrap();
                     if indexed.contains(&removed.number) {
@@ -269,7 +273,7 @@ pub(super) async fn scoped(
         let route = Semantic {
             index,
             query: vector.as_deref(),
-            limit: q.candidates,
+            limit: q.candidates(settings.semantic_candidates),
         };
         if q.backend == Backend::Vec1 {
             native(&mut tx, &b, &route, &mut hits, &mut flags).await?;
@@ -279,7 +283,7 @@ pub(super) async fn scoped(
                 &b,
                 index,
                 vector.as_deref(),
-                q.candidates,
+                route.limit,
                 &mut hits,
                 &mut flags,
             )
@@ -302,9 +306,10 @@ pub(super) async fn scoped(
         h.lexical = scores.get(id).copied();
         h.lexical.is_some() || h.semantic.is_some()
     });
+    let candidate_truncated = flags.truncated;
     flags.truncated |= hits.len() > q.limit;
-    let items = rank::global(hits, &text, q.limit);
-    let mut result = json!({"items":items,"mode":if index.is_some(){"hybrid"}else{"lexical-only"},"authorized":flags.eligible,"covered":if index.is_some(){Some(flags.covered)}else{None},"stale":flags.stale>0,"stale_count":flags.stale,"lexical_missing":flags.lexical_missing,"backend":if index.is_none(){"lexical"}else if q.backend==Backend::Vec1{"vec1"}else{"exact"},"approximate":flags.approximate,"truncated":flags.truncated,"partial_failure":flags.lexical_missing>0||index.is_some()&&(flags.provider_failed||flags.covered<flags.eligible),"provider_failure":flags.provider_failed});
+    let items = rank::global(hits, &text, q.limit, &settings.fusion);
+    let mut result = json!({"items":items,"mode":if index.is_some(){"hybrid"}else{"lexical-only"},"authorized":flags.eligible,"covered":if index.is_some(){Some(flags.covered)}else{None},"stale":flags.stale>0,"stale_count":flags.stale,"lexical_missing":flags.lexical_missing,"backend":if index.is_none(){"lexical"}else if q.backend==Backend::Vec1{"vec1"}else{"exact"},"approximate":flags.approximate,"candidate_truncated":candidate_truncated,"truncated":flags.truncated,"partial_failure":flags.lexical_missing>0||index.is_some()&&(flags.provider_failed||flags.covered<flags.eligible),"provider_failure":flags.provider_failed});
     if q.explain
         && count > 0
         && let Some(index) = &index
@@ -336,6 +341,18 @@ pub(super) async fn scoped(
         result["semantic_eqp"] = json!(plans);
     }
     Ok(result)
+}
+fn expressions(words: &[String], size: usize) -> Vec<String> {
+    words
+        .chunks(size)
+        .map(|words| {
+            words
+                .iter()
+                .map(|v| format!("\"{v}\""))
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        })
+        .collect()
 }
 fn hit(r: &sqlx::sqlite::SqliteRow) -> Result<Hit> {
     Ok(Hit {
@@ -576,4 +593,16 @@ pub(super) async fn text_groups(store: &Store, execution: &str, actor: &str) -> 
         result.extend(rank::lexical::neighbors(group));
     }
     Ok(json!({"mode":"lexical-only","neighbors":result}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expressions;
+
+    #[test]
+    fn every_word_is_searched_whatever_one_expression_carries() {
+        let words = ["a", "b", "c"].map(String::from);
+        assert_eq!(expressions(&words, 2), ["\"a\" OR \"b\"", "\"c\""]);
+        assert_eq!(expressions(&words, 64), ["\"a\" OR \"b\" OR \"c\""]);
+    }
 }

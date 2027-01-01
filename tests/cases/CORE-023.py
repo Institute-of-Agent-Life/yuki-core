@@ -9,6 +9,7 @@ from tests.harness.compact import Owner, call, reply, sha, approx
 from tests.harness.crash import kill_writer
 from tests.peers.chat.recorder import Recorder
 from tests.harness import outcome
+from tests.harness.continuity_nodes import facts
 
 
 def round_case(ctx, state):
@@ -202,7 +203,7 @@ def native_handoff(ctx):
                 and "[Host 会话上下文压缩要求]" not in str(ordinary),
             )
             # Contract 41 retired get; a chat search carries the same oversized arguments.
-            args = {"query": "original lookup " + "原" * 14_000}
+            args = {"query": "original lookup " + "原" * 28_000}
             signed = {
                 "functionCall": {"name": "read_chat", "args": args, "id": "native-original"},
                 "thoughtSignature": "only-original-physical-chain",
@@ -327,7 +328,7 @@ def public_handoff(ctx, reject):
                 and "[Host 会话上下文压缩要求]" not in str(ordinary)
                 and approx(ordinary) < HANDOFF_LIMIT,
             )
-            args = {"query": "expensive paired private input " + "重" * 14_000}
+            args = {"query": "expensive paired private input " + "重" * 28_000}
             reply(q, calls=[call("h07-original", "read_chat", args)])
             public, q = o.wire(http)
             ctx.check(
@@ -418,8 +419,23 @@ def actual_partial(ctx):
                 if m.get("tool_call_id") == "partial"
             )
             fields = json.loads(receipt)
-            # An unknown send hands the model its failure shape with the delivery rows beside it.
-            parts = fields["deliveries"]
+            # An unknown send hands the model its failure shape and what became of each part (upstream
+            # social/repository.py `part_views`); the ledger keeps the platform's own numbers.
+            parts = [dict(zip(("child", "state", "locator", "event", "outbound_id"), row)) for row in o.rows(
+                "SELECT p.child,p.state,p.locator,d.event,s.id FROM social_parts p"
+                " LEFT JOIN social_outbound s ON s.namespace=p.namespace AND s.child=p.child"
+                " LEFT JOIN personal_deliveries d ON d.outbound=s.id"
+                " JOIN model_tool_intents i ON i.execution=p.namespace AND i.operation_id=p.operation_id"
+                " WHERE i.call_id='partial' ORDER BY p.ordinal")]
+            ctx.equal(
+                "the model reads each part's own outcome and none of the words again",
+                (fields["ok"], fields["status"], fields["error"], fields["parts"], "part one" in receipt),
+                (False, "unknown", "delivery_uncertain", [
+                    {"index": 0, "kind": "text", "status": "succeeded", "operation_id": parts[0]["child"],
+                     "event_id": parts[0]["event"]},
+                    {"index": 1, "kind": "text", "status": "unknown", "operation_id": parts[1]["child"]},
+                    {"index": 2, "kind": "text", "status": "not_sent"}], False),
+            )
             ctx.equal(
                 "partial native delivery keeps original confirmed/unknown/unattempted boundaries",
                 [(r["state"], r["locator"]) for r in parts],
@@ -610,12 +626,22 @@ def work_scope(ctx):
             reply(q, calls=[call("wait", "wait", wait_args)])
             o.until(lambda: o.rows("SELECT id FROM work_waits WHERE state='armed'"))
             next_event = o.human("wake the original Work")
-            resumed, q = o.wire(http)
+            # The message has its own turn, and the Work that waited sees it.
+            resumed = own = None
+            while not (resumed and own):
+                body, asked = o.wire(http)
+                if "wait_signal" in str(body):
+                    resumed, q = body, asked
+                elif body["messages"][-1]["content"].startswith("[Host 会话上下文压缩要求]"):
+                    reply(asked, "public context")
+                else:
+                    own = body
+                    reply(asked, "")
             ctx.check(
                 "new Work activation carries the private checkpoint, without a previously observed pair",
                 "own private Work checkpoint" in str(resumed)
                 and "EXPLICIT PRIVATE WORK GOAL" in str(resumed)
-                and "work_unobserved_tool_round" not in str(resumed),
+                and [item["call_id"] for item in facts(resumed)["unobserved_tool_round"]["calls"]] == ["wait"],
             )
             reply(q, calls=[call("close", "manage_task", {"action": "finish", "result": "done"})])
             o.until(

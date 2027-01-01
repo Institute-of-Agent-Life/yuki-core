@@ -35,7 +35,7 @@ max_output = 128
 estimated input plus the maximum output for each reserved request. Main uses the
 UTF-8 request length as a conservative input estimate. Recorded provider usage
 and unknown charges remain on their physical attempts. A remote profile requires
-an explicit HTTPS endpoint and `allow_remote = true`. An optional `key_env` names
+an explicit HTTP or HTTPS endpoint and `allow_remote = true`. An optional `key_env` names
 the environment variable containing its credential.
 
 Set `protocol` to `openai_responses`, `deepseek_responses_legacy`, or

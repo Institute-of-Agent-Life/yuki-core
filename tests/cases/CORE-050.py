@@ -14,11 +14,12 @@ import importlib.util
 import os
 import queue
 from pathlib import Path
+from types import SimpleNamespace
 from tests.harness.compact import Owner, reply, call
 from tests.harness.crash import kill_writer
 from concurrent.futures import ThreadPoolExecutor
 from tests.peers.chat.recorder import Recorder
-from tests.harness import main_audio
+from tests.harness import main_audio, memory_routes, night_commands
 from tests.harness.cargo_target import cargo_binary
 
 
@@ -281,6 +282,9 @@ def run(ctx):
         "media": measured("media", media_input, ctx, sdk),
         "main_audio": measured("main_audio", main_audio.run, ctx, sdk, install, Peer),
         "changed_profile": measured("changed_profile", changed_profile, ctx, sdk),
+        "night_commands": measured("night_commands", night_commands.run, ctx, sdk),
+        "memory_routes": measured("memory_routes", memory_routes.run, ctx, sdk,
+                                  SimpleNamespace(install=install, Peer=Peer, event=event)),
         "reflection_budget": measured("reflection_budget", reflection_budget, ctx, sdk),
     }
     proofs["binary_sha256"] = hashlib.sha256(
@@ -474,6 +478,31 @@ def reflection_budget(ctx, sdk):
                                  "JOIN host_aux_requests q ON q.logical=a.logical WHERE q.plugin=?", second_plugin),
                       held)
             ctx.check("cold observation produces zero additional HTTP requests", upstream.wires.empty())
+        with owner.svc.running(environment={**os.environ, "MEMORY_SELF_REFLECTION_ENABLED": "false",
+                                            "MEMORY_SELF_REFLECTION_MAX_DAILY_CALLS": "9"}):
+            online()
+            time.sleep(1.1)
+            _, prepared = open_call(first, "from-environment")
+            first.call("llm.complete", prepared, False)
+            with urlopen("http://" + owner.svc.address + "/healthz", timeout=5) as response:
+                public = json.load(response)
+            ctx.equal("reflection switched off sends nothing and says it is off",
+                      (upstream.wires.empty(), public["memory_self_reflection"]),
+                      (True, {"enabled": False, "running": False}))
+        with owner.svc.running(environment={**os.environ, "MEMORY_SELF_REFLECTION_MAX_DAILY_CALLS": "9",
+                                            "MEMORY_SELF_REFLECTION_MAX_OUTPUT_TOKENS": "77",
+                                            "MEMORY_SELF_REFLECTION_TIMEOUT_SECONDS": "1"}):
+            online()
+            time.sleep(1.1)
+            job = first.submit("llm.complete", prepared)
+            raw, wire = upstream.receive()
+            # Held past the limit: any reply before the ordinary 30 seconds is the timeout's.
+            late = first.receive(job, None)
+            reply(wire, json.dumps({"actions": []}))
+            ctx.equal("a reflection request carries its own output limit and stops at its own timeout",
+                      (json.loads(raw)["max_tokens"], late.get("state")), (77, "unknown"))
+            first.call("llm.complete", prepared, None)
+            ctx.check("a reflection that timed out is not sent again", upstream.wires.empty())
         return {"request": paid["request"], "physical_attempts": attempts, "applied": applied,
                 "limit": 1, "timezone": "Asia/Shanghai", "owners_share_limit": True,
                 "preempted_attempt": held[0][0], "cold_preempted_request": original["request"],

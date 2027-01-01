@@ -1,0 +1,818 @@
+{
+  "revision": 1,
+  "status": "candidate",
+  "methods": {
+    "message.send_group": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "message.group_send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "space_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "message.send_private": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "message.private_send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "person_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "message.send_image": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "message.media_send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "target_type": {
+            "enum": [
+              "group",
+              "private"
+            ]
+          },
+          "target_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "artifact_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "target_type",
+          "artifact_id"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "onebot.send_group": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "onebot.send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "group_id": {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "group_id",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "onebot.send_private": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "onebot.send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "user_id": {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "user_id",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "onebot.send_music": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "onebot.send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "card": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "resource_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                },
+                "required": [
+                  "provider",
+                  "resource_id"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "image": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  },
+                  "singer": {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 1000
+                  },
+                  "content": {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 2000
+                  }
+                },
+                "required": [
+                  "url",
+                  "image",
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "card"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "onebot.mutate": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "onebot.mutate",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "action",
+          "params"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

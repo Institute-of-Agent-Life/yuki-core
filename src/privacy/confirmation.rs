@@ -1,41 +1,18 @@
 //! Self-erasure follows the same writer transaction and owner obligations as
 //! administrative erasure. Only a later, independent human text can authorize it.
-use crate::{
-    Result,
-    ingress::admit::{self, Frame, Segment},
-    runtime::effects,
-};
+use crate::{Result, ingress::admit, runtime::effects};
 use serde_json::json;
 use sqlx::SqliteConnection;
 
-enum Request {
+pub(crate) enum Request {
     Preview,
     Invalid,
+    /// The number of a preview that waits, whoever asked for it.
     Agree(i64),
 }
 
-fn request(frame: &Frame) -> Option<Request> {
-    let text: String = frame
-        .segments
-        .iter()
-        .filter_map(|s| match s {
-            Segment::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    let mut words = text.split_whitespace();
-    if words.next().is_some_and(|w| w.eq_ignore_ascii_case("/ai"))
-        && words
-            .next()
-            .is_some_and(|w| w.eq_ignore_ascii_case("forgetme"))
-    {
-        return Some(if words.next().is_none() {
-            Request::Preview
-        } else {
-            Request::Invalid
-        });
-    }
-    // A quote, transcription, forward or a tool result cannot provide the number.
+/// The number of a text that is only "确认 N".
+pub(crate) fn number(text: &str) -> Option<i64> {
     let raw = text
         .trim_matches([' ', '\n', '。', '.', '!', '！'])
         .strip_prefix("确认")?
@@ -43,40 +20,10 @@ fn request(frame: &Frame) -> Option<Request> {
     if raw.is_empty() || raw.len() > 18 || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    if frame
-        .text
-        .as_deref()
-        .is_some_and(|v| v.trim() != text.trim())
-        || frame
-            .segments
-            .iter()
-            .any(|s| !matches!(s, Segment::Text { .. } | Segment::Mention { .. }))
-    {
-        return Some(Request::Invalid);
-    }
-    Some(Request::Agree(raw.parse().ok()?))
+    raw.parse().ok()
 }
 
-pub(crate) async fn route(db: &mut SqliteConnection, event: i64, frame: &Frame) -> Result<bool> {
-    let Some(request) = request(frame) else {
-        return Ok(false);
-    };
-    if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM memory_command_events WHERE event=?)",
-    )
-    .bind(event)
-    .fetch_one(&mut *db)
-    .await?
-    {
-        return Ok(true);
-    }
-    if matches!(request, Request::Agree(_))
-        && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM own_erasure_previews)")
-            .fetch_one(&mut *db)
-            .await?
-    {
-        return Ok(false);
-    }
+pub(crate) async fn route(db: &mut SqliteConnection, event: i64, request: &Request) -> Result<()> {
     let claim = admit::claim(db, event).await?;
     let exec = claim["execution"]
         .as_str()
@@ -102,7 +49,7 @@ pub(crate) async fn route(db: &mut SqliteConnection, event: i64, frame: &Frame) 
             )
         }
         Request::Agree(number) => {
-            let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM own_erasure_previews p WHERE p.event=? AND p.event<? AND p.person=? AND p.family=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=p.event))")
+            let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM own_erasure_previews p JOIN events old ON old.id=p.event JOIN events e ON e.id=?2 WHERE p.event=?1 AND p.event<?2 AND old.entry_id=e.entry_id AND p.person=?3 AND p.family=?4 AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=p.event))")
                 .bind(number).bind(event).bind(&person).bind(&family).fetch_one(&mut *db).await?;
             if valid {
                 // Do not enqueue a new chat event or send against a revoked binding.
@@ -116,7 +63,7 @@ pub(crate) async fn route(db: &mut SqliteConnection, event: i64, frame: &Frame) 
                     .execute(&mut *db)
                     .await?;
                 super::forget::apply(db, &format!("self-forget:{number}"), &person).await?;
-                return Ok(true);
+                return Ok(());
             }
             "没有等你确认的这一项。".to_owned()
         }
@@ -144,5 +91,5 @@ pub(crate) async fn route(db: &mut SqliteConnection, event: i64, frame: &Frame) 
         .bind(exec)
         .execute(db)
         .await?;
-    Ok(true)
+    Ok(())
 }

@@ -1100,6 +1100,9 @@ def run(ctx):
                   (native["schema_version"], native["minimum_reader"]),
                   (initialized["schema_version"], initialized["schema_version"]))
         ctx.write("sqlite-build.json", native)
+    from tests.harness import host_settings, install_image
+    install_image.scenes(ctx)
+    host_settings.scenes(ctx)
     ctx.equal("4.2.0 checks the full parent chain separately from 0171",
               (current.lineage(lock["chain"])[-1], len(lock["migrations"])), ("0181", 25))
     for name, record in current.evidence(lock).items():

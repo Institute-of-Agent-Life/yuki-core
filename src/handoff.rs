@@ -67,7 +67,7 @@ async fn ordinary(db: &mut SqliteConnection, name: &str) -> Result<bool> {
     }
 }
 
-async fn select(db: &mut SqliteConnection, spec: &tables::Table) -> Result<String> {
+async fn select(db: &mut SqliteConnection, spec: &tables::Table, live: bool) -> Result<String> {
     let fields: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
         .bind(spec.name)
         .fetch_all(db)
@@ -76,6 +76,7 @@ async fn select(db: &mut SqliteConnection, spec: &tables::Table) -> Result<Strin
         .fields
         .split_whitespace()
         .filter(|f| fields.iter().any(|n| n.as_str() == *f))
+        .filter(|f| !(live && tables::WORDS.contains(f)))
         .map(|f| format!("'{f}',\"{f}\""))
         .collect::<Vec<_>>();
     for name in std::iter::once(spec.key).chain(spec.identities().split_whitespace()) {
@@ -94,7 +95,40 @@ async fn select(db: &mut SqliteConnection, spec: &tables::Table) -> Result<Strin
 
 pub async fn run(data: &Path, options: Options) -> Result<Value> {
     let owner = Owner::acquire(data)?;
-    import_locked(&owner, options, false).await
+    crate::upgrade::whole(&owner.data).await?;
+    import_locked(
+        &owner.data.join("handoff.sqlite"),
+        options,
+        Origin::Snapshot,
+        None,
+    )
+    .await
+}
+
+/// Which snapshot an import reads, and what may follow an earlier one.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    /// A file outside the data directory. An older or conflicting one is refused.
+    Snapshot,
+    /// The same rule, for the copy a cutover keeps in the data directory.
+    Cutover,
+    /// The settled copy of the Python database an upgrade reads, whole.
+    Upgrade,
+    /// The same, when the Host's own store took its people, chats and memories. Only work, payments and
+    /// deliveries stay here, and without a word anybody wrote: a later forget has nothing to find.
+    Live,
+}
+
+/// Whether an imported table's rows are read, so that a report can name the others.
+pub(crate) fn reads(table: &str) -> bool {
+    tables::ALL.iter().any(|known| known.name == table)
+}
+
+/// A source revision the importer has a mapping for.
+pub(crate) fn supported(revision: &str) -> bool {
+    revision
+        .parse::<u32>()
+        .is_ok_and(|number| (157..=187).contains(&number) && revision == format!("{number:04}"))
 }
 
 pub(crate) async fn import_cutover(
@@ -109,13 +143,88 @@ pub(crate) async fn import_cutover(
         watermark,
         forgotten,
     };
-    import_locked(owner, options, true).await
+    import_locked(
+        &owner.data.join("handoff.sqlite"),
+        options,
+        Origin::Cutover,
+        None,
+    )
+    .await
 }
 
-async fn import_locked(owner: &Owner, options: Options, cutover: bool) -> Result<Value> {
+/// Import the settled copy an upgrade reads into a new history file.
+pub(crate) async fn import_upgrade(
+    destination: &Path,
+    snapshot: PathBuf,
+    watermark: i64,
+    mark: &crate::upgrade::Mark<'_>,
+) -> Result<Value> {
+    let options = Options {
+        sha256: digest(&snapshot)?,
+        snapshot,
+        watermark,
+        forgotten: Vec::new(),
+    };
+    let origin = if mark.carried {
+        Origin::Live
+    } else {
+        Origin::Upgrade
+    };
+    import_locked(destination, options, origin, Some(mark)).await
+}
+
+/// The upgrade that made a history file, what it read, and whether the Host's own store took the people. It
+/// outlives every later import.
+pub(crate) struct Takeover {
+    pub operation: String,
+    pub source_sha256: String,
+    pub live: bool,
+}
+
+/// None in any other file.
+pub(crate) async fn takeover(history: &Path) -> Option<Takeover> {
+    let options = SqliteConnectOptions::new()
+        .filename(history)
+        .pragma("trusted_schema", "OFF");
+    let mut db = SqliteConnection::connect_with(&options).await.ok()?;
+    let found: Option<(String, String, bool)> =
+        sqlx::query_as("SELECT operation,source_sha256,live FROM takeover WHERE id=1")
+            .fetch_optional(&mut db)
+            .await
+            .ok()
+            .flatten();
+    db.close().await.ok()?;
+    found.map(|(operation, source_sha256, live)| Takeover {
+        operation,
+        source_sha256,
+        live,
+    })
+}
+
+/// Everybody who was merged into these people, or whom they were merged into.
+const FAMILY: &str = "WITH RECURSIVE family(id) AS (SELECT value FROM json_each(?) UNION
+  SELECT iif(p.id=f.id,p.merged_into_person_id,p.id) FROM family f JOIN persons p ON p.id=f.id OR p.merged_into_person_id=f.id)
+ SELECT id FROM family WHERE id IS NOT NULL";
+
+async fn import_locked(
+    destination: &Path,
+    options: Options,
+    origin: Origin,
+    mark: Option<&crate::upgrade::Mark<'_>>,
+) -> Result<Value> {
+    // From then on the Host's own store has the people and what they said, and forgets them there only.
+    if mark.is_none()
+        && takeover(destination)
+            .await
+            .is_some_and(|takeover| takeover.live)
+    {
+        return Err(crate::refused(
+            "this directory was taken over from a Python Yuki with its people, chats and memories; no older history can be imported beside them",
+        ));
+    }
     let source = options.snapshot.canonicalize()?;
-    let destination = owner.data.join("handoff.sqlite");
-    if (!cutover && source.starts_with(&owner.data))
+    let directory = destination.parent().ok_or("history without a directory")?;
+    if (origin == Origin::Snapshot && source.starts_with(directory))
         || !source.is_file()
         || options.watermark < 0
         || options.sha256 != digest(&source)?
@@ -139,22 +248,25 @@ async fn import_locked(owner: &Owner, options: Options, cutover: bool) -> Result
     let [revision] = versions.as_slice() else {
         return Err("expected one source revision".into());
     };
-    let number = revision.parse::<u32>()?;
-    if !(157..=187).contains(&number) || *revision != format!("{number:04}") {
+    if !supported(revision) {
         return Err("unsupported Yuki revision".into());
     }
+    let number = revision.parse::<u32>()?;
     let mut projections = vec![];
     for table in tables::ALL {
         if ordinary(&mut src, table.name).await? {
             if number < table.since {
                 return Err("table newer than the declared revision".into());
             }
-            projections.push((table, select(&mut src, table).await?));
+            projections.push((
+                table,
+                select(&mut src, table, origin == Origin::Live).await?,
+            ));
         } else if table.required {
             return Err(format!("missing identity or evidence table {}", table.name).into());
         }
     }
-    match fs::symlink_metadata(&destination) {
+    match fs::symlink_metadata(destination) {
         Ok(m) => {
             if !m.is_file() {
                 return Err("unexpected destination type".into());
@@ -175,7 +287,7 @@ async fn import_locked(owner: &Owner, options: Options, cutover: bool) -> Result
                 use std::os::unix::fs::OpenOptionsExt;
                 file.mode(0o600);
             }
-            file.open(&destination)?;
+            file.open(destination)?;
         }
         Err(e) => return Err(e.into()),
     }
@@ -188,6 +300,7 @@ async fn import_locked(owner: &Owner, options: Options, cutover: bool) -> Result
     .await?;
     let mut tx = out.begin().await?;
     sqlx::raw_sql("CREATE TABLE IF NOT EXISTS source_import(id INTEGER PRIMARY KEY CHECK(id=1),digest TEXT NOT NULL,watermark INTEGER NOT NULL,revision TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS takeover(id INTEGER PRIMARY KEY CHECK(id=1),operation TEXT NOT NULL,source_sha256 TEXT NOT NULL,live INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS redactions(person TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS history(domain TEXT NOT NULL,namespace TEXT NOT NULL,source_key TEXT NOT NULL,disposition TEXT NOT NULL,payload TEXT,PRIMARY KEY(domain,namespace,source_key));")
         .execute(&mut *tx).await?;
@@ -214,18 +327,53 @@ async fn import_locked(owner: &Owner, options: Options, cutover: bool) -> Result
     }
     let replay = !revoked && previous == Some((options.sha256.clone(), options.watermark));
     if !replay {
-        let redacted: BTreeSet<String> = sqlx::query_scalar("SELECT person FROM redactions")
+        let mut redacted: BTreeSet<String> = sqlx::query_scalar("SELECT person FROM redactions")
             .fetch_all(&mut *tx)
             .await?
             .into_iter()
             .collect();
+        // Whoever was merged into them, or they into, is the same person.
+        let merges: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('persons') WHERE name='merged_into_person_id')",
+        )
+        .fetch_one(&mut src)
+        .await?;
+        if merges {
+            let family: Vec<String> = sqlx::query_scalar(FAMILY)
+                .bind(serde_json::to_string(&redacted)?)
+                .fetch_all(&mut src)
+                .await?;
+            redacted.extend(family);
+        }
         sqlx::query("DELETE FROM history").execute(&mut *tx).await?;
-        let mut state = classify::State::new(redacted);
+        let back = if origin == Origin::Live {
+            BTreeSet::new()
+        } else {
+            let newest: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM chat_events")
+                .fetch_one(&mut src)
+                .await?;
+            let last = if origin == Origin::Upgrade {
+                newest.max(options.watermark)
+            } else {
+                newest
+            };
+            crate::upgrade::taken_back(&mut src, last)
+                .await?
+                .events
+                .into_iter()
+                .map(|event| event.to_string())
+                .collect()
+        };
+        let mut state = classify::State::new(redacted, back);
         for (table, sql) in projections {
             let mut rows = sqlx::query(&sql).fetch(&mut src);
             while let Some(row) = rows.try_next().await? {
                 let raw: Value = serde_json::from_str(row.try_get("projection")?)?;
+                // Every row is read either way: whose a work was takes the people and chats to say.
                 let item = state.project(table, raw)?;
+                if origin == Origin::Live && !tables::WORK.contains(&table.name) {
+                    continue;
+                }
                 sqlx::query("INSERT INTO history VALUES(?,?,?,?,?)")
                     .bind(table.name)
                     .bind(item.namespace)
@@ -237,6 +385,14 @@ async fn import_locked(owner: &Owner, options: Options, cutover: bool) -> Result
             }
         }
         state.finish(&mut tx).await?;
+        if let Some(mark) = mark {
+            sqlx::query("INSERT INTO takeover VALUES(1,?,?,?)")
+                .bind(mark.operation)
+                .bind(mark.source_sha256)
+                .bind(mark.carried)
+                .execute(&mut *tx)
+                .await?;
+        }
         sqlx::query("INSERT OR REPLACE INTO source_import VALUES(1,?,?,?)")
             .bind(&options.sha256)
             .bind(options.watermark)

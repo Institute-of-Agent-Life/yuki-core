@@ -3,7 +3,9 @@ import os
 import runpy
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from tests.harness import abandon_nodes, fallback_notice, schedule_nodes, watchdog_nodes
 from tests.peers.onebot.peer import Peer
 from tests.peers.chat.recorder import Recorder
 
@@ -88,17 +90,20 @@ def watchdog(ctx, s, model, helpers):
         db.execute("UPDATE work_nodes SET status='active',summary=NULL,terminal_operation=NULL WHERE id=?", (target,))
         db.execute("UPDATE executions SET state='held',cancelled=0 WHERE id=?", (execution,))
         db.execute("UPDATE main_turns SET diagnostic='runner_interrupted' WHERE execution=?", (execution,))
+    started = "SELECT count(*) FROM proactive_turns WHERE started IS NOT NULL"
+    with s.svc.running(environment={**env, "WATCHDOG_CHECK_INTERVAL_SECONDS": "1"}):
+        s.until(lambda: s.rows("SELECT 1 FROM proactive_turns WHERE person=? AND reason='route_none'", s.a))
+        ctx.equal("no report candidate without a private grant", s.rows(started), [(0,)])
     with s.svc.running(environment={**env, "WATCHDOG_CHECK_INTERVAL_SECONDS": "0"}):
-        ctx.equal("no report candidate without a private grant", s.rows("SELECT count(*) FROM watchdog_candidates"), [(0,)])
         s.op("main", "proactive-route", s.a, entry)
-        ctx.equal("private grant names only its recipient", s.rows("SELECT person,entry FROM watchdog_candidates"),
+        ctx.equal("private grant names only its recipient", s.rows("SELECT person,entry FROM proactive_routes WHERE enabled"),
                   [(s.a, entry)])
         time.sleep(1.15)
-        ctx.equal("an explicit zero disables all periodic dispatch", s.rows("SELECT count(*) FROM watchdog_reports"), [(0,)])
+        ctx.equal("an explicit zero disables all periodic dispatch", s.rows(started), [(0,)])
     with s.svc.running(environment={**env, "WATCHDOG_CHECK_INTERVAL_SECONDS": "1"}), closing(
             Peer(s.svc.address, "100", env["YUKI_REPORT_PEER"])) as peer:
         wire, q = s.wire(model)
-        ctx.check("watchdog starts a private report turn", "运行异常中止" in str(wire["messages"]))
+        ctx.check("watchdog starts a private report turn", "stopped_tasks" in str(wire["messages"]) and "恢复测试" in str(wire["messages"]))
         answer(q, calls=[
             ("off-target", "send", {"target": {"person_id": s.b}, "text": "不得转发"}),
             ("write", "manage_schedule", {"action": "create", "goal": "勿执行", "trigger": {"type": "after", "seconds": 3600}}),
@@ -113,32 +118,49 @@ def watchdog(ctx, s, model, helpers):
         wire, q = s.wire(model)
         s.confirmed_send(wire, "report", 71001, "person")
         answer(q)
-        s.until(lambda: s.rows("SELECT x.id FROM executions x JOIN watchdog_reports r ON r.origin=x.origin "
-                               "WHERE x.state='completed'"))
+        s.until(lambda: s.rows("SELECT 1 FROM proactive_turns WHERE person=? AND state='finished'", s.a))
     with s.svc.running(environment={**env, "WATCHDOG_CHECK_INTERVAL_SECONDS": "1"}):
         time.sleep(1.15)
-        rows = s.rows("SELECT r.recipient,x.state,w.status FROM watchdog_reports r "
-                      "JOIN executions x ON x.origin=r.origin JOIN work_runs run ON run.execution=r.failure "
-                      "JOIN work_nodes w ON w.id=run.work")
+        rows = s.rows("SELECT i.person,x.state,w.status FROM watchdog_issues i JOIN proactive_turns t ON t.id=i.turn "
+                      "JOIN executions x ON x.id=t.execution JOIN work_nodes w ON w.id=json_extract(i.facts,'$.work_id')")
         ctx.equal("restart does not duplicate a notification or cancel the task", rows, [(s.a, "completed", "active")])
         s.op("main", "proactive-route", s.a)
-        ctx.equal("withdrawn routes do not match any report", s.rows("SELECT count(*) FROM watchdog_candidates"), [(0,)])
+        ctx.equal("withdrawn routes do not match any report", s.rows("SELECT count(*) FROM proactive_routes WHERE enabled"), [(0,)])
         ctx.write("proactive-delivery-dedup.json", {"recipient": s.a, "fixture_failure": execution, "states": rows})
         ctx.write("self-and-watchdog.json", {"fixture": "runner_interrupted", "receiver": delivery["user_id"], "reports": len(rows)})
 
 
+def first(ctx, helpers, model):
+    """The case's own scene, over the store CORE-018 begins with."""
+    scene = helpers["Scene"](ctx)
+    with (scene.svc.data / "yuki.toml").open("a", encoding="utf-8") as file:
+        file.write(f'\n[main]\nendpoint="{model.url}"\nmodel="schedule-fixture"\nname="Yuki"\n'
+                   'merge_ms=1\nroot_slots=12\nmax_input_units=1600000\nmax_output=512\n')
+    with scene.svc.running():
+        data = schedules(ctx, scene, model)
+    with scene.svc.running():
+        ctx.equal("a restart retains the schedule without an early run", scene.rows(
+            "SELECT id,version,run_count FROM schedules"), [(data["id"], 3, 0)])
+        ctx.write("abandon-seven-facts.json", abandon(ctx, scene, model, helpers))
+        ctx.write("scheduled-runs.json", data)
+    watchdog(ctx, scene, model, helpers)
+
+
+def last(ctx, helpers, model):
+    """Two short scenes, one after the other."""
+    abandon_nodes.run(ctx, helpers, model)
+    fallback_notice.run(ctx)
+
+
 def run(ctx):
     helpers = runpy.run_path(str(ctx.root / "tests/cases/CORE-018.py"))
-    scene = helpers["Scene"](ctx)
-    with Recorder() as model:
-        with (scene.svc.data / "yuki.toml").open("a", encoding="utf-8") as file:
-            file.write(f'\n[main]\nendpoint="{model.url}"\nmodel="schedule-fixture"\nname="Yuki"\n'
-                       'merge_ms=1\nroot_slots=12\nmax_input_units=1600000\nmax_output=512\n')
-        with scene.svc.running():
-            data = schedules(ctx, scene, model)
-        with scene.svc.running():
-            ctx.equal("a restart retains the schedule without an early run", scene.rows(
-                "SELECT id,version,run_count FROM schedules"), [(data["id"], 3, 0)])
-            ctx.write("abandon-seven-facts.json", abandon(ctx, scene, model, helpers))
-            ctx.write("scheduled-runs.json", data)
-        watchdog(ctx, scene, model, helpers)
+
+    def alone(scene):
+        with Recorder() as model:
+            scene(ctx, helpers, model)
+
+    # Each has a store, an owner and a model peer of its own, so they share nothing but the clock.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for ended in [pool.submit(alone, scene) for scene in
+                      (first, schedule_nodes.run, watchdog_nodes.run, last)]:
+            ended.result()

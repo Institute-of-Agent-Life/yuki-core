@@ -32,26 +32,28 @@ pub(crate) async fn owner(
     if devices.is_empty() {
         return Ok(Devices::None);
     }
-    // The person behind the run, or behind the run that delegated it.
-    let requester: Option<String> = sqlx::query_scalar("WITH RECURSIVE lineage(id) AS(SELECT ?1 UNION SELECT o.parent FROM lineage l JOIN executions x ON x.id=l.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL)
-        SELECT root.id FROM lineage l JOIN executions x ON x.id=l.id JOIN persons p ON p.id=x.original_actor AND p.enabled JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled WHERE x.source IS NOT NULL")
-        .bind(exec)
-        .fetch_optional(&mut *conn)
-        .await?;
-    let Some(requester) = requester else {
+    let requester = crate::runtime::acting::person(conn, exec).await?;
+    let Some(crate::runtime::acting::Person { root, .. }) = requester else {
         return Ok(Devices::Refused);
     };
     for device in devices {
         let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM personal_devices d JOIN device_origins a ON a.device_id=d.id JOIN persons p ON p.id=a.original_person AND p.enabled JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled WHERE d.id=? AND d.purpose='connector' AND d.revoked IS NULL AND root.id=?)")
             .bind(device)
-            .bind(&requester)
+            .bind(&root)
             .fetch_one(&mut *conn)
             .await?;
         if !owned {
             return Ok(Devices::Refused);
         }
     }
-    Ok(Devices::Owned(requester))
+    Ok(Devices::Owned(root))
+}
+
+/// Whether the person the run acts for is an administrator.
+pub(crate) async fn administrator(conn: &mut SqliteConnection, exec: &str) -> Result<bool> {
+    Ok(crate::runtime::acting::person(conn, exec)
+        .await?
+        .is_some_and(|person| person.admin))
 }
 
 /// At the actual read or write: every computer the stored call names is still the requester's,

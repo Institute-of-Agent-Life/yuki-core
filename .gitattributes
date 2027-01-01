@@ -36,3 +36,7 @@ release/compat/plugin-base-*/** -text
 release/compat/extensions/** -text
 # The extensions preview lock the contract hashes, byte for byte in every checkout.
 docs/taskbook/v4.1/audit/source/yuki-extensions-current/contracts.lock -text
+
+# The scripts the SnowLuma container runs, byte for byte as upstream writes them.
+src/gateway/snowluma/** -text
+deploy/start.sh text eol=lf

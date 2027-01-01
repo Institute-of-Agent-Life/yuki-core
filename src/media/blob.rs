@@ -4,7 +4,8 @@ use crate::Result;
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
 
-pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// One stored file, as upstream takes one (config.py:320, services/native_media.py:18).
+pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 #[cfg(test)]
 thread_local! {
     /// Fails the directory sync that follows a rename on this thread, as a lost device would.
@@ -13,6 +14,26 @@ thread_local! {
 pub struct Snapshot {
     pub data: Vec<u8>,
     pub digest: String,
+}
+/// Why a file cannot be read now, in upstream's words. Never what the system said of it.
+pub(crate) fn unreadable(error: &(dyn std::error::Error + Send + Sync + 'static)) -> String {
+    use std::io::ErrorKind;
+    let kind = error
+        .downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind);
+    #[cfg(unix)]
+    let kind = kind.or_else(|| {
+        let errno = error.downcast_ref::<rustix::io::Errno>()?;
+        Some(std::io::Error::from(*errno).kind())
+    });
+    match kind {
+        Some(ErrorKind::NotFound) => "FileNotFoundError",
+        Some(ErrorKind::PermissionDenied) => "PermissionError",
+        Some(_) => "OSError",
+        None if error.to_string() == "sandbox_unavailable" => "sandbox_unavailable",
+        None => "source_file_unavailable",
+    }
+    .into()
 }
 impl Snapshot {
     pub fn new(data: Vec<u8>) -> Result<Self> {
@@ -108,6 +129,18 @@ impl Root {
         f.sync_all()?;
         Ok(())
     }
+    /// Let every account read a staged file, as upstream does for a receiver in another container.
+    pub fn share(&self, name: &str) -> Result<()> {
+        let file = self.file(name)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        }
+        #[cfg(not(unix))]
+        let _ = file;
+        Ok(())
+    }
     /// A directory below this one, opened one component at a time and never through a link.
     pub fn directory(&self, relative: &str) -> Result<Self> {
         let mut directory = self.0.try_clone()?;
@@ -146,6 +179,14 @@ impl Root {
         }
         platform::rename(&self.0, staged, destination)
     }
+    /// Gives a staged file this name too, unless the name is taken: false. The staged name is to be unlinked then; a
+    /// mount without second names has moved it.
+    pub fn publish(&self, staged: &str, destination: &str) -> Result<bool> {
+        if components(staged)?.len() != 1 || components(destination)?.len() != 1 {
+            return Err("invalid replacement name".into());
+        }
+        platform::link(&self.0, staged, destination)
+    }
     /// This directory's entries, on disk.
     pub fn sync(&self) -> Result<()> {
         platform::synced(&self.0)
@@ -158,6 +199,14 @@ impl Root {
     pub fn file_identity(&self, relative: &str) -> Result<(u64, u64)> {
         platform::identity(&self.file(relative)?)
     }
+    /// `file_identity`, or none when nothing has that name.
+    pub fn file_identity_optional(&self, relative: &str) -> Result<Option<(u64, u64)>> {
+        match self.file_identity(relative) {
+            Ok(found) => Ok(Some(found)),
+            Err(error) if platform::missing(error.as_ref()) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
     #[cfg(unix)]
     pub(crate) fn deployment_owner(&self, name: &str) -> Result<(u32, u32)> {
         use std::os::unix::fs::MetadataExt;
@@ -169,7 +218,7 @@ impl Root {
         std::os::unix::fs::fchown(&self.0, Some(uid), Some(gid))?;
         Ok(())
     }
-    fn file(&self, relative: &str) -> Result<File> {
+    pub(super) fn file(&self, relative: &str) -> Result<File> {
         let names = components(relative)?;
         let mut directory = self.0.try_clone()?;
         for (n, name) in names.iter().enumerate() {
@@ -243,6 +292,61 @@ mod platform {
     }
     pub fn rename(parent: &File, staged: &str, destination: &str) -> Result<()> {
         Ok(rustix::fs::renameat(parent, staged, parent, destination)?)
+    }
+    pub fn link(parent: &File, staged: &str, destination: &str) -> Result<bool> {
+        use rustix::{
+            fs::{AtFlags, linkat},
+            io::Errno,
+        };
+        match linkat(parent, staged, parent, destination, AtFlags::empty()) {
+            Ok(()) => Ok(true),
+            Err(Errno::EXIST) => Ok(false),
+            // A mount without second names: the file moves there.
+            Err(Errno::PERM | Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => {
+                moved(parent, staged, destination)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+    /// Renames a file unless the name is taken: false.
+    pub fn moved(parent: &File, staged: &str, destination: &str) -> Result<bool> {
+        use rustix::{
+            fs::{RenameFlags, renameat_with},
+            io::Errno,
+        };
+        match renameat_with(parent, staged, parent, destination, RenameFlags::NOREPLACE) {
+            Ok(()) => Ok(true),
+            Err(Errno::EXIST) => Ok(false),
+            // A mount that cannot refuse to replace.
+            Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => {
+                copied(parent, staged, destination)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+    /// `moved` where a rename would replace: only who creates the name has it, and the bytes go into that file.
+    pub fn copied(parent: &File, staged: &str, destination: &str) -> Result<bool> {
+        let mut from = child(parent, staged, false)?;
+        let mut to = match create(parent, destination) {
+            Ok(file) => file,
+            Err(e) if e.downcast_ref() == Some(&rustix::io::Errno::EXIST) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let mut fill = || -> Result<()> {
+            std::io::copy(&mut from, &mut to)?;
+            to.set_permissions(from.metadata()?.permissions())?;
+            to.sync_all()?;
+            Ok(())
+        };
+        if let Err(error) = fill() {
+            // Half a file does not keep the name, unless another file has it by now.
+            if identity(&child(parent, destination, false)?)? == identity(&to)? {
+                remove(parent, destination)?;
+            }
+            return Err(error);
+        }
+        remove(parent, staged)?;
+        Ok(true)
     }
     pub fn identity(f: &File) -> Result<(u64, u64)> {
         let m = f.metadata()?;
@@ -383,6 +487,39 @@ mod platform {
         }
         Ok(())
     }
+    pub fn link(parent: &File, staged: &str, destination: &str) -> Result<bool> {
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FILE_LINK_INFORMATION, FileLinkInformation, NtSetInformationFile,
+        };
+        let file = relative(parent, staged, false, false, true)?;
+        let name: Vec<u16> = destination.encode_utf16().collect();
+        let bytes = size_of::<FILE_LINK_INFORMATION>() + name.len() * 2;
+        let mut storage = vec![0u64; bytes.div_ceil(size_of::<u64>())];
+        let info = storage.as_mut_ptr().cast::<FILE_LINK_INFORMATION>();
+        let mut status = IO_STATUS_BLOCK::default();
+        // As `replace`, with a second name and never over a file.
+        let code = unsafe {
+            (*info).Anonymous.ReplaceIfExists = false;
+            (*info).RootDirectory = parent.as_raw_handle();
+            (*info).FileNameLength = u32::try_from(name.len() * 2)?;
+            std::ptr::copy_nonoverlapping(name.as_ptr(), (*info).FileName.as_mut_ptr(), name.len());
+            NtSetInformationFile(
+                file.as_raw_handle(),
+                &mut status,
+                info.cast(),
+                u32::try_from(bytes)?,
+                FileLinkInformation,
+            )
+        };
+        if code >= 0 {
+            return Ok(true);
+        }
+        let error = io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(code) } as i32);
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            return Ok(false);
+        }
+        Err(error.into())
+    }
     pub fn missing(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
         error
             .downcast_ref::<io::Error>()
@@ -487,6 +624,33 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn a_file_moves_to_a_free_name_and_never_over_another() {
+        let dir = std::env::temp_dir().join(format!("yuki-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["one", "two"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let root = Root::open(&dir).unwrap();
+        assert!(!platform::moved(&root.0, "one", "two").unwrap());
+        assert!(platform::moved(&root.0, "one", "free").unwrap());
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+        assert_eq!(
+            ["one", "two", "free"].map(read),
+            [None, Some("two".into()), Some("one".into())]
+        );
+        // The same on a mount where a rename would replace.
+        assert!(!platform::copied(&root.0, "free", "two").unwrap());
+        assert!(platform::copied(&root.0, "free", "one").unwrap());
+        assert_eq!(
+            ["one", "two", "free"].map(read),
+            [Some("one".into()), Some("two".into()), None]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn rejects_escaped_or_indirect_files_and_keeps_open_source() {
         let dir = std::env::temp_dir().join(format!(

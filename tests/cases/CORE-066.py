@@ -4,6 +4,7 @@ import hashlib
 import json
 import runpy
 
+from tests.harness import compact_nodes, wake_facts
 from tests.harness.compact import Owner, approx, call, reply, sha
 from tests.peers.chat.recorder import Recorder
 
@@ -78,7 +79,7 @@ def media_window(ctx):
             peer.answer(frame, {"images": [{"artifact_id": uploaded["artifact_id"], "version": uploaded["version"]}],
                                 "windows": ["茶单窗口 " + str(n) for n in range(80)]})
             wire, q = owner.wire(model)
-            handle = results(wire, {"shot"})[0]["shot"]["read_more"]["handle"]
+            handle = results(wire, {"shot"})[0]["shot"]["artifact_handle"]
             prefix = wire["messages"]
             ctx.equal("the original image is sent", len(images(wire)), 1)
             counts = []
@@ -104,4 +105,6 @@ def run(ctx):
     measured = {key: maintenance(ctx, key) for key in ("P", "E", "neither", "missing")}
     ctx.write("capacity-estimator.json", measured)
     ctx.write("next-main-prefix.json", media_window(ctx))
+    ctx.write("compact-round-scenes.json", compact_nodes.scenes(ctx))
+    wake_facts.scenes(ctx, runpy.run_path(str(ctx.root / "tests/cases/CORE-063.py"))["Manager"])
     ctx.write("compact-p-first.json", measured)

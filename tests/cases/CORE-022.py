@@ -128,6 +128,47 @@ def fault_cases(ctx):
     return observations
 
 
+# Above the tool declarations and the system text of every request here (about 20k), and below them together with
+# one LARGE signature (about 31k more).
+NATIVE_LIMIT = 40_000
+LARGE = 92_000
+
+
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for part in value.values() if isinstance(value, dict) else value:
+            yield from strings(part)
+
+
+def evidence_calls(body):
+    """The call IDs of the rounds a request carries as evidence, in their order."""
+    rounds = [json.loads(text) for text in strings(body) if text.startswith("{")]
+    return [c["call_id"] for r in rounds if r.get("kind") == "work_unobserved_tool_round" for c in r["calls"]]
+
+
+def native_round(profile, q, name, signed):
+    """Answer with an opaque part and one local call. Returns the part as the provider sent it."""
+    # Contract 41 retired get; a short note is the local call the native turn pairs.
+    args = {"slot": 1, "text": "a"}
+    if profile == "openai_responses":
+        block = {"id": "provided-" + name, "type": "reasoning", "encrypted_content": signed}
+        output = [block, {"type": "function_call", "call_id": name, "id": "item-" + name,
+                          "name": "set_short_note", "arguments": json.dumps(args)}]
+        body = {"status": "completed", "output": output}
+    elif profile == "anthropic_messages":
+        block = {"type": "thinking", "thinking": "private reasoning", "signature": signed}
+        output = [block, {"type": "tool_use", "id": name, "name": "set_short_note", "input": args}]
+        body = {"type": "message", "role": "assistant", "stop_reason": "tool_use", "content": output}
+    else:
+        block = {"thoughtSignature": signed,
+                 "functionCall": {"id": name, "name": "set_short_note", "args": args}}
+        body = {"candidates": [{"finishReason": "STOP", "content": {"role": "model", "parts": [block]}}]}
+    q.put((body, 0))
+    return block
+
+
 def native_cases(ctx):
     evidence = {}
     for profile, path in (
@@ -169,7 +210,7 @@ def native_cases(ctx):
 
         o = Owner(ctx, profile)
         with Recorder(path) as http:
-            o.config(http, f'protocol="{profile}"\ncompact_soft_tokens=29000\n')
+            o.config(http, f'protocol="{profile}"\ncompact_soft_tokens={NATIVE_LIMIT}\n')
             with o.svc.running():
                 original = o.human("original shared phrase")
                 before, q = o.wire(http)
@@ -202,76 +243,12 @@ def native_cases(ctx):
                     + " has an uncovered legal public source before the native tool",
                     "native fresh tail" in str(fresh),
                 )
-                # Synthetic opaque bytes force a soft crossing only after the provider turn.
-                signed = "opaque-signature-" + "Q" * 92_000
-                # Contract 41 retired get; a short note is the local call the native turn pairs.
-                args = {"slot": 1, "text": "a"}
-                if profile == "openai_responses":
-                    block = {
-                        "id": "provided-id",
-                        "type": "reasoning",
-                        "encrypted_content": signed,
-                    }
-                    output = [
-                        block,
-                        {
-                            "type": "function_call",
-                            "call_id": "original-call",
-                            "id": "provider-item",
-                            "name": "set_short_note",
-                            "arguments": json.dumps(args),
-                        },
-                    ]
-                    q.put(({"status": "completed", "output": output}, 0))
-                elif profile == "anthropic_messages":
-                    block = {
-                        "type": "thinking",
-                        "thinking": "private reasoning",
-                        "signature": signed,
-                    }
-                    output = [
-                        block,
-                        {
-                            "type": "tool_use",
-                            "id": "original-call",
-                            "name": "set_short_note",
-                            "input": args,
-                        },
-                    ]
-                    q.put(
-                        (
-                            {
-                                "type": "message",
-                                "role": "assistant",
-                                "stop_reason": "tool_use",
-                                "content": output,
-                            },
-                            0,
-                        )
-                    )
-                else:
-                    block = {
-                        "thoughtSignature": signed,
-                        "functionCall": {
-                            "id": "original-call",
-                            "name": "set_short_note",
-                            "args": args,
-                        },
-                    }
-                    output = [block]
-                    q.put(
-                        (
-                            {
-                                "candidates": [
-                                    {
-                                        "finishReason": "STOP",
-                                        "content": {"role": "model", "parts": output},
-                                    }
-                                ]
-                            },
-                            0,
-                        )
-                    )
+                # Synthetic opaque bytes. The first round stays below the limit and is replayed as it came.
+                small, crossing, signed = (
+                    "opaque-signature-" + letter * size
+                    for letter, size in (("P", 200), ("R", LARGE), ("Q", LARGE))
+                )
+                block = native_round(profile, q, "original-call", small)
                 replay, q = o.wire(http)
                 if profile == "openai_responses":
                     ctx.check(
@@ -312,14 +289,55 @@ def native_cases(ctx):
                     o.rows("SELECT count(*) FROM compact_jobs"),
                     [(1,)],
                 )
-                if "[Host 上下文压缩要求]" in json.dumps(replay, ensure_ascii=False):
-                    respond(q, "private native tail")
-                    rebased, q = o.wire(http)
-                    ctx.check(
-                        profile
-                        + " private rebase removes opaque bytes and carries original calls",
-                        signed not in str(rebased) and "original-call" in str(rebased),
-                    )
+                # The second crosses it while a public message is still uncovered.
+                native_round(profile, q, "second-original-call", crossing)
+                bought, q = o.wire(http)
+                text = json.dumps(bought, ensure_ascii=False)
+                ctx.check(
+                    profile + " crossing with opaque state buys the public compaction without its bytes",
+                    "[Host 会话上下文压缩要求]" in text
+                    and "native fresh tail" in text
+                    and "opaque-signature-" not in text
+                    and "original-call" not in text,
+                )
+                respond(q, "second public checkpoint")
+                moved, q = o.wire(http)
+                text = json.dumps(moved, ensure_ascii=False)
+                ctx.equal(
+                    profile + " next Main request carries both rounds as evidence behind one checkpoint",
+                    [
+                        "opaque-signature-" in text,
+                        evidence_calls(moved),
+                        text.count("second public checkpoint"),
+                        "new native checkpoint" in text,
+                        "native fresh tail" in text,
+                        "keep the paid native continuation" in text,
+                    ],
+                    [False, ["original-call", "second-original-call"], 1, False, False, True],
+                )
+                # The third crosses it with nothing public left to cover.
+                native_round(profile, q, "third-original-call", signed)
+                private, q = o.wire(http)
+                text = json.dumps(private, ensure_ascii=False)
+                ctx.check(
+                    profile + " nothing public left sends the opaque round to the private compaction",
+                    "[Host 上下文压缩要求]" in text and signed in text,
+                )
+                respond(q, "private native tail")
+                rebased, q = o.wire(http)
+                ctx.check(
+                    profile
+                    + " private rebase removes opaque bytes and carries original calls",
+                    signed not in str(rebased) and "original-call" in str(rebased),
+                )
+                ctx.equal(
+                    profile + " each stretch is compacted once",
+                    o.rows(
+                        "SELECT (SELECT count(*) FROM compact_jobs WHERE state='published'),"
+                        "(SELECT count(*) FROM compact_jobs),(SELECT count(*) FROM exec_compacts)"
+                    ),
+                    [(2, 2, 1)],
+                )
                 respond(q, "finished native tail")
                 o.finished(follow)
                 evidence[profile] = {
@@ -327,6 +345,10 @@ def native_cases(ctx):
                     "public": sha(public),
                     "after": sha(after),
                     "opaque_replay": sha(replay),
+                    "opaque_public": sha(bought),
+                    "portable": sha(moved),
+                    "private": sha(private),
+                    "rebased": sha(rebased),
                     "states": o.rows("SELECT state,summary FROM compact_jobs"),
                 }
     ctx.write("native-public-wires.json", evidence)
@@ -350,12 +372,12 @@ def run(ctx):
             reply(q)
             o.finished(probe)
             # Keep the recorded P-2 and P-3 inputs byte-identical across tool revisions.
-            # The wire checks below still require both prefixes to fit and the send to cross 96k.
-            seed = "original-public-marker " + "公" * 31_248
-            # Each record is one real Windows CLI invocation, below its UTF-16
-            # argument limit. Together the two original events form the public prefix.
-            midpoint = len(seed) // 2
-            for portion in (seed[:midpoint], seed[midpoint:]):
+            # The wire checks below still require every prefix to fit and the send to cross 96k.
+            seed = "original-public-marker " + "公" * 72_000
+            # Each record is one CLI invocation, below the length of one argument.
+            # Together the three original events form the public prefix.
+            third = len(seed) // 3 + 1
+            for portion in (seed[:third], seed[third:2 * third], seed[2 * third:]):
                 event = o.human(portion)
                 before, q = o.wire(http)
                 ctx.check(

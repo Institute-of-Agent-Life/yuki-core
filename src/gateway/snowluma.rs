@@ -1,9 +1,9 @@
 //! SnowLuma deployment commands. Never serialize the environment or client credentials.
+use super::dotenv::Document;
 use crate::{Result, media::blob::Root};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     env, fs,
     io::Write,
     path::{Path, PathBuf},
@@ -21,6 +21,73 @@ pub enum Setup {
     },
 }
 
+#[derive(clap::Subcommand)]
+pub enum Gateway {
+    /// Print the OneBot actions that the server itself relies on. Nothing is asked of a gateway.
+    Doctor {
+        #[arg(long, value_enum)]
+        provider: Provider,
+    },
+}
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Provider {
+    Snowluma,
+}
+
+type Declared = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+/// Each action, what it does, the capability it stands for and what it has to be given.
+const ACTIONS: [Declared; 7] = [
+    (
+        "send_private_msg",
+        "send",
+        "send_private",
+        &["user_id", "message"],
+    ),
+    (
+        "send_group_msg",
+        "send",
+        "send_group",
+        &["group_id", "message"],
+    ),
+    (
+        "get_group_member_info",
+        "read",
+        "group_member_probe",
+        &["group_id", "user_id"],
+    ),
+    ("get_image", "read", "media_fetch", &["file"]),
+    ("get_forward_msg", "read", "forward_read", &["id"]),
+    (
+        "get_group_msg_history",
+        "read",
+        "message_history",
+        &["group_id", "count"],
+    ),
+    (
+        "get_friend_msg_history",
+        "read",
+        "message_history",
+        &["user_id", "count"],
+    ),
+];
+
+/// Upstream `gateway/compatibility.py`: what is declared, without a call and without a secret.
+pub fn contract(provider: Provider) -> Value {
+    let (provider, path) = match provider {
+        Provider::Snowluma => ("snowluma", super::qq::SNOWLUMA_PATH),
+    };
+    let actions = ACTIONS.map(|(action, effect, capability, parameters)| {
+        json!({"action":action,"effect":effect,"provider_capability":capability,"required_parameters":parameters})
+    });
+    json!({"provider_id":provider,"protocol":"onebot_v11","reverse_ws_paths":[path],"core_actions":actions,
+        "contract_status":"declared","live_probe":"not_run","provider_private_actions":"not_guaranteed"})
+}
+
 fn nonce() -> Result<String> {
     let mut data = [0u8; 32];
     getrandom::fill(&mut data).map_err(|_| "gateway randomness unavailable")?;
@@ -28,6 +95,17 @@ fn nonce() -> Result<String> {
 }
 
 fn save(root: &Root, name: &str, data: &[u8], owner: Option<(u32, u32)>) -> Result<()> {
+    exchange(root, name, data, owner, None)
+}
+
+/// Write the new file whole beside the old one, then exchange them if the old one still has `expected`.
+fn exchange(
+    root: &Root,
+    name: &str,
+    data: &[u8],
+    owner: Option<(u32, u32)>,
+    expected: Option<&str>,
+) -> Result<()> {
     let temp = format!(".{}.tmp", nonce()?);
     let mut file = root.create(&temp)?;
     let result = (|| -> Result<()> {
@@ -40,27 +118,17 @@ fn save(root: &Root, name: &str, data: &[u8], owner: Option<(u32, u32)>) -> Resu
         let _ = owner;
         file.sync_all()?;
         drop(file);
+        if let Some(expected) = expected
+            && root.snapshot(name)?.digest != expected
+        {
+            return Err("deployment changed while preparing gateway".into());
+        }
         root.replace(&temp, name)
     })();
     if result.is_err() {
         let _ = root.unlink(&temp);
     }
     result
-}
-
-fn assignment(line: &str) -> Option<(&str, &str)> {
-    let line = line.trim_start();
-    let (key, value) = line
-        .strip_prefix("export ")
-        .unwrap_or(line)
-        .split_once('=')?;
-    let value = value.trim();
-    let raw = value
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| value.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-        .unwrap_or_else(|| value.split_once(" #").map_or(value, |(v, _)| v.trim_end()));
-    Some((key.trim(), raw))
 }
 
 fn port(value: &str) -> Result<u16> {
@@ -88,19 +156,29 @@ pub fn setup(command: &Setup) -> Result<()> {
         disable,
     } = command;
     let root = Root::open(deployment_root)?;
+    // The lock `yuki setup` takes on the same directory. Without it nothing is changed.
+    #[cfg(unix)]
+    let _held = {
+        let directory = fs::File::open(deployment_root)?;
+        directory
+            .try_lock()
+            .map_err(|_| "deployment changed while preparing gateway")?;
+        directory
+    };
     let original = root.snapshot(".env")?;
     let text = std::str::from_utf8(&original.data)?;
-    let vars: BTreeMap<_, _> = text.lines().filter_map(assignment).collect();
-    let get = |key| vars.get(key).copied().unwrap_or_default().trim();
+    let document = Document::new(text);
+    let vars = document.values();
+    let get = |key| vars.get(key).trim();
     let mut profiles: Vec<&str> = get("COMPOSE_PROFILES")
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("snowluma"))
         .collect();
-    let mut updates = BTreeMap::new();
+    let mut updates = Vec::new();
     if *disable {
         if get("SNOWLUMA_VNC_HOST") == "snowluma" {
-            updates.insert("SNOWLUMA_VNC_HOST", String::new());
+            updates.push(("SNOWLUMA_VNC_HOST", String::new()));
         }
     } else {
         let image = image.as_deref().ok_or("image required")?;
@@ -113,45 +191,40 @@ pub fn setup(command: &Setup) -> Result<()> {
         {
             return Err("invalid SnowLuma image".into());
         }
-        if let Some(value) = vars.get("SNOWLUMA_WEBUI_HOST_PORT") {
+        if let Some(value) = vars.given("SNOWLUMA_WEBUI_HOST_PORT") {
             port(value)?;
         }
         for field in ["SNOWLUMA_UID", "SNOWLUMA_GID"] {
-            if let Some(value) = vars.get(field) {
+            if let Some(value) = vars.given(field) {
                 numeric(value)?;
             }
         }
         profiles.push("snowluma");
-        updates.insert("SNOWLUMA_IMAGE", image.to_owned());
-        updates.insert("SNOWLUMA_VNC_HOST", "snowluma".to_owned());
+        updates.push(("SNOWLUMA_IMAGE", image.to_owned()));
+        updates.push(("SNOWLUMA_VNC_HOST", "snowluma".to_owned()));
         for key in ["ONEBOT_ACCESS_TOKEN", "SNOWLUMA_VNC_PASSWORD"] {
             let value = get(key);
             if value.is_empty() || value.to_ascii_lowercase().starts_with("replace-with-") {
-                updates.insert(key, nonce()?);
+                updates.push((key, nonce()?));
             } else if key == "SNOWLUMA_VNC_PASSWORD" && value.chars().count() < 8 {
                 return Err("SnowLuma password is too short".into());
             }
         }
     }
-    updates.insert("COMPOSE_PROFILES", profiles.join(","));
-    let mut body = String::new();
-    for line in text.lines() {
-        if assignment(line).is_none_or(|(key, _)| !updates.contains_key(key)) {
-            body.push_str(line);
-            body.push('\n');
-        }
-    }
-    for (key, value) in updates {
-        body.push_str(&format!("{key}={value}\n"));
-    }
+    updates.push(("COMPOSE_PROFILES", profiles.join(",")));
+    // Read back as a whole before the exchange: every value given here, and every other setting as it was.
+    let body = document.with(&updates)?;
     #[cfg(unix)]
     let owner = Some(root.deployment_owner(".env")?);
     #[cfg(not(unix))]
     let owner = None;
-    if root.snapshot(".env")?.digest != original.digest {
-        return Err("deployment changed while preparing gateway".into());
-    }
-    save(&root, ".env", body.as_bytes(), owner)
+    exchange(
+        &root,
+        ".env",
+        body.as_bytes(),
+        owner,
+        Some(&original.digest),
+    )
 }
 
 fn setting(key: &str) -> Option<String> {
@@ -245,6 +318,50 @@ pub fn render(path: &Path, bundled: bool) -> Result<()> {
     save(&root, name, &data, owner)
 }
 
+/// Upstream 4.2.1's own bytes (src/yuki/deployment_setup/snowluma_runtime.py). They run inside the
+/// SnowLuma container and ask this server only for its lifecycle state, over HTTP.
+const SCRIPTS: [(&str, &[u8]); 4] = [
+    ("entrypoint.sh", include_bytes!("snowluma/entrypoint.sh")),
+    (
+        "qq_supervise.py",
+        include_bytes!("snowluma/qq_supervise.py"),
+    ),
+    ("healthcheck.py", include_bytes!("snowluma/healthcheck.py")),
+    (
+        "lifecycle_watchdog.py",
+        include_bytes!("snowluma/lifecycle_watchdog.py"),
+    ),
+];
+
+/// Each script is replaced whole: a container that starts meanwhile reads the old or the new one.
+pub fn write_scripts(directory: &Path) -> Result<()> {
+    fs::create_dir_all(directory)?;
+    executable(directory)?;
+    for (name, content) in SCRIPTS {
+        let staged = directory.join(format!(".{name}.{}.tmp", nonce()?));
+        let result = fs::write(&staged, content)
+            .and_then(|()| executable(&staged))
+            .and_then(|()| fs::rename(&staged, directory.join(name)));
+        if let Err(error) = result {
+            let _ = fs::remove_file(&staged);
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
+/// Mode 0755, whatever the umask is: the SnowLuma container reads these as another user.
+fn executable(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 pub fn start() -> Result<()> {
     if setting("COMPOSE_PROFILES").is_some_and(|s| s.split(',').any(|p| p.trim() == "snowluma"))
         && let Some(output) = setting("SNOWLUMA_CONFIG_OUTPUT")
@@ -295,4 +412,67 @@ pub fn runtime() -> Result<Value> {
         json!({"config_present":data.join("config/onebot.json").is_file(),"data":data,"qq":exe,"hook_runtime":hook,
               "webui_container_port":web,"webui_host_port":mapped,"vnc_host":host,"vnc_port":vnc}),
     )
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_environment_file_is_changed_only_under_the_lock_and_only_as_it_was_read() {
+        let folder = env::temp_dir().join(format!("yuki-gateway-env-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join(".env");
+        fs::write(&file, "COMPOSE_PROFILES=snowluma\n").unwrap();
+        let disable = Setup::Snowluma {
+            deployment_root: folder.clone(),
+            image: None,
+            disable: true,
+        };
+        let held = fs::File::open(&folder).unwrap();
+        held.try_lock().unwrap();
+        assert!(setup(&disable).is_err());
+        let read = || fs::read_to_string(&file).unwrap();
+        assert_eq!(read(), "COMPOSE_PROFILES=snowluma\n");
+        drop(held);
+
+        // Quotes, comments and values over several lines are what python-dotenv takes them for.
+        let written = "NOTE=\"first\nCOMPOSE_PROFILES=inside\n\" # why\nCOMPOSE_PROFILES=\"other\" # note\nONEBOT_ACCESS_TOKEN=\"\" # none\n";
+        fs::write(&file, written).unwrap();
+        let enable = Setup::Snowluma {
+            deployment_root: folder.clone(),
+            image: Some("repo/x:1".into()),
+            disable: false,
+        };
+        setup(&enable).unwrap();
+        let values = Document::new(&read()).values();
+        assert_eq!(values.get("COMPOSE_PROFILES"), "other,snowluma");
+        assert!(values.get("ONEBOT_ACCESS_TOKEN").len() > 20);
+        assert_eq!(values.get("NOTE"), "first\nCOMPOSE_PROFILES=inside\n");
+        assert!(
+            read()
+                .starts_with("NOTE=\"first\nCOMPOSE_PROFILES=inside\n\" # why\nCOMPOSE_PROFILES=")
+        );
+
+        // Compose reads its own spelling. Another one is another setting.
+        fs::write(&file, "compose_profiles=mine\n").unwrap();
+        setup(&enable).unwrap();
+        assert!(read().starts_with("compose_profiles=mine\n"));
+        let values = Document::new(&read()).values();
+        assert_eq!(values.get("COMPOSE_PROFILES"), "snowluma");
+        // An open quote is found before anything is written.
+        let open = "COMPOSE_PROFILES=other\nNOTE=\"first\n";
+        fs::write(&file, open).unwrap();
+        let refused = setup(&enable).unwrap_err().to_string();
+        assert_eq!(refused, ".env has a quote that is not closed");
+        assert_eq!(read(), open);
+
+        let root = Root::open(&folder).unwrap();
+        let before = root.snapshot(".env").unwrap().digest;
+        fs::write(&file, "THEIRS=1\n").unwrap();
+        assert!(exchange(&root, ".env", b"OURS=1\n", None, Some(&before)).is_err());
+        assert_eq!(read(), "THEIRS=1\n");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }

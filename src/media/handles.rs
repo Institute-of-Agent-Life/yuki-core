@@ -10,10 +10,63 @@ pub fn now() -> Result<i64> {
             .as_millis(),
     )?)
 }
+/// Upstream `sticker_index_candidate`.
+pub(crate) fn sticker_index(platform: &str, digest: &str) -> String {
+    let id = crate::model::drawing::url_uuid(&format!("yuki:sticker:{platform}:{digest}"));
+    format!("/workspace/stickers/{platform}/index/{id}.json")
+}
+/// Where the originals of a message are, as the file tools take it (upstream `cache_directory`). The Host keeps them itself:
+/// `copy::source` reads such a path as the attachment it names.
+pub(crate) const CACHE: &str = "/inputs/media-cache/v1/";
+/// Upstream `cache_name`.
+pub(crate) fn cache_name(slot: i64, digest: &str, mime: &str) -> String {
+    let extension = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        _ => "bin",
+    };
+    format!("{slot}-{digest}.{extension}")
+}
 pub async fn display(conn: &mut SqliteConnection, event: i64) -> Result<Vec<Value>> {
-    let rows=sqlx::query("SELECT h.slot,h.source,s.segment,s.kind,s.state,s.expires FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot WHERE h.event=? AND s.state!='erased' ORDER BY h.slot").bind(event).fetch_all(conn).await?;
+    let rows = sqlx::query(
+        "SELECT h.slot,h.source,EXISTS(SELECT 1 FROM own_media_handles o WHERE o.event=h.event AND o.slot=h.slot) AS own,
+          s.segment,s.kind,s.state,s.expires,s.digest,t.platform,t.summary
+         FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
+         LEFT JOIN sticker_sources t ON t.event=s.event AND t.slot=s.slot
+         WHERE h.event=? AND s.state!='erased' ORDER BY h.slot",
+    )
+    .bind(event)
+    .fetch_all(conn)
+    .await?;
     let at = now()?;
-    Ok(rows.iter().map(|r|json!({"attachment_index":r.get::<i64,_>("slot"),"source_event":r.get::<i64,_>("source"),"segment_index":r.get::<i64,_>("segment"),"type":r.get::<String,_>("kind"),"state":if r.get::<Option<i64>,_>("expires").is_some_and(|v|v<=at){"expired"}else{r.get("state")}})).collect())
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let source: i64 = r.get("source");
+            let past = r.get::<Option<i64>, _>("expires").is_some_and(|v| v <= at);
+            let mut item = json!({"attachment_index":r.get::<i64,_>("slot"),"source_event":source,
+                "segment_index":r.get::<i64,_>("segment"),"type":r.get::<String,_>("kind"),
+                "state":if past {"expired"} else {r.get("state")}});
+            if let Some(platform) = r.get::<Option<String>, _>("platform") {
+                item["is_sticker"] = json!(true);
+                let summary: String = r.get("summary");
+                if !summary.is_empty() {
+                    item["summary"] = json!(summary);
+                }
+                // Where the collection keeps its tags once it has it. Nothing says that it does yet.
+                if r.get::<bool, _>("own")
+                    && let Some(digest) = r.get::<Option<String>, _>("digest")
+                {
+                    item["sticker_index_candidate"] = json!(sticker_index(&platform, &digest));
+                }
+            }
+            item
+        })
+        .collect())
 }
 pub async fn original(
     conn: &mut SqliteConnection,
@@ -27,7 +80,8 @@ pub async fn original(
     let r=sqlx::query("SELECT s.*,e.entry_id,h.slot AS handle FROM media_handles h JOIN media_sources s ON s.event=h.source AND s.slot=h.source_slot
         JOIN events e ON e.id=s.event JOIN events current ON current.id=h.event JOIN assignments stage ON stage.id=s.stage
         WHERE h.event=?1 AND h.slot=?2 AND stage.status='active' AND s.state!='erased' AND current.entry_id=e.entry_id
-        AND e.entry_id IN(SELECT value FROM json_each(?3)) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source IN(h.event,s.event))").bind(event).bind(slot).bind(serde_json::to_string(&scope.entries)?).fetch_one(&mut *conn).await?;
+        AND e.entry_id IN(SELECT value FROM json_each(?3)) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source IN(h.event,s.event))").bind(event).bind(slot).bind(serde_json::to_string(&scope.entries)?).fetch_optional(&mut *conn).await?
+        .ok_or_else(crate::tools::copy::no_attachment)?;
     if r.get::<Option<&str>, _>("acquired_via") == Some("gateway.media") {
         crate::host::gateway_media::cached_authority(conn, r.get("event")).await?;
     }
@@ -75,7 +129,7 @@ pub async fn cache(
     }
     original(conn, exec, actor, event, slot).await
 }
-async fn store_blob(conn: &mut SqliteConnection, data: &Snapshot) -> Result<()> {
+pub(super) async fn store_blob(conn: &mut SqliteConnection, data: &Snapshot) -> Result<()> {
     sqlx::query(
         "INSERT INTO media_objects(digest,size,bytes) VALUES(?,?,?) ON CONFLICT(digest) DO NOTHING",
     )
@@ -85,6 +139,30 @@ async fn store_blob(conn: &mut SqliteConnection, data: &Snapshot) -> Result<()> 
     .execute(conn)
     .await?;
     Ok(())
+}
+/// Keeps a paid picture for the call that drew it, even one cancelled since: the caller has
+/// checked that its source was not erased.
+pub(crate) async fn keep_drawn(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    op: &str,
+    filename: &str,
+    data: &Snapshot,
+) -> Result<String> {
+    let id = new_id(conn).await?;
+    store_blob(conn, data).await?;
+    sqlx::query("INSERT INTO media_versions VALUES(?,?,?,NULL,NULL,?,?,?,?,'image',?)")
+        .bind(&id)
+        .bind(exec)
+        .bind(op)
+        .bind(&data.digest)
+        .bind(i64::try_from(data.data.len())?)
+        .bind(filename)
+        .bind(super::mime(data))
+        .bind(op)
+        .execute(conn)
+        .await?;
+    Ok(id)
 }
 pub struct Version<'a> {
     pub exec: &'a str,
@@ -182,6 +260,8 @@ pub async fn version(
         json!({"artifact_id":id,"sha256":data.digest,"bytes":data.data.len(),"filename":v.filename,"kind":v.kind,"mime":v.mime}),
     )
 }
+/// How long a protocol object nothing owns is kept, in milliseconds.
+const PROTOCOL_GRACE: i64 = 86_400_000;
 pub async fn expire(conn: &mut SqliteConnection, at: i64) -> Result<Value> {
     let expired = sqlx::query(
         "UPDATE media_sources SET state='expired',digest=NULL,origin=NULL WHERE state='cached' AND expires<=?",
@@ -190,7 +270,15 @@ pub async fn expire(conn: &mut SqliteConnection, at: i64) -> Result<Value> {
     .execute(&mut *conn)
     .await?
     .rows_affected();
-    sqlx::query("UPDATE media_reads SET digest=NULL WHERE digest IS NOT NULL AND EXISTS(SELECT 1 FROM media_sources s WHERE s.event=media_reads.source AND s.slot=media_reads.slot AND s.state IN('expired','erased'))").execute(&mut *conn).await?;
+    // A turn keeps what it looked at until it is over, whatever became of the original (upstream archives a Work's
+    // pictures). A forgotten one is gone at once.
+    sqlx::query(
+        "UPDATE media_reads SET digest=NULL WHERE digest IS NOT NULL AND EXISTS(SELECT 1 FROM media_sources s
+          WHERE s.event=media_reads.source AND s.slot=media_reads.slot AND (s.state='erased' OR s.state='expired'
+           AND NOT EXISTS(SELECT 1 FROM executions x WHERE x.id=media_reads.execution AND x.state IN('pending','running'))))",
+    )
+    .execute(&mut *conn)
+    .await?;
     sqlx::query("UPDATE client_uploads SET digest=NULL WHERE digest IS NOT NULL AND expires<=?")
         .bind(at / 1000)
         .execute(&mut *conn)
@@ -201,10 +289,25 @@ pub async fn expire(conn: &mut SqliteConnection, at: i64) -> Result<Value> {
     .execute(&mut *conn)
     .await?
     .rows_affected();
-    // Protocol objects nothing owns: no timeline holds them and no paid request was shown them.
+    // Protocol objects nothing owns: no timeline holds them and no paid request was shown them. They stay for a day
+    // after they were last written, the newest first and only while the store's limit has room for them; what came of
+    // an erased source goes at once.
     let protocol = sqlx::query(
-        "DELETE FROM work_protocol_objects WHERE digest NOT IN(SELECT object FROM work_protocol_refs)",
+        "DELETE FROM work_protocol_objects WHERE digest IN(
+          WITH free(digest,prepared,upto) AS(
+            SELECT o.digest,o.prepared,sum(o.bytes) OVER(ORDER BY o.prepared DESC,o.digest) FROM work_protocol_objects o
+            WHERE NOT EXISTS(SELECT 1 FROM work_protocol_refs r WHERE r.object=o.digest)),
+          owned(bytes) AS(SELECT coalesce(sum(o.bytes),0) FROM work_protocol_objects o
+            WHERE EXISTS(SELECT 1 FROM work_protocol_refs r WHERE r.object=o.digest)),
+          gone(execution) AS(SELECT x.id FROM executions x JOIN invalidated_sources i ON i.source=x.source
+            UNION SELECT d.execution FROM main_dependencies d JOIN invalidated_sources i ON i.source=d.event)
+          SELECT digest FROM free WHERE prepared<?1 OR upto+(SELECT bytes FROM owned)>?2
+           OR digest IN(SELECT e.object FROM work_delegation_events e JOIN work_nodes w ON w.id=e.work
+             WHERE w.owner_execution IN(SELECT execution FROM gone) OR EXISTS(SELECT 1 FROM work_sources s
+              JOIN invalidated_sources i ON i.source=s.event WHERE s.work=w.id)))",
     )
+    .bind(at - PROTOCOL_GRACE)
+    .bind(crate::settings::get().work.protocol_bytes)
     .execute(conn)
     .await?
     .rows_affected();

@@ -123,6 +123,19 @@ async fn prepare(
             }),
         )
         .await?;
+        // What it spends is told under the profile that searched (oracle NativeSearchBridge._record), which
+        // the contract of the execution it belongs to does not name.
+        let binding = profile.profile_binding.as_ref();
+        sqlx::query(
+            "UPDATE model_usage_dimensions SET task='web_search',model=?,
+               provider=coalesce(?,provider),profile_id=coalesce(?,profile_id) WHERE logical=?",
+        )
+        .bind(&profile.model)
+        .bind(binding.and_then(|b| b.profile["provider"].as_str()))
+        .bind(binding.map(|b| b.id.as_str()))
+        .bind(&logical)
+        .execute(&mut *conn)
+        .await?;
     }
     let physical = attempt::apply(
         conn,
@@ -136,7 +149,7 @@ async fn prepare(
     if physical["dispatch_now"] != true {
         return Err("original native search already dispatched".into());
     }
-    Ok(json!({"logical":logical,"wire":physical["request_raw"]}))
+    Ok(json!({"logical":logical,"wire":physical["request_raw"],"session":physical["session"]}))
 }
 async fn finish(
     conn: &mut SqliteConnection,
@@ -155,6 +168,7 @@ async fn finish(
                 conn,
                 &attempt::Action::Unknown {
                     attempt: physical.clone(),
+                    diagnostic: None,
                 },
             )
             .await?;
@@ -166,10 +180,12 @@ async fn finish(
                 &attempt::Action::NotSent {
                     attempt: physical.clone(),
                     refusal: (*refusal).into(),
+                    diagnostic: None,
                 },
             )
             .await?;
-            json!({"status":"rejected","sources":[]})
+            // Without its key nothing was asked: a search that cannot be made, not one that was refused.
+            json!({"status":if *refusal == "credential_missing" {"search_unavailable"} else {"rejected"},"sources":[]})
         }
         Reply::Response(code, bytes, complete) => {
             let raw = String::from_utf8_lossy(bytes);
@@ -198,6 +214,7 @@ async fn finish(
                         unbilled_before_model: false,
                         body: raw.to_string(),
                         usage,
+                        retry_after: None,
                     },
                 )
                 .await?;
@@ -307,10 +324,10 @@ pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> 
             .as_deref()
             .map(|s| format!("{:x}", Sha256::digest(s.as_bytes())))
     ]));
-    let stripe =
-        usize::from(Sha256::digest(json!([&namespace, &q, actor]).to_string().as_bytes())[0])
-            % eng.locks.len();
-    let _lock = eng.locks[stripe].lock().await;
+    let same = eng.asking(hash(&json!([&namespace, &q, actor])));
+    let _lock = same.lock().await;
+    // Preparing records the attempt in the same transaction.
+    let place = chain::place().await;
     let prepared = store
         .write(Mutation::Search(Box::new(Change::Prepare {
             cfg: cfg.clone(),
@@ -327,10 +344,11 @@ pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> 
     let id = prepared["logical"]
         .as_str()
         .ok_or("missing original logical request")?;
-    let outcome = match chain::send(
+    let addressed = chain::in_session(profile, prepared["session"].as_str());
+    let outcome = match chain::send_in(
+        &place,
         &eng.client,
-        chain::Proxy::System,
-        profile,
+        &addressed,
         prepared["wire"].as_str().ok_or("missing wire")?,
     )
     .await
@@ -339,6 +357,7 @@ pub async fn run(store: &Store, exec: &str, actor: &str, op: &str, q: Query) -> 
             status,
             bytes,
             complete,
+            ..
         } => Reply::Response(status, bytes, complete),
         chain::Exchange::NotSent(refusal, _) => Reply::NotSent(refusal),
         chain::Exchange::Unknown(_) => Reply::Unknown,

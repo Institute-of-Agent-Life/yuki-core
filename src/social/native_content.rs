@@ -114,11 +114,172 @@ pub(crate) fn clean_name(name: &str) -> String {
         .to_owned()
 }
 
+/// What a text asks for: the names that may follow an @, and the accounts it names outright.
+fn requested(positions: &[Position], text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut names = BTreeSet::new();
+    let mut accounts = BTreeSet::new();
+    for item in positions.iter().filter(|item| !item.escaped) {
+        if let Some(id) = &item.account {
+            accounts.insert(id.clone());
+        }
+        if item.end.is_none() {
+            let mut prefix = String::new();
+            for ch in text[item.name..].chars().take(DISPLAY_NAME_LIMIT) {
+                prefix.push(ch);
+                names.insert(prefix.clone());
+            }
+        }
+    }
+    (names, accounts)
+}
+
+/// Whom a QQ text can mention, by the names heard in its conversation and by account.
+#[derive(Default)]
+pub(crate) struct Members {
+    names: BTreeMap<String, Target>,
+    accounts: BTreeMap<String, Target>,
+}
+
+/// A QQ mention in the text it is rendered to.
+pub(crate) struct Named {
+    pub text: String,
+    pub mentions: Vec<Mention>,
+    /// The accounts it named that are none of this platform.
+    pub unresolved: Vec<String>,
+}
+
+impl Members {
+    #[cfg(test)]
+    pub(crate) fn of(people: &[(&str, &str, &str)], sender: &str) -> Self {
+        let mut found = Self::default();
+        for (account, native, name) in people {
+            let target = Target {
+                account: (*account).into(),
+                native: (*native).into(),
+                label: (*name).into(),
+                assignment: None,
+                source: 0,
+            };
+            if *account != sender {
+                found.names.insert((*name).into(), target.clone());
+            }
+            found.accounts.insert((*account).into(), target);
+        }
+        found
+    }
+
+    /// Everybody `text` may mention from the Bot `sender` in `entry`. Of several who had a name there, it is the one
+    /// who spoke last.
+    pub(crate) async fn read(
+        db: &mut SqliteConnection,
+        entry: &str,
+        sender: &str,
+        text: &str,
+    ) -> Result<Self> {
+        let (names, accounts) = requested(&positions(text), text);
+        let mut found = Self::default();
+        if !names.is_empty() {
+            let rows = sqlx::query(
+                "WITH known AS(SELECT n.account,n.name,max(n.source) AS source FROM qq_social_names n JOIN events e ON e.id=n.source
+                   LEFT JOIN assignments stage ON stage.id=e.actor_stage
+                  WHERE n.entry=?1 AND n.name IN(SELECT value FROM json_each(?2)) AND n.name<>''
+                   AND (e.actor_stage IS NULL OR stage.status='active') GROUP BY n.account,n.name)
+                 SELECT k.account,k.name,k.source,a.native,
+                   (SELECT r.occurred FROM qq_social_names r WHERE r.entry=?1 AND r.account=k.account AND r.name='' ORDER BY r.occurred DESC,r.source DESC LIMIT 1) AS spoke,
+                   (SELECT r.source FROM qq_social_names r WHERE r.entry=?1 AND r.account=k.account AND r.name='' ORDER BY r.occurred DESC,r.source DESC LIMIT 1) AS said
+                 FROM known k JOIN accounts a ON a.id=k.account JOIN assignments bot ON bot.id=?3
+                 WHERE k.account<>bot.account_id ORDER BY spoke DESC,said DESC,k.account",
+            )
+            .bind(entry)
+            .bind(serde_json::to_string(&names)?)
+            .bind(sender)
+            .fetch_all(&mut *db)
+            .await?;
+            for row in rows {
+                let name: String = row.try_get("name")?;
+                let target = Target {
+                    account: row.try_get("account")?,
+                    native: row.try_get("native")?,
+                    label: name.clone(),
+                    assignment: None,
+                    source: row.try_get("source")?,
+                };
+                found.names.entry(name).or_insert(target);
+            }
+        }
+        if !accounts.is_empty() {
+            let rows = sqlx::query(
+                "SELECT a.id,a.native,coalesce(
+                   (SELECT n.name FROM qq_social_names n WHERE n.entry=?1 AND n.account=a.id AND n.name<>'' ORDER BY n.occurred DESC,n.source DESC LIMIT 1),
+                   (SELECT n.name FROM qq_social_names n WHERE n.account=a.id AND n.name<>'' ORDER BY n.occurred DESC,n.source DESC LIMIT 1)) AS name
+                 FROM json_each(?2) requested JOIN accounts a ON a.id=requested.value
+                 JOIN assignments bot ON bot.id=?3 JOIN accounts self ON self.id=bot.account_id AND self.platform=a.platform AND self.namespace=a.namespace",
+            )
+            .bind(entry)
+            .bind(serde_json::to_string(&accounts)?)
+            .bind(sender)
+            .fetch_all(&mut *db)
+            .await?;
+            for row in rows {
+                let account: String = row.try_get("id")?;
+                let name: Option<String> = row.try_get("name")?;
+                let label = name
+                    .map(|name| clean_name(&name))
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "未识别成员".into());
+                let target = Target {
+                    account: account.clone(),
+                    native: row.try_get("native")?,
+                    label,
+                    assignment: None,
+                    source: 0,
+                };
+                found.accounts.insert(account, target);
+            }
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn name(&self, text: &str) -> Named {
+        let positions = positions(text);
+        let known = (&self.names, &self.accounts);
+        let (body, mentions) = render(text, &positions, known, everyone);
+        let unresolved = positions
+            .iter()
+            .filter_map(|item| {
+                let end = item.end?;
+                let known = item
+                    .account
+                    .as_ref()
+                    .is_some_and(|id| self.accounts.contains_key(id));
+                (!known).then(|| text[item.at..end].to_owned())
+            })
+            .collect();
+        Named {
+            text: body,
+            mentions,
+            unresolved,
+        }
+    }
+}
+
+/// How much of this text, which begins with an @, is QQ's mention of a whole group (upstream's
+/// `adapters/onebot/social.py:35`).
+fn everyone(text: &str) -> Option<usize> {
+    if text.starts_with("@全体成员") {
+        return Some("@全体成员".len());
+    }
+    let rest = text.strip_prefix("@all")?;
+    (!rest.starts_with(|next: char| next.is_ascii_alphanumeric() || next == '_'))
+        .then_some("@all".len())
+}
+
+/// `everyone` says how much of a text that begins with an @ nobody's name follows mentions the whole group.
 fn render(
     text: &str,
     positions: &[Position],
-    names: &BTreeMap<String, Target>,
-    accounts: &BTreeMap<String, Target>,
+    (names, accounts): (&BTreeMap<String, Target>, &BTreeMap<String, Target>),
+    everyone: fn(&str) -> Option<usize>,
 ) -> (String, Vec<Mention>) {
     let mut body = String::new();
     let mut mentions = Vec::new();
@@ -167,6 +328,19 @@ fn render(
                 source: target.source,
             });
             cursor = end;
+        } else if let Some(length) = everyone(&text[item.at..]).filter(|_| item.end.is_none()) {
+            let start = body.len();
+            cursor = item.at + length;
+            body.push_str(&text[item.at..cursor]);
+            mentions.push(Mention {
+                start,
+                end: body.len(),
+                account: String::new(),
+                native: "all".into(),
+                label: "全体成员".into(),
+                assignment: None,
+                source: 0,
+            });
         } else {
             cursor = item.end.unwrap_or(item.at + 1);
             body.push_str(&text[item.at..cursor]);
@@ -184,25 +358,10 @@ pub(crate) async fn prepare(
     text: &str,
 ) -> Result<(String, Vec<Mention>)> {
     let positions = positions(text);
-    let mut requested_names = BTreeSet::new();
-    let mut requested_accounts = BTreeSet::new();
-    for item in &positions {
-        if item.escaped {
-            continue;
-        }
-        if let Some(id) = &item.account {
-            requested_accounts.insert(id.clone());
-        }
-        if item.end.is_none() {
-            let mut prefix = String::new();
-            for ch in text[item.name..].chars().take(DISPLAY_NAME_LIMIT) {
-                prefix.push(ch);
-                requested_names.insert(prefix.clone());
-            }
-        }
-    }
+    let (requested_names, requested_accounts) = requested(&positions, text);
     if requested_names.is_empty() && requested_accounts.is_empty() {
-        return Ok(render(text, &positions, &BTreeMap::new(), &BTreeMap::new()));
+        let nobody = (&BTreeMap::new(), &BTreeMap::new());
+        return Ok(render(text, &positions, nobody, |_| None));
     }
     // The immutable event facts also cover data created before this reader was added.
     // Match physical entries within the same receiving stage and original Space.
@@ -273,7 +432,7 @@ pub(crate) async fn prepare(
     let mut accounts = BTreeMap::new();
     if !requested_accounts.is_empty() {
         let rows = sqlx::query(
-            "SELECT a.id,a.native,s.id AS assignment,coalesce(x.source,(SELECT min(event) FROM main_dependencies WHERE execution=x.id)) AS source
+            "SELECT a.id,a.native,s.id AS assignment,coalesce(x.source,(SELECT event FROM notification_publications WHERE agent_execution=x.id),(SELECT min(event) FROM main_dependencies WHERE execution=x.id)) AS source
              FROM json_each(?1) requested JOIN accounts a ON a.id=requested.value
              JOIN host_installations i ON i.plugin=?2 AND i.platform=a.platform AND i.namespace=a.namespace
              JOIN executions x ON x.id=?3 LEFT JOIN assignments s ON s.account_id=a.id AND s.status='active'")
@@ -293,7 +452,7 @@ pub(crate) async fn prepare(
             );
         }
     }
-    Ok(render(text, &positions, &names, &accounts))
+    Ok(render(text, &positions, (&names, &accounts), |_| None))
 }
 
 pub(crate) async fn check(
@@ -403,7 +562,7 @@ mod tests {
         let accounts = BTreeMap::from([(first.account.clone(), first)]);
         for case in oracle["cases"].as_array().unwrap() {
             let raw = case["input"].as_str().unwrap();
-            let (body, mentions) = render(raw, &positions(raw), &names, &accounts);
+            let (body, mentions) = render(raw, &positions(raw), (&names, &accounts), |_| None);
             assert_eq!(body, case["text"], "{raw}");
             assert_eq!(
                 serde_json::to_value(mentions).unwrap(),

@@ -116,6 +116,30 @@ struct Content {
     topics: Vec<Topic>,
 }
 impl Content {
+    /// The lines that rest only on facts that `pass`, and the others.
+    fn split(self, pass: impl Fn(i64) -> bool) -> (Self, Self) {
+        let (entries, more) = self
+            .entries
+            .into_iter()
+            .partition(|e| e.fact_ids.iter().all(|n| pass(*n)));
+        let (topics, rest) = self
+            .topics
+            .into_iter()
+            .partition(|t| t.fact_ids.iter().all(|n| pass(*n)));
+        let others = Content {
+            entries: more,
+            topics: rest,
+        };
+        (Content { entries, topics }, others)
+    }
+    fn add(&mut self, other: Self) {
+        self.entries.extend(other.entries);
+        for topic in other.topics {
+            if !self.topics.iter().any(|t| t.text == topic.text) {
+                self.topics.push(topic);
+            }
+        }
+    }
     fn ids(&self) -> impl Iterator<Item = i64> + '_ {
         self.entries
             .iter()
@@ -263,12 +287,41 @@ fn signature(numbers: &[i64]) -> String {
         .join(",");
     format!("{:x}", Sha256::digest(joined))
 }
+/// The signature of facts at the wording each has: a number alone for one that says what it first said, and otherwise
+/// with the version of its text, so that a correction asks for the profile again.
+fn signed(facts: &[(i64, i64)]) -> String {
+    if facts.iter().all(|(_, wording)| *wording == 1) {
+        return signature(&numbers(facts));
+    }
+    let mut sorted = facts.to_vec();
+    sorted.sort_unstable();
+    let joined: Vec<String> = sorted
+        .iter()
+        .map(|(n, wording)| {
+            if *wording == 1 {
+                n.to_string()
+            } else {
+                format!("{n}:{wording}")
+            }
+        })
+        .collect();
+    format!("{:x}", Sha256::digest(joined.join(",")))
+}
+/// How many people's facts are read at once.
+const PEOPLE: usize = 50;
+/// Facts by number, each with the version of its text.
+type Worded = Vec<(i64, i64)>;
+fn numbers(facts: &[(i64, i64)]) -> Vec<i64> {
+    facts.iter().map(|(n, _)| *n).collect()
+}
 
 /// Whether `root`'s profile for `aud` may cite this fact now (upstream §6): a person fact of that root under the
 /// resident conditions; public, with a direct event of some group and no row from another person's private
-/// chat; private, not explicit (those show on their own) and every row from the person's own private chat.
+/// chat, where a group's row that only came with a memory joined to this one does not count: these words were never said
+/// there; private, not explicit (those show on their own) and every row from the person's own private chat.
 /// A row is judged by whom it belonged to when written: its chat's counterpart and its author, as recorded,
-/// are the fact's subject as written. A merge since makes no one's earlier private chat the root's own.
+/// are the fact's subject as written. A merge brings the facts of the person merged along, each still judged by that
+/// person's own chat, and makes no one's earlier private chat the root's own.
 fn usable(f: &Fact, root: &str, aud: Audience, evidence: &[Origin]) -> bool {
     let own = |o: &Origin| {
         o.private
@@ -284,18 +337,19 @@ fn usable(f: &Fact, root: &str, aud: Audience, evidence: &[Origin]) -> bool {
         && f.subject_root.as_deref() == Some(root)
         && match aud {
             Audience::Public => {
-                evidence.iter().any(|o| o.direct && !o.private) && !evidence.iter().any(foreign)
+                evidence.iter().any(|o| o.direct && !o.private && !o.joined)
+                    && !evidence.iter().any(foreign)
             }
             Audience::Private => !f.explicit && evidence.iter().all(own),
         }
 }
 
-/// The facts each root's two profiles may cite now, ascending.
+/// The facts each root's two profiles may cite now, ascending, each with the version of its text.
 async fn available(
     conn: &mut SqliteConnection,
     roots: &BTreeSet<String>,
-) -> Result<HashMap<(String, Audience), Vec<i64>>> {
-    let mut found: HashMap<(String, Audience), Vec<i64>> = roots
+) -> Result<HashMap<(String, Audience), Worded>> {
+    let mut found: HashMap<(String, Audience), Worded> = roots
         .iter()
         .flat_map(|r| Audience::BOTH.map(|a| ((r.clone(), a), vec![])))
         .collect();
@@ -318,7 +372,10 @@ async fn available(
         };
         for aud in Audience::BOTH {
             if usable(f, root, aud, evidence.get(&n).map_or(&[][..], |e| e)) {
-                found.entry((root.clone(), aud)).or_default().push(n);
+                found
+                    .entry((root.clone(), aud))
+                    .or_default()
+                    .push((n, f.wording));
             }
         }
     }
@@ -347,7 +404,8 @@ impl Cited {
             .into_iter()
             .collect();
         let mut facts = HashMap::new();
-        let current = layers::chains(conn, layers::DEFAULT_ZONE, &listed, &mut facts).await?;
+        let current =
+            layers::chains(conn, layers::DEFAULT_ZONE, &listed, &mut facts, false).await?;
         let evidence = layers::origins(conn, current.values().map(|(n, _, _)| *n)).await?;
         let walked: BTreeSet<i64> = listed
             .iter()
@@ -432,10 +490,14 @@ impl Cited {
         out
     }
     /// Never render an unpublished successor using the wording of its
-    /// predecessor. Dream cleanup records remapped IDs in a new revision.
+    /// predecessor, nor a fact corrected since the last publication using the
+    /// wording it had. Dream cleanup records remapped IDs in a new revision.
     fn published(&self, content: &Content, root: &str, aud: Audience) -> Content {
         let mut visible = content.clone();
-        let unchanged = |id: &i64| self.current.get(id).is_some_and(|(next, _, _)| next == id);
+        let unchanged = |id: &i64| {
+            self.current.get(id).is_some_and(|(next, _, _)| next == id)
+                && self.facts.get(id).is_some_and(|f| f.published)
+        };
         visible
             .entries
             .retain(|entry| entry.ids().iter().all(unchanged));
@@ -511,22 +573,128 @@ fn decode(entries: &str, topics: &str) -> Result<Content> {
 pub(super) fn failure(error: &(dyn std::error::Error + Send + Sync + 'static)) -> &'static str {
     code(error).unwrap_or("internal")
 }
-/// The last published content of each named root's profiles, or only of their profiles for `only`.
+/// The facts one version of a profile cites whose text is no longer what the version was written from.
+async fn stale(
+    conn: &mut SqliteConnection,
+    person: &str,
+    aud: Audience,
+    version: i64,
+) -> Result<HashSet<i64>> {
+    let found: Vec<i64> = sqlx::query_scalar(&format!(
+        "SELECT c.fact FROM memory_profile_cites c JOIN memory_facts f ON f.number=c.fact JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision
+         WHERE c.person=? AND c.audience=? AND c.version=? AND v.body IS NOT NULL AND c.wording<>{}",
+        layers::WORDING
+    ))
+    .bind(person)
+    .bind(aud.as_str())
+    .bind(version)
+    .fetch_all(conn)
+    .await?;
+    Ok(found.into_iter().collect())
+}
+/// A correction of `fact` was taken back: what was written from its text, the first revision that said it later than
+/// `after` and up to `through`, leaves every version that rests on it, with the reasons that may quote it. Nothing that
+/// is forgotten later would find it there any more.
+pub(super) async fn uncorrected(
+    conn: &mut SqliteConnection,
+    fact: i64,
+    after: i64,
+    through: i64,
+) -> Result<()> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT person,audience,version FROM memory_profile_cites WHERE fact=? AND wording>? AND wording<=? ORDER BY person,audience,version",
+    )
+    .bind(fact)
+    .bind(after)
+    .bind(through)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (person, audience, version) in rows {
+        let aud = Audience::parse(&audience)?;
+        let Some(mut content) = content_at(conn, &person, aud, version).await? else {
+            continue;
+        };
+        content
+            .entries
+            .retain(|e| !e.fact_ids.contains(&fact) && !e.predecessors.contains(&fact));
+        content
+            .topics
+            .retain(|t| !t.fact_ids.contains(&fact) && !t.predecessors.contains(&fact));
+        sqlx::query("UPDATE memory_profile_versions SET entries=?,topics=? WHERE person=? AND audience=? AND version=?")
+            .bind(serde_json::to_string(&content.entries)?)
+            .bind(serde_json::to_string(&content.topics)?)
+            .bind(&person)
+            .bind(&audience)
+            .bind(version)
+            .execute(&mut *conn)
+            .await?;
+        // The next edit may quote the line it removed.
+        sqlx::query("UPDATE memory_profile_versions SET reason='（回滚已清除）' WHERE person=? AND audience=? AND version IN(?3,?3+1)")
+            .bind(&person)
+            .bind(&audience)
+            .bind(version)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("DELETE FROM memory_profile_cites WHERE person=? AND audience=? AND version=? AND fact=?")
+            .bind(&person)
+            .bind(&audience)
+            .bind(version)
+            .bind(fact)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+/// Record which text of each fact a version rests on. The program's own version keeps, for the facts the one before it
+/// cited, what was recorded then: it has written nothing new about them.
+async fn cite(
+    conn: &mut SqliteConnection,
+    person: &str,
+    aud: Audience,
+    version: i64,
+    content: &Content,
+    before: Option<(i64, &Content)>,
+) -> Result<()> {
+    let known: HashSet<i64> = before.iter().flat_map(|(_, c)| c.ids()).collect();
+    if let Some((earlier, _)) = before {
+        sqlx::query("INSERT OR REPLACE INTO memory_profile_cites(person,audience,version,fact,wording)
+            SELECT person,audience,?1,fact,wording FROM memory_profile_cites WHERE person=?2 AND audience=?3 AND version=?4")
+            .bind(version).bind(person).bind(aud.as_str()).bind(earlier).execute(&mut *conn).await?;
+    }
+    let new: Vec<i64> = content.ids().filter(|n| !known.contains(n)).collect();
+    sqlx::query(&format!(
+        "INSERT OR REPLACE INTO memory_profile_cites(person,audience,version,fact,wording)
+         SELECT ?1,?2,?3,f.number,{} FROM memory_facts f JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision
+         WHERE f.number IN(SELECT value FROM json_each(?4))",
+        layers::WORDING
+    ))
+    .bind(person)
+    .bind(aud.as_str())
+    .bind(version)
+    .bind(serde_json::to_string(&new)?)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+/// The last published content of each named root's profiles, or only of their profiles for `only`, without the lines
+/// that rest on a text corrected since they were written.
 async fn stored(
     conn: &mut SqliteConnection,
     roots: &[String],
     only: Option<Audience>,
 ) -> Result<HashMap<(String, Audience), Content>> {
     let mut found = HashMap::new();
-    for r in sqlx::query("SELECT p.person,p.audience,v.entries,v.topics FROM memory_profiles p JOIN memory_profile_versions v
+    for r in sqlx::query("SELECT p.person,p.audience,v.version,v.entries,v.topics FROM memory_profiles p JOIN memory_profile_versions v
         ON v.person=p.person AND v.audience=p.audience AND v.version=coalesce(p.prompt_before_version,p.version) WHERE p.person IN(SELECT value FROM json_each(?1))
         AND (?2 IS NULL OR p.audience=?2)")
         .bind(serde_json::to_string(roots)?).bind(only.map(Audience::as_str)).fetch_all(&mut *conn).await?
     {
-        found.insert(
-            (r.try_get("person")?, Audience::parse(r.try_get("audience")?)?),
-            decode(r.try_get("entries")?, r.try_get("topics")?)?,
-        );
+        let person: String = r.try_get("person")?;
+        let aud = Audience::parse(r.try_get("audience")?)?;
+        let old = stale(conn, &person, aud, r.try_get("version")?).await?;
+        let content = decode(r.try_get("entries")?, r.try_get("topics")?)?;
+        let (content, _) = content.split(|n| !old.contains(&n));
+        found.insert((person, aud), content);
     }
     Ok(found)
 }
@@ -758,17 +926,25 @@ async fn commit(
     let written = current != *content;
     let version = row.version + i64::from(written);
     let at = layers::now();
+    let before = (w.source == "program").then_some((row.version, &current));
     if written {
         sqlx::query("INSERT INTO memory_profile_versions(person,audience,version,entries,topics,source,reason,run,created_at) VALUES(?,?,?,?,?,?,?,?,?)")
             .bind(person).bind(aud.as_str()).bind(version).bind(serde_json::to_string(&content.entries)?)
             .bind(serde_json::to_string(&content.topics)?).bind(w.source).bind(w.reason.trim()).bind(w.run).bind(&at)
             .execute(&mut *conn).await?;
     }
+    if version > 0 && (written || before.is_none()) {
+        cite(conn, person, aud, version, content, before).await?;
+    }
     sqlx::query("UPDATE memory_profiles SET version=?,signature=coalesce(?,signature),attempted_at=CASE WHEN ? THEN ? ELSE attempted_at END,
         locked=coalesce(?,locked),updated_at=? WHERE person=? AND audience=?")
         .bind(version).bind(w.signature).bind(w.attempted).bind(&at).bind(w.lock).bind(&at).bind(person).bind(aud.as_str())
         .execute(&mut *conn).await?;
     Ok((version, written))
+}
+/// Record a call whose reply wrote nothing: the next run asks about others first.
+pub(super) async fn tried(conn: &mut SqliteConnection, person: &str, audience: &str) -> Result<()> {
+    attempted(conn, person, Audience::parse(audience)?).await
 }
 async fn attempted(conn: &mut SqliteConnection, person: &str, aud: Audience) -> Result<()> {
     ensure(conn, person, aud).await?;
@@ -912,7 +1088,8 @@ pub(super) async fn begin(conn: &mut SqliteConnection, run: &str) -> Result<Valu
                 continue;
             }
             let row = profile(conn, root, aud).await?;
-            let sig = signature(facts);
+            let sig = signed(facts);
+            let facts = numbers(facts);
             if row
                 .as_ref()
                 .is_some_and(|r| r.locked || r.signature.as_deref() == Some(sig.as_str()))
@@ -935,6 +1112,59 @@ pub(super) async fn begin(conn: &mut SqliteConnection, run: &str) -> Result<Valu
     )
 }
 
+/// Record what the profiles an import brought were written from: the text each fact had then, as far as its versions show
+/// it. Without that it counts as today's, so that the line is shown until its fact changes.
+async fn proven(conn: &mut SqliteConnection) -> Result<()> {
+    sqlx::query(&format!(
+        "INSERT OR IGNORE INTO memory_profile_cites(person,audience,version,fact,wording)
+         SELECT p.person,p.audience,p.version,f.number,coalesce((SELECT min(w.revision) FROM memory_versions w WHERE w.fact=f.id AND w.body=(
+            SELECT o.body FROM memory_versions o WHERE o.fact=f.id AND o.body IS NOT NULL AND julianday(o.created_at)<=julianday(p.created_at) ORDER BY o.revision DESC LIMIT 1)),{})
+         FROM memory_profile_versions p,json_each(json_array(json(p.entries),json(p.topics))) part,json_each(part.value) e,
+          json_each(CASE WHEN e.type='object' THEN e.value END,'$.fact_ids') n JOIN memory_facts f ON f.number=n.value
+          JOIN memory_versions v ON v.fact=f.id AND v.revision=f.revision
+         WHERE NOT EXISTS(SELECT 1 FROM memory_profile_cites c WHERE c.person=p.person AND c.audience=p.audience AND c.version=p.version)",
+        layers::WORDING
+    ))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+/// Count the profiles as made from the facts an import `brought`, for everybody who has no others the profile was not
+/// made from: only something new is a reason to ask.
+pub(super) async fn settled(conn: &mut SqliteConnection, brought: &HashSet<i64>) -> Result<()> {
+    proven(conn).await?;
+    let roots: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT coalesce(p.current_root,p.id) FROM memory_upkeep_brought b JOIN memory_facts f ON f.id=b.fact JOIN persons p ON p.id=f.person ORDER BY 1",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for some in roots.chunks(PEOPLE) {
+        let roots: BTreeSet<String> = some.iter().cloned().collect();
+        for ((person, aud), facts) in available(conn, &roots).await? {
+            if !facts.iter().any(|(n, _)| brought.contains(n)) {
+                continue;
+            }
+            let own: Vec<(i64, i64)> = facts
+                .iter()
+                .copied()
+                .filter(|(n, _)| !brought.contains(n))
+                .collect();
+            let row = profile(conn, &person, aud).await?;
+            let made = row.is_some_and(|r| r.signature.as_deref() == Some(signed(&own).as_str()));
+            if own.is_empty() || made {
+                ensure(conn, &person, aud).await?;
+                sqlx::query("UPDATE memory_profiles SET signature=? WHERE person=? AND audience=?")
+                    .bind(signed(&facts))
+                    .bind(&person)
+                    .bind(aud.as_str())
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A profile the Dream call wrote, against the version and the available-fact signature it read; `profile`
 /// None is a void call, which records only the attempt.
 #[derive(Clone, Serialize, Deserialize)]
@@ -945,6 +1175,9 @@ pub struct Proposal {
     base_version: i64,
     signature: String,
     profile: Option<Drafted>,
+    /// Available facts the call was not shown: the lines resting on them stay as they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unshown: Vec<i64>,
     /// Raw replies returned by the selection worker, at most one schema repair.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     responses: Vec<Value>,
@@ -955,6 +1188,43 @@ pub struct Drafted {
     entries: Vec<Entry>,
     topics: Vec<Topic>,
     reason: String,
+}
+/// A profile as it stands, for the call that may rewrite it: its live entries and topics, citing `offered` by position,
+/// and every fact they rest on. A line resting on a `hidden` fact is left out.
+pub(super) async fn shown(
+    conn: &mut SqliteConnection,
+    person: &str,
+    audience: &str,
+    offered: &[i64],
+    hidden: impl Fn(i64) -> bool,
+) -> Result<(Vec<Value>, Vec<Value>, Vec<i64>)> {
+    let aud = Audience::parse(audience)?;
+    let version = profile(conn, person, aud).await?.map_or(0, |r| r.version);
+    let current = content_at(conn, person, aud, version)
+        .await?
+        .unwrap_or_default();
+    let checked = Cited::load(conn, current.ids()).await?;
+    let (live, _, _) = checked.content(&current, person, aud);
+    let old = stale(conn, person, aud, version).await?;
+    let (live, _) = live.split(|n| !hidden(n) && !old.contains(&n));
+    let refs = |ids: &[i64]| -> Vec<String> {
+        ids.iter()
+            .filter_map(|id| offered.iter().position(|o| o == id))
+            .map(|n| format!("f_{}", n + 1))
+            .collect()
+    };
+    let entries = live
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(n, e)| json!({"ref":format!("cur_{}", n + 1),"section":e.section,"text":e.text,"facts":refs(&e.fact_ids)}))
+        .collect();
+    let topics = live
+        .topics
+        .iter()
+        .map(|t| json!({"text":t.text,"facts":refs(&t.fact_ids)}))
+        .collect();
+    Ok((entries, topics, live.ids().collect()))
 }
 /// Each proposal on its own: an owner's change or lock since the call read the profile leaves it whole, a
 /// broken rule or a fact the profile may not cite records only the attempt.
@@ -1006,7 +1276,8 @@ async fn dream_write(conn: &mut SqliteConnection, run: &str, p: &Proposal) -> Re
         .await?
         .remove(&(p.person_id.clone(), p.audience))
         .unwrap_or_default();
-    let sig = signature(&facts);
+    let sig = signed(&facts);
+    let facts = numbers(&facts);
     if sig != p.signature {
         return Err(refused("signature_changed", ""));
     }
@@ -1027,7 +1298,14 @@ async fn dream_write(conn: &mut SqliteConnection, run: &str, p: &Proposal) -> Re
                 .unwrap_or_default();
             let checked = Cited::load(conn, current.ids()).await?;
             let (live, _, _) = checked.content(&current, &p.person_id, p.audience);
-            let reply = selection::check(&p.responses, &facts, live)?;
+            // A line written from a text corrected since goes: the reply was given the new one.
+            let old = stale(conn, &p.person_id, p.audience, version).await?;
+            let (live, _) = live.split(|n| !old.contains(&n));
+            let asked = |n: i64| !p.unshown.contains(&n);
+            let offered: Vec<i64> = facts.iter().copied().filter(|n| asked(*n)).collect();
+            let (live, stays) = live.split(asked);
+            let mut reply = selection::check(&p.responses, &offered, live)?;
+            reply.content.add(stays);
             (reply.content, reply.reason, reply.complete)
         }
     };
@@ -1035,6 +1313,11 @@ async fn dream_write(conn: &mut SqliteConnection, run: &str, p: &Proposal) -> Re
     if !missing.is_empty() {
         return Err(refused("unavailable_fact", list(&missing)));
     }
+    ensure(conn, &p.person_id, p.audience).await?;
+    sqlx::query("INSERT OR IGNORE INTO memory_dream_profiles(run,person,audience,version,signature,prompt_before_version,cites)
+        SELECT ?1,person,audience,version,signature,prompt_before_version,(SELECT json_group_array(json_array(c.fact,c.wording)) FROM memory_profile_cites c
+          WHERE c.person=p.person AND c.audience=p.audience AND c.version=p.version) FROM memory_profiles p WHERE person=?2 AND audience=?3")
+        .bind(run).bind(&p.person_id).bind(p.audience.as_str()).execute(&mut *conn).await?;
     commit(
         conn,
         &p.person_id,
@@ -1051,6 +1334,39 @@ async fn dream_write(conn: &mut SqliteConnection, run: &str, p: &Proposal) -> Re
         },
     )
     .await
+}
+/// Take back what a run that failed had written, so that the next one publishes nothing of it. A profile somebody wrote
+/// to since is theirs and stays; one they only locked since stays locked, with the text it had. The attempt stays recorded: the next run asks about others first.
+pub(super) async fn withdraw(conn: &mut SqliteConnection, run: &str) -> Result<()> {
+    /// Person, audience, version, signature, the version prompts showed, and what the version cited.
+    type Found = (String, String, i64, Option<String>, Option<i64>, String);
+    let rows: Vec<Found> = sqlx::query_as(
+        "SELECT person,audience,version,signature,prompt_before_version,cites FROM memory_dream_profiles d WHERE run=?1
+         AND NOT EXISTS(SELECT 1 FROM memory_profile_versions v WHERE v.person=d.person AND v.audience=d.audience AND v.version>d.version AND v.run IS NOT ?1)
+         ORDER BY person,audience",
+    )
+    .bind(run)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (person, audience, version, signature, before, cites) in rows {
+        for table in ["memory_profile_cites", "memory_profile_versions"] {
+            sqlx::query(&format!(
+                "DELETE FROM {table} WHERE person=? AND audience=? AND version>?"
+            ))
+            .bind(&person)
+            .bind(&audience)
+            .bind(version)
+            .execute(&mut *conn)
+            .await?;
+        }
+        sqlx::query("INSERT OR REPLACE INTO memory_profile_cites(person,audience,version,fact,wording)
+            SELECT ?1,?2,?3,json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?4)")
+            .bind(&person).bind(&audience).bind(version).bind(cites).execute(&mut *conn).await?;
+        // The hold on what prompts show was put there by the run too, unless an earlier edit still waits.
+        sqlx::query("UPDATE memory_profiles SET version=?1,signature=?2,prompt_before_version=?3,updated_at=?4 WHERE person=?5 AND audience=?6")
+            .bind(version).bind(signature).bind(before).bind(layers::now()).bind(&person).bind(&audience).execute(&mut *conn).await?;
+    }
+    Ok(())
 }
 fn list(ids: &BTreeSet<i64>) -> String {
     ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
@@ -1189,6 +1505,13 @@ struct Apply {
     entries: Vec<Entry>,
     topics: Vec<Topic>,
     reason: String,
+    /// A generated plan the owner left as it was: the write keeps the profile's lock state.
+    #[serde(default)]
+    keep_lock: bool,
+    /// The plan was generated without comparing every available fact: the write records no signature, so
+    /// the profile stays due.
+    #[serde(default)]
+    incomplete: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1328,7 +1651,7 @@ pub(crate) async fn read(
                     .await?
                     .remove(&(owner.id.clone(), a.audience))
                     .unwrap_or_default();
-                json!({"facts":facts.len(),"signature":signature(&facts)})
+                json!({"facts":facts.len(),"signature":signed(&facts)})
             } else {
                 Value::Null
             };
@@ -1457,7 +1780,7 @@ pub(crate) async fn write(
                 .await?
                 .remove(&(root.clone(), a.audience))
                 .unwrap_or_default();
-            if signature(&facts) != a.signature {
+            if signed(&facts) != a.signature {
                 return Err(refused("signature_changed", ""));
             }
             let (version, written) = commit(
@@ -1470,14 +1793,15 @@ pub(crate) async fn write(
                     source: "owner",
                     reason: &a.reason,
                     run: None,
-                    signature: Some(&a.signature),
+                    signature: (!a.incomplete).then_some(a.signature.as_str()),
                     attempted: false,
-                    lock: Some(true),
+                    lock: (!a.keep_lock).then_some(true),
                 },
             )
             .await?;
+            let locked = ensure(conn, &root, a.audience).await?.locked;
             Ok(
-                json!({"person_id":root,"audience":a.audience,"version":version,"written":written,"locked":true}),
+                json!({"person_id":root,"audience":a.audience,"version":version,"written":written,"locked":locked}),
             )
         }
         "memory.profile.rollback" => {
@@ -1486,9 +1810,13 @@ pub(crate) async fn write(
             let target = content_at(conn, &a.person_id, a.audience, a.version)
                 .await?
                 .ok_or_else(|| refused("unknown_version", a.version))?;
-            // A version written before a fact failed comes back without it: the check runs again.
+            // A version written before a fact failed, or before its text was corrected, comes back without it: the check
+            // runs again.
+            let old = stale(conn, &a.person_id, a.audience, a.version).await?;
+            let (target, lost) = target.split(|n| !old.contains(&n));
             let cited = Cited::load(conn, target.chain_ids()).await?;
-            let (checked, failed, _) = cited.content(&target, &a.person_id, a.audience);
+            let (checked, mut failed, _) = cited.content(&target, &a.person_id, a.audience);
+            failed.extend(lost.ids().filter(|n| old.contains(n)));
             let reason = format!("owner rollback to v{}", a.version);
             let (version, written) = commit(
                 conn,
@@ -1532,19 +1860,26 @@ pub(crate) async fn write(
         "memory.profile.pin" => {
             let a: Pin = body(value)?;
             known_space(conn, &a.space).await?;
-            // The whole list is checked before the old one goes: one to five persons, each a current root
-            // who has spoken in that group.
+            // The whole list is checked before the old one goes: one to five persons, each taken as its
+            // current root (upstream pin_members), no root twice, each having spoken in that group.
             if a.persons.is_empty() {
                 return Err(refused("no_members", ""));
             }
             if a.persons.len() > MAX_MEMBERS {
                 return Err(refused("too_many_members", a.persons.len()));
             }
-            if a.persons.iter().collect::<HashSet<_>>().len() != a.persons.len() {
+            let mut roots = vec![];
+            for p in &a.persons {
+                let owner = Owner::of(conn, p).await?;
+                if owner.forgotten {
+                    return Err(refused("unknown_person", p));
+                }
+                roots.push(owner.root);
+            }
+            if roots.iter().collect::<HashSet<_>>().len() != roots.len() {
                 return Err(refused("duplicate_member", ""));
             }
-            for p in &a.persons {
-                Owner::of(conn, p).await?.writable()?;
+            for p in &roots {
                 let active: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM memory_group_relations WHERE person=? AND space=?)",
                 )
@@ -1569,11 +1904,11 @@ pub(crate) async fn write(
                 .execute(&mut *conn)
                 .await?;
             let at = layers::now();
-            for (i, p) in a.persons.iter().enumerate() {
+            for (i, p) in roots.iter().enumerate() {
                 sqlx::query("INSERT INTO memory_space_members(space,position,person,source,run,updated_at) VALUES(?,?,?,'owner',NULL,?)")
                     .bind(&a.space).bind(i as i64 + 1).bind(p).bind(&at).execute(&mut *conn).await?;
             }
-            Ok(json!({"space":a.space,"members":a.persons,"source":"owner"}))
+            Ok(json!({"space":a.space,"members":roots,"source":"owner"}))
         }
         "memory.profile.unpin" => {
             let a: Unpin = body(value)?;
@@ -1680,6 +2015,15 @@ mod tests {
     fn signature_is_order_free() {
         assert_eq!(signature(&[3, 1, 2]), signature(&[1, 2, 3]));
         assert_eq!(signature(&[7]), format!("{:x}", Sha256::digest("7")));
+    }
+
+    #[test]
+    fn a_corrected_text_changes_the_signature() {
+        assert_eq!(signed(&[(2, 1), (1, 1)]), signature(&[1, 2]));
+        assert_eq!(
+            signed(&[(2, 3), (1, 1)]),
+            format!("{:x}", Sha256::digest("1,2:3"))
+        );
     }
 
     #[test]

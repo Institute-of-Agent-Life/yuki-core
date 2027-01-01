@@ -286,7 +286,8 @@ def run(ctx):
             answer(
                 child_q,
                 task("again", "accept", goal="denied"),
-                task("foreign_parent", "get", work_id=parent),
+                task("foreign_parent", "cancel", work_id=parent),
+                task("read_parent", "get", work_id=parent),
             )
             got, child_q = wire()
             ctx.equal(
@@ -294,6 +295,24 @@ def run(ctx):
                 [paired(got, k)["state"] for k in ["again", "foreign_parent"]],
                 ["failed", "failed"],
             )
+            # Upstream work_queries.py `_query`: a worker's directory is Main's, without what was done in it.
+            seen = paired(got, "read_parent")["result"]
+            ctx.equal(
+                "worker reads what a Work outside its tree is, and nothing of its progress",
+                (seen["goal"], seen["status"], seen["progress_available"], "recent_activity" in seen),
+                ("parent goal", "running", False, False),
+            )
+            answer(parent_q, call("silent-detail", "get_tasks", id=child),
+                   call("silent-list", "get_tasks", parent=parent, status="all"))
+            silent_body, parent_q = wire()
+            silent = paired(silent_body, "silent-detail")["result"]
+            listed = paired(silent_body, "silent-list")["result"]["tasks"]
+            ctx.equal("silent worker shows the same activity in detail and directory",
+                      (silent["recent_messages"], silent["latest_activity"]),
+                      ([], listed[0]["latest_activity"]))
+            ctx.check("silent activity contains only time and tool",
+                      set(silent["latest_activity"]) == {"at", "kind"}
+                      and all(silent["latest_activity"].values()))
             answer(child_q, *[call("report-" + str(n), "message_task", text="report-" + str(n))
                               for n in range(1, 4)])
             delivered, child_q = wire()
@@ -402,13 +421,14 @@ def run(ctx):
                 management, parent_q, child_body, child_q = a, qa, b, qb
             else:
                 management, parent_q, child_body, child_q = b, qb, a, qa
+            # A note's reference is its writer's own pointer (upstream work_context_note.py:41, :83): it is kept as given.
             ctx.equal(
                 "reply and note check exact original references",
                 [
                     paired(management, k)["state"]
                     for k in ["bad-reply", "answer", "bad-note", "note"]
                 ],
-                ["failed", "confirmed", "failed", "confirmed"],
+                ["failed", "confirmed", "confirmed", "confirmed"],
             )
             ctx.check(
                 "child resumes with original private reply",

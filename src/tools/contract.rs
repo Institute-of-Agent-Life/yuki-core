@@ -122,12 +122,15 @@ impl Method {
 
 /// A plugin method that a built-in runs as is a binding, never a declaration of its own.
 pub fn is_method(name: &str) -> bool {
-    Method::from_rpc(name).is_some() || matches!(name, AGENT_CONTROL | PAGE_READER)
+    Method::from_rpc(name).is_some()
+        || matches!(name, AGENT_CONTROL | PAGE_READER | STICKER_CATALOG)
 }
 /// The connector tool a delegation record's controls are written out through.
 pub const AGENT_CONTROL: &str = "agent_control";
 /// Private RPC behind the public read_webpage declaration.
 pub const PAGE_READER: &str = "webpage_read";
+/// The sticker plugin's private tool: the Host asks it to collect, pick and index. Never offered.
+pub const STICKER_CATALOG: &str = "sticker_catalog";
 
 /// Names an earlier surface declared. They stay reserved: no plugin may register one and the
 /// model is never offered one, though durable records keep them. The Manager methods above are
@@ -176,16 +179,24 @@ pub fn retired(name: &str) -> bool {
 pub struct Refusal {
     pub error: String,
     pub message: String,
+    /// What there is to choose from, by its own keys.
+    pub choices: Value,
 }
 impl Refusal {
     pub fn new(error: &str, message: impl Into<String>) -> Self {
         Self {
             error: error.into(),
             message: message.into(),
+            choices: Value::Null,
         }
     }
     pub fn result(&self) -> Value {
-        json!({"error":self.error,"message":self.message,"executed":false,"dispatched":false})
+        let mut out =
+            json!({"error":self.error,"message":self.message,"executed":false,"dispatched":false});
+        for (key, value) in self.choices.as_object().into_iter().flatten() {
+            out[key] = value.clone();
+        }
+        out
     }
 }
 impl std::fmt::Display for Refusal {
@@ -295,14 +306,64 @@ pub fn precheck(name: &str, args: &Value) -> Option<Refusal> {
 /// with status unknown where an effect may already have happened. Execution facts stay in the
 /// receipt.
 pub fn model_payload(tool: &str, receipt: &Value) -> Value {
+    if receipt["state"] == "failed"
+        && let Some(told) = command_failure(tool, &receipt["result"])
+    {
+        return told;
+    }
+    let own = Builtin::from_name(tool).is_none();
+    let inside;
+    let receipt = if own {
+        inside = opened(receipt);
+        &inside
+    } else {
+        receipt
+    };
     let mut data = payload(receipt);
     if receipt["state"] == "confirmed" {
         present(tool, &mut data);
+    } else if commands(Builtin::from_name(tool))
+        && let Some(detail) = data.get_mut("data").and_then(Value::as_object_mut)
+    {
+        detail.remove("admitted");
+        detail.remove("manager");
     }
     data
 }
+/// A plugin's own tool answers in its envelope, {"ok","data","error"}; the model reads what is inside: the data
+/// itself, or beside what went wrong (upstream results.py `model_payload`).
+fn opened(receipt: &Value) -> Value {
+    let mut out = receipt.clone();
+    let Some(map) = receipt["result"].as_object().filter(|map| {
+        map.get("ok").is_some_and(Value::is_boolean)
+            && map
+                .keys()
+                .all(|k| matches!(k.as_str(), "ok" | "data" | "error"))
+    }) else {
+        return out;
+    };
+    let data = map.get("data").cloned().unwrap_or(Value::Null);
+    if map["ok"] == true && receipt["state"] == "confirmed" {
+        out["result"] = data;
+    } else if receipt["state"] != "confirmed" {
+        let mut told = match data {
+            Value::Object(fields) => fields,
+            Value::Null => Map::new(),
+            Value::String(text) if text.is_empty() => Map::new(),
+            other => Map::from_iter([("result".to_owned(), other)]),
+        };
+        told.remove("ok");
+        told.insert(
+            "error".into(),
+            map.get("error").cloned().unwrap_or(Value::Null),
+        );
+        out["result"] = Value::Object(told);
+    }
+    out
+}
 /// Command receipt bookkeeping the model never reads (upstream _COMMAND_INTERNAL).
-const COMMAND_INTERNAL: [&str; 11] = [
+const COMMAND_INTERNAL: [&str; 12] = [
+    "manager",
     "run_id",
     "request_id",
     "state_sequence",
@@ -315,6 +376,68 @@ const COMMAND_INTERNAL: [&str; 11] = [
     "pending",
     "error",
 ];
+fn commands(builtin: Option<Builtin>) -> bool {
+    matches!(
+        builtin,
+        Some(Builtin::RunCommand | Builtin::ReadCommand | Builtin::ControlCommand)
+    )
+}
+/// Upstream command_view: the run is `id`, a pending run is running, bookkeeping stays out.
+fn command_view(map: &mut Map<String, Value>) {
+    let run = map.get("run_id").and_then(Value::as_str).map(str::to_owned);
+    let pending = map.get("pending") == Some(&Value::Bool(true));
+    map.retain(|k, v| !v.is_null() && !COMMAND_INTERNAL.contains(&k.as_str()));
+    if let Some(run) = run {
+        map.entry("id").or_insert(json!(run));
+    }
+    if pending {
+        map.entry("status").or_insert(json!("running"));
+    }
+    if let Some(cursor) = map.get_mut("next_cursor")
+        && let Some(n) = cursor.as_i64()
+    {
+        *cursor = json!(n.to_string());
+    }
+}
+/// An answer with an error that is about a known run (upstream _command_detail): how the run ended when it
+/// did, else only that this call failed. Nothing here says that the command did not run.
+fn command_failure(tool: &str, result: &Value) -> Option<Value> {
+    let builtin = Builtin::from_name(tool).filter(|b| commands(Some(*b)))?;
+    let mut data = result["data"].as_object()?.clone();
+    if !data.get("run_id").is_some_and(Value::is_string) {
+        return None;
+    }
+    let error = result["error"].as_str().filter(|e| !e.is_empty())?;
+    let ended = data.get("pending") != Some(&Value::Bool(true))
+        && matches!(
+            data.get("status").and_then(Value::as_str),
+            Some("succeeded" | "failed" | "cancelled")
+        );
+    let said = data.remove("message");
+    let message = match said.as_ref().and_then(Value::as_str) {
+        _ if ended => format!(
+            "命令已经结束：{}",
+            match error {
+                "timeout" => "超过 timeout_seconds 设的时限，被停止",
+                "cancelled" => "被取消",
+                "cancelled_before_launch" => "启动前被取消，没有执行",
+                "environment_restored" => "环境还原或重建，运行中断",
+                "environment_recreated" => "环境重启或重建，运行中断",
+                "environment_stopped" => "环境停止，运行中断",
+                other => other,
+            }
+        ),
+        Some(said) => said.to_owned(),
+        None if builtin == Builtin::ReadCommand => "这次读取没有结果，不代表原命令失败".to_owned(),
+        None if builtin == Builtin::ControlCommand => "控制没有执行".to_owned(),
+        None => "执行没有完成".to_owned(),
+    };
+    command_view(&mut data);
+    data.insert("ok".into(), json!(false));
+    data.insert("error".into(), json!(error));
+    data.insert("message".into(), json!(message));
+    Some(Value::Object(data))
+}
 /// A domain result keeps its own page position; the contract hands the model an opaque string
 /// it passes back unchanged as cursor.
 fn present(tool: &str, data: &mut Value) {
@@ -333,26 +456,28 @@ fn present(tool: &str, data: &mut Value) {
     let Some(map) = data.as_object_mut() else {
         return;
     };
-    if matches!(
-        builtin,
-        Some(Builtin::RunCommand | Builtin::ReadCommand | Builtin::ControlCommand)
-    ) {
-        // Upstream command_view: the run is `id`, a pending run is running, bookkeeping stays out.
-        let run = map.get("run_id").and_then(Value::as_str).map(str::to_owned);
-        let pending = map.get("pending") == Some(&Value::Bool(true));
-        map.retain(|k, v| !v.is_null() && !COMMAND_INTERNAL.contains(&k.as_str()));
-        if let Some(run) = run {
-            map.entry("id").or_insert(json!(run));
-        }
-        if pending {
-            map.entry("status").or_insert(json!("running"));
-        }
+    if commands(builtin) {
+        command_view(map);
     }
-    if builtin == Some(Builtin::ReadResult)
-        && let Some(offset) = map.remove("next_offset")
-        && let Some(n) = offset.as_u64()
-    {
-        map.insert("next_cursor".into(), json!(n.to_string()));
+    if builtin == Some(Builtin::ReadResult) {
+        let next = map.get("next_offset").and_then(Value::as_u64);
+        // The model reads pages by cursor; where the archive keeps them is not its concern.
+        map.retain(|key, _| {
+            !matches!(
+                key.as_str(),
+                "provider_id"
+                    | "tool_name"
+                    | "logical_root"
+                    | "offset"
+                    | "offset_unit"
+                    | "next_offset"
+                    | "available_operations"
+                    | "mode"
+            )
+        });
+        if let Some(n) = next {
+            map.insert("next_cursor".into(), json!(n.to_string()));
+        }
     }
     if let Some(cursor) = map.get_mut("next_cursor")
         && let Some(n) = cursor.as_i64()
@@ -411,8 +536,10 @@ fn failure(result: &Value, unknown: bool) -> Value {
     } else {
         "tool_failed"
     };
+    // A plugin's failure envelope has no message of its own; its data may carry one.
     let message = result["message"]
         .as_str()
+        .or_else(|| result["data"]["message"].as_str())
         .map(str::to_owned)
         .or_else(|| (!coded && !raw.is_empty()).then(|| raw.to_owned()))
         .unwrap_or_else(|| {
@@ -426,12 +553,15 @@ fn failure(result: &Value, unknown: bool) -> Value {
     if unknown {
         out["status"] = json!("unknown");
     }
+    if result["invalid_call"] == true {
+        out["executed"] = json!(false);
+    }
     if let Some(map) = result.as_object() {
         for (key, value) in map {
             if !value.is_null()
                 && !matches!(
                     key.as_str(),
-                    "error" | "message" | "executed" | "dispatched"
+                    "error" | "message" | "executed" | "dispatched" | "invalid_call"
                 )
                 && out.get(key).is_none()
             {
@@ -513,12 +643,33 @@ mod tests {
             model_payload("run_command", &receipt),
             json!({"id":"r","status":"running","next_cursor":"3","output":"a"})
         );
+        let stopped = json!({"state":"failed","result":{"ok":false,"error":"timeout","data":
+            {"run_id":"r","status":"failed","pending":false,"exit_code":-15,"next_cursor":3,"output":"a"}}});
+        assert_eq!(
+            model_payload("run_command", &stopped),
+            json!({"ok":false,"error":"timeout","message":"命令已经结束：超过 timeout_seconds 设的时限，被停止",
+                "id":"r","status":"failed","exit_code":-15,"next_cursor":"3","output":"a"})
+        );
         let copied = json!({"state":"confirmed","result":{"ok":true,"data":{"size":1}}});
         assert_eq!(model_payload("copy_file", &copied), json!({"size":1}));
-        // A plugin's own tool keeps its envelope.
+        // So does a plugin's own tool: its data, a list by name, and nothing said as nothing but ok.
+        assert_eq!(model_payload("tea_lookup", &copied), json!({"size":1}));
+        for (data, shown) in [
+            (json!([1, 2]), json!({"result":[1,2]})),
+            (json!({"a":null}), json!({"ok":true})),
+            (Value::Null, json!({"ok":true})),
+            (
+                json!({"ok":false,"next_cursor":3}),
+                json!({"ok":false,"next_cursor":"3"}),
+            ),
+        ] {
+            let receipt = json!({"state":"confirmed","result":{"ok":true,"data":data}});
+            assert_eq!(model_payload("tea_lookup", &receipt), shown);
+        }
+        let refused = json!({"state":"failed","result":{"ok":false,"error":"no_tea","data":{"left":0,"message":"没有茶了"}}});
         assert_eq!(
-            model_payload("tea_lookup", &copied),
-            json!({"ok":true,"data":{"size":1}})
+            model_payload("tea_lookup", &refused),
+            json!({"ok":false,"error":"no_tea","message":"没有茶了","left":0})
         );
     }
 

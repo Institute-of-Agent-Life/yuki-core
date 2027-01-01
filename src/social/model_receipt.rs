@@ -1,5 +1,4 @@
-//! Read the model's text-send result from the same acknowledged child and event.
-//! Transport locators and planned text cannot substitute for that event.
+//! What the model reads of its own sends, from their parts and the events they became.
 use crate::Result;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -14,12 +13,17 @@ impl std::fmt::Display for SourceChanged {
 }
 impl std::error::Error for SourceChanged {}
 
-/// Notification turns have an origin, not a human history principal. Their
-/// receipts are limited to the one still-authorized publication destination.
+/// What a turn reads of its own sends: where a person's turn or one of hers may write is settled when it
+/// sends, so its receipts are its own. A notice's turn has an origin, not a human history principal: its
+/// receipts are limited to its publication, or another entry of the person it was published to.
 /// This does not grant the plugin access to the recipient's conversation history.
 enum ReceiptScope {
-    Publication { entry: String, receiver: String },
-    History(Vec<String>),
+    Publication {
+        entry: String,
+        receiver: String,
+        others: Vec<String>,
+    },
+    Own,
 }
 
 impl ReceiptScope {
@@ -28,226 +32,280 @@ impl ReceiptScope {
             Self::Publication {
                 entry: target,
                 receiver,
-            } => target == entry && receiver == stage,
-            Self::History(entries) => entries.iter().any(|item| item == entry),
+                others,
+            } => target == entry && receiver == stage || others.iter().any(|other| other == entry),
+            Self::Own => true,
         }
     }
 }
 
 async fn receipt_scope(db: &mut SqliteConnection, exec: &str, actor: &str) -> Result<ReceiptScope> {
-    if let Some((_, entry, receiver)) = crate::host::notification::binding(db, exec).await? {
-        crate::runtime::effects::authorize(db, exec, actor, false).await?;
-        return Ok(ReceiptScope::Publication { entry, receiver });
-    }
-    Ok(ReceiptScope::History(
-        crate::history::query::members::scope(db, exec, actor)
-            .await?
-            .entries,
-    ))
+    crate::runtime::effects::authorize(db, exec, actor, false).await?;
+    let Some((_, entry, receiver)) = crate::host::notification::binding(db, exec).await? else {
+        return Ok(ReceiptScope::Own);
+    };
+    let others = sqlx::query_scalar(
+        "SELECT d.id FROM entries home JOIN assignments a ON a.id=home.actor_stage JOIN persons p ON p.id=a.original_person
+         JOIN persons q ON coalesce(q.current_root,q.id)=coalesce(p.current_root,p.id) JOIN assignments b ON b.original_person=q.id
+         JOIN entries d ON d.actor_stage=b.id AND d.scope='private' WHERE home.id=? AND home.scope='private' AND d.id!=home.id",
+    )
+    .bind(&entry)
+    .fetch_all(db)
+    .await?;
+    Ok(ReceiptScope::Publication {
+        entry,
+        receiver,
+        others,
+    })
 }
 
-pub(crate) async fn confirmed_text(
-    db: &mut SqliteConnection,
-    exec: &str,
-    op: &str,
-) -> Result<Option<String>> {
-    let Some(r)=sqlx::query(
-        "SELECT p.actor,p.entry,p.stage,p.scope,p.window,anchor.event,
-                CASE p.scope WHEN 'private' THEN dst.original_person ELSE space.id END AS subject
-         FROM social_plans p JOIN operations o ON o.namespace=p.namespace AND o.operation_id=p.operation_id
-         JOIN social_parts s ON s.namespace=p.namespace AND s.operation_id=p.operation_id AND s.ordinal=0
-         JOIN social_outbound ack ON ack.namespace=s.namespace AND ack.child=s.child AND ack.entry=p.entry AND ack.stage=p.stage
-         JOIN personal_deliveries anchor ON anchor.outbound=ack.id
-         JOIN entries e ON e.id=p.entry LEFT JOIN contact_spaces space ON space.space_key=e.space
-         LEFT JOIN assignments dst ON dst.id=p.recipient_stage
-         WHERE p.namespace=? AND p.operation_id=? AND o.action='external' AND o.target='send' AND o.state='confirmed'
-         AND s.state='confirmed' AND s.wire_action IN('send_private_msg','send_group_msg')
-         AND json_array_length(s.params,'$.message')=1 AND json_extract(s.params,'$.message[0].type')='text'
-         AND NOT EXISTS(SELECT 1 FROM social_parts n WHERE n.namespace=p.namespace AND n.operation_id=p.operation_id AND n.ordinal>0)"
-    ).bind(exec).bind(op).fetch_optional(&mut *db).await? else {return Ok(None)};
-    let Some(subject) = r.try_get::<Option<String>, _>("subject")? else {
+/// One planned message of a send, as it stands.
+struct Part {
+    operation: String,
+    state: String,
+    error: Option<String>,
+    kinds: Option<String>,
+    event: Option<i64>,
+}
+
+type Stored = (String, String, Option<String>, Option<String>, Option<i64>);
+impl From<Stored> for Part {
+    fn from((operation, state, error, kinds, event): Stored) -> Self {
+        Self {
+            operation,
+            state,
+            error,
+            kinds,
+            event,
+        }
+    }
+}
+
+/// The messages of a send QQ was given, in their order.
+const PLANNED: &str = "SELECT s.child AS operation,s.state,s.error,
+    CASE WHEN s.wire_action LIKE 'upload_%' THEN 'file' ELSE
+     (SELECT group_concat(json_extract(m.value,'$.type')) FROM json_each(s.params,'$.message') m) END AS kinds,d.event
+   FROM social_parts s LEFT JOIN social_outbound a ON a.namespace=s.namespace AND a.child=s.child
+   LEFT JOIN personal_deliveries d ON d.outbound=a.id
+   WHERE s.namespace=? AND s.operation_id=? ORDER BY s.ordinal";
+
+/// Those of a send another platform's plugin was given.
+const ROUTED: &str = "SELECT o.operation_id AS operation,o.state,json_extract(o.result,'$.error') AS error,
+    concat_ws(',',CASE WHEN json_type(h.args,'$.media')='object' THEN
+      CASE WHEN json_extract(p.payload,'$.as_file')=1 OR json_extract(p.payload,'$.attachment_kind')='file' THEN 'file'
+       ELSE coalesce((SELECT v.kind FROM media_versions v WHERE v.id=json_extract(h.args,'$.media.artifact_id')),'file') END END,
+     CASE WHEN json_type(h.args,'$.part.text_range') IS NOT NULL OR coalesce(json_extract(h.args,'$.part.text'),'')<>'' THEN 'text' END) AS kinds,
+    d.event
+   FROM operations o JOIN operations p ON p.namespace=o.namespace AND p.operation_id=o.parent
+   JOIN host_calls h ON h.execution=o.namespace AND h.operation=o.operation_id AND h.method='gateway.dispatch_part'
+   LEFT JOIN social_outbound a ON a.namespace=o.namespace AND a.child=o.operation_id
+   LEFT JOIN personal_deliveries d ON d.outbound=a.id
+   WHERE o.namespace=? AND o.parent=? ORDER BY o.ordinal";
+
+impl Part {
+    fn status(&self) -> &str {
+        match self.state.as_str() {
+            "confirmed" => "succeeded",
+            "prepared" | "intent" => "not_sent",
+            "failed" => "failed",
+            _ => "unknown",
+        }
+    }
+    /// What it carried: its picture or file, then its words.
+    fn kind(&self) -> Option<String> {
+        let carried: Vec<&str> = self.kinds.as_deref()?.split(',').collect();
+        let media = ["image", "file"]
+            .into_iter()
+            .find(|kind| carried.contains(kind));
+        let words = carried
+            .iter()
+            .any(|kind| matches!(*kind, "text" | "at"))
+            .then_some("text");
+        let kinds: Vec<&str> = media.into_iter().chain(words).collect();
+        (!kinds.is_empty()).then(|| kinds.join("+"))
+    }
+}
+
+/// What the model reads of a send that ended: its outcome and each planned message's, never the words again
+/// (upstream agent_adapter.py `receipt_view`, repository.py `part_views`). None for one refused before anything left.
+pub(crate) async fn view(db: &mut SqliteConnection, exec: &str, op: &str) -> Result<Option<Value>> {
+    let ended: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT result FROM operations WHERE namespace=? AND operation_id=? AND action='external' AND target IN('send','recall_message')
+         AND state IN('confirmed','failed','unknown')",
+    )
+    .bind(exec)
+    .bind(op)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some(Some(result)) = ended else {
         return Ok(None);
     };
-    let actor: &str = r.try_get("actor")?;
-    let entry: &str = r.try_get("entry")?;
-    let event: i64 = r.try_get("event")?;
-    let stage: &str = r.try_get("stage")?;
-    let scope = receipt_scope(db, exec, actor).await?;
-    let live: Option<String> = if scope.permits(entry, stage) {
-        sqlx::query_scalar(
-            "SELECT json_extract(l.body,'$.message[0].data.text') FROM personal_live_deliveries l
-             JOIN history_public_events h ON h.event=l.event AND h.outbound=l.id AND h.entry=l.entry
-             JOIN social_parts s ON s.child=l.child AND s.namespace=l.namespace
-             JOIN entries e ON e.id=l.entry AND e.closed_at IS NULL
-             JOIN assignments b ON b.id=l.stage AND b.status='active'
-             LEFT JOIN main_windows w ON w.conversation=l.entry
-             WHERE l.namespace=? AND s.operation_id=? AND l.event=? AND l.entry=? AND l.stage=?
-             AND coalesce(w.generation,1)=? AND json_array_length(l.body,'$.message')=1
-             AND json_extract(l.body,'$.message[0].type')='text'
-             AND json_type(l.body,'$.message[0].data.text')='text'",
-        )
+    let result: Value = serde_json::from_str(&result)?;
+    if result["action"] == "recall_own_message" {
+        return Ok(Some(recalled(op, &result)));
+    }
+    let mut stored: Vec<Stored> = sqlx::query_as(PLANNED)
         .bind(exec)
         .bind(op)
-        .bind(event)
-        .bind(entry)
-        .bind(stage)
-        .bind(r.try_get::<i64, _>("window")?)
-        .fetch_optional(&mut *db)
-        .await?
-    } else {
-        None
-    };
-    let mut data = json!({"operation_id":op,"action":"send_message","status":"succeeded",
-      "target":{"kind":if r.try_get::<&str,_>("scope")?=="private" {"person"} else {"space"},"id":subject},
-      "presence_id":stage,"event_id":live.as_ref().map(|_|event),"original_event_id":event,
-      "original_conversation_id":entry,"error_category":Value::Null,"text_planned":true,"delivered_text_available":live.is_some()});
-    if let Some(text) = live {
-        sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
+        .fetch_all(&mut *db)
+        .await?;
+    if stored.is_empty() {
+        stored = sqlx::query_as(ROUTED)
             .bind(exec)
-            .bind(event)
-            .execute(&mut *db)
+            .bind(op)
+            .fetch_all(&mut *db)
             .await?;
-        data["delivered_text"] = json!(text);
     }
-    Ok(Some(json!({"ok":true,"data":data,"retryable":false,"mutation_committed":true,"provider_id":"core","tool_name":"send"}).to_string()))
-}
-
-/// Reconstruct a completed text batch, or a file with any number of caption lines, none included,
-/// from every visible acknowledgement.
-pub(crate) async fn confirmed_parts(
-    db: &mut SqliteConnection,
-    exec: &str,
-    op: &str,
-) -> Result<Option<String>> {
-    let rows=sqlx::query(
-        "SELECT p.actor,p.entry,p.stage,p.scope,p.window,s.ordinal,s.child,s.wire_action,
-         CASE p.scope WHEN 'private' THEN dst.original_person ELSE space.id END AS subject,
-         d.event,d.body,v.id AS artifact,v.filename,v.digest,v.size,v.kind,
-         (SELECT count(*) FROM social_parts all_parts WHERE all_parts.namespace=p.namespace AND all_parts.operation_id=p.operation_id) AS planned
-         FROM social_plans p
-         JOIN operations o ON o.namespace=p.namespace AND o.operation_id=p.operation_id
-         JOIN social_parts s ON s.namespace=p.namespace AND s.operation_id=p.operation_id
-         JOIN personal_live_deliveries d ON d.namespace=s.namespace AND d.child=s.child AND d.entry=p.entry AND d.stage=p.stage
-         JOIN history_public_events h ON h.event=d.event AND h.outbound=d.id AND h.entry=p.entry
-         JOIN entries e ON e.id=p.entry AND e.closed_at IS NULL
-         JOIN assignments bot ON bot.id=p.stage AND bot.status='active'
-         LEFT JOIN main_windows w ON w.conversation=e.id
-         LEFT JOIN assignments dst ON dst.id=p.recipient_stage
-         LEFT JOIN contact_spaces space ON space.space_key=e.space
-         LEFT JOIN personal_artifact_events v ON v.event=d.event AND v.namespace=d.namespace
-              AND EXISTS(SELECT 1 FROM media_version_readers r WHERE r.version=v.id AND r.reader=p.namespace)
-         WHERE p.namespace=? AND p.operation_id=? AND o.action='external' AND o.target='send'
-           AND o.state='confirmed' AND s.state='confirmed' AND coalesce(w.generation,1)=p.window
-         ORDER BY s.ordinal"
-    ).bind(exec).bind(op).fetch_all(&mut *db).await?;
-    let Some(first) = rows.first() else {
-        return Ok(None);
-    };
-    if first.try_get::<i64, _>("planned")? != rows.len() as i64 {
-        return Ok(None);
-    }
-    let entry: &str = first.try_get("entry")?;
-    let scope = receipt_scope(db, exec, first.try_get("actor")?).await?;
-    let Some(subject) = first.try_get::<Option<&str>, _>("subject")? else {
-        return Ok(None);
-    };
-    if !scope.permits(entry, first.try_get("stage")?) {
-        return Ok(None);
-    }
-    let target = json!({"kind":if first.try_get::<&str,_>("scope")?=="private"{"person"}else{"space"},"id":subject});
-    let mut parts = Vec::with_capacity(rows.len());
-    let mut events = Vec::with_capacity(rows.len());
-    let mut sent_file = false;
-    let mut data = json!({"operation_id":op,"status":"succeeded","target":target,
-        "event_id":null,"original_event_id":null,"original_conversation_id":null,"error_category":null,
-        "planned_messages":rows.len(),"sent_messages":rows.len()});
-    for (index, row) in rows.iter().enumerate() {
-        if row.try_get::<i64, _>("ordinal")? != index as i64 {
+    let parts: Vec<Part> = stored.into_iter().map(Part::from).collect();
+    let has = |status: &str| parts.iter().any(|part| part.status() == status);
+    let status = if !parts.is_empty() {
+        if parts.iter().all(|part| part.status() == "not_sent") {
             return Ok(None);
         }
-        let event: i64 = row.try_get("event")?;
-        let mut child = json!({"operation_id":row.try_get::<&str,_>("child")?,"action":"send_message",
-            "status":"succeeded","target":target,"presence_id":row.try_get::<&str,_>("stage")?,
-            "event_id":event,"original_event_id":event,"original_conversation_id":entry,"error_category":null,
-            "delivered_text_available":true});
-        let wire: &str = row.try_get("wire_action")?;
-        let uploaded = matches!(wire, "upload_private_file" | "upload_group_file");
-        let body: Option<Value> = match wire {
-            "send_private_msg" | "send_group_msg" | "upload_private_file" | "upload_group_file" => {
-                Some(serde_json::from_str(row.try_get("body")?)?)
-            }
-            _ => None,
-        };
-        // The file comes first, then any number of confirmed caption lines.
-        let bound = index == 0 && row.try_get::<Option<&str>, _>("artifact")?.is_some();
-        let named = |fields: &Value| {
-            fields["file"].as_str().is_some_and(|s| !s.is_empty())
-                && fields["name"].as_str().is_some_and(|s| !s.is_empty())
-        };
-        // v4.0 uploaded a file with its reference and name as parameters; a private file is now one
-        // send_private_msg file segment carrying the same two fields.
-        let file = match body.as_ref() {
-            Some(body) if uploaded => named(body),
-            Some(body) => body["message"].as_array().is_some_and(|message| {
-                matches!(message.as_slice(), [one] if one["type"] == "file" && named(&one["data"]))
-            }),
-            None => false,
-        };
-        match body {
-            _ if bound && file => {
-                for (key, column) in [
-                    ("artifact_id", "artifact"),
-                    ("name", "filename"),
-                    ("filename", "filename"),
-                    ("version", "digest"),
-                ] {
-                    let value = json!(row.try_get::<&str, _>(column)?);
-                    data[key] = value.clone();
-                    child[key] = value;
-                }
-                data["attachment_kind"] = json!("file");
-                child["attachment_kind"] = json!("file");
-                data["size"] = json!(row.try_get::<i64, _>("size")?);
-                child["size"] = data["size"].clone();
-                child["text_planned"] = json!(false);
-                child["delivered_text"] = json!("");
-                sent_file = true;
-            }
-            Some(body) if !uploaded => {
-                let Some([segment]) = body["message"].as_array().map(Vec::as_slice) else {
-                    return Ok(None);
-                };
-                let Some(text) = segment["data"]["text"]
-                    .as_str()
-                    .filter(|_| segment["type"] == "text")
-                else {
-                    return Ok(None);
-                };
-                child["text_planned"] = json!(true);
-                child["delivered_text"] = json!(text);
-            }
-            _ => return Ok(None),
+        if has("unknown") || has("not_sent") {
+            "unknown"
+        } else if has("failed") {
+            "failed"
+        } else {
+            "succeeded"
         }
-        parts.push(child);
-        events.push(event);
+    } else if result["status"] == "sent" {
+        // The App has it as soon as it is written down.
+        "succeeded"
+    } else {
+        // A sticker alone: nothing is said until it is its own message.
+        match result["sticker"]["status"].as_str() {
+            Some("accepted" | "succeeded") => "accepted",
+            Some("unknown") => "unknown",
+            Some(_) => "failed",
+            None => return Ok(None),
+        }
+    };
+    let mut out = json!({"status":status,"operation_id":op});
+    if parts.len() > 1 {
+        out["parts"] = parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                let status = part.status();
+                let mut shown = json!({"index":index,"status":status});
+                if let Some(kind) = part.kind() {
+                    shown["kind"] = json!(kind);
+                }
+                // One that never left has nothing to look up.
+                if status != "not_sent" {
+                    shown["operation_id"] = json!(part.operation);
+                }
+                if let Some(event) = part.event {
+                    shown["event_id"] = json!(event);
+                }
+                if let Some(error) = &part.error {
+                    shown["error"] = json!(error);
+                }
+                shown
+            })
+            .collect();
+    } else if let Some(event) = parts
+        .first()
+        .and_then(|part| part.event)
+        .or_else(|| result["event_id"].as_i64())
+    {
+        out["event_id"] = json!(event);
     }
-    // One text message alone is confirmed_text's.
-    if parts.len() == 1 && !sent_file {
-        return Ok(None);
+    let artifact: Option<String> = sqlx::query_scalar(
+        "SELECT v.version FROM social_part_versions v WHERE v.namespace=?1 AND (v.child=?2
+          OR v.child IN(SELECT child FROM social_parts WHERE namespace=?1 AND operation_id=?2)
+          OR v.child IN(SELECT operation_id FROM operations WHERE namespace=?1 AND parent=?2 AND target<>'selected_image')) LIMIT 1",
+    )
+    .bind(exec)
+    .bind(op)
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some(artifact) = artifact {
+        out["artifact_id"] = json!(artifact);
     }
-    for event in events {
+    for field in ["sticker", "mentioned_accounts", "unresolved_mentions"] {
+        if !result[field].is_null() {
+            out[field] = result[field].clone();
+        }
+    }
+    if matches!(status, "failed" | "unknown") {
+        let sent = has("succeeded");
+        let unknown = status == "unknown";
+        out["ok"] = json!(false);
+        out["error"] = json!(result["error"].as_str().unwrap_or(if unknown {
+            "delivery_uncertain"
+        } else {
+            "delivery_failed"
+        }));
+        out["message"] = json!(if sent || unknown {
+            "parts 按原顺序列出各段内容类型与状态。succeeded 与 unknown 的段不要重发，unknown 可用 read_chat(target={operation_id}) 查该段回执；只可另发 not_sent 的段，需要交代时说明哪段未确认。"
+        } else {
+            "发送前或发送时明确失败，没有消息送达"
+        });
+    }
+    Ok(Some(out))
+}
+
+/// What the model reads of a message it took back.
+fn recalled(op: &str, result: &Value) -> Value {
+    let (status, error, message) = match result["status"].as_str() {
+        Some("succeeded") => return json!({"status":"succeeded","operation_id":op}),
+        Some("failed") => (
+            "failed",
+            "delivery_failed",
+            "发送前或发送时明确失败，没有消息送达",
+        ),
+        _ => (
+            "unknown",
+            "delivery_uncertain",
+            "结果未知，不要重试。用 read_chat 查原 operation_id",
+        ),
+    };
+    json!({"ok":false,"error":error,"message":message,"status":status,"operation_id":op})
+}
+
+/// Ties the turn to the messages it sent, while they can still be read: one taken back or erased since ends the turn
+/// before its next request (`stale`). One with a picture or a quote is not tied.
+pub(crate) async fn depend(db: &mut SqliteConnection, exec: &str, op: &str) -> Result<()> {
+    let sent: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT p.actor,p.entry,p.stage,l.event,
+          (SELECT count(*) FROM social_parts n WHERE n.namespace=p.namespace AND n.operation_id=p.operation_id)
+         FROM social_plans p JOIN operations o ON o.namespace=p.namespace AND o.operation_id=p.operation_id
+         JOIN social_parts s ON s.namespace=p.namespace AND s.operation_id=p.operation_id
+         JOIN personal_live_deliveries l ON l.namespace=s.namespace AND l.child=s.child AND l.entry=p.entry AND l.stage=p.stage
+         JOIN history_public_events h ON h.event=l.event AND h.outbound=l.id AND h.entry=l.entry
+         JOIN entries e ON e.id=l.entry AND e.closed_at IS NULL
+         JOIN assignments b ON b.id=l.stage AND b.status='active'
+         LEFT JOIN main_windows w ON w.conversation=l.entry
+         WHERE p.namespace=? AND p.operation_id=? AND o.action='external' AND o.target='send' AND o.state='confirmed'
+          AND s.state='confirmed' AND coalesce(w.generation,1)=p.window
+          AND NOT EXISTS(SELECT 1 FROM json_each(s.params,'$.message') m WHERE json_extract(m.value,'$.type') NOT IN('text','at','file')
+           OR json_extract(m.value,'$.type')='at' AND json_type(m.value,'$.mention') IS NULL)
+          AND (NOT (s.wire_action LIKE 'upload_%' OR coalesce(json_extract(s.params,'$.message[0].type'),'')='file')
+           OR EXISTS(SELECT 1 FROM personal_artifact_events v JOIN media_version_readers r ON r.version=v.id
+            WHERE v.event=l.event AND v.namespace=l.namespace AND r.reader=p.namespace))",
+    )
+    .bind(exec)
+    .bind(op)
+    .fetch_all(&mut *db)
+    .await?;
+    let Some((actor, entry, stage, _, planned)) = sent.first() else {
+        return Ok(());
+    };
+    if usize::try_from(*planned)? != sent.len()
+        || !receipt_scope(db, exec, actor).await?.permits(entry, stage)
+    {
+        return Ok(());
+    }
+    for (_, _, _, event, _) in &sent {
         sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) VALUES(?,?)")
             .bind(exec)
             .bind(event)
             .execute(&mut *db)
             .await?;
     }
-    data["parts"] = json!(parts);
-    Ok(Some(
-        json!({"ok":true,"data":data,"retryable":false,"mutation_committed":true,
-        "provider_id":"core","tool_name":"send"})
-        .to_string(),
-    ))
+    Ok(())
 }
 
 /// Previously sent provider bodies are immutable: once any included delivery loses
@@ -259,7 +317,10 @@ pub(crate) async fn stale(db: &mut SqliteConnection, exec: &str, actor: &str) ->
             JOIN entries e ON e.id=l.entry AND e.closed_at IS NULL
             JOIN assignments b ON b.id=l.stage AND b.status='active'
             LEFT JOIN main_windows w ON w.conversation=l.entry
-            WHERE l.id=a.id AND l.event=d.event AND coalesce(w.generation,1)=p.window
+            WHERE l.id=a.id AND l.event=d.event
+            -- A new session elsewhere is no matter of this turn's own conversation.
+            AND (coalesce(w.generation,1)=p.window
+                OR NOT EXISTS(SELECT 1 FROM main_turns t WHERE t.execution=d.execution AND t.conversation=l.entry))
             AND (NOT (s.wire_action IN ('upload_private_file','upload_group_file') OR coalesce(json_extract(s.params,'$.message[0].type'),'')='file') OR EXISTS(
                 SELECT 1 FROM personal_artifact_events v JOIN media_version_readers reader ON reader.version=v.id
                 WHERE v.event=l.event AND v.namespace=l.namespace AND reader.reader=d.execution))) AS visible

@@ -27,22 +27,47 @@ impl Binding {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(crate) struct Credentials {
     pub key: Option<String>,
     pub headers: BTreeMap<String, String>,
+    /// The profile names a key that is not there: it loads, and fails at its first use, unsent.
+    #[serde(skip_serializing_if = "present")]
+    pub missing: bool,
+}
+
+/// Left out of the digest of a connection that has what it needs, whose identity is kept in records.
+fn present(missing: &bool) -> bool {
+    !missing
+}
+
+/// A field as it takes effect: the variable it names, else what the file says.
+fn in_effect(profile: &Value, field: &str) -> Result<Value> {
+    let Some(name) = profile[format!("{field}_env")].as_str() else {
+        return Ok(profile[field].clone());
+    };
+    let value = std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or("profile_environment_unavailable")?;
+    Ok(json!(value))
+}
+
+/// Where a connection sends its requests, and with them its key.
+pub(crate) fn address(connection: &Value) -> Result<Option<String>> {
+    let address = in_effect(connection, "base_url")?;
+    Ok(address
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned))
 }
 
 pub(super) fn resolve(profile: &Value) -> Result<Value> {
     let mut resolved = profile.clone();
     for field in ["base_url", "model"] {
         let alias = format!("{field}_env");
-        if let Some(name) = profile[&alias].as_str() {
-            let value = std::env::var(name)
-                .ok()
-                .filter(|value| !value.is_empty())
-                .ok_or("profile_environment_unavailable")?;
-            resolved[field] = json!(value);
+        if profile[&alias].is_string() {
+            resolved[field] = in_effect(profile, field)?;
         }
         resolved
             .as_object_mut()
@@ -70,7 +95,7 @@ pub(super) fn resolve(profile: &Value) -> Result<Value> {
     Ok(resolved)
 }
 
-fn options(profile: &Value) -> Result<Value> {
+pub(super) fn options(profile: &Value) -> Result<Value> {
     let vendor = profile["provider"]
         .as_str()
         .ok_or("validation_error")?
@@ -78,11 +103,14 @@ fn options(profile: &Value) -> Result<Value> {
     let mut options = json!({"reasoning":"effort","token_field":"max_tokens",
         "send_temperature":false,"send_tool_choice":true,"replay_reasoning":true,
         "reasoning_split":false,"send_reasoning_effort":false,"native_web_search":false,
-        "thinking_budget_tokens":4096,"include_reasoning":null,"reasoning_format":null});
+        "thinking_budget_tokens":4096,"include_reasoning":null,"reasoning_format":null,
+        "tool_image_detail":null,"tool_image_media_resolution":null});
     match vendor.as_str() {
         "openai" | "azure_openai" => {
             options["token_field"] = json!("max_completion_tokens");
             options["replay_reasoning"] = json!(false);
+            // The model sees the picture a tool gave, never the vendor's smaller copy.
+            options["tool_image_detail"] = json!("original");
         }
         "deepseek" => {
             options["reasoning"] = json!("thinking");
@@ -114,7 +142,7 @@ fn options(profile: &Value) -> Result<Value> {
     Ok(options)
 }
 
-pub(super) fn validate_profiles(catalog: &Catalog, keys: &BTreeMap<String, String>) -> Result<()> {
+pub(super) fn validate_profiles(catalog: &Catalog) -> Result<()> {
     let metadata = super::catalog::metadata()?;
     let validator = jsonschema::validator_for(&metadata["profile_schema"])?;
     for (id, profile) in catalog.public["profiles"]
@@ -143,27 +171,21 @@ pub(super) fn validate_profiles(catalog: &Catalog, keys: &BTreeMap<String, Strin
                 return Err("validation_error".into());
             }
         }
-        if let Some(alias) = profile["api_key_env"]
-            .as_str()
-            .filter(|alias| !alias.is_empty())
-            && keys
-                .get(alias)
-                .cloned()
-                .or_else(|| std::env::var(alias).ok())
-                .is_none_or(|secret| secret.is_empty())
-        {
-            return Err("provider_credential_unavailable".into());
-        }
         if let Some(options) = profile["wire_options"].as_object() {
             let (allowed, modes): (&[&str], &[&str]) =
                 match profile["protocol"].as_str().unwrap_or("chat_completions") {
-                    "responses" => return Err("validation_error".into()),
+                    "responses" => (&["tool_image_detail"], &[]),
                     "anthropic_messages" => (
                         &["reasoning", "thinking_budget_tokens"],
                         &["effort", "budget"],
                     ),
                     "gemini" => (
-                        &["reasoning", "thinking_budget_tokens", "send_temperature"],
+                        &[
+                            "reasoning",
+                            "thinking_budget_tokens",
+                            "send_temperature",
+                            "tool_image_media_resolution",
+                        ],
                         &["gemini", "budget"],
                     ),
                     _ => (
@@ -219,7 +241,7 @@ pub(super) fn compile(
     catalog: &Catalog,
     keys: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, Config>> {
-    validate_profiles(catalog, keys)?;
+    validate_profiles(catalog)?;
     let mut profiles = BTreeMap::new();
     for id in catalog.public["profiles"]
         .as_object()
@@ -240,6 +262,10 @@ pub(super) fn compile(
                 .search_profile = Some(Box::new(
                 original.get(name).ok_or("validation_error")?.clone(),
             ));
+        } else if service.own_search && own_search(cfg).is_none() {
+            // Its vendor offers no search, so the Agent is not told of one.
+            cfg.bridge_search = false;
+            cfg.bridge_search_limit = None;
         }
     }
     let mut routes = BTreeMap::new();
@@ -251,7 +277,7 @@ pub(super) fn compile(
         for fallback in catalog.fallbacks.get(task).into_iter().flatten() {
             // A fallback only answers the head's request; search stays the head's.
             let fallback = original.get(fallback).ok_or("validation_error")?.clone();
-            fits(&route, &fallback)?;
+            fits(task, &route, &fallback)?;
             route
                 .profile_binding
                 .as_mut()
@@ -270,11 +296,18 @@ pub(super) fn compile(
 /// A fallback must offer what every request of its route is built to need, or it could never
 /// be sent and the route is refused when it is installed: the tools or the structured output
 /// the head's structured mode asks for (oracle profiles.py), and a format for a plain JSON
-/// mode. Each hop builds its own body for its own protocol from the logical request, so a
-/// fallback of another protocol carries the same request; what a single request needs beyond
-/// this (a schema mode its purpose sets, native search, media) skips the hop before it is
-/// reserved.
-fn fits(head: &Config, fallback: &Config) -> Result<()> {
+/// mode. Each hop builds its own body for its own protocol from the logical request; what a
+/// single request needs beyond this (a schema mode its purpose sets, native search, media)
+/// skips the hop before it is reserved. Plain Chat tool calls carry no provider state, so a
+/// tool-calling chain that a Chat profile answered returns to its head, and a head of another
+/// protocol is not asked to replay that history (oracle fallback_problem).
+fn fits(task: &str, head: &Config, fallback: &Config) -> Result<()> {
+    if matches!(task, "chat_agent" | "plugin_agent_session")
+        && fallback.protocol.is_chat()
+        && !head.protocol.is_chat()
+    {
+        return Err("validation_error".into());
+    }
     let profile = |cfg: &Config| -> Result<Value> {
         Ok(cfg
             .profile_binding
@@ -283,22 +316,13 @@ fn fits(head: &Config, fallback: &Config) -> Result<()> {
             .profile
             .clone())
     };
-    let mode = profile(head)?["structured_output_mode"]
-        .as_str()
-        .unwrap_or("function_tool")
-        .to_owned();
-    let needed = match mode.as_str() {
-        "function_tool" => Some("tools"),
-        "json_schema" => Some("structured_output"),
-        _ => None,
-    };
+    let needed = super::catalog::needed(&profile(head)?);
     let offered = profile(fallback)?["capabilities"].clone();
     if needed.is_some_and(|needed| {
         !offered
             .as_array()
             .is_some_and(|caps| caps.iter().any(|cap| cap == needed))
-    }) || mode == "text_json" && fallback.protocol.is_messages()
-    {
+    }) {
         return Err("validation_error".into());
     }
     Ok(())
@@ -410,15 +434,17 @@ pub(super) fn compile_connection(
     let alias = profile["api_key_env"]
         .as_str()
         .filter(|value| !value.is_empty());
-    let key = alias.and_then(|name| keys.get(name).cloned().or_else(|| std::env::var(name).ok()));
-    if alias.is_some() && key.as_ref().is_none_or(|key| key.is_empty()) {
-        return Err("provider_credential_unavailable".into());
-    }
+    let key = alias
+        .and_then(|name| keys.get(name).cloned().or_else(|| std::env::var(name).ok()))
+        .filter(|key| !key.is_empty());
+    let missing = alias.is_some() && key.is_none();
     let headers: BTreeMap<String, String> = catalog.raw["profiles"][id]
         .get("headers")
         .cloned()
         .map(serde_json::from_value)
-        .transpose()?
+        .transpose()
+        // Its own message quotes the header.
+        .map_err(|_| "validation_error")?
         .unwrap_or_default();
     for (name, value) in &headers {
         if matches!(
@@ -435,8 +461,7 @@ pub(super) fn compile_connection(
         reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| "validation_error")?;
         reqwest::header::HeaderValue::from_str(value).map_err(|_| "validation_error")?;
     }
-    // Bounds only the connect phase, never past the whole request (oracle #697). The fixed
-    // v4 profile document has no such field, so it is read from the profile's own TOML.
+    // Bounds only the connect phase, never past the whole request (oracle #697).
     if let Some(connect) = catalog.raw["profiles"][id].get("connect_timeout_seconds") {
         let connect = connect
             .as_f64()
@@ -447,7 +472,11 @@ pub(super) fn compile_connection(
             .ok_or("validation_error")?;
         profile["connect_timeout_seconds"] = json!(connect.min(timeout));
     }
-    let credentials = Arc::new(Credentials { key, headers });
+    let credentials = Arc::new(Credentials {
+        key,
+        headers,
+        missing,
+    });
     let hash = super::digest(&serde_json::to_vec(&*credentials)?);
     if retain_credentials {
         service
@@ -516,6 +545,15 @@ pub(crate) async fn select(
     project(baseline, selected)
 }
 
+/// A memory task is not asked of a profile that cannot give its structured answer: an older model file may
+/// still route it there.
+pub(crate) fn answers(cfg: &Config, task: &str) -> bool {
+    !super::catalog::MEMORY.contains(&task)
+        || cfg.profile_binding.as_ref().is_none_or(|binding| {
+            super::catalog::needed(&binding.profile).is_none_or(|needed| binding.declares(needed))
+        })
+}
+
 pub(crate) fn project(baseline: &Config, selected: &Config) -> Result<Config> {
     let mut cfg = baseline.clone();
     cfg.protocol = selected.protocol;
@@ -548,6 +586,71 @@ pub(crate) fn project(baseline: &Config, selected: &Config) -> Result<Config> {
     Ok(cfg)
 }
 
+/// The main model's own key and model, at the address and protocol where its vendor searches; none where the
+/// vendor offers no search, or a gateway's path does not tell (oracle search_defaults and
+/// vendor_policy.search_endpoint).
+fn own_search(main: &Config) -> Option<Config> {
+    let mut own = main.clone();
+    own.native_web_search = true;
+    own.gemini_mixed_tools = false;
+    own.tool_choice = None;
+    own.binding_endpoint = None;
+    let binding = own.profile_binding.as_mut()?;
+    if matches!(
+        binding.profile["search_mode"].as_str(),
+        Some("native" | "both" | "disabled")
+    ) {
+        return None;
+    }
+    binding.search_profile = None;
+    binding.fallbacks.clear();
+    if !matches!(
+        main.protocol,
+        Protocol::Chat | Protocol::DeepseekResponses | Protocol::DeepseekResponsesLegacy
+    ) {
+        return Some(own);
+    }
+    let vendor = binding.profile["provider"].as_str()?.to_ascii_lowercase();
+    if matches!(
+        vendor.as_str(),
+        "groq" | "mistral" | "siliconflow" | "together" | "fake"
+    ) {
+        return None;
+    }
+    let mut address = reqwest::Url::parse(binding.profile["base_url"].as_str()?).ok()?;
+    // Nothing of an address that carries credentials is used for a second connection.
+    if !address.username().is_empty() || address.password().is_some() || address.query().is_some() {
+        return None;
+    }
+    let path = address.path().trim_end_matches('/').to_owned();
+    let place = match vendor.as_str() {
+        "deepseek" if matches!(path.as_str(), "" | "/v1") => {
+            own.protocol = Protocol::AnthropicMessages;
+            "/anthropic/v1/messages".to_owned()
+        }
+        "zhipu" if path == "/api/paas/v4" => {
+            own.protocol = Protocol::OpenaiResponses;
+            "/api/v1/responses".to_owned()
+        }
+        "deepseek" | "zhipu" => return None,
+        _ => {
+            own.protocol = Protocol::OpenaiResponses;
+            format!("{path}/responses")
+        }
+    };
+    address.set_path(&place);
+    own.endpoint = address.to_string();
+    binding.id.push_str("_search");
+    binding.profile["thinking_enabled"] = json!(false);
+    if let Some(profile) = binding.profile.as_object_mut() {
+        profile.remove("reasoning_effort");
+    }
+    own.reasoning_effort = None;
+    own.messages_thinking = false;
+    own.thinking_budget = None;
+    Some(own)
+}
+
 pub(crate) async fn search(
     store: &Store,
     execution: &str,
@@ -559,27 +662,46 @@ pub(crate) async fn search(
     }
     let main = current(store).await?.ok_or("main_profile_unavailable")?;
     let main = original(store, execution, main).await?;
-    let selected = main
+    let mut selected = main
         .profile_binding
         .as_ref()
-        .and_then(|b| b.search_profile.as_deref());
-    if let Some(selected) = selected {
-        let policy = baseline
-            .connection
-            .as_ref()
-            .ok_or("independent_search_policy_unavailable")?;
-        let mut profile = project(policy, selected)?;
+        .and_then(|b| b.search_profile.as_deref().cloned());
+    if selected.is_none() && baseline.connection.is_none() {
+        selected = own_search(&main);
+    }
+    if let Some(selected) = &selected {
+        // Without a policy of its own a search has the main model's budget and may write what its profile says.
+        let policy = baseline.connection.clone().unwrap_or_else(|| Config {
+            max_output: selected.max_output,
+            tool_choice: None,
+            binding_endpoint: None,
+            ..(*main).clone()
+        });
+        let mut profile = project(&policy, selected)?;
         profile.native_web_search = true;
         profile.gemini_mixed_tools = false;
         let binding = profile
             .profile_binding
             .as_ref()
             .ok_or("search_profile_unavailable")?;
-        if !binding.profile["capabilities"]
-            .as_array()
-            .is_some_and(|caps| caps.iter().any(|c| c == "native_web_search"))
-        {
+        // What can search is told by vendor and protocol, not by what the profile declares
+        // (oracle vendor_policy.supports_native_search).
+        let searches = match selected.protocol {
+            Protocol::Chat => binding.profile["wire_options"]["native_web_search"] == true,
+            Protocol::DeepseekResponses | Protocol::DeepseekResponsesLegacy => false,
+            _ => true,
+        };
+        if !searches {
             return Err("search_profile_capability_unavailable".into());
+        }
+        // The oracle does not cut what a search may write down to the limit: it makes no such search
+        // (NativeSearchBridge.__init__).
+        if let (Some(default), Some(limit)) = (
+            binding.profile["default_max_output_tokens"].as_i64(),
+            binding.profile["max_output_tokens_limit"].as_i64(),
+        ) && default > limit
+        {
+            return Err("search default exceeds configured provider output limit".into());
         }
         cfg.connection_id = Some(binding.id.clone());
         cfg.credential_namespace = Some(binding.credential_hash.clone());
@@ -614,6 +736,20 @@ pub(crate) fn ready(store: &Store, cfg: &mut Config) -> Result<()> {
     Ok(())
 }
 
+/// Whether chat has a model with what it needs to be asked; nobody is asked (oracle `ModelClientPool.configured`).
+pub(crate) async fn configured(store: &Store) -> bool {
+    match current(store).await {
+        Ok(Some(cfg)) => {
+            !cfg.credentials.as_ref().is_some_and(|held| held.missing)
+                && cfg
+                    .key_env
+                    .as_ref()
+                    .is_none_or(|name| std::env::var(name).is_ok_and(|key| !key.is_empty()))
+        }
+        _ => false,
+    }
+}
+
 pub(crate) async fn current(store: &Store) -> Result<Option<Arc<Config>>> {
     let mut cfg = if let Some(service) = &store.profile_files {
         let value: String =
@@ -637,7 +773,14 @@ pub(crate) async fn current(store: &Store) -> Result<Option<Arc<Config>>> {
 
 pub(crate) async fn pin(db: &mut SqliteConnection, execution: &str, cfg: &Config) -> Result<()> {
     let key = format!("model-profile-contract:{}", cfg.contract());
-    sqlx::query("INSERT INTO core_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING")
+    // The same contract may come with another connect timeout, and the one used last is kept. A profile read under
+    // an older contract is not written again: its bytes are what that contract hashes.
+    let keep = if cfg.pinned_contract.is_some() {
+        "INSERT INTO core_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING"
+    } else {
+        "INSERT INTO core_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value"
+    };
+    sqlx::query(keep)
         .bind(key)
         .bind(serde_json::to_string(cfg)?)
         .execute(&mut *db)
@@ -687,6 +830,130 @@ pub(crate) async fn original(
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_address_is_the_one_in_effect_and_a_missing_variable_is_no_address() {
+        let shown = "https://shown.example/v1";
+        let plain = json!({"base_url":shown});
+        assert_eq!(address(&plain).unwrap().as_deref(), Some(shown));
+        // Any variable every process has stands for the address the file does not show.
+        let named = json!({"base_url":shown,"base_url_env":"PATH"});
+        assert_eq!(address(&named).unwrap(), std::env::var("PATH").ok());
+        assert_eq!(
+            resolve(&named).unwrap()["base_url"].as_str(),
+            address(&named).unwrap().as_deref()
+        );
+        let missing = json!({"base_url":shown,"base_url_env":"YUKI_NO_SUCH_ADDRESS"});
+        assert!(address(&missing).is_err());
+    }
+
+    // Upstream: test_native_setup_commits_provider_search_without_tavily, for what the setup's model file runs with.
+    #[test]
+    fn a_search_is_offered_only_where_the_vendor_has_one() {
+        let work = std::env::temp_dir().join(format!("yuki-own-search-{}", std::process::id()));
+        std::fs::create_dir_all(&work).unwrap();
+        let mut baseline = profile("base", "before", 9, 0.4);
+        baseline.bridge_search = true;
+        baseline.bridge_search_limit = Some(5);
+        baseline.profile_binding = None;
+        let mut service =
+            Service::open(&work, std::path::Path::new("models.toml"), None, baseline).unwrap();
+        for own in [true, false] {
+            Arc::get_mut(&mut service).unwrap().own_search = own;
+            for (vendor, offered) in [
+                ("openai_compatible", true),
+                ("groq", false),
+                ("deepseek", true),
+                ("zhipu", false),
+            ] {
+                // Zhipu accepts a thinking toggle but not the default medium effort.
+                let provider = if vendor == "zhipu" {
+                    "provider = 'zhipu'\nreasoning_effort = 'low'".to_owned()
+                } else {
+                    format!("provider = '{vendor}'")
+                };
+                let text =
+                    super::super::catalog::ORIGINAL.replace("provider = 'fixture'", &provider);
+                let catalog = Catalog::parse(&text).unwrap();
+                let keys = BTreeMap::from([("MODEL_TEST_KEY".to_owned(), "secret".to_owned())]);
+                let main = &compile(&service, &catalog, &keys).unwrap()["chat_agent"];
+                // A policy with a connection of its own does not ask the vendor.
+                let wanted = offered || !own;
+                assert_eq!(main.bridge_search, wanted, "{vendor}");
+                assert_eq!(main.bridge_search_limit, wanted.then_some(5), "{vendor}");
+            }
+        }
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
+    fn a_main_model_searches_at_its_vendors_own_address() {
+        let main = |protocol: Protocol, vendor: &str, base: &str| {
+            let mut cfg = profile("main", "chosen", 9, 0.4);
+            cfg.protocol = protocol;
+            let binding = cfg.profile_binding.as_mut().unwrap();
+            binding.profile["provider"] = json!(vendor);
+            binding.profile["base_url"] = json!(base);
+            cfg
+        };
+        let found = |cfg: &Config| {
+            own_search(cfg).map(|own| (own.endpoint, own.profile_binding.unwrap().id, own.model))
+        };
+        let told = |url: &str| {
+            Some((
+                url.to_owned(),
+                "main_search".to_owned(),
+                "chosen".to_owned(),
+            ))
+        };
+        assert_eq!(
+            found(&main(Protocol::Chat, "DeepSeek", "https://d.example/v1/")),
+            told("https://d.example/anthropic/v1/messages")
+        );
+        assert_eq!(
+            found(&main(
+                Protocol::DeepseekResponsesLegacy,
+                "deepseek",
+                "https://d.example"
+            )),
+            told("https://d.example/anthropic/v1/messages")
+        );
+        assert_eq!(
+            found(&main(
+                Protocol::Chat,
+                "zhipu",
+                "https://z.example/api/paas/v4"
+            )),
+            told("https://z.example/api/v1/responses")
+        );
+        assert_eq!(
+            found(&main(Protocol::Chat, "agm", "https://a.example/v1")),
+            told("https://a.example/v1/responses")
+        );
+        // A gateway's own path does not tell where its search is, and these offer none.
+        assert!(
+            found(&main(
+                Protocol::Chat,
+                "deepseek",
+                "https://d.example/gate/v1"
+            ))
+            .is_none()
+        );
+        assert!(found(&main(Protocol::Chat, "groq", "https://g.example/v1")).is_none());
+        for address in [
+            "https://me:word@a.example/v1",
+            "https://me@a.example/v1",
+            "https://a.example/v1?key=word",
+        ] {
+            assert!(found(&main(Protocol::Chat, "agm", address)).is_none());
+        }
+        let same = main(Protocol::Gemini, "gemini", "https://g.example/v1beta");
+        let own = found(&same).unwrap();
+        assert_eq!((own.0, own.1.as_str()), (same.endpoint, "main"));
+        let mut inline = main(Protocol::Chat, "agm", "https://a.example/v1");
+        inline.profile_binding.as_mut().unwrap().profile["search_mode"] = json!("native");
+        assert!(found(&inline).is_none());
+    }
+
     fn profile(id: &str, model: &str, port: u16, temperature: f64) -> Config {
         serde_json::from_value(json!({"model":model,"endpoint":format!("http://127.0.0.1:{port}/v1/chat/completions"),
             "name":"Yuki","merge_ms":0,"max_input_units":200000,"max_output":128,"root_slots":5,
@@ -703,7 +970,7 @@ mod tests {
         assert!(value["profile_binding"].get("fallbacks").is_none());
         let mut chained = head.clone();
         let fallback = profile("backup", "backup-model", 2, 0.4);
-        fits(&chained, &fallback).unwrap();
+        fits("chat_agent", &chained, &fallback).unwrap();
         chained
             .profile_binding
             .as_mut()
@@ -719,31 +986,34 @@ mod tests {
         let mut responses = profile("responses", "responses-model", 2, 0.9);
         responses.protocol = Protocol::OpenaiResponses;
         responses.max_output = 256;
-        fits(&head, &responses).unwrap();
+        fits("chat_agent", &head, &responses).unwrap();
         // Each hop builds its own body from the logical request, so a Chat fallback serves a
-        // Gemini head's stateless requests, and the head rebuilds what a plain answer leaves.
+        // Gemini head's one-shot requests. A chain of tool calls would return to that head with
+        // a history it did not write, so the oracle refuses it there.
         let mut gemini = head.clone();
         gemini.protocol = Protocol::Gemini;
-        fits(&gemini, &head).unwrap();
-        // Messages has no plain JSON format: a text_json head cannot fall back to it.
+        fits("memory_dream", &gemini, &head).unwrap();
+        assert!(fits("chat_agent", &gemini, &head).is_err());
+        assert!(fits("plugin_agent_session", &gemini, &head).is_err());
+        // text_json is asked for in the prompt, which every protocol carries.
         let mut plain = head.clone();
         plain.profile_binding.as_mut().unwrap().profile["structured_output_mode"] =
             json!("text_json");
         let mut messages = profile("messages", "messages-model", 4, 0.4);
         messages.protocol = Protocol::AnthropicMessages;
-        assert!(fits(&plain, &messages).is_err());
-        fits(&plain, &responses).unwrap();
+        fits("chat_agent", &plain, &messages).unwrap();
+        fits("chat_agent", &plain, &responses).unwrap();
         // A head that builds its structured requests with tools needs a fallback with tools.
         let mut bare = profile("bare", "bare-model", 3, 0.4);
         bare.profile_binding.as_mut().unwrap().profile["capabilities"] = json!([]);
-        assert!(fits(&head, &bare).is_err());
+        assert!(fits("chat_agent", &head, &bare).is_err());
         let mut schema = head.clone();
         schema.profile_binding.as_mut().unwrap().profile["structured_output_mode"] =
             json!("json_schema");
-        assert!(fits(&schema, &responses).is_err());
+        assert!(fits("chat_agent", &schema, &responses).is_err());
         responses.profile_binding.as_mut().unwrap().profile["capabilities"] =
             json!(["structured_output"]);
-        fits(&schema, &responses).unwrap();
+        fits("chat_agent", &schema, &responses).unwrap();
     }
 
     #[test]
@@ -758,5 +1028,25 @@ mod tests {
             cfg.contract(),
             "chat-v1:e6886aec2046cfe490ed4106c3c05b15c78f653cc9d974c211ac45c22c3f4a29"
         );
+    }
+
+    #[test]
+    fn a_connect_timeout_is_kept_with_a_contract_and_is_no_part_of_it() {
+        let plain = profile("head", "head-model", 1, 0.4);
+        let timed = |seconds: f64| {
+            let mut cfg = plain.clone();
+            cfg.profile_binding.as_mut().unwrap().profile["connect_timeout_seconds"] =
+                json!(seconds);
+            cfg
+        };
+        assert_eq!(timed(3.0).contract(), plain.contract());
+        let raw = serde_json::to_string(&timed(3.0)).unwrap();
+        let read = Config::stored(&raw, &plain.contract()).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), raw);
+        // One pinned while it was a part goes on under the contract it has.
+        let whole = format!("chat-v1:{}", super::super::digest(raw.as_bytes()));
+        assert_eq!(Config::stored(&raw, &whole).unwrap().contract(), whole);
+        let other = raw.replace("head-model", "other-model");
+        assert!(Config::stored(&other, &plain.contract()).is_err());
     }
 }

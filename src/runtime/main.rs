@@ -1,11 +1,17 @@
 pub(crate) mod activity;
-mod audio;
+pub(crate) mod audio;
 mod domain;
+#[cfg(test)]
+pub(crate) use domain::admit_human;
 pub(crate) use domain::{human_text as event_text, window};
+mod observed;
+pub(crate) mod quiet;
+mod reply_hint;
 mod self_report;
 mod step;
 pub(crate) use step::hold as hold_original;
 pub(crate) mod transport;
+pub(crate) mod wakeup;
 pub(crate) mod watchdog;
 use crate::{
     Result,
@@ -102,16 +108,45 @@ impl Config {
         if let Some(pinned) = &self.pinned_contract {
             return pinned.clone();
         }
+        let mut hashed = self.clone();
+        hashed.untime();
         format!(
             "chat-v1:{:x}",
-            Sha256::digest(serde_json::to_vec(self).expect("profile serializes"))
+            Sha256::digest(serde_json::to_vec(&hashed).expect("profile serializes"))
         )
     }
+    /// Leaves out how long connecting may take: that changes nothing a model is sent, so what was begun under
+    /// one time goes on under another (oracle: `connect_timeout_seconds` is never part of a revision).
+    fn untime(&mut self) {
+        let Some(binding) = &mut self.profile_binding else {
+            return;
+        };
+        if let Some(profile) = binding.profile.as_object_mut() {
+            profile.remove("connect_timeout_seconds");
+        }
+        if let Some(search) = &mut binding.search_profile {
+            search.untime();
+        }
+        binding.fallbacks.iter_mut().for_each(Self::untime);
+    }
     /// A pinned profile as stored. Its bytes must hash to `contract`, whichever surface wrote
-    /// them. v63 also wrote Code's two settings; Code is retired, so they are read and dropped,
-    /// and the profile keeps the contract it was paid under.
+    /// them, but for the connect timeouts they hold. v63 also wrote Code's two settings; Code is
+    /// retired, so they are read and dropped, and the profile keeps the contract it was paid under.
     pub fn stored(value: &str, contract: &str) -> Result<Self> {
-        if format!("chat-v1:{:x}", Sha256::digest(value.as_bytes())) != contract {
+        let whole = format!("chat-v1:{:x}", Sha256::digest(value.as_bytes())) == contract;
+        if let Ok(mut cfg) = serde_json::from_str::<Self>(value)
+            && serde_json::to_string(&cfg)? == value
+        {
+            if cfg.contract() == contract {
+                return Ok(cfg);
+            }
+            if whole {
+                // Pinned while a connect timeout was still part of the contract.
+                cfg.pinned_contract = Some(contract.to_owned());
+                return Ok(cfg);
+            }
+        }
+        if !whole {
             return Err("original_profile_unavailable".into());
         }
         if let Ok(cfg) = serde_json::from_str::<Self>(value)
@@ -174,11 +209,7 @@ impl Config {
         {
             return Err("Messages manual budget must fit below max tokens and cannot specify adaptive effort".into());
         }
-        if self
-            .result_page_budget
-            .is_some_and(|b| !(512..=32000).contains(&b))
-            || self.result_storage_bytes.is_some_and(|n| n < 0)
-        {
+        if self.result_page_budget == Some(0) || self.result_storage_bytes.is_some_and(|n| n < 0) {
             return Err("invalid tool result storage or page budget".into());
         }
         if let Some(zone) = &self.timezone {
@@ -240,10 +271,12 @@ impl Config {
             || url.password().is_some()
             || url.fragment().is_some()
             || url.query().is_some()
-            || !(local && url.scheme() == "http" || self.allow_remote && url.scheme() == "https")
+            // The operator chose this address: a model on the local network answers plain http.
+            || !matches!(url.scheme(), "http" | "https")
+            || !(self.allow_remote || local && url.scheme() == "http")
         {
             return Err(
-                "Main requires a loopback recorder or an explicitly enabled HTTPS endpoint".into(),
+                "Main requires an HTTP(S) endpoint without credentials, query or fragment, and allow_remote unless it is http on loopback".into(),
             );
         }
         if self.model.trim().is_empty()
@@ -322,19 +355,37 @@ pub(crate) async fn delegate(
 }
 
 pub enum Change {
+    /// Tasks and night work of a store an upgrade filled run from now on.
+    Opened,
     Operator(Action),
     Human(i64, i64),
     Defer(i64, i64),
     Wait(String, i64),
     Schedule(i64, i64),
-    Watchdog(String, String),
-    Prepare(String, String, Option<std::collections::BTreeSet<i64>>),
+    Watchdog(watchdog::Step),
+    /// Her own timed wake: the person whose private route it runs in, and its slot.
+    Wakeup(String, String),
+    /// The turn, its soul file, its transcribed audio, and the files it looked at that changed since.
+    Prepare(
+        String,
+        String,
+        Option<audio::Unheard>,
+        std::collections::HashMap<String, String>,
+    ),
     Hold(String, String),
+    /// The process stops by itself with requests of turns still out: nobody will read their answers.
+    Cut,
+    /// The process starts: Works another one left in the middle, without a word, wait a moment.
+    Interrupted(i64),
     /// A paid send waits for its receiver: the turn sleeps until then, never held.
     Reconnect(String, i64),
 }
 pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -> Result<Value> {
     match action {
+        Change::Opened => {
+            crate::upgrade::opened(conn).await?;
+            Ok(Value::Null)
+        }
         Change::Wait(id, now) => Ok(serde_json::json!(
             crate::work::wait::reconcile(conn, id, *now).await?
         )),
@@ -342,9 +393,10 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
             crate::work::schedule::due::reconcile(conn, cfg, *id, *now).await?;
             Ok(Value::Null)
         }
-        Change::Watchdog(failure, person) => watchdog::admit(conn, cfg, failure, person).await,
+        Change::Watchdog(step) => watchdog::apply(conn, cfg, step).await,
+        Change::Wakeup(person, slot) => wakeup::admit(conn, cfg, person, slot).await,
         Change::Operator(cmd) => {
-            if matches!(cmd,Action::Register{id,..}|Action::Trigger{id,..} if id.starts_with("proactive:"))
+            if matches!(cmd,Action::Register{id,..}|Action::Trigger{id,..} if id.starts_with("proactive:") || id.starts_with("wakeup:"))
             {
                 return Err("reserved proactive origin".into());
             }
@@ -364,10 +416,20 @@ pub async fn apply(conn: &mut SqliteConnection, cfg: &Config, action: &Change) -
                 .bind(event).bind(until).execute(conn).await?;
             Ok(Value::Null)
         }
-        Change::Prepare(exec, soul, audio) => {
-            step::prepare(conn, cfg, exec, soul, audio.as_ref()).await
+        Change::Prepare(exec, soul, audio, changed) => {
+            step::prepare(conn, cfg, exec, soul, audio.as_ref(), changed).await
         }
-        Change::Hold(exec, reason) => step::hold(conn, exec, reason).await,
+        Change::Cut => {
+            crate::model::retry::cut(conn).await?;
+            // What was between requests waits as a cut request does.
+            crate::model::retry::interrupted(conn, now()?, crate::model::ended::CANCELLED).await?;
+            Ok(Value::Null)
+        }
+        Change::Interrupted(now) => {
+            crate::model::retry::interrupted(conn, *now, crate::model::retry::INTERRUPTED).await?;
+            Ok(Value::Null)
+        }
+        Change::Hold(exec, reason) => step::stop(conn, exec, reason).await,
         Change::Reconnect(exec, until) => {
             sqlx::query("UPDATE main_turns SET ready_after=max(ready_after,?) WHERE execution=?")
                 .bind(until)
@@ -398,6 +460,14 @@ fn now() -> Result<i64> {
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
     )?)
 }
+/// Records, once the runner has stopped, which requests that stop cut: their Works ask again at the next start.
+pub(crate) async fn cut(store: &Store) {
+    if let Some(cfg) = store.main.clone()
+        && write(store, &cfg, Change::Cut).await.is_err()
+    {
+        eprintln!("The requests this stop cut could not be recorded");
+    }
+}
 pub fn start(
     store: Store,
     data: PathBuf,
@@ -407,8 +477,7 @@ pub fn start(
         return Ok(None);
     };
     cfg.validate()?;
-    let client = reqwest::Client::builder()
-        .no_proxy()
+    let client = crate::https::client()?
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
@@ -421,19 +490,19 @@ pub fn start(
         client,
         data,
         active: HashMap::new(),
+        opened: false,
+        since: now()?,
         tasks: tokio::task::JoinSet::new(),
-        watchdog_interval: watchdog::interval(
-            std::env::var("WATCHDOG_CHECK_INTERVAL_SECONDS")
-                .ok()
-                .as_deref(),
-        )?,
-        watchdog_last: None,
+        schedules_last: None,
+        wake_last: None,
     };
     Ok(Some(tokio::spawn(runner.serve())))
 }
 
 struct Job {
     entry: String,
+    /// Whether it runs a subtask.
+    child: bool,
     cancel: watch::Sender<bool>,
     task: tokio::task::Id,
 }
@@ -444,10 +513,25 @@ struct Runner {
     client: reqwest::Client,
     data: PathBuf,
     active: HashMap<String, Job>,
+    opened: bool,
+    /// When this process began: before it starts any notice.
+    since: i64,
     tasks: tokio::task::JoinSet<String>,
-    watchdog_interval: u64,
-    watchdog_last: Option<std::time::Instant>,
+    schedules_last: Option<std::time::Instant>,
+    /// The last slot of her own wake this process saw.
+    wake_last: Option<String>,
 }
+/// The messages Main can admit now, the oldest first. Those behind a stop that has not been carried out are left out, so
+/// that one conversation never fills what is read here.
+pub(crate) const ADMISSIBLE: &str = "SELECT s.event_id FROM accepted_sources s JOIN events e ON e.id=s.event_id JOIN entries d ON d.id=e.entry_id
+            JOIN assignments a ON a.id=e.actor_stage AND a.status='active' JOIN assignments b ON b.id=e.bot_stage AND b.status='active'
+            JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id)
+            WHERE p.enabled AND r.enabled AND d.closed_at IS NULL AND NOT EXISTS(SELECT 1 FROM main_inputs WHERE event=s.event_id)
+            AND NOT EXISTS(SELECT 1 FROM compact_manual WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM work_explicit_answers WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM work_wait_routed WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM host_command_events WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM main_controls WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=s.event_id)
+            AND NOT EXISTS(SELECT 1 FROM executions x WHERE x.source=s.event_id AND (x.state!='pending' OR x.cancelled))
+            AND NOT EXISTS(SELECT 1 FROM main_admission_delays WHERE event=s.event_id AND retry_after>?)
+            AND NOT EXISTS(SELECT 1 FROM stops_waiting w WHERE w.entry=e.entry_id AND w.event<s.event_id) ORDER BY s.event_id LIMIT 64";
+
 impl Runner {
     async fn serve(mut self) {
         let mut timer = tokio::time::interval(Duration::from_millis(50));
@@ -476,8 +560,21 @@ impl Runner {
         }
     }
 
-    async fn settle_schedules(&self, timestamp: i64) -> Result<()> {
-        for schedule in crate::work::schedule::due::ready(self.store.readers(), timestamp).await? {
+    async fn settle_schedules(&mut self, timestamp: i64) -> Result<()> {
+        let settings = &crate::settings::get().automation;
+        if let Some(poll) = settings.poll {
+            if self
+                .schedules_last
+                .is_some_and(|last| last.elapsed() < poll)
+            {
+                return Ok(());
+            }
+            self.schedules_last = Some(std::time::Instant::now());
+        }
+        for schedule in
+            crate::work::schedule::due::ready(self.store.readers(), timestamp, settings.enabled)
+                .await?
+        {
             write(
                 &self.store,
                 &self.cfg,
@@ -490,8 +587,23 @@ impl Runner {
         Ok(())
     }
 
+    async fn wake(&mut self, timestamp: i64) -> Result<()> {
+        let slot = crate::settings::get().conversation.wake_slot(timestamp);
+        let Some(slot) = slot.filter(|slot| self.wake_last.as_ref() != Some(slot)) else {
+            return Ok(());
+        };
+        self.wake_last = Some(slot.clone());
+        for person in wakeup::discover(self.store.readers(), &slot).await? {
+            let change = Change::Wakeup(person, slot.clone());
+            if write(&self.store, &self.cfg, change).await.is_err() {
+                eprintln!("Timed wake admission failed");
+            }
+        }
+        Ok(())
+    }
+
     async fn resume_waits(&self, timestamp: i64) -> Result<()> {
-        let waits:Vec<String>=sqlx::query_scalar("SELECT w.id FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.state='armed' AND n.goal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work) ORDER BY w.rowid").fetch_all(self.store.readers()).await?;
+        let waits:Vec<String>=sqlx::query_scalar("SELECT w.id FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.state='armed' AND n.goal IS NOT NULL ORDER BY w.rowid").fetch_all(self.store.readers()).await?;
         for wait in waits {
             let mut read = self.store.readers().begin().await?;
             let ready = crate::work::wait::ready(&mut read, &wait, timestamp).await?;
@@ -508,27 +620,26 @@ impl Runner {
             .await?
             .ok_or("Main not configured")?;
         let timestamp = now()?;
-        if self.watchdog_interval != 0
-            && self
-                .watchdog_last
-                .is_none_or(|last| last.elapsed().as_secs() >= self.watchdog_interval)
-        {
-            self.watchdog_last = Some(std::time::Instant::now());
-            // Scheduling a report never changes the Work or blocks normal admission.
-            match watchdog::discover(self.store.readers()).await {
-                Ok(items) => {
-                    for (failure, person) in items {
-                        if write(&self.store, &self.cfg, Change::Watchdog(failure, person))
-                            .await
-                            .is_err()
-                        {
-                            eprintln!("Watchdog report admission failed");
-                        }
-                    }
-                }
-                Err(_) => eprintln!("Watchdog discovery failed"),
+        if !self.opened {
+            let first: bool = sqlx::query_scalar(crate::upgrade::UNOPENED)
+                .fetch_one(self.store.readers())
+                .await?;
+            if first {
+                write(&self.store, &self.cfg, Change::Opened).await?;
             }
+            let left: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM proactive_turns WHERE state='running')",
+            )
+            .fetch_one(self.store.readers())
+            .await?;
+            if left {
+                let lost = watchdog::Step::Lost(self.since, timestamp);
+                write(&self.store, &self.cfg, Change::Watchdog(lost)).await?;
+            }
+            write(&self.store, &self.cfg, Change::Interrupted(timestamp)).await?;
+            self.opened = true;
         }
+        self.wake(timestamp).await?;
         let started = std::time::Instant::now();
         let schedules = self.settle_schedules(timestamp).await;
         self.store
@@ -543,13 +654,12 @@ impl Runner {
             .active_turns
             .record("resume", started.elapsed(), waits.is_err());
         waits?;
-        let events:Vec<i64>=sqlx::query_scalar("SELECT s.event_id FROM accepted_sources s JOIN events e ON e.id=s.event_id JOIN entries d ON d.id=e.entry_id
-            JOIN assignments a ON a.id=e.actor_stage AND a.status='active' JOIN assignments b ON b.id=e.bot_stage AND b.status='active'
-            JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id)
-            WHERE p.enabled AND r.enabled AND d.closed_at IS NULL AND NOT EXISTS(SELECT 1 FROM main_inputs WHERE event=s.event_id)
-            AND NOT EXISTS(SELECT 1 FROM compact_manual WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM work_explicit_answers WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM work_wait_routed WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM host_command_events WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM main_controls WHERE event=s.event_id) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=s.event_id)
-            AND NOT EXISTS(SELECT 1 FROM executions x WHERE x.source=s.event_id AND (x.state!='pending' OR x.cancelled))
-            AND NOT EXISTS(SELECT 1 FROM main_admission_delays WHERE event=s.event_id AND retry_after>?) ORDER BY s.event_id LIMIT 64").bind(timestamp).fetch_all(self.store.readers()).await?;
+        // Before anything said since is admitted, or starts in the session that is to end.
+        crate::commands::wishes::settle(&self.store).await?;
+        let events: Vec<i64> = sqlx::query_scalar(ADMISSIBLE)
+            .bind(timestamp)
+            .fetch_all(self.store.readers())
+            .await?;
         for event in events {
             if write(&self.store, &self.cfg, Change::Human(event, timestamp))
                 .await
@@ -573,19 +683,33 @@ impl Runner {
                 let _ = job.cancel.send(true);
             }
         }
-        let rows=sqlx::query("SELECT x.id,l.lane,x.source IS NOT NULL AS foreground FROM executions x JOIN main_turns t ON t.execution=x.id JOIN main_work_lanes l ON l.execution=x.id WHERE x.state IN ('pending','running')
-          AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions suspended WHERE suspended.work=x.work_id) AND t.ready_after<=? AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
-          WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_suspensions paused WHERE paused.work=p.work_id)) ORDER BY t.rowid LIMIT 32")
-          .bind(timestamp).fetch_all(self.store.readers()).await?;
+        let most = crate::settings::get()
+            .tooling
+            .subagent_runs
+            .unwrap_or(usize::MAX);
+        let mut children = self.active.values().filter(|job| job.child).count();
+        let rows=sqlx::query(&format!("SELECT x.id,l.lane,x.source IS NOT NULL AS foreground,EXISTS(SELECT 1 FROM work_runs r JOIN work_nodes w ON w.id=r.work WHERE r.execution=x.id AND w.parent IS NOT NULL) AS child FROM executions x JOIN main_turns t ON t.execution=x.id JOIN main_work_lanes l ON l.execution=x.id WHERE x.state IN ('pending','running')
+          AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id) AND t.ready_after<=?1 AND NOT (?2 AND child) AND NOT EXISTS(SELECT 1 FROM main_turns prior JOIN executions p ON p.id=prior.execution JOIN main_work_lanes pl ON pl.execution=p.id
+          WHERE pl.lane=l.lane AND prior.rowid<t.rowid AND p.state IN ('pending','running') AND NOT p.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=p.work_id)
+            AND NOT EXISTS(SELECT 1 FROM work_yields y WHERE y.execution=p.id AND y.turn=x.id)
+            AND NOT EXISTS(SELECT 1 FROM work_runs q JOIN work_nodes n ON n.id=q.work WHERE q.execution=p.id AND n.status='queued' AND prior.ready_after>?1))
+          AND NOT EXISTS(SELECT 1 FROM work_yields y JOIN executions g ON g.id=y.turn JOIN main_turns gt ON gt.execution=g.id WHERE y.execution=x.id AND g.state IN('pending','running') AND NOT g.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=g.work_id)
+            AND NOT EXISTS(SELECT 1 FROM work_runs q JOIN work_nodes n ON n.id=q.work WHERE q.execution=g.id AND n.status='queued' AND gt.ready_after>?1)) AND t.conversation NOT IN({}) ORDER BY t.rowid LIMIT 32",crate::commands::wishes::OWED))
+          .bind(timestamp).bind(children>=most).fetch_all(self.store.readers()).await?;
         for row in rows {
             let exec: String = row.try_get("id")?;
             let entry: String = row.try_get("lane")?;
             if self.active.len() >= 32 {
                 break;
             }
+            let child: bool = row.try_get("child")?;
+            if child && children >= most {
+                continue;
+            }
             if !busy.insert(entry.clone()) {
                 continue;
             }
+            children += usize::from(child);
             let (tx, rx) = watch::channel(false);
             let (store, cfg, client, data) = (
                 self.store.clone(),
@@ -612,26 +736,39 @@ impl Runner {
             let id = exec.clone();
             let foreground = row.try_get::<bool, _>("foreground")?;
             let hub = self.hub.clone();
-            let task = self.tasks.spawn(async move {
+            let scope = {
+                let mut reader = store.readers().acquire().await?;
+                crate::settings::stored::scope(&mut reader, &id).await?
+            };
+            let turn = async move {
                 let _live = store.active_turns.enter(&id, foreground);
                 if let Err(error) =
                     transport::run(&store, &cfg, &client, &data, &id, rx, &hub).await
+                    // A paused Work keeps its run where it is: the resume goes on with it, so nothing it was
+                    // told or answered is lost (upstream retires the worker's lease and keeps its checkpoint).
+                    && !error.is::<crate::runtime::effects::Suspended>()
                 {
                     let reason = if error.is::<crate::tools::registry::Retired>() {
                         "tool_contract_retired"
                     } else if error.is::<crate::social::model_receipt::SourceChanged>() {
                         crate::social::model_receipt::CHANGED
+                    } else if crate::model::retry::busy(error.as_ref()) {
+                        crate::work::failed::BUSY
                     } else {
                         "runner_failed"
                     };
                     let _ = write(&store, &cfg, Change::Hold(id.clone(), reason.into())).await;
                 }
                 id
-            });
+            };
+            let task = self
+                .tasks
+                .spawn(crate::settings::stored::within(scope, turn));
             self.active.insert(
                 exec,
                 Job {
                     entry,
+                    child,
                     cancel: tx,
                     task: task.id(),
                 },

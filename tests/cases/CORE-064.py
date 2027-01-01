@@ -23,7 +23,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 
-from tests.harness import CaseFailure
+from tests.harness import CaseFailure, delegation_owners, delegation_results, group_turns, handoffs, pauses, qq_typing, worker_questions
 from tests.harness.cargo_target import cargo_binary
 from tests.harness.compact import Owner, call, reply
 from tests.harness.crash import kill_writer
@@ -225,8 +225,9 @@ def write_db(owner, sql, *args):
 class Bench:
     """One owner with a loopback model, the connector plugin and the owner's paired computer."""
 
-    def __init__(self, ctx, s, path, tools=(), extra="", schema='{type="object"}'):
+    def __init__(self, ctx, s, path, tools=(), extra="", schema='{type="object"}', binding=False):
         self.ctx, self.s, self.path, self.tools, self.extra, self.schema = ctx, s, path, tools, extra, schema
+        self.binding = binding  # whether the model's own messages have somewhere to go
         self.o = Owner(ctx, path, 63)
         s.watch(self.o)
         self.connector = Connector(self.o, ctx.working / (path + "-plugin"), s)
@@ -235,7 +236,7 @@ class Bench:
     def __enter__(self):
         self.recorder = Recorder()
         self.model = self.recorder.__enter__()
-        self.o.config(self.model, self.extra, binding=False)
+        self.o.config(self.model, self.extra, binding=self.binding)
         with (self.o.svc.data / "yuki.toml").open("a", encoding="utf-8") as cfg:
             cfg.write(self.connector.config(self.ctx, self.tools, self.schema))
         return self
@@ -423,7 +424,7 @@ def k00_admission(ctx, s):
         works = o.rows("SELECT w.id,w.goal,w.status,w.parent IS NULL FROM work_nodes w")
         s.equal("the Host admits one Work for the private request before its first tool runs",
                 [(goal, status, root) for _, goal, status, root in works],
-                [(f"完成本人私聊请求 event:{first}", "active", 1)])
+                [("", "active", 1)])
         work = works[0][0]
         s.equal("the admission names the original input and says the Host made it",
                 o.rows("SELECT event,work,admission FROM work_accept_sources"), [(first, work, "host")])
@@ -605,6 +606,13 @@ def k00_refs(ctx, s):
         s.equal("a late event after close is accepted", late["result"]["accepted"], True)
         late_object = o.rows("SELECT object FROM work_delegation_events WHERE work=? AND event_key='p-late'", record)[0][0]
         s.equal("a closed Work takes no new ref", o.rows("SELECT count(*) FROM work_protocol_refs WHERE owner=?", record), [(0,)])
+        # An object nobody owns is kept for a day after it was written (upstream protocol_store.py:42, :528).
+        early = o.op("media", "gc")
+        s.equal("within a day the collector leaves the owner-less objects",
+                (early["protocol_objects_removed"], {row[0] for row in o.rows("SELECT digest FROM work_protocol_objects")}
+                 >= {objects["p-unread"], late_object}), (0, True))
+        with closing(sqlite3.connect(o.svc.data / "core.sqlite", timeout=10)) as db, db:
+            db.execute("UPDATE work_protocol_objects SET prepared=prepared-2*86400000")
         collected = o.op("media", "gc")
         present = {row[0] for row in o.rows("SELECT digest FROM work_protocol_objects")}
         s.check("the collector freed the owner-less objects", collected.get("protocol_objects_removed", 0) >= 2)
@@ -945,20 +953,23 @@ def completion_blocked(ctx, s):
 
 
 def completion_deferred(ctx, s):
-    """#712: a Work that finishes while its delegation still runs completes only after the delegation ends, with
-    the finish it already accepted and no further model request."""
+    """#712: a Work that stops its delegation and finishes completes only after the delegation's native turn ends, with
+    the finish it already accepted and no further model request. A result that came back instead is read first
+    (#924): tests/harness/delegation_results.py."""
     with Bench(ctx, s, "b5b") as b, b.running():
         o, c = b.o, b.connector
         record, parent, prompt, q = delegated(b)
         c.sent(prompt)
         s.behaviour()
-        reply(q, calls=[call("finish", "manage_task", {"action": "finish", "result": "交给 Claude 了"})])
+        reply(q, calls=[call("cancel", "manage_task", {"action": "cancel", "id": record, "text": "不需要了"}),
+                        call("finish", "manage_task", {"action": "finish", "result": "交给 Claude 了"})])
+        c.sent(c.take("the cancel is written out"))
         s.until("the parent's run ends", o, lambda: o.rows(
             "SELECT 1 FROM executions x JOIN work_runs r ON r.execution=x.id WHERE r.work=? AND x.state='completed'", parent))
         s.equal("the parent's finish waits for the delegation it still owns",
                 o.rows("SELECT status FROM work_nodes WHERE id=?", parent), [("active",)])
         paid = o.rows("SELECT count(*) FROM model_requests")
-        b.notify(record, "end-1", {"kind": "turn_end", "control": key(prompt), "text": "登录修好了"})
+        b.notify(record, "end-1", {"kind": "cancelled", "control": key(prompt), "text": "停下了"})
         s.until("the delegation's end completes the parent", o, lambda: o.rows(
             "SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", parent))
         s.equal("the parent completes with the finish it accepted", o.rows("SELECT summary FROM work_nodes WHERE id=?", parent),
@@ -1296,7 +1307,7 @@ def legacy_results(ctx, s):
         reply(q, calls=[call("big", "probe", {})])
         c.answer(c.take("the probe is called", name="probe"), {"report": "a long report line. " * 1500})
         body, q = s.wire("the long result reaches the model", o, b.model)
-        handle = (results(body, {"big"})["big"].get("read_more") or {}).get("handle")
+        handle = results(body, {"big"})["big"].get("artifact_handle")
         s.check("the long result is stored behind read_more", handle is not None)
         reply(q, "拿到了")
         s.until("the first request finishes", o, lambda: o.rows(
@@ -1313,8 +1324,39 @@ def legacy_results(ctx, s):
 
 
 # B13 -----------------------------------------------------------------------------------------------------------
+def quoted_request(ctx, s):
+    """A Work nobody named is shown by the words of its request, and those leave with the message."""
+    with Bench(ctx, s, "b13b") as b, b.running():
+        o = b.o
+        secret = "帮我查一下青瓷展的门票"
+        asked = o.human(secret)
+        _, q = s.wire("the model is asked for the private request", o, b.model)
+        _, q, _ = b.ask(q, call("quiet-look", "get_schedules", {}))
+        reply(q, "查好了")
+        s.until("the private request finishes", o, lambda: o.rows(
+            "SELECT 1 FROM executions WHERE source=? AND state='completed'", asked))
+        work, = o.rows("SELECT work FROM work_accept_sources WHERE event=?", asked)[0]
+        reset = o.human("/ai new")
+        s.until("a new session begins", o, lambda: o.rows("SELECT 1 FROM main_controls WHERE event=?", reset))
+        reader = o.human("看看之前那件事")
+        first_wire, q = s.wire("the model is asked in the new session", o, b.model)
+        s.behaviour()
+        _, q, seen = b.ask(q, call("lookup", "get_tasks", {"id": work}))
+        reply(q, "看过了")
+        s.until("the look is over", o, lambda: o.rows(
+            "SELECT 1 FROM executions WHERE source=? AND state='completed'", reader))
+        kept = """SELECT count(*) FROM model_requests r JOIN activations a ON a.id=r.activation JOIN executions x ON x.id=a.execution
+                  WHERE x.source=? AND instr(r.request_json,?)>0"""
+        before = o.rows(kept, reader, secret)[0][0]
+        o.op("privacy", "erase", "quoted-request", o.actor, json.dumps([asked]))
+        s.equal("forgetting a message clears the turn that was shown it as the request of a Work",
+                (secret in texts(first_wire), seen["lookup"].get("request"), before > 0, o.rows(kept, reader, secret)[0][0],
+                 o.rows("SELECT count(*) FROM model_tool_intents i JOIN executions x ON x.id=i.execution WHERE x.source=?"
+                        " AND instr(i.paired_receipt,?)>0", reader, secret)[0][0]), (False, secret, True, 0, 0))
+
+
 def independent_input(ctx, s):
-    """After the Host admits a request, the model's start is refused for that request and queued for a new one."""
+    """After the Host admits a request, the model's start names that Work once, and one for a new request is queued."""
     with Bench(ctx, s, "b13") as b, b.running():
         o = b.o
         o.human("帮我查一下我有哪些定时任务")
@@ -1323,6 +1365,12 @@ def independent_input(ctx, s):
         admitted = o.rows("SELECT work FROM work_accept_sources WHERE admission='host'")
         s.check("the Host admitted a Work for the request", len(admitted) == 1)
         s.behaviour()
+        _, q, seen = b.ask(q, call("name", "manage_task", {"action": "start", "goal": "查定时任务"}))
+        # Upstream's work_control._queue_work: the Host's Work has no goal yet, so the start gives it one.
+        s.equal("a start for the request the Host already admitted names that Work and accepts no other",
+                (seen["name"].get("work_id"), seen["name"].get("status"), seen["name"].get("queued"),
+                 o.rows("SELECT id,goal FROM work_nodes")),
+                (admitted[0][0], "running", False, [(admitted[0][0], "查定时任务")]))
         _, q, seen = b.ask(q, call("again", "manage_task", {"action": "start", "goal": "再查一次"}))
         s.equal("a start for the request the Host already admitted is refused",
                 (seen["again"].get("ok"), seen["again"].get("error")), (False, "work_already_active_use_update"))
@@ -1510,7 +1558,8 @@ def completion_owned_session(ctx, s):
 
 def completion_grandchild(ctx, s):
     """R2-B5/B6: a Work completes only after every native run under it, at any depth, has ended; the accepted
-    finishes above that run then commit in its transaction, without a model request."""
+    finish of the Work that had stopped the run then commits in its transaction, without a model request. That finish
+    is itself a result, which the Work above reads before its own finish commits (#924, U1)."""
     with Bench(ctx, s, "r2b5c") as b, b.running():
         o, c = b.o, b.connector
         o.human("开个子任务，让它找电脑上的 Claude 修登录")
@@ -1528,6 +1577,8 @@ def completion_grandchild(ctx, s):
         record = seen["d1"].get("child_id")
         prompt = c.take("the grandchild's prompt is written out")
         c.sent(prompt)
+        _, cq, _ = b.ask(cq, call("stop-d", "manage_task", {"action": "cancel", "id": record}))
+        c.sent(c.take("the grandchild's cancel is written out"))
         reply(cq, calls=[call("fin-c", "manage_task", {"action": "finish", "result": "子任务交给 Claude 了"})])
         s.until("the child Work's run ends", o, lambda: o.rows(
             "SELECT 1 FROM executions x JOIN work_runs r ON r.execution=x.id WHERE r.work=? AND x.state='completed'", middle))
@@ -1539,14 +1590,23 @@ def completion_grandchild(ctx, s):
         s.until("the parent's run ends", o, lambda: o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", owner))
         s.equal("the parent's finish waits for its grandchild's native run", o.rows("SELECT status FROM work_nodes WHERE id=?", parent),
                 [("active",)])
-        paid = o.rows("SELECT count(*) FROM model_requests")
-        b.notify(record, "end-1", {"kind": "turn_end", "control": key(prompt), "text": "登录修好了"})
-        s.until("the grandchild's end completes both", o, lambda: o.rows(
+        def paid(work):
+            return o.rows("SELECT count(*) FROM model_requests q JOIN work_runs r ON q.activation='main:'||r.execution "
+                          "WHERE r.work=?", work)[0][0]
+        before = paid(middle), paid(parent)
+        b.notify(record, "end-1", {"kind": "cancelled", "control": key(prompt), "text": "停下了"})
+        body, q = s.wire("the parent is asked over its child Work's finish", o, b.model)
+        s.equal("the parent's one request shows the finish its child Work had accepted",
+                (texts(body).count("子任务交给 Claude 了"), o.rows("SELECT status FROM work_nodes WHERE id=?", middle)),
+                (1, [("completed",)]))
+        reply(q, calls=[call("fin-p2", "manage_task", {"action": "finish", "result": "都安排好了"})])
+        s.until("the parent completes after its child Work", o, lambda: o.rows(
             "SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", parent))
+        # The child Work's finish commits without a request; its parent had not seen it, so it was asked once.
         s.equal("both accepted finishes commit as accepted, with no model request",
                 (o.rows("SELECT summary FROM work_nodes WHERE id IN(?,?) ORDER BY id=?", middle, parent, parent),
-                 o.rows("SELECT count(*) FROM model_requests")),
-                ([("子任务交给 Claude 了",), ("都安排好了",)], paid))
+                 (paid(middle), paid(parent))),
+                ([("子任务交给 Claude 了",), ("都安排好了",)], (before[0], before[1] + 1)))
     return {"record": record, "child": middle, "parent": parent}
 
 
@@ -1571,21 +1631,21 @@ def cancel_delivered(ctx, s):
 
 
 def resume_after_release(ctx, s):
-    """R2-B7: a released record is resumed only once the device let its session go, so the old turn's detach can
-    never release the new turn's owner."""
+    """R2-B7: a record its parent gave up as failed is resumed only once the device let its session go, so the old
+    turn's cancel can never release the new turn's owner. (A released record is cancelled, and is not resumed.)"""
     with Bench(ctx, s, "r2b7b") as b, b.running():
         c = b.connector
         record, parent, prompt, q = delegated(b, {"session": "native-sess-r2b7b"})
         c.sent(prompt)
-        _, q, _ = b.ask(q, call("rel", "manage_task", {"action": "release", "id": record}))
-        detach = c.take("the release is written out")
-        c.sent(detach)
+        _, q, _ = b.ask(q, call("rel", "manage_task", {"action": "fail", "id": record, "text": "这一轮放弃"}))
+        stop = c.take("the given-up turn's cancel is written out")
+        c.sent(stop)
         s.behaviour()
         _, q, seen = b.ask(q, call("r1", "manage_task", {"action": "resume", "id": record, "text": "接着改"}))
         s.equal("a resume before the device let the session go is refused",
                 (seen["r1"].get("ok"), seen["r1"].get("error")), (False, "session_release_pending"))
         s.equal("the refused resume writes nothing out", len(c.frames()), 2)
-        b.notify(record, "rcpt-1", {"kind": "control_receipt", "control": key(detach), "outcome": "detached"})
+        b.notify(record, "rcpt-1", {"kind": "control_receipt", "control": key(stop), "outcome": "cancelled"})
         _, q, seen = b.ask(q, call("r2", "manage_task", {"action": "resume", "id": record, "text": "接着改"}))
         s.check("once the device let it go the record resumes", seen["r2"].get("ok", True) is not False)
         resumed = c.take("the resume is written out")
@@ -2102,7 +2162,8 @@ def finish_superseded(ctx, s):
 
 def refused_after_finish(ctx, s):
     """R3-B8: the device refused a delegation's first prompt after the issuing Work's finish was deferred on it: the
-    refusal is delivered to the issuing Work first, under the control's key, and only then does its finish commit."""
+    refusal is delivered to the issuing Work first, under the control's key, and only then does its finish commit.
+    The issuing Work reads the refusal before it finishes (#924)."""
     with Bench(ctx, s, "r3b8") as b, b.running():
         o, c = b.o, b.connector
         record, parent, prompt, q = delegated(b)
@@ -2114,6 +2175,7 @@ def refused_after_finish(ctx, s):
         s.behaviour()
         c.answer(prompt, error="device_offline")
         s.until("the refusal settles the prompt", o, decided(o, key(prompt)))
+        read_and_finish(s, b, parent, "交给 Claude 了")
         s.equal("the issuing Work hears the refusal under the control's key, then its accepted finish commits",
                 (o.rows("SELECT source_key,json_extract(body,'$.outcome') FROM work_mail WHERE work=? AND kind='control'", parent),
                  o.rows("SELECT status,summary FROM work_nodes WHERE id=?", parent)),
@@ -2203,6 +2265,7 @@ def resume_refused(ctx, s):
         owner = o.rows("SELECT owner_execution FROM work_nodes WHERE id=?", parent)[0][0]
         s.until("the parent's run ends", o, lambda: o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", owner))
         b.notify(record, "end-1", {"kind": "turn_end", "control": key(prompt), "text": "登录修好了", "session_id": "native-r3b12"})
+        read_and_finish(s, b, parent, "交给 Claude 了")
         s.until("the parent completes after its record", o, lambda: o.rows(
             "SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", parent))
         shape = "SELECT parent,root,budget,status,summary,terminal_operation FROM work_nodes WHERE id=?"
@@ -2321,7 +2384,7 @@ def operator_reads_failed_record(ctx, s):
 
 def observation_stopped(ctx, s):
     """R3-B16: the Client and the Operator stopping an observation are told the state it actually took: an
-    observation only detaches, so it completes."""
+    observation only detaches, and is over as cancelled, as upstream's manage_external leaves it."""
     token = "fixture-core064-operator-token-00000000000016"
     with Bench(ctx, s, "r3b16") as b:
         o, c = b.o, b.connector
@@ -2353,7 +2416,7 @@ def observation_stopped(ctx, s):
                     (client.get("data", client).get("state"),
                      (admin.get("data", admin).get("effective_state") or {}).get("status"),
                      o.rows("SELECT status FROM work_nodes WHERE id IN(?,?) ORDER BY id=?", first, second, second)),
-                    ("completed", "completed", [("completed",), ("completed",)]))
+                    ("cancelled", "cancelled", [("cancelled",), ("cancelled",)]))
     return {"observations": [first, second]}
 
 
@@ -2366,11 +2429,21 @@ def later_prompts(c, prompt):
     return [f for f in c.frames() if intent(f) == "prompt" and key(f) != key(prompt)]
 
 
+def read_and_finish(s, b, parent, result):
+    """The parent whose finish waited is asked once more over what came back (#924), and finishes with `result`."""
+    _, q = s.wire("the parent reads what came back before it completes", b.o, b.model)
+    reply(q, calls=[call("read-finish", "manage_task", {"action": "finish", "result": result})])
+    s.until("the parent that read it completes", b.o, lambda: b.o.rows(
+        "SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", parent))
+
+
 def ended_parent(o, s, parent, prompt, b, record, session):
-    """The parent finishes while its record runs; the record's turn ends on `session` and the parent completes."""
+    """The parent finishes while its record runs; the record's turn ends on `session`, the parent reads its result and
+    completes."""
     owner = o.rows("SELECT owner_execution FROM work_nodes WHERE id=?", parent)[0][0]
     s.until("the parent's run ends", o, lambda: o.rows("SELECT 1 FROM executions WHERE id=? AND state='completed'", owner))
     b.notify(record, "end-1", {"kind": "turn_end", "control": key(prompt), "text": "登录修好了", "session_id": session})
+    read_and_finish(s, b, parent, "交给 Claude 了")
     s.until("the parent completes after its record", o, lambda: o.rows(
         "SELECT 1 FROM work_nodes WHERE id=? AND status='completed'", parent))
 
@@ -2583,7 +2656,7 @@ REVIEWED = [("B1-crash", write_out_crash), ("B1-refused", write_out_refused), ("
             ("B3", wait_ownership), ("B4", wait_window), ("B5-receipt", completion_blocked), ("B5-deferred", completion_deferred),
             ("B6", turns), ("B7-new", new_session), ("B7-fork", fork), ("B8", observed_turn_end), ("B9-cascade", cascade_cancel),
             ("B9-refused", refused_cancel), ("B10", resumable_history), ("B11", legacy), ("B12-admission", legacy_work_id),
-            ("B12-results", legacy_results), ("B13", independent_input), ("S2", inspect_without_data)]
+            ("B12-results", legacy_results), ("B13", independent_input), ("B13-quoted", quoted_request), ("S2", inspect_without_data)]
 ROUND2 = [("R2-B1-unknown", write_out_unknown), ("R2-B2-paused", dispatch_paused), ("R2-B3-plugin-gone", cleanup_without_plugin),
           ("R2-B4-withdrawn", client_input_withdrawn), ("R2-B5-refused-start", completion_refused_start),
           ("R2-B5-owned-session", completion_owned_session), ("R2-B5-grandchild", completion_grandchild),
@@ -2601,6 +2674,14 @@ ROUND3 = [("R3-B1-cancel", cancel_confirmed), ("R3-B1-respond", answer_submitted
 ROUND_E = [("E-B1", resumer_finished), ("E-B2", cancelled_during_resume), ("E-B3", answer_refused_after_finish),
            ("E-B4", resolved_before_request), ("E-B5", failed_with_question), ("E-B6", fork_identity_unknown),
            ("E-B7", last_answer_runs)]
+
+
+UNREAD = delegation_results.scenes(Bench, http, http_json, phone, key, results, texts)
+OWNERS = delegation_owners.scenes(Bench, key, request, results, texts, ARMED)
+WORKERS = worker_questions.scenes(Bench, results, texts, ARMED)
+HANDOFFS = handoffs.scenes(Bench, results, texts, ARMED)
+GROUPS = group_turns.scenes(results, texts)
+PAUSES = pauses.scenes(Bench, key, request, results, texts, delegated, http, http_json, phone)
 
 
 def client_delegation_routes(ctx, s):
@@ -2799,9 +2880,8 @@ def acp_batch_cancel(ctx, s):
 
 def run(ctx):
     found, outcomes, kept = {}, {}, {}
-    for name, scenario in [("review", review), ("contract", contract)] + K00 + REVIEWED + ROUND2 + ROUND3 + ROUND_E + [
-            ("client-delegations", client_delegation_routes), ("client-acp-cancel", acp_cancel_route),
-            ("client-share-revocation", client_share_revocation), ("client-acp-batch", acp_batch_cancel)]:
+
+    def play(name, scenario):
         s = Scenario(ctx, name)
         try:
             found[name] = scenario(ctx, s)
@@ -2811,6 +2891,15 @@ def run(ctx):
             first = str(error) if isinstance(error, CaseFailure) else f"{type(error).__name__}: {error}"
             outcomes[name] = {"passed": False, "phase": s.phase, "first_failure": first}
         kept[name] = {"checkpoints": s.checkpoints, "broken": s.broken}
+
+    # The crash children share their barrier files, so these run one after another. Each of the later ones has an owner,
+    # a store and a model of its own and kills nothing: four of them run side by side.
+    for name, scenario in [("review", review), ("contract", contract)] + K00 + REVIEWED + ROUND2 + ROUND3 + ROUND_E + [
+            ("client-delegations", client_delegation_routes), ("client-acp-cancel", acp_cancel_route),
+            ("client-share-revocation", client_share_revocation), ("client-acp-batch", acp_batch_cancel)]:
+        play(name, scenario)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda scene: play(*scene), UNREAD + OWNERS + WORKERS + HANDOFFS + GROUPS + PAUSES + qq_typing.scenes()))
     ctx.write("scenarios.json", outcomes)
     ctx.write("invariants.json", kept)
     failed = [name for name, outcome in outcomes.items() if not outcome["passed"]]

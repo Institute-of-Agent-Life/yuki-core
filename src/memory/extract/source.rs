@@ -12,12 +12,35 @@ pub struct Event {
     pub label: String,
     pub content: String,
     pub version: String,
+    /// The message and its transcripts; the version adds the aliases to them.
+    said: Value,
     pub subjects: Value,
     pub aliases: BTreeMap<String, String>,
     pub reply_source: Option<i64>,
     pub occurred: Option<String>,
 }
 impl Event {
+    /// The version this message had with other aliases.
+    pub(crate) fn version_with(&self, aliases: &BTreeMap<String, String>) -> String {
+        scope::hash(&json!([self.said[0], self.said[1], aliases]))
+    }
+    /// The message as a request was shown it: with the names of that time, if each still means the same person.
+    /// One that became clear since, because somebody else who used it was forgotten, does not join them.
+    pub(super) fn shown_then(
+        mut self,
+        aliases: BTreeMap<String, String>,
+        version: &str,
+    ) -> Option<Self> {
+        let same = aliases
+            .iter()
+            .all(|(name, person)| self.aliases.get(name) == Some(person));
+        if !same || self.version_with(&aliases) != version {
+            return None;
+        }
+        version.clone_into(&mut self.version);
+        self.aliases = aliases;
+        Some(self)
+    }
     pub fn payload(&self) -> Value {
         json!({"source_event_id":self.id,"scope_type":if self.space.is_some(){"group"}else{"private"},"sender_label":self.label,"content":self.content,
             "occurred_at":self.occurred,"available_subjects":self.subjects})
@@ -42,6 +65,7 @@ async fn load_inner(
     let row=sqlx::query("SELECT e.*,d.space,d.scope,a.native FROM events e JOIN entries d ON d.id=e.entry_id JOIN assignments s ON s.id=e.actor_stage
         JOIN assignments bot ON bot.id=e.bot_stage JOIN accounts a ON a.id=e.account_id JOIN persons p ON p.id=e.raw_actor JOIN persons root ON root.id=coalesce(p.current_root,p.id)
         WHERE e.id=? AND s.original_person=e.raw_actor AND s.kind='person' AND (?2 OR (s.status='active' AND bot.status='active' AND d.closed_at IS NULL)) AND p.enabled AND root.enabled
+        AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id)
         AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)").bind(id).bind(historical).fetch_optional(&mut *conn).await?;
     let Some(row) = row else { return Ok(None) };
     let raw: Value = serde_json::from_str(row.try_get("envelope")?)?;
@@ -152,6 +176,7 @@ async fn load_inner(
         .try_get::<Option<i64>, _>("occurred_at")?
         .and_then(DateTime::<Utc>::from_timestamp_millis)
         .map(|t| t.with_timezone(&zone).to_rfc3339());
+    let said = json!([raw, speech]);
     Ok(Some(Event {
         id,
         entry,
@@ -159,7 +184,8 @@ async fn load_inner(
         actor,
         label,
         content,
-        version: scope::hash(&json!([raw, speech, aliases])),
+        version: scope::hash(&json!([said[0], said[1], aliases])),
+        said,
         subjects: json!(subjects),
         aliases,
         reply_source,

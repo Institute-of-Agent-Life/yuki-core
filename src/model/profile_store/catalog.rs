@@ -12,11 +12,33 @@ pub(super) const TASKS: [&str; 6] = [
     "utility_structured",
 ];
 
+/// The tasks that ask for a structured answer in the way their profile says (oracle _MEMORY_TASKS).
+pub(crate) const MEMORY: [&str; 2] = ["memory_dream", "memory_self_reflection"];
+
 static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
     let mut api: Value = serde_json::from_str(include_str!(
         "../../../protocol/baseline-v4/admin-openapi.json"
     ))
     .expect("fixed v4 Admin schema");
+    // The fixture is older than the chains; 4.2.1's document has them (oracle admin_api/model_models.py).
+    api["components"]["schemas"]["ModelDocument"]["properties"]["fallbacks"] = json!({
+        "type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}});
+    // So is what bounds a profile's connect phase alone.
+    api["components"]["schemas"]["ModelProfileDocument"]["properties"]["connect_timeout_seconds"] =
+        json!({"title":"Connect Timeout Seconds","type":"number"});
+    // And at what resolution a tool's picture is read (oracle llm/vendor_policy.py ChatWireOptions).
+    api["components"]["schemas"]["ChatWireOptions"]["properties"]
+        .as_object_mut()
+        .expect("fixed v4 Admin schema")
+        .extend(tool_image_options());
+    // And the memory routes that their profile cannot answer (oracle model_models.py missing_capabilities).
+    let bundle = &mut api["components"]["schemas"]["ValidModelBundle"];
+    bundle["properties"]["missing_capabilities"] = json!({"title":"Missing Capabilities","type":"object",
+        "additionalProperties":{"type":"array","items":{"$ref":"#/components/schemas/ModelCapability"}}});
+    bundle["required"]
+        .as_array_mut()
+        .expect("fixed v4 Admin schema")
+        .push(json!("missing_capabilities"));
     // Keep the v4 fixture intact. Yuki 704dd0b domain/audio.py defines the
     // persisted ASR protocol names independently of chat and runtime support.
     let fields = &mut api["components"]["schemas"]["ASRConnection"]["properties"];
@@ -32,9 +54,35 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
     api
 });
 
+fn tool_image_options() -> Map<String, Value> {
+    let one_of = |title: &str, choices: &[&str]| json!({"anyOf":[{"type":"string","enum":choices},{"type":"null"}],"default":null,"title":title});
+    [
+        (
+            "tool_image_detail",
+            one_of("Tool Image Detail", &["low", "high", "auto", "original"]),
+        ),
+        (
+            "tool_image_media_resolution",
+            one_of(
+                "Tool Image Media Resolution",
+                &["low", "medium", "high", "ultra_high"],
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, schema)| (name.to_owned(), schema))
+    .collect()
+}
+
 pub(super) fn metadata() -> Result<Value> {
     let mut metadata: Value =
         serde_json::from_str(include_str!("../../../protocol/admin/model-metadata.json"))?;
+    metadata["profile_schema"]["properties"]["connect_timeout_seconds"] = json!({"default":10.0,
+        "exclusiveMinimum":0,"title":"Connect Timeout Seconds","type":"number"});
+    metadata["profile_schema"]["$defs"]["ChatWireOptions"]["properties"]
+        .as_object_mut()
+        .ok_or("invalid model metadata")?
+        .extend(tool_image_options());
     metadata["connection_schemas"]["asr"] = schema("ASRConnection").clone();
     Ok(metadata)
 }
@@ -137,8 +185,11 @@ impl Catalog {
                 })
                 .collect(),
         );
+        if public["fallbacks"].is_null() {
+            public["fallbacks"] = json!({});
+        }
         validate_document(&public)?;
-        let fallbacks = fallbacks(&raw, &public)?;
+        let fallbacks = fallbacks(&public)?;
         Ok(Self {
             original,
             public,
@@ -155,6 +206,17 @@ impl Catalog {
         {
             effective["routes"]["conversation_compaction"] = original.clone();
         }
+        // An older client does not know the field; only a value it gives, an empty one too, changes
+        // what is saved (oracle admin/config_files.py).
+        if effective["fallbacks"].is_null() {
+            effective["fallbacks"] = self.raw["fallbacks"].clone();
+        }
+        if effective["fallbacks"]
+            .as_object()
+            .is_some_and(Map::is_empty)
+        {
+            effective["fallbacks"] = Value::Null;
+        }
         let mut root = Item::Table(self.original.as_table().clone());
         patch_schema(&mut root, &effective, schema("ModelDocument"))?;
         *self.original.as_table_mut() = root.into_table().map_err(|_| "validation_error")?;
@@ -162,6 +224,124 @@ impl Catalog {
         Self::parse(&text)?;
         Ok(text)
     }
+
+    /// A digest of everything written at a place, the fields that are never shown among them.
+    fn whole(&self, path: &[&str]) -> String {
+        let mut place = &self.raw;
+        for name in path {
+            place = &place[*name];
+        }
+        crate::memory::scope::hash(place)
+    }
+
+    /// The digest of each profile the edits add, as the file holds it now.
+    pub(super) fn added(&self, edits: &Value) -> Vec<(usize, String)> {
+        let edits = edits.as_array().into_iter().flatten().enumerate();
+        edits
+            .filter(|(_, edit)| edit["before"].is_null() && !edit["after"].is_null())
+            .filter_map(|(index, edit)| match edit["path"].as_array()?.as_slice() {
+                [group, name] if group == "profiles" => {
+                    Some((index, self.whole(&["profiles", name.as_str()?])))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Set or remove named places, each only while it still has the value it is said to replace. `whole` tells the
+    /// digest of a profile as it was, what is never shown among it: one that goes must still be it, and one that
+    /// comes back must be it again.
+    /// A place outside the public document is reached the same way; everything else stays as written.
+    pub(super) fn edit(mut self, edits: &[Value]) -> Result<String> {
+        for edit in edits {
+            let path = edit["path"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|name| name.as_str().ok_or("validation_error"))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            // Header material is never named here; a copied profile takes it along.
+            if path.is_empty() || path.get(2) == Some(&"headers") {
+                return Err("validation_error".into());
+            }
+            let mut before = &self.raw;
+            for name in &path {
+                before = &before[*name];
+            }
+            let mut before = before.clone();
+            if let (["profiles", _], Some(fields)) = (path.as_slice(), before.as_object_mut()) {
+                fields.remove("headers");
+            }
+            if before != edit["before"]
+                || edit["whole"].is_string()
+                    && edit["after"].is_null()
+                    && edit["whole"] != json!(self.whole(&path))
+            {
+                return Err("version_conflict".into());
+            }
+            place(self.original.as_table_mut(), &path, &edit["after"])?;
+            if let (Some(from), ["profiles", to], false) = (
+                edit["headers_of"].as_str(),
+                path.as_slice(),
+                edit["after"].is_null(),
+            ) {
+                let source = self.original["profiles"].get(from);
+                let headers = source.and_then(|profile| profile.get("headers")).cloned();
+                if let Some(headers) = headers {
+                    self.original["profiles"][*to]["headers"] = headers;
+                }
+            }
+        }
+        let text = self.original.to_string();
+        let written = Self::parse(&text)?;
+        for edit in edits.iter().filter(|edit| !edit["after"].is_null()) {
+            let path = &edit["path"];
+            let name = path[1]
+                .as_str()
+                .filter(|_| path[0] == "profiles" && path[2].is_null());
+            if let (Some(whole), Some(name)) = (edit["whole"].as_str(), name)
+                && written.whole(&["profiles", name]) != whole
+            {
+                return Err(crate::refused("它原有的请求头已经找不回来，没有修改。"));
+            }
+        }
+        Ok(text)
+    }
+}
+
+fn place(table: &mut dyn toml_edit::TableLike, path: &[&str], value: &Value) -> Result<()> {
+    let (name, rest) = path.split_first().ok_or("validation_error")?;
+    if rest.is_empty() {
+        if value.is_null() {
+            table.remove(name);
+        } else if let Some(original) = table.get_mut(name).filter(|_| !value.is_object()) {
+            replace(original, value)?;
+        } else {
+            table.insert(name, item(value)?);
+        }
+        return Ok(());
+    }
+    if table.get(name).is_none() {
+        if value.is_null() {
+            return Ok(());
+        }
+        table.insert(name, Item::Table(toml_edit::Table::new()));
+    }
+    let inner = table.get_mut(name).and_then(Item::as_table_like_mut);
+    place(inner.ok_or("validation_error")?, rest, value)
+}
+
+fn item(value: &Value) -> Result<Item> {
+    let Some(fields) = value.as_object() else {
+        let mut item = Item::None;
+        replace(&mut item, value)?;
+        return Ok(item);
+    };
+    let mut table = toml_edit::Table::new();
+    for (name, value) in fields.iter().filter(|(_, value)| !value.is_null()) {
+        table.insert(name, item(value)?);
+    }
+    Ok(Item::Table(table))
 }
 
 fn patch_schema(target: &mut Item, submitted: &Value, definition: &Value) -> Result<()> {
@@ -341,7 +521,16 @@ fn validate_document(document: &Value) -> Result<()> {
             .is_none_or(|name| !profiles.contains_key(name))
     }) || routes
         .keys()
-        .any(|task| task != "conversation_compaction" && !TASKS.contains(&task.as_str()))
+        .any(|task| {
+            !matches!(
+                task.as_str(),
+                "conversation_compaction" | super::images::TASK
+            ) && !TASKS.contains(&task.as_str())
+        })
+        // Drawing is optional; a route that names it names an existing profile.
+        || routes
+            .get(super::images::TASK)
+            .is_some_and(|id| id.as_str().is_none_or(|id| !profiles.contains_key(id)))
     {
         return Err("validation_error".into());
     }
@@ -357,11 +546,48 @@ fn validate_document(document: &Value) -> Result<()> {
     Ok(())
 }
 
-/// The fixed v4 Admin document has no field for a chain, so it lives in the TOML's own
-/// `[fallbacks]` table, which an Admin save keeps as it keeps every unknown table.
-fn fallbacks(raw: &Value, public: &Value) -> Result<BTreeMap<String, Vec<String>>> {
+/// What a profile has to declare to give a structured answer the way it says it does.
+pub(crate) fn needed(profile: &Value) -> Option<&'static str> {
+    match profile["structured_output_mode"]
+        .as_str()
+        .unwrap_or("function_tool")
+    {
+        "function_tool" => Some("tools"),
+        "json_schema" => Some("structured_output"),
+        _ => None,
+    }
+}
+
+/// The memory tasks whose profile cannot give the structured answer they ask for, and what it lacks
+/// (oracle ModelProfileCatalog.missing_capabilities).
+pub(crate) fn lacking(public: &Value) -> BTreeMap<&'static str, Vec<&'static str>> {
+    MEMORY
+        .into_iter()
+        .filter_map(|task| {
+            let profile = &public["profiles"][public["routes"][task].as_str()?];
+            let capability = needed(profile)?;
+            let declared = profile["capabilities"]
+                .as_array()
+                .is_some_and(|all| all.iter().any(|name| name == capability));
+            (!declared).then(|| (task, vec![capability]))
+        })
+        .collect()
+}
+
+/// Whether a change brings a memory route that cannot work. One that was there before stays, so that
+/// other settings can be changed beside it (oracle validate_changes).
+pub(super) fn newly_lacking(before: Option<&Value>, after: &Value) -> bool {
+    let old = before.map(lacking).unwrap_or_default();
+    lacking(after).into_iter().any(|(task, missing)| {
+        old.get(task) != Some(&missing)
+            || before.is_some_and(|before| before["routes"][task] != after["routes"][task])
+    })
+}
+
+/// The chains of the document's `[fallbacks]` table, each one that could work.
+fn fallbacks(public: &Value) -> Result<BTreeMap<String, Vec<String>>> {
     let mut chains = BTreeMap::new();
-    let Some(table) = raw.get("fallbacks") else {
+    let Some(table) = public.get("fallbacks") else {
         return Ok(chains);
     };
     let profiles = public["profiles"].as_object().ok_or("validation_error")?;
@@ -370,7 +596,7 @@ fn fallbacks(raw: &Value, public: &Value) -> Result<BTreeMap<String, Vec<String>
         if task == "conversation_compaction" {
             continue;
         }
-        if !TASKS.contains(&task.as_str()) {
+        if task != super::images::TASK && !TASKS.contains(&task.as_str()) {
             return Err("validation_error".into());
         }
         let head = public["routes"][task].as_str().ok_or("validation_error")?;
@@ -433,6 +659,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_added_profile_is_taken_back_only_while_nothing_of_it_changed() {
+        let original = Catalog::parse(ORIGINAL).unwrap();
+        let copy = original.public["profiles"]["primary"].clone();
+        let edits =
+            json!([{"path":["profiles","copy"],"before":null,"after":copy,"headers_of":"primary"}]);
+        let saved = original.edit(edits.as_array().unwrap()).unwrap();
+        let written = Catalog::parse(&saved).unwrap();
+        let added = written.added(&edits);
+        assert_eq!(added.len(), 1);
+        assert!(!added[0].1.contains("header-canary"));
+        let mut now = written.raw["profiles"]["copy"].clone();
+        now.as_object_mut().unwrap().remove("headers");
+        let back =
+            [json!({"path":["profiles","copy"],"before":now,"after":null,"whole":added[0].1})];
+        // Only its headers differ since.
+        let mut changed = saved.parse::<DocumentMut>().unwrap();
+        changed["profiles"]["copy"]["headers"]["x-private-provider"] = toml_edit::value("later");
+        let changed = changed.to_string();
+        for (text, kept) in [(&saved, true), (&changed, false)] {
+            assert_eq!(Catalog::parse(text).unwrap().edit(&back).is_ok(), kept);
+        }
+        // Taken back and put there again it is the same, its headers too, or it is not put there.
+        let without = Catalog::parse(&saved).unwrap().edit(&back).unwrap();
+        let again = [
+            json!({"path":["profiles","copy"],"before":null,"after":back[0]["before"],
+            "whole":added[0].1,"headers_of":"primary"}),
+        ];
+        let restored = Catalog::parse(&without).unwrap().edit(&again).unwrap();
+        let restored = Catalog::parse(&restored).unwrap();
+        assert_eq!(restored.raw["profiles"], written.raw["profiles"]);
+        let other = without.replace("header-canary", "another");
+        assert!(Catalog::parse(&other).unwrap().edit(&again).is_err());
+    }
+
+    #[test]
     fn profile_patch_keeps_unknown_fields_comments_and_hidden_headers() {
         let original = Catalog::parse(ORIGINAL).unwrap();
         let mut public = original.public.clone();
@@ -461,18 +722,30 @@ mod tests {
     }
 
     #[test]
-    fn fallbacks_stay_outside_the_admin_document_and_survive_its_save() {
+    fn fallbacks_are_part_of_the_admin_document_and_survive_a_save_without_them() {
         let chained = ORIGINAL.replace(
             "[routes]",
             "[profiles.backup]\nprovider = 'fixture'\nbase_url = 'http://127.0.0.1:12002/v1'\nmodel = 'backup'\ntimeout_seconds = 30.0\nmax_retries = 0\ndefault_temperature = 0.1\ndefault_max_output_tokens = 128\ncapabilities = ['tools']\n\n[fallbacks]\nchat_agent = ['backup'] # chain annotation\n\n[routes]",
         );
         let original = Catalog::parse(&chained).unwrap();
-        assert!(original.public.get("fallbacks").is_none());
+        assert_eq!(
+            original.public["fallbacks"],
+            json!({"chat_agent":["backup"]})
+        );
         assert_eq!(original.fallbacks["chat_agent"], ["backup"]);
         let mut public = original.public.clone();
         public["profiles"]["primary"]["model"] = json!("after");
-        let saved = original.patch(&public).unwrap();
-        assert!(saved.contains("chat_agent = ['backup'] # chain annotation"));
+        // What an older client sends, which knows no chains.
+        let mut older = public.clone();
+        older.as_object_mut().unwrap().remove("fallbacks");
+        for sent in [&public, &older] {
+            let saved = Catalog::parse(&chained).unwrap().patch(sent).unwrap();
+            assert!(saved.contains("chat_agent = ['backup'] # chain annotation"));
+        }
+        let mut cleared = public.clone();
+        cleared["fallbacks"] = json!({});
+        let saved = original.patch(&cleared).unwrap();
+        assert!(Catalog::parse(&saved).unwrap().fallbacks.is_empty());
         // Removing a profile a chain names is refused, not silently dropped from the chain.
         let original = Catalog::parse(&chained).unwrap();
         let mut public = original.public.clone();
@@ -524,6 +797,34 @@ mod tests {
             );
             assert_eq!(Catalog::parse(&text).is_ok(), ok, "{chain} with {tools}");
         }
+    }
+
+    #[test]
+    fn a_memory_route_that_cannot_answer_is_kept_but_never_new() {
+        let good = json!({"routes":{"memory_dream":"a","memory_self_reflection":"a"},"profiles":{
+            "a":{"capabilities":["tools"]},"b":{"capabilities":[]},
+            "c":{"capabilities":["tools"],"structured_output_mode":"json_schema"},
+            "d":{"capabilities":[],"structured_output_mode":"text_json"}}});
+        let routed = |name: &str| {
+            let mut changed = good.clone();
+            changed["routes"]["memory_dream"] = json!(name);
+            changed
+        };
+        assert!(lacking(&good).is_empty() && lacking(&routed("d")).is_empty());
+        assert_eq!(
+            lacking(&routed("c")),
+            BTreeMap::from([("memory_dream", vec!["structured_output"])])
+        );
+        let old = routed("b");
+        assert!(newly_lacking(Some(&good), &old) && newly_lacking(None, &old));
+        let mut beside = old.clone();
+        beside["profiles"]["a"]["timeout_seconds"] = json!(12);
+        assert!(!newly_lacking(Some(&old), &beside));
+        let mut other = old.clone();
+        other["profiles"]["e"] = json!({"capabilities":[]});
+        other["routes"]["memory_dream"] = json!("e");
+        assert!(newly_lacking(Some(&old), &other));
+        assert!(!newly_lacking(Some(&old), &routed("d")));
     }
 
     #[test]

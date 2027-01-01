@@ -107,7 +107,7 @@ pub fn frozen(body: &str) -> Result<Manifest> {
         .map_err(|_| Retired.into())
 }
 /// Contract 42's core tools and every enabled plugin's, as a new execution freezes them.
-async fn current(
+pub(crate) async fn current(
     conn: &mut SqliteConnection,
     cfg: &crate::runtime::main::Config,
 ) -> Result<Manifest> {
@@ -211,7 +211,9 @@ pub async fn pinned(
         // Code projection is retired; the column keeps what earlier executions recorded.
         .bind(false)
         .bind(
-            cfg.result_page_budget
+            crate::settings::get()
+                .result_page()
+                .or(cfg.result_page_budget)
                 .unwrap_or(super::results::DEFAULT_PAGE) as i64,
         )
         .bind(

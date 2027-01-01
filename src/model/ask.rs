@@ -47,10 +47,8 @@ impl Ask {
         let mode = match self.task.as_ref().map(|task| &task.mode) {
             Some(Mode::FunctionTool) => declared("tools"),
             Some(Mode::JsonSchema) => declared("structured_output"),
-            // Any other hop is asked in the prompt alone (Protocol::request); Messages has no
-            // plain JSON format (messages::request).
-            Some(Mode::TextJson) => !cfg.protocol.is_messages(),
-            None => true,
+            // A hop that declares nothing is asked in the prompt alone (Protocol::request).
+            Some(Mode::TextJson) | None => true,
         };
         let tools = self.layout["tools"].as_array().is_none_or(Vec::is_empty) || declared("tools");
         mode && tools && (!self.native || cfg.native_web_search) && self.carries_media(cfg)
@@ -125,11 +123,16 @@ impl Ask {
         };
         let mut layout = self.layout.clone();
         layout["messages"] = json!(turns[..opening]);
+        if p.is_chat() {
+            for turn in layout["messages"].as_array_mut().into_iter().flatten() {
+                rehint(cfg, turn);
+            }
+        }
         layout["model"] = json!(cfg.model);
         layout["max_tokens"] = json!(cfg.max_output);
         let mut body = p.request(layout, cfg, self.task.as_ref())?;
         for turn in &turns[opening..] {
-            append(p, &mut body, turn)?;
+            append(cfg, &mut body, turn)?;
         }
         for media in &self.media {
             attach(p, &mut body, media)?;
@@ -192,7 +195,8 @@ fn items(p: Protocol, body: &mut Value) -> Result<&mut Vec<Value>> {
 }
 
 /// Appends one turn of the logical request to a body of another protocol than Chat.
-fn append(p: Protocol, body: &mut Value, turn: &Value) -> Result<()> {
+fn append(cfg: &Config, body: &mut Value, turn: &Value) -> Result<()> {
+    let p = cfg.protocol;
     let text = turn["content"].as_str();
     match turn["role"].as_str() {
         Some("system") => {
@@ -222,8 +226,9 @@ fn append(p: Protocol, body: &mut Value, turn: &Value) -> Result<()> {
         Some("user") => match &turn["content"] {
             Value::String(text) => p.user(body, text),
             Value::Array(parts) => {
+                let made = crate::context::request_media::made(turn);
                 for part in parts {
-                    user_part(p, body, part)?;
+                    user_part(cfg, body, part, made)?;
                 }
                 Ok(())
             }
@@ -249,7 +254,25 @@ fn append(p: Protocol, body: &mut Value, turn: &Value) -> Result<()> {
     }
 }
 
-fn user_part(p: Protocol, body: &mut Value, part: &Value) -> Result<()> {
+/// Has the pictures a tool made in a Chat turn read at the resolution `cfg` asks for, not the one another hop did.
+fn rehint(cfg: &Config, turn: &mut Value) {
+    let made = crate::context::request_media::made(turn);
+    crate::context::request_media::unmark(turn);
+    if !made {
+        return;
+    }
+    for part in turn["content"].as_array_mut().into_iter().flatten() {
+        if part["type"] == "image_url" {
+            if let Some(image) = part["image_url"].as_object_mut() {
+                image.remove("detail");
+            }
+            super::profile_store::wire::tool_image(cfg, part);
+        }
+    }
+}
+
+fn user_part(cfg: &Config, body: &mut Value, part: &Value, made: bool) -> Result<()> {
+    let p = cfg.protocol;
     match part["type"].as_str() {
         Some("text") => p.user(body, part["text"].as_str().ok_or("invalid text part")?),
         Some("image_url") => {
@@ -261,7 +284,11 @@ fn user_part(p: Protocol, body: &mut Value, part: &Value) -> Result<()> {
                 .strip_prefix("data:")
                 .and_then(|rest| rest.split_once(";base64,"))
                 .ok_or("only an inline image is carried to another protocol")?;
-            crate::media::append_native_image(p, body, mime, data)
+            let mut image = crate::media::image_block(p, mime, data);
+            if made {
+                super::profile_store::wire::tool_image(cfg, &mut image);
+            }
+            crate::media::push_image(p, body, image)
         }
         Some("input_audio") => {
             let audio = &part["input_audio"];
@@ -376,6 +403,20 @@ pub(crate) fn neutral(p: Protocol, parts: &[Value]) -> Option<Vec<Value>> {
     parts.iter().map(|part| portable(p, part)).collect()
 }
 
+/// A Chat assistant turn that keeps reasoning or structured content is its provider's.
+pub(crate) fn own_chat(turn: &Value) -> bool {
+    turn["role"] == "assistant"
+        && (turn["content"].is_array()
+            || [
+                "reasoning_details",
+                "reasoning",
+                "reasoning_content",
+                "encrypted_content",
+            ]
+            .iter()
+            .any(|field| !turn[*field].is_null()))
+}
+
 fn portable(p: Protocol, part: &Value) -> Option<Value> {
     let text = |role: &str, value: &Value| value.as_str().map(|t| json!({"role":role,"content":t}));
     let only = |object: &Value, keys: &[&str]| {
@@ -384,18 +425,7 @@ fn portable(p: Protocol, part: &Value) -> Option<Value> {
             .is_some_and(|fields| fields.keys().all(|key| keys.contains(&key.as_str())))
     };
     if p.is_chat() {
-        // A Chat assistant turn that keeps reasoning or structured content is its provider's.
-        let own = part["role"] == "assistant"
-            && (part["content"].is_array()
-                || [
-                    "reasoning_details",
-                    "reasoning",
-                    "reasoning_content",
-                    "encrypted_content",
-                ]
-                .iter()
-                .any(|field| !part[*field].is_null()));
-        return (!own).then(|| part.clone());
+        return (!own_chat(part)).then(|| part.clone());
     }
     if p.is_messages() {
         let block = &part["block"];
@@ -489,6 +519,91 @@ mod tests {
     }
 
     #[test]
+    fn only_a_picture_a_tool_made_says_how_it_is_read_and_each_hop_says_it_its_own_way() {
+        let with = |vendor: &str, protocol: &str, options: Value| {
+            let mut cfg = on(protocol, true, &["tools"]);
+            let mut profile = json!({"id":"p","provider":vendor,"wire_options":options});
+            profile["wire_options"] = crate::model::profile_store::options(&profile).unwrap();
+            cfg.profile_binding.as_mut().unwrap().profile = profile;
+            cfg
+        };
+        let picture = json!({"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA","detail":"original"}});
+        let sent = json!({"type":"image_url","image_url":{"url":"data:image/png;base64,BBBB"}});
+        let title = crate::context::request_media::header(
+            "c",
+            "o",
+            &["media_artifact_handle=h".to_owned()],
+        );
+        let request = ask(
+            json!([{"role":"user","content":[{"type":"text","text":title},picture]},
+                {"role":"user","content":[{"type":"text","text":"look"},sent]}]),
+            vec![],
+        );
+        let quiet = json!({"tool_image_detail":null});
+        for (vendor, protocol, options, made) in [
+            ("openai", "chat", json!({}), json!({"detail":"original"})),
+            (
+                "azure_openai",
+                "chat",
+                json!({}),
+                json!({"detail":"original"}),
+            ),
+            ("qwen", "chat", json!({}), json!({})),
+            ("openrouter", "chat", json!({}), json!({})),
+            (
+                "qwen",
+                "chat",
+                json!({"tool_image_detail":"high"}),
+                json!({"detail":"high"}),
+            ),
+            (
+                "openai",
+                "openai_responses",
+                json!({}),
+                json!({"detail":"original"}),
+            ),
+            ("openai", "openai_responses", quiet, json!({})),
+            ("fixture", "openai_responses", json!({}), json!({})),
+            ("gemini", "gemini", json!({}), json!({})),
+            (
+                "gemini",
+                "gemini",
+                json!({"tool_image_media_resolution":"ultra_high"}),
+                json!({"mediaResolution":{"level":"MEDIA_RESOLUTION_ULTRA_HIGH"}}),
+            ),
+            ("anthropic", "anthropic_messages", json!({}), json!({})),
+        ] {
+            let cfg = with(vendor, protocol, options);
+            let body = request.encode(&cfg).unwrap();
+            let mut seen = vec![];
+            for turn in body[objects::key(cfg.protocol)].as_array().unwrap() {
+                for part in turn["parts"]
+                    .as_array()
+                    .or(turn["content"].as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    let text = part.to_string();
+                    if !text.contains("AAAA") && !text.contains("BBBB") {
+                        continue;
+                    }
+                    let mut hints = json!({});
+                    for hint in [&part["detail"], &part["image_url"]["detail"]] {
+                        if !hint.is_null() {
+                            hints["detail"] = hint.clone();
+                        }
+                    }
+                    if !part["mediaResolution"].is_null() {
+                        hints["mediaResolution"] = part["mediaResolution"].clone();
+                    }
+                    seen.push(hints);
+                }
+            }
+            assert_eq!(seen, [made, json!({})], "{vendor} {protocol}");
+        }
+    }
+
+    #[test]
     fn audio_needs_an_audio_protocol_rather_than_image_input() {
         let wav = |mime: &str| {
             ask(
@@ -531,6 +646,28 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_first_sent_without_a_hint_gets_one_from_a_later_hop() {
+        use crate::context::request_media::{header, mark};
+        let shown = |op: &str, data: &str| {
+            json!({"role":"user","content":[
+                {"type":"text","text":header("c", op, &["artifact_id=v".to_owned()])},
+                {"type":"image_url","image_url":{"url":format!("data:image/png;base64,{data}")}}]})
+        };
+        let mut turns = vec![shown("drawn", "AAAA"), shown("own", "BBBB")];
+        mark(&mut turns, &["drawn".to_owned()]);
+        let mut cfg = on("chat", true, &["tools"]);
+        let mut profile = json!({"id":"p","provider":"openai","wire_options":{}});
+        profile["wire_options"] = crate::model::profile_store::options(&profile).unwrap();
+        cfg.profile_binding.as_mut().unwrap().profile = profile;
+        let body = ask(json!(turns), vec![]).encode(&cfg).unwrap();
+        let sent = body["messages"].as_array().unwrap();
+        assert_eq!(sent[0]["content"][1]["image_url"]["detail"], "original");
+        assert!(sent[1]["content"][1]["image_url"]["detail"].is_null());
+        // The mark itself stays here.
+        assert!(!body.to_string().contains("tool_made"), "{body}");
+    }
+
+    #[test]
     fn a_hop_carries_the_task_mode_it_declares() {
         let task = |mode: Mode| Ask {
             task: Some(Task {
@@ -543,7 +680,7 @@ mod tests {
         assert!(!task(Mode::JsonSchema).admits(&on("chat", false, &["tools"])));
         assert!(task(Mode::JsonSchema).admits(&on("chat", false, &["structured_output"])));
         assert!(!task(Mode::FunctionTool).admits(&on("chat", false, &["structured_output"])));
-        assert!(!task(Mode::TextJson).admits(&on("anthropic_messages", false, &["tools"])));
+        assert!(task(Mode::TextJson).admits(&on("anthropic_messages", false, &["tools"])));
     }
 
     #[test]
@@ -582,8 +719,22 @@ mod tests {
             let declared = on(protocol, false, &["structured_output"]);
             assert!(format(&request.encode(&declared).unwrap()), "{protocol}");
         }
-        // Messages has no plain JSON format: it never takes text_json.
-        assert!(!request.admits(&on("anthropic_messages", false, &["structured_output"])));
+        // Messages has no plain JSON format: it is asked in the prompt whatever it declares.
+        for declared in [&["tools"][..], &["structured_output"]] {
+            let cfg = on("anthropic_messages", false, declared);
+            assert!(request.admits(&cfg));
+            let body = request.encode(&cfg).unwrap();
+            assert!(
+                body["system"]
+                    .to_string()
+                    .contains("Return one JSON object"),
+                "{body}"
+            );
+            assert!(
+                body["output_config"]["format"].is_null() && body["tools"].is_null(),
+                "{body}"
+            );
+        }
     }
 
     #[test]

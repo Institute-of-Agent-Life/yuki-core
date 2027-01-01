@@ -76,8 +76,10 @@ def paid(ctx):
             created=tool('new','save_memory',{'content':'tea facts','target':{'person_id':o.actor},'kind':'preference','importance':3})
             ctx.equal('paid create accepts real metadata',outcome.settled(o,'new',created),'confirmed')
             n=created['fact_id']
-            view=tool('view','search_memory',{'fact_id':n})
-            ctx.equal('paid view returns persisted classification',[view['fact_key'],view['metadata']['category'],view['metadata']['kind'],view['metadata']['importance']],['preference','preference','preference',3])
+            view,=tool('view','search_memory',{'fact_id':n})['memories']
+            # The model's row names the kind and importance only; the key and category are read where they are stored.
+            stored,=o.rows('SELECT f.fact_key,d.category FROM memory_facts f JOIN extract_fact_details d ON d.fact=f.id WHERE f.number=?',view['fact_id'])
+            ctx.equal('paid view returns persisted classification',[*stored,view['kind'],view['importance']],['preference','preference','preference',3])
             bad=tool('bad','save_memory',{'content':'tea facts','target':{'person_id':o.actor},'importance':0})
             ctx.equal('paid schema rejects invalid importance without a mutation',outcome.state(bad),'failed')
             ctx.equal('invalid paid metadata creates no version',o.rows('SELECT count(*) FROM memory_versions'),[(1,)])

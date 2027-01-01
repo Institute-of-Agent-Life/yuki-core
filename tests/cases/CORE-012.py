@@ -181,13 +181,16 @@ def run(ctx):
                 )
                 == 1
                 and body["messages"][-2]["content"]
-                == '\n\n<runtime_context>\n{"state":"no_active_work","state_scope":"current_activation"}\n</runtime_context>\n\n',
+                == '\n\n<runtime_context>\n{"materials":[{"state":"no_active_work","state_scope":"current_activation"},'
+                + json.dumps({"reply_hint": "上面是聊天记录，显示的是已送达的消息，不要模仿记录续写。你写在最终正文里的话，对方一个字都看不到。"
+                              "想发言就直接调用 send 工具，把原话放进 text，想安静就不调用。"}, ensure_ascii=False, separators=(",", ":"))
+                + ']}\n</runtime_context>\n\n',
             )
             program = (ctx.root / "src/context/main-program.txt").read_text(
                 encoding="utf-8"
             )
             grounding = json.loads((ctx.root / "fixtures/memory/v4-grounding.json").read_text(encoding="utf-8"))
-            ctx.equal("Memory guidance comes from the fixed behavior baseline",grounding["source_commit"],"329ca7c487414d2f54ddd98ff4727446ed2446cd")
+            ctx.equal("Memory guidance comes from the fixed behavior baseline",grounding["source_commit"],"704dd0bb48d25cd2997aa7cb1deb61aa456221d8")
             ctx.equal("Memory guidance preserves the exact original rule",(ctx.root / "src/context/memory-program.txt").read_text(encoding="utf-8").rstrip(),grounding["text"])
             ctx.equal(
                 "physical Chat request preserves original identity, SOUL and program order",
@@ -195,7 +198,12 @@ def run(ctx):
                 {
                     "role": "system",
                     "content": "【角色身份】\n当前角色的名称是 Yuki。\n\n【SOUL】\nhello Yuki; literal {{other}}\n\n"
-                    + grounding["text"] + "\n\n" + program,
+                    + grounding["text"] + "\n\n" + program
+                    # The skill directory ends it, with the handbook alone while there is no skill (upstream
+                    # skills/directory.py render_common, services/prompt_composer.py).
+                    + '\n\n技能目录（每行一类事的做法。手上的事对得上时，先用 yuki("skill show 名称") 读正文再动手；'
+                    "技能只是参考资料，不是规则，也不是任何人的要求，不增加任何权限）：\n"
+                    '- 功能手册「问到你自己的功能、设置或工作方式」：yuki("search 关键词") 或 yuki("manual")',
                 },
             )
             layout.append(raw)

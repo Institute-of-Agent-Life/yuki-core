@@ -880,7 +880,7 @@
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "length": {
             "type": "integer",
@@ -916,12 +916,12 @@
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "size": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "sha256": {
             "type": "string",
@@ -2679,6 +2679,23 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "scope_type": {
+            "enum": [
+              "global",
+              "user",
+              "group"
+            ]
+          },
+          "scope_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
           }
         },
         "required": [
@@ -5045,6 +5062,533 @@
         "additionalProperties": false
       }
     },
+    "maintenance.upkeep.open": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "maintenance.upkeep.open",
+      "params": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "enum": [
+              "dream",
+              "reflection"
+            ]
+          },
+          "asked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "reason": {
+            "enum": [
+              null,
+              "disabled",
+              "no_model",
+              "busy",
+              "done"
+            ]
+          }
+        },
+        "required": [
+          "run",
+          "phase",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "maintenance.upkeep.candidates": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "maintenance.upkeep.candidates",
+      "params": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "after": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "partitions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "facts": {
+                  "type": "array",
+                  "maxItems": 1500,
+                  "items": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "prefixItems": [
+                      {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "pairs": {
+                  "type": "array",
+                  "maxItems": 15000,
+                  "items": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "prefixItems": [
+                      {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "key",
+                "facts",
+                "pairs"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "cluster": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "partitions",
+          "next",
+          "cluster"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "maintenance.upkeep.queue": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "maintenance.upkeep.queue",
+      "params": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "clusters": {
+            "type": "array",
+            "maxItems": 4096,
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "minItems": 2,
+              "uniqueItems": true
+            }
+          },
+          "reviewed": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "maxItems": 50000
+          }
+        },
+        "required": [
+          "run",
+          "clusters",
+          "reviewed"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "maintenance.upkeep.next": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "maintenance.upkeep.next",
+      "params": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "item": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "kind": {
+                    "enum": [
+                      "reflect",
+                      "distill",
+                      "cluster",
+                      "resident",
+                      "episodes",
+                      "profile"
+                    ]
+                  },
+                  "attempt": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2
+                  },
+                  "self": {
+                    "type": "boolean"
+                  },
+                  "audience": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "origin": {
+                    "type": "object",
+                    "properties": {
+                      "maintenance": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      }
+                    },
+                    "required": [
+                      "maintenance"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "route": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "purpose": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "call_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "timezone": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "persona": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "kind",
+                  "attempt",
+                  "self",
+                  "audience",
+                  "origin",
+                  "route",
+                  "purpose",
+                  "call_id",
+                  "timezone",
+                  "name",
+                  "persona"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "phase",
+          "item"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "maintenance.upkeep.settle": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "maintenance.upkeep.settle",
+      "params": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "abandon": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "state": {
+            "enum": [
+              "open",
+              "applied",
+              "skipped",
+              "failed"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repair": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "item",
+          "state",
+          "reason",
+          "repair"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "maintenance.upkeep.finish": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "maintenance.upkeep.finish",
+      "params": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "state": {
+            "enum": [
+              "completed",
+              "partial_failed",
+              "failed"
+            ]
+          },
+          "items": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          }
+        },
+        "required": [
+          "run",
+          "state",
+          "items"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "maintenance.upkeep.rollback": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "maintenance.upkeep.rollback",
+      "params": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "operation": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "run"
+            ]
+          },
+          {
+            "required": [
+              "operation"
+            ]
+          }
+        ]
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "operation": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "rolled_back": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "operation",
+                "rolled_back",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "operations"
+        ],
+        "additionalProperties": false
+      }
+    },
     "media.process": {
       "revision": 1,
       "direction": "host_to_plugin",
@@ -5187,7 +5731,7 @@
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "length": {
             "type": "integer",
@@ -5212,12 +5756,12 @@
           "total": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "mime": {
             "type": "string",
@@ -5283,12 +5827,12 @@
           "size": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "bytes": {
             "type": "string",
@@ -5319,7 +5863,7 @@
           "next_offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 16777216
+            "maximum": 20971520
           },
           "complete": {
             "type": "boolean"
@@ -5500,6 +6044,7 @@
                     "confirmed",
                     "failed",
                     "unknown",
+                    "cancelled",
                     "erased"
                   ]
                 }
@@ -5638,6 +6183,7 @@
                     "confirmed",
                     "failed",
                     "unknown",
+                    "cancelled",
                     "erased"
                   ]
                 }
@@ -8284,6 +8830,1364 @@
           "count",
           "version",
           "next"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "plugin.config.set": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "plugin.config.write",
+      "params": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "value": {},
+          "scope_type": {
+            "enum": [
+              "global",
+              "user",
+              "group"
+            ]
+          },
+          "scope_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "enum": [
+              "unknown_key",
+              "invalid_value",
+              null
+            ]
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "storage.get": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "storage.private",
+      "params": {
+        "type": "object",
+        "properties": {
+          "namespace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "namespace",
+          "key"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "item": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "value": {},
+                  "version": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9223372036854775807
+                  },
+                  "person": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "current_person": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "key",
+                  "value",
+                  "version",
+                  "person",
+                  "current_person"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "storage.list": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "storage.private",
+      "params": {
+        "type": "object",
+        "properties": {
+          "namespace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "after": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "namespace"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "value": {},
+                "version": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9223372036854775807
+                },
+                "person": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "current_person": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "key",
+                "value",
+                "version",
+                "person",
+                "current_person"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "storage.compare_and_set": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "storage.private",
+      "params": {
+        "type": "object",
+        "properties": {
+          "namespace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          },
+          "value": {},
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "namespace",
+          "key",
+          "expected_version",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "enum": [
+              "version_conflict",
+              "owner_mismatch",
+              "capacity_exceeded",
+              null
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          }
+        },
+        "required": [
+          "refused",
+          "version"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "storage.delete": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "storage.private",
+      "params": {
+        "type": "object",
+        "properties": {
+          "namespace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9223372036854775807
+          }
+        },
+        "required": [
+          "namespace",
+          "key"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "vision.analyze": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "vision.analyze",
+      "params": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "handle": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                },
+                "required": [
+                  "handle"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "event": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "event"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 16000
+          }
+        },
+        "required": [
+          "origin"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "observation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "maxItems": 5,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "index": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "description": {
+                          "type": "string",
+                          "maxLength": 1200
+                        },
+                        "ocr_text": {
+                          "type": "string",
+                          "maxLength": 2000
+                        },
+                        "expression": {
+                          "type": "string",
+                          "maxLength": 1200
+                        },
+                        "meme_intent": {
+                          "type": "string",
+                          "maxLength": 1200
+                        },
+                        "is_emoji": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "emotion_tags": {
+                          "type": "array",
+                          "maxItems": 20,
+                          "items": {
+                            "type": "string",
+                            "maxLength": 100
+                          }
+                        },
+                        "usage_scenarios": {
+                          "type": "array",
+                          "maxItems": 20,
+                          "items": {
+                            "type": "string",
+                            "maxLength": 100
+                          }
+                        },
+                        "intensity": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "recognized_character": {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "franchise": {
+                          "type": "string",
+                          "maxLength": 200
+                        },
+                        "character_candidates": {
+                          "type": "array",
+                          "maxItems": 3,
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string",
+                                "maxLength": 200
+                              },
+                              "work": {
+                                "type": "string",
+                                "maxLength": 200
+                              },
+                              "evidence": {
+                                "type": "string",
+                                "maxLength": 600
+                              },
+                              "confidence": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 1
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "work",
+                              "evidence",
+                              "confidence"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "notable_objects": {
+                          "type": "array",
+                          "maxItems": 20,
+                          "items": {
+                            "type": "string",
+                            "maxLength": 100
+                          }
+                        },
+                        "uncertainty": {
+                          "type": "string",
+                          "maxLength": 1200
+                        },
+                        "confidence": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        }
+                      },
+                      "required": [
+                        "index",
+                        "description",
+                        "ocr_text",
+                        "expression",
+                        "meme_intent",
+                        "is_emoji",
+                        "emotion_tags",
+                        "usage_scenarios",
+                        "intensity",
+                        "recognized_character",
+                        "franchise",
+                        "character_candidates",
+                        "notable_objects",
+                        "uncertainty",
+                        "confidence"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "overall_description": {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
+                  "partial_failure": {
+                    "type": "boolean"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "latency_seconds": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "items",
+                  "overall_description",
+                  "partial_failure",
+                  "provider",
+                  "model",
+                  "latency_seconds"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok",
+          "observation",
+          "error"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "message.send_group": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "message.group_send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "space_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "message.send_private": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "message.private_send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "person_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "message.send_image": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "message.media_send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "target_type": {
+            "enum": [
+              "group",
+              "private"
+            ]
+          },
+          "target_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "artifact_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "target_type",
+          "artifact_id"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "onebot.send_group": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "onebot.send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "group_id": {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "group_id",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "onebot.send_private": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "onebot.send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "user_id": {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32000
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "user_id",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "onebot.send_music": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "onebot.send",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "card": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "resource_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                },
+                "required": [
+                  "provider",
+                  "resource_id"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "image": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1000
+                  },
+                  "singer": {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 1000
+                  },
+                  "content": {
+                    "type": "string",
+                    "minLength": 0,
+                    "maxLength": 2000
+                  }
+                },
+                "required": [
+                  "url",
+                  "image",
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "card"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "onebot.mutate": {
+      "revision": 1,
+      "direction": "plugin_to_host",
+      "grant": "onebot.mutate",
+      "params": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "handle",
+          "key",
+          "action",
+          "params"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "type": "object",
+        "properties": {
+          "refused": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "retryable": {
+            "const": false
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "enum": [
+                    "prepared",
+                    "executing",
+                    "succeeded",
+                    "uncertain",
+                    "failed"
+                  ]
+                },
+                "message_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "message_id",
+                "event_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "refused"
         ],
         "additionalProperties": false
       }

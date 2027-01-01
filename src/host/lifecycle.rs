@@ -31,18 +31,27 @@ pub(super) async fn configure(
         });
     }
     // Only the first local configuration boot supplies the initial operator grant.
-    // Changed declarations require a fresh explicit approval, including after restart.
-    let approved = if previous.is_none() {
+    // Changed declarations require a fresh explicit approval, including after restart. The image's own memory
+    // upkeep changes with the image and with the main model, so it keeps an approval nobody narrowed.
+    let upkeep = install.bundled && install.maintenance.as_ref().is_some_and(|p| p.automatic);
+    let approved = if previous.is_none() || (upkeep && whole(previous.as_ref())) {
         json!(install.grants)
     } else {
         Value::Null
     };
+    let granted = approved.is_array();
     let deployment = crate::identity::new_id(db).await?;
     put(db,&key,&json!({"manifest":manifest,"declaration":declaration,"deployment":deployment,"requested":install.grants,"approved":approved})).await?;
-    Ok(if previous.is_none() {
+    Ok(if granted {
         install.grants.clone()
     } else {
         BTreeSet::new()
+    })
+}
+
+fn whole(saved: Option<&Value>) -> bool {
+    saved.is_some_and(|saved| {
+        saved["approved"].is_array() && saved["approved"] == saved["requested"]
     })
 }
 
@@ -99,6 +108,78 @@ pub(crate) async fn prepare(
         _ => return Err("unsupported_control_method".into()),
     }
     super::configuration::status(db, &json!({"plugin_id":id})).await
+}
+
+/// What a person decided about one plugin, and what they were shown.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Decision {
+    enabled: bool,
+    permissions: BTreeSet<String>,
+    /// The `[[plugins]]` table of `yuki.toml` it was made on.
+    declaration: Value,
+}
+
+pub(crate) type Decisions = std::collections::BTreeMap<String, Decision>;
+
+/// Bring the plugins of a stopped Host to what was decided, whole or not at all. The others stay as they are: a
+/// `discover` here would take the first approval from every plugin the Host has not started yet. `declared` are the
+/// tables of `yuki.toml`, `installs` what the Host makes of them. Refused before any change where one says something
+/// else than was shown.
+pub(crate) async fn decide(
+    db: &mut SqliteConnection,
+    installs: &[super::Install],
+    declared: &[Value],
+    decisions: &Decisions,
+) -> Result<Value> {
+    super::grants::validate(installs)?;
+    let mut chosen = Vec::new();
+    for (id, decision) in decisions {
+        let install = installs.iter().find(|install| install.id == *id);
+        let Some(install) = install.filter(|install| !install.bundled) else {
+            if decision.enabled {
+                return Ok(json!({"refused":{"plugin":id,"reason":"missing"}}));
+            }
+            continue;
+        };
+        if decision.enabled
+            && (install.grants != decision.permissions
+                || !declared.contains(&decision.declaration)
+                || decision.declaration["id"] != id.as_str())
+        {
+            return Ok(json!({"refused":{"plugin":id,"reason":"changed"}}));
+        }
+        chosen.push((install, decision));
+    }
+    let mut changed = 0;
+    for (install, decision) in chosen {
+        let before = super::domain::known(db, install).await?;
+        let read = json!({"plugin_id":install.id});
+        let mut state = super::configuration::status(db, &read).await?;
+        let approved: BTreeSet<String> =
+            serde_json::from_value(state["approved_permissions"].clone())?;
+        if decision.enabled && (state["status"] == "discovered" || approved != decision.permissions)
+        {
+            let body = json!({"plugin_id":install.id,"expected_revision":state["revision"],
+                "permissions":decision.permissions});
+            state = prepare(db, "plugin.approve", &body).await?;
+        }
+        if state["enabled"] != decision.enabled {
+            let method = if decision.enabled {
+                "plugin.enable"
+            } else {
+                "plugin.disable"
+            };
+            let body = json!({"plugin_id":install.id,"expected_revision":state["revision"]});
+            state = prepare(db, method, &body).await?;
+        }
+        if state["enabled"] != decision.enabled {
+            return Err("state_mismatch".into());
+        }
+        let after = (decision.enabled, state["approved_permissions"].clone());
+        changed += u32::from(before.is_none_or(|before| before != after));
+    }
+    Ok(json!({"changed":changed}))
 }
 
 pub(crate) async fn discover(

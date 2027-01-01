@@ -89,7 +89,7 @@ def search_readiness(ctx, owner, model, provider, folder):
     ctx.equal(
         "unavailable original peer has an explicit reason",
         error.get("error"),
-        "undeclared_tool",
+        "tool_not_declared",
     )
     owner.op("host", "enable", "search", "true")
 
@@ -175,7 +175,7 @@ native_web_search=true
             wire, response = owner.wire(model)
             result = json.loads(next(m["content"] for m in wire["messages"]
                                       if m.get("tool_call_id") == "external"))
-            ctx.equal("retired search fails before provider dispatch", result.get("error"), "undeclared_tool")
+            ctx.equal("retired search fails before provider dispatch", result.get("error"), "tool_not_declared")
             reply(response, "")
             owner.finished(event)
             return owner.rows("SELECT m.root FROM executions x JOIN budget_members m "

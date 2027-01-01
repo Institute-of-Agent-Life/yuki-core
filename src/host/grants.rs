@@ -11,6 +11,9 @@ use yuki_plugin_sdk::{Binding, Declaration};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Install {
+    /// The image's own declaration, not one of `yuki.toml`.
+    #[serde(skip)]
+    pub bundled: bool,
     #[serde(default = "initially_enabled", skip_serializing_if = "is_enabled")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,6 +122,9 @@ pub fn methods() -> &'static Value {
             include_str!("../../protocol/plugin/maintenance/methods.json"),
             include_str!("../../protocol/plugin/sessions/methods.json"),
             include_str!("../../protocol/plugin/notifications/methods.json"),
+            include_str!("../../protocol/plugin/storage/methods.json"),
+            include_str!("../../protocol/plugin/vision/methods.json"),
+            include_str!("../../protocol/plugin/messages/methods.json"),
         ] {
             let group: Value = serde_json::from_str(schema).expect("host extension IDL");
             for (name, method) in group["methods"].as_object().expect("extension methods") {
@@ -168,6 +174,9 @@ impl Install {
                 .all(|g| self.grants.contains(*g))
         {
             return Err("terminal.work requires tool.call and forget.owner".into());
+        }
+        if self.grants.contains("vision.analyze") && !self.grants.contains("forget.owner") {
+            return Err("vision.analyze requires forget.owner".into());
         }
         if self.grants.contains("gateway.media") != self.gateway_media.is_some()
             || self
@@ -377,6 +386,7 @@ mod tests {
     #[test]
     fn neither_sender_nor_observer_can_claim_the_native_qq_namespace() {
         let mut i = Install {
+            bundled: false,
             external_search: None,
             gateway_media: None,
             notifications: None,

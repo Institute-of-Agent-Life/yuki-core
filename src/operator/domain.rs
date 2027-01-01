@@ -1,13 +1,14 @@
 //! Shared management domain. Adapters supply authenticated authority, never roles.
 mod bindings;
 mod character;
-mod health;
+pub(crate) mod health;
+pub(crate) use character::{character_name, name_character, names};
 #[cfg(test)]
 pub(crate) use health::assert_history_isolation;
 pub(crate) mod http;
 mod identity;
 mod platforms;
-mod plugins;
+pub(crate) mod plugins;
 mod presences;
 pub(crate) mod receipts;
 mod soul;
@@ -36,9 +37,11 @@ static OPENAPI: LazyLock<Value> = LazyLock::new(|| {
 });
 
 pub(crate) struct Service {
-    root: Root,
+    soul: Root,
+    platforms: Root,
     operators: Option<PathBuf>,
     name: String,
+    first_name: Option<String>,
     aliases: Vec<String>,
     workers: health::Workers,
 }
@@ -53,8 +56,17 @@ impl Service {
         name: &str,
         aliases: &[String],
     ) -> Result<Arc<Self>> {
+        let settings = crate::settings::get();
+        let directories = &settings.directories;
         Ok(Arc::new(Self {
-            root: Root::open(data)?,
+            soul: directories
+                .soul_file(data)
+                .parent()
+                .and_then(|directory| Root::open(directory).ok())
+                .ok_or("SOUL_FILE is in a directory that cannot be opened")?,
+            platforms: Root::open(&directories.platforms_directory(data))
+                .map_err(|_| "PLATFORMS_FILE is in a directory that cannot be opened")?,
+            first_name: settings.app.character_name.clone(),
             operators: operators.map(|path| {
                 if path.is_absolute() {
                     path.to_owned()
@@ -78,6 +90,8 @@ pub(crate) enum Request {
     Start,
     Read(Authority, String, Value),
     Write(Authority, String, Value),
+    /// A write that holds only while everything still reads as it was seen.
+    Held(Vec<Seen>, Box<Request>),
     CommitSoul(Authority, String),
     PluginSettle(Authority, String, Value, bool),
     PublishWork(Authority, Vec<String>),
@@ -85,6 +99,49 @@ pub(crate) enum Request {
     Discovered(Authority, Value),
     DiscoverAuth(Authority, Value),
     Failed(Authority, String, Value, String),
+}
+
+/// What a preview showed, or a change left behind: a read of this domain and fields of its answer.
+/// The write compares them in its own transaction, so nothing newer is ever taken for them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Seen {
+    pub method: String,
+    pub args: Value,
+    pub fields: serde_json::Map<String, Value>,
+}
+impl Seen {
+    pub(crate) fn of(method: &str, args: Value, answer: &Value, fields: &[&str]) -> Self {
+        Self {
+            method: method.into(),
+            args,
+            fields: fields
+                .iter()
+                .map(|field| ((*field).to_owned(), answer[*field].clone()))
+                .collect(),
+        }
+    }
+    async fn holds(&self, db: &mut SqliteConnection) -> Result<()> {
+        let (method, args) = (self.method.as_str(), &self.args);
+        let now = match method {
+            "person.get" | "person.family" => identity::read(db, method, args).await?,
+            "binding.get" => bindings::read(db, method, args).await?,
+            "presence.get" => presences::read(db, method, args).await?,
+            "memory.profile.show" => {
+                let all = crate::memory::profiles::Seen::All;
+                crate::memory::profiles::read(db, method, args, &all).await?
+            }
+            _ => return Err("unsupported_control_method".into()),
+        };
+        if self
+            .fields
+            .iter()
+            .all(|(field, value)| now[field] == *value)
+        {
+            Ok(())
+        } else {
+            Err("version_conflict".into())
+        }
+    }
 }
 
 fn validate(name: &str, value: &Value) -> Result<()> {
@@ -201,6 +258,23 @@ pub(crate) async fn model_prepared(
     put(db, &key, &saved).await
 }
 
+/// A save that never touched a file leaves no receipt: its request may be made again.
+pub(crate) async fn model_dropped(
+    db: &mut SqliteConnection,
+    actor: &Actor,
+    method: &str,
+    id: &str,
+) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM core_meta WHERE key=? AND json_extract(value,'$.status')='pending' AND json_extract(value,'$.method')=?",
+    )
+    .bind(receipt_key(actor, id))
+    .bind(method)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn model_settled(
     db: &mut SqliteConnection,
     actor: &Actor,
@@ -223,6 +297,75 @@ pub(crate) async fn model_settled(
     put(db, &key, &saved).await
 }
 
+/// A chat sender without administration reads what everyone may, and otherwise reaches only what
+/// belongs to their own merged person.
+async fn own(db: &mut SqliteConnection, root: &str, request: &Request) -> Result<()> {
+    let (method, args) = match request {
+        Request::Read(_, method, args) | Request::Write(_, method, args) => (method.as_str(), args),
+        Request::PublishWork(_, ids) => {
+            let foreign: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_nodes w JOIN persons p ON p.id=w.principal WHERE w.id IN(SELECT value FROM json_each(?)) AND coalesce(p.current_root,p.id)!=?)")
+                .bind(serde_json::to_string(ids)?).bind(root).fetch_one(db).await?;
+            return if foreign {
+                Err("forbidden".into())
+            } else {
+                Ok(())
+            };
+        }
+        _ => return Err("forbidden".into()),
+    };
+    let person = match method {
+        "character.get" | "plugin.list" | "plugin.get" | "platform.list" | "model.stats"
+        | "health.read" => return Ok(()),
+        "person.get" => args["id"].as_str().map(str::to_owned),
+        "binding.list" | "work.list" => args["person_id"].as_str().map(str::to_owned),
+        "binding.get" => sqlx::query_scalar::<_, Option<String>>(
+            "SELECT original_person FROM assignments WHERE id=?",
+        )
+        .bind(args["id"].as_str())
+        .fetch_optional(&mut *db)
+        .await?
+        .flatten(),
+        "work.get" | "work.cancel" | "work.resume" => {
+            sqlx::query_scalar("SELECT principal FROM work_nodes WHERE id=?")
+                .bind(args["id"].as_str())
+                .fetch_optional(&mut *db)
+                .await?
+        }
+        method if method.starts_with("memory.profile.") => {
+            args["person_id"].as_str().map(str::to_owned)
+        }
+        _ => None,
+    };
+    let owns: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM persons WHERE id=? AND coalesce(current_root,id)=?)",
+    )
+    .bind(person)
+    .bind(root)
+    .fetch_one(db)
+    .await?;
+    if owns {
+        Ok(())
+    } else {
+        Err("forbidden".into())
+    }
+}
+
+/// The result a chat sender's request already has, for a command run again after a restart.
+pub(crate) async fn settled(
+    db: &mut SqliteConnection,
+    person: &str,
+    id: &str,
+) -> Result<Option<Value>> {
+    let actor = Actor {
+        namespace: format!("person:{person}"),
+        source_person: Some(person.into()),
+    };
+    Ok(get(db, &receipt_key(&actor, id))
+        .await?
+        .filter(|record| record["status"] == "succeeded")
+        .map(|record| record["result"].clone()))
+}
+
 pub(crate) async fn apply(
     db: &mut SqliteConnection,
     service: &Service,
@@ -232,6 +375,10 @@ pub(crate) async fn apply(
         character::start(db, service).await?;
         return soul::start(db, service).await;
     }
+    let (seen, request) = match request {
+        Request::Held(seen, request) => (seen.as_slice(), request.as_ref()),
+        request => (&[][..], request),
+    };
     let (authority, method) = match request {
         Request::Read(a, m, _)
         | Request::Write(a, m, _)
@@ -242,7 +389,7 @@ pub(crate) async fn apply(
         Request::Discover(a, _, _) | Request::Discovered(a, _) | Request::DiscoverAuth(a, _) => {
             (a, "plugin.discover")
         }
-        Request::Start => unreachable!(),
+        Request::Start | Request::Held(..) => return Err("unsupported_control_method".into()),
     };
     let capability = match method {
         "character.get" | "character.soul.read" => "control.character.read",
@@ -255,6 +402,8 @@ pub(crate) async fn apply(
         "plugin.configuration.read" => "control.plugin.config.content.read",
         "plugin.configuration.save" => "control.plugin.config.mutate",
         "plugin.observe" => "control.plugin.config.content.read",
+        "config.get" => "control.config.read",
+        "config.set" | "config.unset" | "config.rollback" => "control.config.mutate",
         "plugin.list" | "plugin.get" | "plugin.outbox.get" => "control.plugin.read",
         "plugin.enable"
         | "plugin.disable"
@@ -276,6 +425,9 @@ pub(crate) async fn apply(
             .ok_or("unsupported_control_method")?,
     };
     let actor = config::authorize(db, service.operators.as_deref(), authority, capability).await?;
+    if let Some(root) = config::member(db, authority).await? {
+        own(db, &root, request).await?;
+    }
     if let Request::Read(_, method, args) = request
         && method == "binding.list"
         && (args["platform"].is_string() || args["external_account_id"].is_string())
@@ -323,7 +475,19 @@ pub(crate) async fn apply(
     {
         return Ok(old);
     }
+    // A write already done answers from its receipt, whatever changed since.
+    let first = match command {
+        Some((_, body)) if !seen.is_empty() => get(db, &receipt_key(&actor, &operation(body)?))
+            .await?
+            .is_none(),
+        _ => false,
+    };
     let result = async {
+        if first {
+            for seen in seen {
+                seen.holds(db).await?;
+            }
+        }
         match request {
             Request::Failed(_, _, _, reason) => Err(reason.clone().into()),
             Request::Read(_, m, args) => match m.as_str() {
@@ -333,6 +497,7 @@ pub(crate) async fn apply(
                 "trace.read" => trace::read(db, args, authority).await,
                 "trace.export" => trace::export(db, args, authority).await,
                 "plugin.configuration.read" => crate::host::configuration::read(db, args).await,
+                "config.get" => crate::commands::settings::inspected(db, args).await,
                 "plugin.list" | "plugin.get" => crate::host::configuration::status(db, args).await,
                 "plugin.observe" => crate::host::configuration::observation(db, args).await,
                 "plugin.outbox.get" => {
@@ -351,7 +516,7 @@ pub(crate) async fn apply(
                     Err("configuration_unavailable".into())
                 }
                 "operation.get" => receipts::read(db, &actor, args).await,
-                "person.list" | "person.get" => identity::read(db, m, args).await,
+                "person.list" | "person.get" | "person.family" => identity::read(db, m, args).await,
                 "binding.list" | "binding.get" => bindings::read(db, m, args).await,
                 "presence.list" | "presence.get" => presences::read(db, m, args).await,
                 m if m.starts_with("memory.profile.") => {
@@ -398,6 +563,16 @@ pub(crate) async fn apply(
                         return Ok(old["result"].clone());
                     }
                     let result = crate::host::configuration::save(db, body).await?;
+                    record(db, &actor, m, body, &result).await?;
+                    Ok(result)
+                }
+                "config.set" | "config.unset" | "config.rollback" => {
+                    if let Some(old) = previous(db, &actor, m, body).await? {
+                        return Ok(old["result"].clone());
+                    }
+                    let principal = settings_principal(authority, &actor, body)?;
+                    let result =
+                        crate::commands::settings::operated(db, &principal, m, body).await?;
                     record(db, &actor, m, body, &result).await?;
                     Ok(result)
                 }
@@ -448,7 +623,7 @@ pub(crate) async fn apply(
             }
             Request::Discovered(_, body) => plugins::discovered(db, &actor, body).await,
             Request::DiscoverAuth(_, body) => plugins::discovery_request(db, &actor, body).await,
-            Request::Start => unreachable!(),
+            Request::Start | Request::Held(..) => Err("unsupported_control_method".into()),
         }
     }
     .await;
@@ -456,6 +631,25 @@ pub(crate) async fn apply(
         return receipts::finish(db, &actor, method, body, result).await;
     }
     result
+}
+
+/// Who a setting is changed by. The protected local channel may say which operator it acts for; an operator's own
+/// credential speaks only for itself. A person changes settings in chat, as themselves.
+fn settings_principal(authority: &Authority, actor: &Actor, body: &Value) -> Result<String> {
+    match (authority, body.get("principal_id")) {
+        (Authority::Os, Some(id)) => {
+            let id = id.as_str().ok_or("validation_error")?.to_ascii_lowercase();
+            crate::host::personal::credentials::uuid(&id)?;
+            Ok(format!("operator:{id}"))
+        }
+        (_, Some(_)) => Err("forbidden".into()),
+        (_, None)
+            if matches!(authority, Authority::Os) || actor.namespace.starts_with("operator:") =>
+        {
+            Ok(actor.namespace.clone())
+        }
+        _ => Err("forbidden".into()),
+    }
 }
 
 pub(crate) async fn invoke(store: &Store, request: Request) -> Result<Value> {
@@ -480,6 +674,11 @@ pub(crate) async fn invoke(store: &Store, request: Request) -> Result<Value> {
         ))
         .await?;
     let result = receipts::outcome(result)?;
+    if let Request::Write(_, method, _) = &request
+        && method.starts_with("config.")
+    {
+        crate::settings::stored::reread(store).await?;
+    }
     if let Request::Read(authority, method, args) = &request
         && matches!(
             method.as_str(),
@@ -522,6 +721,9 @@ pub(crate) async fn invoke(store: &Store, request: Request) -> Result<Value> {
             .await?;
         return Ok(value);
     }
+    if matches!(&request, Request::Read(_, method, _) if method == "platform.list") {
+        return platforms::connections(store, result).await;
+    }
     if let Some(args) = observation {
         let hub = store.host.as_ref().ok_or("observation_unavailable")?;
         let output = hub
@@ -549,6 +751,16 @@ pub(crate) fn save(
     method: String,
     body: Value,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
+    save_held(store, authority, method, body, Vec::new())
+}
+/// `save`, only while what was seen still holds.
+pub(crate) fn save_held(
+    store: &Store,
+    authority: Authority,
+    method: String,
+    body: Value,
+    seen: Vec<Seen>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>> {
     Box::pin(async move {
         if method == "plugin.discover" {
             return store
@@ -567,11 +779,20 @@ pub(crate) fn save(
         if matches!(method.as_str(), "model.test" | "model.discover") {
             return crate::model::profile_store::probe::run(store, authority, &method, &body).await;
         }
-        let value = invoke(
-            store,
-            Request::Write(authority.clone(), method.clone(), body.clone()),
-        )
-        .await?;
+        let write = Request::Write(authority.clone(), method.clone(), body.clone());
+        let write = if seen.is_empty() {
+            write
+        } else {
+            Request::Held(seen, Box::new(write))
+        };
+        let value = invoke(store, write).await?;
+        // The same request, sent again, clears again; its operation stays pending until that worked.
+        if method == "person.forget" && crate::privacy::secrets::clear(store).await.is_err() {
+            return Err(crate::privacy::secrets::UNAVAILABLE.into());
+        }
+        if method == "person.merge" {
+            crate::settings::stored::reread(store).await?;
+        }
         if matches!(
             method.as_str(),
             "plugin.enable" | "plugin.disable" | "plugin.approve" | "plugin.doctor"
@@ -662,7 +883,7 @@ pub(crate) async fn personal_soul_revisions(
     source: &str,
 ) -> Result<Option<Value>> {
     if !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM persons WHERE id=? AND enabled AND admin)",
+        "SELECT EXISTS(SELECT 1 FROM persons WHERE id=? AND current_root IS NULL AND enabled AND admin)",
     )
     .bind(source)
     .fetch_one(&mut *db)

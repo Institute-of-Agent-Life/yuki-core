@@ -1,6 +1,7 @@
 mod activity;
 mod aux_model;
 pub(crate) mod calls;
+pub(crate) mod command_secrets;
 mod commands;
 pub(crate) mod configuration;
 mod control;
@@ -18,13 +19,18 @@ mod native_route;
 pub(crate) mod notification;
 pub(crate) mod participation;
 pub(crate) mod personal;
+mod plugin_sends;
 pub(crate) mod plugin_sessions;
 mod preparation;
 mod process;
 mod recall;
 pub(crate) mod selected_processor;
 mod send;
-mod terminal_work;
+pub(crate) mod stickers;
+mod storage;
+pub(crate) mod terminal_exits;
+pub(crate) mod terminal_work;
+mod vision;
 use crate::{
     Result,
     store::{Mutation, Store},
@@ -44,9 +50,11 @@ pub enum Change {
     AuxModel(Box<aux_model::Change>),
     Participation(Box<participation::Change>),
     Maintenance(Box<maintenance::Change>),
+    PluginSend(Box<plugin_sends::Change>),
     PluginSession(Box<plugin_sessions::Change>),
     Notification(notification::Change),
-    Configure(Vec<Install>),
+    /// The plugins this start runs, and the ids of those PLUGIN_SYSTEM_ENABLED keeps for later.
+    Configure(Vec<Install>, Vec<String>),
     Start(String, bool, String),
     Online(String, String),
     Close(String, String),
@@ -63,7 +71,13 @@ pub enum Change {
     FetchDispatch(Box<gateway_media::Gate>, String, String),
     ActivityDispatch(activity::Gate, String, String),
     CommandDone(i64, String),
+    Sticker(stickers::Change),
+    Vision(Box<vision::plugins::Change>),
     Reported(i64, String),
+    /// The sender of a message the deployment's limits refused was told, with this outcome.
+    LimitReported(i64, String),
+    /// What the place a command was sent to says of it.
+    CommandFound(terminal_work::Found),
 }
 pub(crate) async fn write(store: &Store, change: Change) -> Result<Value> {
     store.write(Mutation::Host(Box::new(change))).await
@@ -95,6 +109,10 @@ pub enum Action {
     Restart {
         id: String,
     },
+    /// What `/ai admin sticker` answers: the sticker catalogs, or with `rebuild` their new index.
+    Stickers {
+        words: Vec<String>,
+    },
     Enable {
         id: String,
         #[arg(action=clap::ArgAction::Set)]
@@ -124,6 +142,13 @@ pub(crate) async fn maintenance_state(store: &Store) -> Result<Value> {
                 count += usize::from(online);
                 if let Some(policy) = &slot.spec.maintenance {
                     running |= online;
+                    if policy.automatic {
+                        let settings = crate::settings::get();
+                        reflection.0 |= settings.reflection.self_memory;
+                        reflection.1 |= online && settings.reflection.self_memory;
+                        dream.0 |= settings.dream.enabled;
+                        dream.1 |= online && settings.dream.enabled;
+                    }
                     for scope in policy.scopes.values() {
                         if scope.purposes.contains("reflect") {
                             reflection.0 = true;
@@ -139,6 +164,9 @@ pub(crate) async fn maintenance_state(store: &Store) -> Result<Value> {
                 }
             }
         }
+    }
+    if !crate::settings::get().reflection.enabled {
+        reflection = (false, false);
     }
     let last: Option<String> = sqlx::query_scalar(
         "SELECT value FROM core_meta WHERE key='memory-maintenance-last-success'",
@@ -313,6 +341,7 @@ impl Hub {
     pub async fn start(
         store: &mut Store,
         installs: Vec<Install>,
+        off: Vec<String>,
         data: &Path,
         qq: crate::gateway::qq::Hub,
     ) -> Result<()> {
@@ -322,7 +351,9 @@ impl Hub {
                 .fetch_one(store.readers())
                 .await?
         {
-            write(store, Change::Configure(installs.clone())).await?;
+            write(store, Change::Configure(installs.clone(), off)).await?;
+            vision::plugins::recover(store).await?;
+            plugin_sends::recover(store).await?;
         }
         let slots = installs
             .into_iter()
@@ -351,6 +382,8 @@ impl Hub {
             qq.clone(),
             end.clone(),
         ));
+        stickers::serve(&hub, store, &qq, &end);
+        tokio::spawn(crate::media::drawings::serve(store.clone(), end.clone()));
         tokio::spawn(commands::serve(hub.clone(), store.clone(), qq, end));
         let mut pending = hub.installed();
         if grants::stable_base() {
@@ -477,6 +510,14 @@ impl Hub {
                 Ok(json!({"plugins":items,"host_schema_revision":2}))
             }
             Action::Restart { id } => self.restart(store, &id).await,
+            Action::Stickers { words } => {
+                let words: Vec<&str> = words.iter().map(String::as_str).collect();
+                let text = self
+                    .sticker_command(store, &words)
+                    .await?
+                    .ok_or("unknown sticker command")?;
+                Ok(json!({"text":text}))
+            }
             Action::Enable { id, enabled } => {
                 let result = write(store, Change::Enable(id.clone(), enabled)).await?;
                 if enabled {
@@ -498,7 +539,7 @@ impl Hub {
             .to_owned();
         let slot = self.slot(&r.plugin)?;
         let session = slot.session.lock().await.clone();
-        let (method, params, generation) = if opened["send"] == true {
+        let (method, mut params, generation) = if opened["send"] == true {
             (
                 r.method.clone(),
                 opened["params"].clone(),
@@ -518,6 +559,25 @@ impl Hub {
             .await?;
             return Err("original plugin generation unavailable".into());
         };
+        if personal::device_link::reaches(store, &r, &handle).await? {
+            return personal::device_link::run(store, &r, &generation, &handle).await;
+        }
+        if command_secrets::named(&r) {
+            return command_secrets::run(store, &r, &generation, &handle).await;
+        }
+        if r.method == "tool.call"
+            && r.name == "terminal_exec"
+            && r.args.get("device_id").is_none()
+            && personal::devices_api::managed()
+            && let Some(manager) = personal::devices_api::manager().await
+        {
+            // Known before it leaves, and sent along: no other Manager starts it, and none can say later
+            // that there was no such command.
+            params["arguments"]["manager"] = json!(manager);
+            let handle = handle.clone();
+            let towards = terminal_work::Found::Towards { handle, manager };
+            write(store, Change::CommandFound(towards)).await?;
+        }
         let result = session
             .call(store, &method, params, Some(handle.clone()))
             .await;
@@ -771,7 +831,11 @@ async fn maintain(store: Store, install: Install, session: process::Session) {
             {
                 let f = serde_json::from_str::<admit_frame::Frame>(&raw);
                 if let (Ok(frame), Some(hub)) = (f, &store.host) {
-                    let args = json!({"text":frame.text.unwrap_or_else(||frame.segments.into_iter().filter_map(|s|if let admit_frame::Segment::Text{text}=s{Some(text)}else{None}).collect::<String>())});
+                    // The words the command was found in.
+                    let Ok(text) = said(&store, event, &frame).await else {
+                        continue;
+                    };
+                    let args = json!({"text":text});
                     let result = hub
                         .execute(
                             &store,
@@ -804,3 +868,7 @@ async fn maintain(store: Store, install: Install, session: process::Session) {
     }
 }
 use crate::ingress::admit as admit_frame;
+async fn said(store: &Store, event: i64, frame: &admit_frame::Frame) -> Result<String> {
+    let mut reader = store.readers().acquire().await?;
+    crate::ingress::reading::text(&mut reader, event, frame).await
+}

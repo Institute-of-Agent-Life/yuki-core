@@ -165,6 +165,14 @@ impl KeyFile {
     }
 }
 
+/// Upstream's own token is read by upstream's rules; any other name is this deployment's.
+fn environment(name: &str) -> Option<String> {
+    let upstream = (name == super::adopt::TOKEN)
+        .then(|| crate::settings::get().qq.token.clone())
+        .flatten();
+    upstream.or_else(|| std::env::var(name).ok())
+}
+
 impl Credentials {
     pub(super) fn load(data: &Path, bots: &[Bot]) -> Result<Self> {
         let root = Root::open(&data.canonicalize()?)?;
@@ -174,7 +182,7 @@ impl Credentials {
             let (source, secret) = match (&bot.token_env, &bot.token_file) {
                 (Some(name), None) => (
                     Source::Environment,
-                    std::env::var(name).map_err(|_| "QQ token unavailable")?,
+                    environment(name).ok_or("QQ token unavailable")?,
                 ),
                 (None, Some(file)) => {
                     let secret = read(&root, file)?;

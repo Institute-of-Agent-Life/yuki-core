@@ -30,7 +30,7 @@ async fn context(
                 values.push(json!({"speaker_role":"member","sender_label":item.label,"content":item.content}));
             }
         } else if let Some(id) = row.try_get::<Option<i64>, _>("outbound")? {
-            let Some(out)=sqlx::query("SELECT namespace,body FROM social_outbound WHERE id=? AND NOT recalled AND body!='{}'").bind(id).fetch_optional(&mut *conn).await? else{continue};
+            let Some(out)=sqlx::query("SELECT namespace,body FROM social_outbound WHERE id=? AND NOT recalled AND body!='{}' AND NOT EXISTS(SELECT 1 FROM kept_after_forget k WHERE k.outbound=social_outbound.id AND NOT k.shown)").bind(id).fetch_optional(&mut *conn).await? else{continue};
             let raw: &str = out.try_get("body")?;
             let text = crate::history::outbound_text(raw)?;
             if text.trim().is_empty() {
@@ -43,7 +43,7 @@ async fn context(
                 .bind(version)
                 .execute(&mut *conn)
                 .await?;
-            sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT (SELECT execution FROM extraction_batches WHERE id=?1),e.id FROM events e WHERE e.id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2)").bind(batch).bind(out.get::<String,_>("namespace")).execute(&mut *conn).await?;
+            sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT (SELECT execution FROM extraction_batches WHERE id=?1),e.id FROM events e WHERE e.id IN(SELECT source FROM executions WHERE id=?2 UNION SELECT event FROM main_dependencies WHERE execution=?2) AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)").bind(batch).bind(out.get::<String,_>("namespace")).execute(&mut *conn).await?;
             values.push(json!({"speaker_role":"bot","sender_label":"Yuki","content":text}));
         }
     }
@@ -268,14 +268,20 @@ async fn commit(conn: &mut SqliteConnection, id: &str, zone: &str, result: &Valu
     let exec: String = row.try_get("execution")?;
     let mut primary = std::collections::BTreeMap::new();
     let rows = sqlx::query(
-        "SELECT event,role,version FROM extraction_sources WHERE batch=? ORDER BY event",
+        "SELECT event,role,version,subjects FROM extraction_sources WHERE batch=? ORDER BY event",
     )
     .bind(id)
     .fetch_all(&mut *conn)
     .await?;
     for r in rows {
         let e = source::load(conn, r.get("event"), zone).await?;
-        let Some(e) = e.filter(|e| e.version == r.get::<String, _>("version")) else {
+        let names = r
+            .get::<Option<&str>, _>("subjects")
+            .and_then(|raw| serde_json::from_str(raw).ok());
+        let Some(e) = e
+            .zip(names)
+            .and_then(|(e, names)| e.shown_then(names, r.get("version")))
+        else {
             hold(conn, id, "source_version_changed").await?;
             return Ok(());
         };
@@ -303,10 +309,16 @@ async fn commit(conn: &mut SqliteConnection, id: &str, zone: &str, result: &Valu
         let mut fact = None;
         let reason = if let Some(e) = event.and_then(|n| primary.get(&n)) {
             let quote = claim["evidence_quote"].as_str().unwrap_or("").trim();
-            if quote.is_empty() || !e.content.contains(quote) {
+            let proof = if quote.is_empty() {
+                None
+            } else {
+                evidence::find_quote(conn, e.id, quote).await?
+            };
+            if proof.is_none() {
                 "not_in_original_event"
-            } else if let Some((kind, person, space)) = source::subject(conn, e, claim).await? {
-                let proof = evidence::event_proof(conn, e.id, quote).await?;
+            } else if let (Some(proof), Some((kind, person, space))) =
+                (proof, source::subject(conn, e, claim).await?)
+            {
                 if proof.author.as_deref() != Some(e.actor.as_str()) || proof.entry != e.entry {
                     return Err("original author or entry changed".into());
                 }
@@ -364,7 +376,7 @@ async fn commit(conn: &mut SqliteConnection, id: &str, zone: &str, result: &Valu
 // A zero wait is the explicit immediate compatibility mode. No elapsed-time sweep.
 const READY:&str="SELECT q.owner,count(*) AS count,sum(q.characters) AS chars,min(q.arrived) AS first FROM extraction_events q WHERE q.state='queued' AND NOT EXISTS(SELECT 1 FROM extraction_batches b WHERE b.owner=q.owner AND b.state IN('prepared','held')) GROUP BY q.owner
           HAVING count(*)>=?1 OR sum(q.characters)>=?2 OR ?3=0 ORDER BY min(q.arrived),min(q.event) LIMIT 1";
-const BUSY: &str = "SELECT EXISTS(SELECT 1 FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.state IN('pending','running') AND NOT x.cancelled) OR EXISTS(SELECT 1 FROM accepted_sources s WHERE NOT EXISTS(SELECT 1 FROM main_inputs i WHERE i.event=s.event_id) AND NOT EXISTS(SELECT 1 FROM executions x WHERE x.source=s.event_id AND x.state NOT IN('pending','running')) AND NOT EXISTS(SELECT 1 FROM invalidated_sources f WHERE f.source=s.event_id))";
+const BUSY: &str = "SELECT EXISTS(SELECT 1 FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.state IN('pending','running') AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id)) OR EXISTS(SELECT 1 FROM accepted_sources s WHERE NOT EXISTS(SELECT 1 FROM main_inputs i WHERE i.event=s.event_id) AND NOT EXISTS(SELECT 1 FROM executions x WHERE x.source=s.event_id AND x.state NOT IN('pending','running')) AND NOT EXISTS(SELECT 1 FROM invalidated_sources f WHERE f.source=s.event_id))";
 async fn ready_owner(
     conn: &mut SqliteConnection,
     cfg: &Config,

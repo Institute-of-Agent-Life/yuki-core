@@ -149,6 +149,32 @@ pub(super) async fn settle(
     Ok(value)
 }
 
+/// The setup of a stopped Host applies what a person decided. Nobody calls this through the Host: whoever may write
+/// its directory and holds its lock is the operator, for this one method.
+pub(crate) async fn decide(
+    db: &mut SqliteConnection,
+    installs: &[crate::host::Install],
+    declared: &[Value],
+    body: &Value,
+) -> Result<Value> {
+    let actor = Actor {
+        namespace: "local:setup".into(),
+        source_person: None,
+    };
+    let decisions = serde_json::from_value(body["plugins"].clone())
+        .map_err(|_| crate::refused("the plugin decisions cannot be read"))?;
+    if let Some(old) = previous(db, &actor, "plugin.decide", body).await? {
+        return Ok(old["result"].clone());
+    }
+    let mut result = crate::host::lifecycle::decide(db, installs, declared, &decisions).await?;
+    if result["refused"].is_null() {
+        result["resource_id"] = json!("yuki");
+        result["revision"] = json!(1);
+        record(db, &actor, "plugin.decide", body, &result).await?;
+    }
+    Ok(result)
+}
+
 pub(super) fn outbox_id(args: &Value) -> Result<i64> {
     let id: i64 = args["id"]
         .as_str()

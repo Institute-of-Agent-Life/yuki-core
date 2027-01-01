@@ -37,6 +37,7 @@ pub(crate) fn reply(result: Result<Value>) -> Response {
                 "binding_ambiguous" => (StatusCode::CONFLICT, "binding_ambiguous"),
                 "configuration_unavailable"
                 | "operator_configuration_unavailable"
+                | "command_secrets_unavailable"
                 | "original_configuration_operation_unavailable" => {
                     (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
                 }
@@ -54,6 +55,17 @@ pub(crate) fn reply(result: Result<Value>) -> Response {
 
 async fn read(State(store): State<Store>, headers: HeaderMap) -> Response {
     reply(async { invoke(&store, Request::Read(authority(&headers)?)).await }.await)
+}
+
+/// The fallback chains with what each hop last did, for whoever may read the management document.
+async fn fallbacks(State(store): State<Store>, headers: HeaderMap) -> Response {
+    reply(
+        async {
+            invoke(&store, Request::Read(authority(&headers)?)).await?;
+            super::fallbacks(&store).await
+        }
+        .await,
+    )
 }
 
 async fn apply(
@@ -92,6 +104,7 @@ async fn discover(
 pub(crate) fn router(store: Store) -> Router {
     Router::new()
         .route("/admin/v1/models", get(read))
+        .route("/admin/v1/models/fallbacks", get(fallbacks))
         .route("/admin/v1/models/apply", post(apply))
         .route("/admin/v1/models/secrets", post(secret))
         .route("/admin/v1/models/test", post(test))

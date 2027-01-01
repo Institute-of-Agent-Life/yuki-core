@@ -1,11 +1,26 @@
-use super::{Action, Config};
-use crate::{Result, identity::new_id, ingress::admit, model::chat::Input, runtime::execution};
+use super::{Action, Config, quiet};
+use crate::{
+    Result,
+    identity::new_id,
+    ingress::{addressed, admit},
+    model::chat::Input,
+    runtime::execution,
+};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
 pub async fn window(conn: &mut SqliteConnection, entry: &str) -> Result<i64> {
     Ok(sqlx::query_scalar("INSERT INTO main_windows(conversation,generation) VALUES(?,1) ON CONFLICT(conversation) DO UPDATE SET conversation=excluded.conversation RETURNING generation")
         .bind(entry).fetch_one(conn).await?)
+}
+/// Whether a subtask begun under this run goes on though its conversation is closed (`effects::handed_on`).
+async fn goes_on(conn: &mut SqliteConnection, parent: Option<&str>) -> Result<bool> {
+    Ok(match parent {
+        Some(parent) => crate::runtime::effects::handed_on(conn, parent)
+            .await?
+            .is_some(),
+        None => false,
+    })
 }
 pub async fn operator(conn: &mut SqliteConnection, config: &Config, cmd: &Action) -> Result<Value> {
     if matches!(cmd,Action::Register{kind,..} if kind=="memory_extract")
@@ -32,7 +47,8 @@ pub async fn operator(conn: &mut SqliteConnection, config: &Config, cmd: &Action
                 return Err("Work and child bindings require an original parent".into());
             }
             if let Some(parent) = parent {
-                execution::eligible(conn, parent).await?;
+                // A worker under a paused Work is still told things; its run waits for the resume.
+                crate::runtime::effects::authorize_resume(conn, parent).await?;
                 let original: String =
                     sqlx::query_scalar("SELECT conversation FROM main_turns WHERE execution=?")
                         .bind(parent)
@@ -42,10 +58,12 @@ pub async fn operator(conn: &mut SqliteConnection, config: &Config, cmd: &Action
                     return Err("parent belongs to another conversation".into());
                 }
             }
+            let onward = kind == "child" && goes_on(conn, parent.as_deref()).await?;
             sqlx::query_scalar::<_, String>(
-                "SELECT id FROM entries WHERE id=? AND closed_at IS NULL",
+                "SELECT id FROM entries WHERE id=? AND (closed_at IS NULL OR ?)",
             )
             .bind(conversation)
+            .bind(onward)
             .fetch_one(&mut *conn)
             .await?;
             sqlx::query("INSERT INTO main_origins(ref,kind,conversation,parent) VALUES(?,?,?,?) ON CONFLICT(ref) DO NOTHING")
@@ -72,8 +90,15 @@ pub async fn operator(conn: &mut SqliteConnection, config: &Config, cmd: &Action
                 }
             }
             let canonical = serde_json::to_string(&input)?;
-            let row=sqlx::query("SELECT o.conversation,o.parent FROM main_origins o JOIN entries e ON e.id=o.conversation WHERE ref=? AND o.enabled AND e.closed_at IS NULL")
-                .bind(id).fetch_one(&mut *conn).await?;
+            let above: Option<String> = sqlx::query_scalar(
+                "SELECT parent FROM main_origins WHERE ref=? AND kind='child' AND parent IS NOT NULL",
+            )
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            let onward = goes_on(conn, above.as_deref()).await?;
+            let row=sqlx::query("SELECT o.conversation,o.parent FROM main_origins o JOIN entries e ON e.id=o.conversation WHERE ref=? AND o.enabled AND (e.closed_at IS NULL OR ?)")
+                .bind(id).bind(onward).fetch_one(&mut *conn).await?;
             if let Some(existing) = sqlx::query(
                 "SELECT execution,material FROM main_turns WHERE origin=? AND occurrence=?",
             )
@@ -102,7 +127,7 @@ pub async fn operator(conn: &mut SqliteConnection, config: &Config, cmd: &Action
             sqlx::query("INSERT INTO main_turns(execution,conversation,window,origin,occurrence,material,ready_after) VALUES(?,?,?,?,?,?,0)")
                 .bind(&exec).bind(entry).bind(generation).bind(id).bind(key).bind(canonical).execute(&mut *conn).await?;
             if let Some(parent) = row.try_get::<Option<String>, _>("parent")? {
-                execution::eligible(conn, &parent).await?;
+                crate::runtime::effects::authorize_resume(conn, &parent).await?;
                 sqlx::query("INSERT INTO budget_members(execution,root) SELECT ?,root FROM budget_members WHERE execution=?")
                     .bind(&exec).bind(&parent).execute(&mut *conn).await?;
                 sqlx::query("INSERT INTO main_dependencies(execution,event) SELECT ?,event FROM main_dependencies WHERE execution=?")
@@ -193,62 +218,134 @@ pub async fn admit_human(
     let row=sqlx::query("SELECT e.entry_id,e.raw_actor,e.envelope,c.scope FROM events e JOIN entries c ON c.id=e.entry_id WHERE e.id=? AND c.closed_at IS NULL")
         .bind(event).fetch_one(&mut *conn).await?;
     let (entry, actor): (String, String) = (row.try_get("entry_id")?, row.try_get("raw_actor")?);
-    let text = human_text(row.try_get("envelope")?)?;
-    let generation = window(conn, &entry).await?;
-    // The ingress claim revalidates original actor and route after any concurrent assignment change.
-    let cmd = text.trim().to_ascii_lowercase();
-    if matches!(cmd.as_str(), "/ai new" | "/ai help") {
-        let proof = admit::claim(conn, event).await?;
-        let generation = if cmd == "/ai new" {
-            sqlx::query_scalar("UPDATE main_windows SET generation=generation+1 WHERE conversation=? RETURNING generation").bind(&entry).fetch_one(&mut *conn).await?
-        } else {
-            generation
-        };
-        sqlx::query("INSERT INTO main_controls(event,command,generation) VALUES(?,?,?)")
-            .bind(event)
-            .bind(cmd)
-            .bind(generation)
-            .execute(&mut *conn)
-            .await?;
-        sqlx::query("UPDATE executions SET state='completed' WHERE id=?")
-            .bind(proof["execution"].as_str())
-            .execute(conn)
-            .await?;
+    let envelope: String = row.try_get("envelope")?;
+    // The messages and the session commands of a conversation take effect in their order.
+    if crate::commands::stopping(conn, &entry, event).await? {
         return Ok(());
     }
-    if text
-        .split_whitespace()
-        .take(2)
-        .map(|s| s.to_ascii_lowercase())
-        .eq(["/ai", "compact"].into_iter().map(str::to_owned))
-    {
-        let focus = text
-            .trim()
-            .splitn(3, char::is_whitespace)
-            .nth(2)
-            .unwrap_or("")
-            .trim();
-        crate::context::compact_public::job::manual(conn, cfg, event, focus).await?;
-        return Ok(());
+    let over = crate::commands::over(conn, &entry, event).await?;
+    // Which of the session commands it is, when it was read as one.
+    let session = match serde_json::from_str(&envelope) {
+        Ok(frame) => {
+            let reading = crate::ingress::reading::of(conn, event, &frame).await?;
+            Some(reading.text).filter(|_| reading.session)
+        }
+        Err(_) => Some(human_text(&envelope)?),
+    };
+    let generation = window(conn, &entry).await?;
+    // The ingress claim revalidates original actor and route after any concurrent assignment change.
+    match session.as_deref().and_then(crate::commands::session) {
+        Some(crate::commands::Session::New) => {
+            let proof = admit::claim(conn, event).await?;
+            let execution = proof["execution"].as_str().ok_or("missing execution")?;
+            // A group's window is everyone's, so only an administrator resets it.
+            let permitted: bool = sqlx::query_scalar("SELECT ?1='private' OR EXISTS(SELECT 1 FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE p.id=?2 AND p.enabled AND r.enabled AND r.admin)")
+                .bind(row.try_get::<&str, _>("scope")?).bind(&actor).fetch_one(&mut *conn).await?;
+            if permitted {
+                let generation: i64 = sqlx::query_scalar("UPDATE main_windows SET generation=generation+1 WHERE conversation=? RETURNING generation")
+                    .bind(&entry).fetch_one(&mut *conn).await?;
+                sqlx::query(
+                    "INSERT INTO main_controls(event,command,generation) VALUES(?,'/ai new',?)",
+                )
+                .bind(event)
+                .bind(generation)
+                .execute(&mut *conn)
+                .await?;
+                crate::commands::wishes::leave(conn, &entry, generation).await?;
+                crate::work::management::stop_open(
+                    conn,
+                    &entry,
+                    Some(event),
+                    &format!("chat-new:{event}"),
+                )
+                .await?;
+            }
+            let text = if permitted {
+                "已为当前会话开始新的历史窗口；永久聊天账本和长期记忆仍然保留。"
+            } else {
+                crate::commands::GROUP_SESSION
+            };
+            crate::commands::reply(conn, event, execution, &actor, text).await?;
+            sqlx::query("UPDATE executions SET state='completed' WHERE id=?")
+                .bind(execution)
+                .execute(conn)
+                .await?;
+            return Ok(());
+        }
+        _ if over => {
+            admit::claim(conn, event).await?;
+            sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE source=?")
+                .bind(event)
+                .execute(conn)
+                .await?;
+            return Ok(());
+        }
+        Some(crate::commands::Session::Compact(focus)) => {
+            crate::context::compact_public::job::manual(conn, cfg, event, &focus).await?;
+            return Ok(());
+        }
+        None => {}
     }
     if crate::work::wait::route_event(conn, event).await? {
         return Ok(());
     }
-    let previous=sqlx::query("SELECT x.id,x.state,x.work_id,t.ready_after,
-      EXISTS(SELECT 1 FROM operations WHERE namespace=x.id AND state!='intent') OR EXISTS(SELECT 1 FROM model_requests r JOIN activations a ON a.id=r.activation JOIN model_attempts p ON p.logical=r.id WHERE a.execution=x.id AND r.native_tools) AS crossed
+    let group = row.try_get::<&str, _>("scope")? == "group";
+    if !group {
+        super::watchdog::supersede(conn, &entry).await?;
+    }
+    let quiet = crate::settings::stored::of_entry(conn, &entry)
+        .await?
+        .conversation
+        .quiet_ms;
+    let waits = (group && quiet > 0).then_some(quiet);
+    let asked = group && addressed::stored(conn, &envelope).await?;
+    if waits.is_some() {
+        // Found meant for Yuki only after a later message began to wait: that one speaks for the group's talk.
+        if !asked && quiet::passed(conn, &entry, event).await? {
+            admit::claim(conn, event).await?;
+            sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE source=?")
+                .bind(event)
+                .execute(conn)
+                .await?;
+            return Ok(());
+        }
+        quiet::supersede(conn, &entry, &actor).await?;
+    }
+    let previous = format!("SELECT x.id,x.state,x.work_id,t.ready_after,{} AS crossed
       FROM main_turns t JOIN executions x ON x.id=t.execution WHERE x.original_actor=? AND t.conversation=? AND t.window=?
-        AND x.state IN ('pending','running') AND NOT x.cancelled ORDER BY t.rowid DESC LIMIT 1")
-        .bind(&actor).bind(&entry).bind(generation).fetch_optional(&mut *conn).await?;
+        AND x.state IN ('pending','running') AND NOT x.cancelled
+        AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id) ORDER BY t.rowid DESC LIMIT 1", quiet::CROSSED);
+    let previous = sqlx::query(&previous)
+        .bind(&actor)
+        .bind(&entry)
+        .bind(generation)
+        .fetch_optional(&mut *conn)
+        .await?;
     let mut target = None;
     if let Some(p) = previous {
         let id: String = p.try_get("id")?;
         let state: String = p.try_get("state")?;
         if state == "pending" && now <= p.try_get::<i64, _>("ready_after")? {
             target = Some(id);
-        } else if state == "running" && row.try_get::<String, _>("scope")? == "private" {
+        } else if state == "running"
+            && asked
+            && p.try_get::<Option<String>, _>("work_id")?.is_some()
+        {
+            // In a group a person speaks into their own running Work by speaking to the Bot (upstream
+            // `stage_work_input`). Open talk joins a turn where it next asks the model: `observed::join`.
+            target = Some(id);
+        } else if state == "running" && !group {
             if p.try_get::<Option<String>, _>("work_id")?.is_some()
                 || p.try_get::<bool, _>("crossed")?
             {
+                // A Work waiting out an outage is asked at once when its person says something.
+                sqlx::query(
+                    "UPDATE main_turns SET ready_after=min(ready_after,?) WHERE execution=?",
+                )
+                .bind(now)
+                .bind(&id)
+                .execute(&mut *conn)
+                .await?;
                 target = Some(id);
             } else {
                 sqlx::query("UPDATE executions SET cancelled=1,state='held' WHERE id=?")
@@ -258,6 +355,7 @@ pub async fn admit_human(
             }
         }
     }
+    let fresh = target.is_none();
     let target = if let Some(target) = target {
         // A batched event is still authorized independently. No separate execution is minted.
         admit::validate_claim(conn, event).await?;
@@ -284,6 +382,9 @@ pub async fn admit_human(
         .await?;
         exec.to_string()
     };
+    if let Some(pause) = waits {
+        quiet::wait(conn, &target, fresh, asked, now + pause, now + cfg.merge_ms).await?;
+    }
     sqlx::query("INSERT INTO main_inputs(event,execution) VALUES(?,?)")
         .bind(event)
         .bind(&target)
@@ -292,7 +393,8 @@ pub async fn admit_human(
     sqlx::query("INSERT INTO main_dependencies(execution,event) VALUES(?,?)")
         .bind(&target)
         .bind(event)
-        .execute(conn)
+        .execute(&mut *conn)
         .await?;
-    Ok(())
+    // The message has its own turn, and a Work that waits for one sees it.
+    crate::work::wait::deliver(conn, event).await
 }

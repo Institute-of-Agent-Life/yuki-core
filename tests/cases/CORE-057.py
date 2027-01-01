@@ -111,6 +111,23 @@ CREATE TABLE original_effects(id INTEGER PRIMARY KEY,state TEXT,body TEXT);INSER
     f=make('existing-sections',{'WEB_MODE':'both','TAVILY_API_KEY':'synthetic-tavily','VISION_ENABLED':True},extra='\n[search]\nmode="disabled"\n[vision]\nenabled=false\n')
     run_import(f);doc=tomllib.loads((f['out']/'model_profiles.toml').read_text())
     ctx.equal('present disabled sections never replaced by environment',[doc['search']['mode'],doc['vision']['enabled']],['disabled',False])
+    # 4.2.1 has four routes at 0187. It ignores a deleted task's route, however real the profile it still names.
+    for version in ['0157','0187']:
+        f=make('schema-'+version,overrides=[('llm.max_output_tokens',777)])
+        text=f['profile'].read_text().replace('memory_extraction="main"\n','memory_extraction="retired"\n').replace('utility_structured="main"\n','')
+        text+='conversation_compaction="retired"\n[profiles.retired]\n'+text.split('[profiles.main]\n')[1].split('[profiles.main.headers]')[0].replace('fixture-model','given-up-model')+'[fallbacks]\nmemory_extraction=["main"]\n'
+        f['profile'].write_text(text);f['command'][-2]=str(revision(f['profile'].read_bytes(),f['secret'].read_bytes()))
+        with closing(sqlite3.connect(f['db'])) as db:db.execute('UPDATE alembic_version SET version_num=?',(version,));db.commit()
+        before=source_bytes(f);result=run_import(f);doc=tomllib.loads((f['out']/'model_profiles.toml').read_text())
+        ctx.equal('schema '+version+' is imported in this Host\'s six routes',sorted(doc['routes']),['chat_agent','memory_dream','memory_extraction','memory_self_reflection','plugin_agent_session','utility_structured'])
+        ctx.equal('a model given up in '+version+' is not called again',['retired' in doc['routes'].values(),doc.get('fallbacks',{})],[False,{}])
+        ctx.equal('the report names the schema '+version,[result['database_snapshot']['schema'],result['sqlite_build']['legacy_schema_version']],[version,version])
+        ctx.equal('the files of '+version+' stay as they were',source_bytes(f),before)
+        ctx.equal('the import of '+version+' replays',run_import(f,resume=True),result)
+    for version in ['0155','0188','187']:
+        f=make('schema-'+version)
+        with closing(sqlite3.connect(f['db'])) as db:db.execute('UPDATE alembic_version SET version_num=?',(version,));db.commit()
+        run_import(f,ok=False);ctx.check('schema '+version+' is refused before any write',not f['out'].exists())
     for name,overrides in [('scoped',[('llm.temperature',0.7,'group')]),('invalid',[('llm.max_output_tokens',0)])]:
         f=make(name,overrides=overrides);before=source_bytes(f);old=rows(f);run_import(f,ok=False)
         ctx.check('refusal creates no partial bundle',not f['out'].exists());ctx.equal('refusal preserves original rows',rows(f),old);ctx.equal('refusal preserves files',source_bytes(f),before)

@@ -122,7 +122,21 @@ pub(super) async fn parts(db: &mut SqliteConnection, event: i64) -> Result<Vec<V
     let rows =
         sqlx::query("SELECT * FROM personal_artifact_references WHERE event=? ORDER BY part_index")
             .bind(event)
-            .fetch_all(db)
+            .fetch_all(&mut *db)
             .await?;
-    Ok(rows.iter().map(|r|json!({"attachment_index":0,"segment_index":r.get::<i64,_>("part_index"),"artifact_id":r.get::<String,_>("id"),"version":r.get::<String,_>("digest"),"filename":r.get::<String,_>("filename"),"name":r.get::<String,_>("filename"),"mime_type":r.get::<String,_>("mime"),"size":r.get::<i64,_>("size"),"kind":r.get::<String,_>("kind")})).collect())
+    // The App draws a sticker without a frame, whichever platform it was sent on.
+    let sticker: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM personal_live_deliveries d WHERE d.event=? AND (json_type(d.body,'$.sticker')='object'
+           OR EXISTS(SELECT 1 FROM json_each(d.body,'$.message') m WHERE json_extract(m.value,'$.type')='image'
+             AND json_extract(m.value,'$.data.sub_type')=1)))",
+    )
+    .bind(event)
+    .fetch_one(db)
+    .await?;
+    Ok(rows.iter().map(|r|{let mut item=json!({"attachment_index":0,"segment_index":r.get::<i64,_>("part_index"),"artifact_id":r.get::<String,_>("id"),"version":r.get::<String,_>("digest"),"filename":r.get::<String,_>("filename"),"name":r.get::<String,_>("filename"),"mime_type":r.get::<String,_>("mime"),"size":r.get::<i64,_>("size"),"kind":r.get::<String,_>("kind")});
+        if sticker {
+            item["sticker"] = json!(true);
+        }
+        item
+    }).collect())
 }

@@ -30,17 +30,26 @@ impl Measure {
         }
     }
     pub(crate) fn due(self, cfg: &Config, tokens: u64) -> bool {
+        if let Some(set) = crate::settings::get().context.compact_trigger {
+            return self.delta(tokens) >= set;
+        }
         // Older explicitly configured installations use a local-only watermark.
         if let Some(legacy) = cfg.compact_soft_tokens {
             return tokens >= legacy;
         }
-        self.delta(tokens) >= cfg.compact_trigger_tokens.unwrap_or(96_000)
+        self.delta(tokens) >= trigger(cfg)
     }
 }
+fn trigger(cfg: &Config) -> u64 {
+    crate::settings::get()
+        .context
+        .compact_trigger
+        .or(cfg.compact_trigger_tokens)
+        .unwrap_or(96_000)
+}
 pub(crate) fn watermark(cfg: &Config) -> Option<u64> {
-    cfg.compact_soft_tokens
-        .is_none()
-        .then_some(cfg.compact_trigger_tokens.unwrap_or(96_000))
+    let set = crate::settings::get().context.compact_trigger.is_some();
+    (set || cfg.compact_soft_tokens.is_none()).then(|| trigger(cfg))
 }
 
 #[cfg(test)]

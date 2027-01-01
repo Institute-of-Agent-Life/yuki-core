@@ -2,21 +2,45 @@ pub(crate) mod profile;
 mod writer;
 use crate::{
     Result,
+    operator::config::Authority,
     store::{Mutation, Store},
 };
 use profile::Profile;
 pub use profile::{Config, Mode};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::{sync::Arc, time::Duration};
+use std::sync::{Arc, LazyLock};
+use tokio::sync::Semaphore;
 
 /// How much of a refused embedding response is read for its error and usage.
 const REFUSAL_BYTES: usize = 64 * 1024;
+
+/// MEMORY_EMBEDDING_HTTP_CONCURRENCY, for every embedding request of this process.
+static REQUESTS: LazyLock<Option<Semaphore>> = LazyLock::new(|| {
+    crate::settings::get()
+        .embedding
+        .http_concurrency
+        .map(Semaphore::new)
+});
+
+fn client() -> Result<reqwest::Client> {
+    Ok(crate::https::client()?
+        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
+        .timeout(crate::settings::get().embedding.request_timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
 
 pub struct Engine {
     pub(super) profile: Arc<Profile>,
     client: reqwest::Client,
     query_locks: [tokio::sync::Mutex<()>; 32],
+}
+impl Engine {
+    /// The profile the stored vectors belong to.
+    pub(crate) fn identity(&self) -> String {
+        self.profile.identity()
+    }
 }
 pub enum Outcome {
     Ok(String),
@@ -34,6 +58,21 @@ pub enum Change {
     Dispatch(Arc<Profile>, String),
     Settle(Arc<Profile>, String, Outcome),
     Retry(String),
+    /// Something a person asked to be done with the stored vectors, once for each request.
+    Managed {
+        profile: Arc<Profile>,
+        authority: Authority,
+        request: String,
+        task: Task,
+    },
+}
+pub(crate) enum Task {
+    /// Ask again for what failed.
+    Retry,
+    /// Ask for every vector again.
+    Rebuild,
+    /// Drop the vectors of every profile that nothing uses.
+    Purge,
 }
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
@@ -45,11 +84,18 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         }
         Change::Dispatch(p, id) => writer::dispatch(conn, p, id).await,
         Change::Settle(p, id, out) => writer::settle(conn, p, id, out).await,
-        Change::Retry(profile) => {
-            let n=sqlx::query("UPDATE embedding_items SET state='released' WHERE state='missing' AND logical IN(SELECT logical FROM embedding_requests WHERE profile=? AND state IN('partial','failed'))").bind(profile).execute(conn).await?.rows_affected();
-            Ok(json!({"released_missing":n}))
-        }
+        Change::Retry(profile) => writer::retry(conn, profile).await,
+        Change::Managed {
+            profile,
+            authority,
+            request,
+            task,
+        } => writer::managed(conn, profile, authority, request, task).await,
     }
+}
+/// End the requests an erasure fenced, in the erasure's own transaction.
+pub(crate) async fn withdraw(conn: &mut SqliteConnection) -> Result<()> {
+    writer::withdraw(conn).await
 }
 async fn write(store: &Store, change: Change) -> Result<Value> {
     store.write(Mutation::Vector(Box::new(change))).await
@@ -73,8 +119,90 @@ pub async fn status(store: &Store) -> Result<Value> {
         json!({"mode":"hybrid","profile":profile,"dimension":engine.profile.dimensions,"total":total,"covered":covered,"missing":total-covered,"degraded":degraded,"usage":usage}),
     )
 }
+/// Whether facts still miss a vector because the service refused them. None without an embedding service.
+pub(crate) async fn failed(store: &Store) -> Result<Option<bool>> {
+    let Some(engine) = &store.vectors else {
+        return Ok(None);
+    };
+    let failed = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM embedding_items i JOIN embedding_requests j ON j.logical=i.logical
+          WHERE j.profile=? AND j.state='failed' AND i.state='missing')",
+    )
+    .bind(engine.profile.identity())
+    .fetch_one(store.readers())
+    .await?;
+    Ok(Some(failed))
+}
 pub async fn retry_missing(store: &Store) -> Result<Value> {
     write(store, Change::Retry(engine(store)?.profile.identity())).await
+}
+pub(crate) async fn manage(
+    store: &Store,
+    authority: Authority,
+    request: String,
+    task: Task,
+) -> Result<Value> {
+    let change = Change::Managed {
+        profile: engine(store)?.profile.clone(),
+        authority,
+        request,
+        task,
+    };
+    write(store, change).await
+}
+/// One real request for one vector, outside the ledger of vectors as a model's trial is outside the
+/// ledger of turns. What it finds is a category, never the provider's words.
+pub(crate) async fn doctor(store: &Store) -> Result<Value> {
+    let engine = engine(store)?;
+    let p = &engine.profile;
+    let failed = |category: &str| json!({"ok":false,"error_category":category});
+    let key = match (&p.credential, &p.credential_hash, &p.key_env) {
+        (Some(key), ..) => Some(key.as_str().to_owned()),
+        (None, Some(_), _) => return Ok(failed("configuration")),
+        (None, None, Some(name)) => match std::env::var(name) {
+            Ok(key) => Some(key),
+            Err(_) => return Ok(failed("configuration")),
+        },
+        (None, None, None) => None,
+    };
+    let _permit = match REQUESTS.as_ref() {
+        Some(requests) => Some(requests.acquire().await?),
+        None => None,
+    };
+    let text = "Fixed provider health check text.".to_owned();
+    let mut request = engine
+        .client
+        .post(p.endpoint())
+        .header("content-type", "application/json")
+        .body(p.wire(std::slice::from_ref(&text), true).to_string());
+    if let Some(key) = key {
+        request = request.bearer_auth(key);
+    }
+    use crate::model::profile_store::probe;
+    let mut response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => return Ok(failed(probe::transport_error(&error))),
+    };
+    let status = response.status().as_u16();
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= 2 * 1024 * 1024 - bytes.len() => {
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(Some(_)) => return Ok(failed("protocol")),
+            Ok(None) => break,
+            Err(error) => return Ok(failed(probe::transport_error(&error))),
+        }
+    }
+    if let Some(category) = probe::status_error(status, &bytes, false) {
+        return Ok(failed(category));
+    }
+    let answer: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    Ok(match p.rows(&answer, 1).remove(0) {
+        Some(vector) => json!({"ok":true,"dimensions":vector.len()}),
+        None => failed("protocol"),
+    })
 }
 pub async fn query(store: &Store, exec: &str, actor: &str, op: &str, text: &str) -> Result<Value> {
     let engine = engine(store)?;
@@ -100,12 +228,7 @@ async fn run(store: &Store, id: &str) -> Result<Value> {
     transport(store, &engine.profile, &engine.client, id).await
 }
 pub(crate) async fn run_scoped(store: &Store, profile: Arc<Profile>, id: &str) -> Result<Value> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
-        .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    transport(store, &profile, &client, id).await
+    transport(store, &profile, &client()?, id).await
 }
 async fn transport(
     store: &Store,
@@ -113,6 +236,18 @@ async fn transport(
     client: &reqwest::Client,
     id: &str,
 ) -> Result<Value> {
+    // A missing key and a wait come before the dispatch is recorded: a request given up here was never sent.
+    let key = if let Some(key) = &p.credential {
+        Some(key.as_str().to_owned())
+    } else if p.credential_hash.is_some() {
+        return Err("original_embedding_credentials_unavailable".into());
+    } else {
+        p.key_env.as_ref().map(std::env::var).transpose()?
+    };
+    let _permit = match REQUESTS.as_ref() {
+        Some(requests) => Some(requests.acquire().await?),
+        None => None,
+    };
     let next = write(store, Change::Dispatch(p.clone(), id.into())).await?;
     if next["dispatch_now"] != true {
         return Err("embedding attempt already dispatched; no duplicate call".into());
@@ -126,12 +261,8 @@ async fn transport(
                 .ok_or("missing original embedding request")?
                 .to_owned(),
         );
-    if let Some(key) = &p.credential {
-        req = req.bearer_auth(key.as_str());
-    } else if p.credential_hash.is_some() {
-        return Err("original_embedding_credentials_unavailable".into());
-    } else if let Some(key) = &p.key_env {
-        req = req.bearer_auth(std::env::var(key)?);
+    if let Some(key) = key {
+        req = req.bearer_auth(key);
     }
     let outcome = match req.send().await {
         Ok(mut r) if r.status().is_success() => {
@@ -184,34 +315,43 @@ pub async fn start(store: &mut Store, cfg: Config) -> Result<Option<tokio::task:
         return Ok(None);
     };
     let profile = Arc::new(profile);
-    let client = reqwest::Client::builder()
-        .connect_timeout(crate::model::chain::CONNECT_TIMEOUT)
-        .timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let client = client()?;
     write(store, Change::Init).await?;
     store.vectors = Some(Arc::new(Engine {
         profile: profile.clone(),
         client,
         query_locks: std::array::from_fn(|_| tokio::sync::Mutex::new(())),
     }));
+    let settings = &crate::settings::get().embedding;
+    if !settings.worker {
+        return Ok(None);
+    }
     let store = store.clone();
     Ok(Some(tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_millis(300));
+        let mut tick = tokio::time::interval(settings.worker_interval);
         loop {
             tick.tick().await;
-            let step = async {
-                if writer::needs(&store, &profile).await? {
-                    let job = write(&store, Change::Documents(profile.clone())).await?;
-                    if let Some(id) = job["logical"].as_str() {
-                        run(&store, id).await?;
+            // Ready batches drain without waiting for the next poll; the first one that does not
+            // finish leaves the rest to it.
+            loop {
+                let step = async {
+                    if writer::needs(&store, &profile).await? {
+                        let job = write(&store, Change::Documents(profile.clone())).await?;
+                        if let Some(id) = job["logical"].as_str() {
+                            return Ok(run(&store, id).await?["state"] == "done");
+                        }
+                    }
+                    Ok::<bool, Box<dyn std::error::Error + Send + Sync>>(false)
+                }
+                .await;
+                match step {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) => {
+                        eprintln!("Embedding worker: {e}");
+                        break;
                     }
                 }
-                Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
-            }
-            .await;
-            if let Err(e) = step {
-                eprintln!("Embedding worker: {e}");
             }
         }
     })))

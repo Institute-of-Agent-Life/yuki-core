@@ -34,7 +34,7 @@ DOCKERFILE = "deploy/core.Dockerfile"
 CONTEXT_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "build.rs", "LICENSE", "NOTICE", DOCKERFILE,
                  ".dockerignore", "character/SOUL.md", "config/qq_face_map.json"}
 CONTEXT_FOLDERS = ("src/", "migrations/", "build/", "native/opencc/", "native/vec1/", "sdk/rust/",
-                   "protocol/plugin/gateway/")
+                   "protocol/plugin/", "protocol/admin/", "protocol/baseline-v4/")
 # The Engine API version every request names. Docker 25 and later serve it, and at it /system/df answers
 # with the Images and BuildCache lists docker_bytes() reads; API 1.52 replaced them with summaries. A
 # daemon that cannot serve it answers 400, and the build is refused.

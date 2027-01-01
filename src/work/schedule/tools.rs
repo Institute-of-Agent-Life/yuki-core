@@ -1,9 +1,11 @@
 use super::clock::Trigger;
 use crate::{
     Result,
-    runtime::main::Config,
+    runtime::{acting, main::Config},
+    tools::contract::Refusal,
     work::tree::{Scope, tick},
 };
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
@@ -77,23 +79,63 @@ pub enum Request {
     },
 }
 
-async fn authorize(conn: &mut SqliteConnection, caller: &Scope, id: i64) -> Result<()> {
+/// The creator, their merged person and a current administrator may read and change a schedule; a turn has the rights
+/// of the person it acts for. The refusal
+/// says which of the two was asked, and what is still open (upstream #885).
+async fn authorize(
+    conn: &mut SqliteConnection,
+    caller: &Scope,
+    exec: &str,
+    id: i64,
+    reading: bool,
+) -> Result<()> {
+    let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM schedules WHERE id=?)")
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !known {
+        return Err("自动化任务不存在".into());
+    }
+    let person = acting::person(conn, exec).await?.map(|person| person.root);
     let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM schedules s LEFT JOIN persons owner ON owner.id=s.owner
-        LEFT JOIN persons p ON p.id=?1 LEFT JOIN persons root ON root.id=coalesce(p.current_root,p.id)
+        LEFT JOIN persons p ON p.id=coalesce(?3,?1) LEFT JOIN persons root ON root.id=coalesce(p.current_root,p.id)
         WHERE s.id=?2 AND (s.owner=?1 OR (p.enabled AND root.enabled AND (root.admin OR root.id=coalesce(owner.current_root,owner.id)))))")
-        .bind(&caller.principal).bind(id).fetch_one(conn).await?;
+        .bind(&caller.principal).bind(id).bind(person).fetch_one(conn).await?;
     if !allowed {
-        return Err("schedule owner or current administrator required".into());
+        let rest = if reading {
+            "完整定义和运行记录只对创建者或超级管理员开放；不带 id 的 get_schedules 仍可读取摘要"
+        } else {
+            "本次未改动任何安排"
+        };
+        return Err(Refusal::new(
+            "permission_denied",
+            format!("任务存在，但当前主体不是创建者或超级管理员；{rest}"),
+        )
+        .into());
     }
     Ok(())
 }
-async fn definition(conn: &mut SqliteConnection, id: i64) -> Result<Value> {
+/// A stored instant in the schedule's own zone.
+fn local(millis: i64, zone: &str) -> Result<String> {
+    let instant = DateTime::<Utc>::from_timestamp_millis(millis).ok_or("invalid instant")?;
+    let zone: chrono_tz::Tz = zone.parse()?;
+    Ok(instant.with_timezone(&zone).to_rfc3339())
+}
+/// The label shown for a schedule nobody named. Its goal is never shown in its place.
+pub(crate) fn label(id: i64, name: Option<String>) -> String {
+    name.unwrap_or_else(|| format!("自动化 #{id}"))
+}
+pub(crate) async fn definition(conn: &mut SqliteConnection, id: i64) -> Result<Value> {
     let r=sqlx::query("SELECT s.*,v.goal,v.name,v.trigger_json,v.zone FROM schedules s JOIN schedule_versions v ON v.schedule=s.id AND v.version=s.version WHERE s.id=? AND v.goal IS NOT NULL")
         .bind(id).fetch_one(conn).await?;
+    let trigger: Trigger = serde_json::from_str(r.get("trigger_json"))?;
+    let zone = trigger.zone(r.get("zone"));
+    let due: Option<i64> = r.get("next_due");
     Ok(
         json!({"id":id,"owner":r.get::<String,_>("owner"),"name":r.get::<Option<String>,_>("name"),"goal":r.get::<String,_>("goal"),
-      "trigger":serde_json::from_str::<Value>(r.get("trigger_json"))?,"timezone":r.get::<String,_>("zone"),"version":r.get::<i64,_>("version"),"status":r.get::<String,_>("status"),
-      "run_count":r.get::<i64,_>("run_count"),"max_runs":r.get::<Option<i64>,_>("max_runs"),"next_due_utc_ms":r.get::<Option<i64>,_>("next_due")}),
+      "trigger":serde_json::from_str::<Value>(r.get("trigger_json"))?,"timezone":zone,"version":r.get::<i64,_>("version"),"status":r.get::<String,_>("status"),
+      "run_count":r.get::<i64,_>("run_count"),"max_runs":r.get::<Option<i64>,_>("max_runs"),"next_due_utc_ms":due,
+      "next_run_at":due.map(|due|local(due,zone)).transpose()?}),
     )
 }
 async fn evidence(conn: &mut SqliteConnection, id: i64, version: i64, exec: &str) -> Result<()> {
@@ -145,6 +187,9 @@ async fn create(
     task: Task,
     now: i64,
 ) -> Result<Value> {
+    if !crate::settings::get().automation.enabled {
+        return Err(Refusal::new("automation_disabled", "自动化功能当前未启用").into());
+    }
     let source:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM persons WHERE id=?1 AND enabled) OR EXISTS(SELECT 1 FROM main_origins WHERE ref=?1 AND kind='self' AND enabled)")
         .bind(&scope.principal).fetch_one(&mut *conn).await?;
     if !source {
@@ -175,8 +220,8 @@ async fn create(
     } else {
         None
     };
-    let id:i64=sqlx::query_scalar("INSERT INTO schedules(owner,creator_execution,entry,status,next_due,max_runs,self_receiver) VALUES(?,?,?,'active',?,?,?) RETURNING id")
-        .bind(&scope.principal).bind(exec).bind(&scope.entry).bind(due).bind(max_runs(task.max_runs.clone().or(None))?).bind(stage).fetch_one(&mut *conn).await?;
+    let id:i64=sqlx::query_scalar("INSERT INTO schedules(owner,creator_execution,entry,status,next_due,max_runs,self_receiver,created) VALUES(?,?,?,'active',?,?,?,?) RETURNING id")
+        .bind(&scope.principal).bind(exec).bind(&scope.entry).bind(due).bind(max_runs(task.max_runs.clone().or(None))?).bind(stage).bind(now).fetch_one(&mut *conn).await?;
     let version = Version {
         goal,
         name: name.as_deref(),
@@ -196,7 +241,7 @@ async fn update(
 ) -> Result<Value> {
     let current = definition(conn, id).await?;
     if matches!(current["status"].as_str(), Some("cancelled" | "completed")) {
-        return Err("terminal schedule".into());
+        return Err("该任务已经结束，不能更新".into());
     }
     let zone = current["timezone"]
         .as_str()
@@ -259,26 +304,90 @@ async fn list(
     let (limit, offset) = page(limit, cursor)?;
     let rows=sqlx::query("SELECT s.id,v.name,s.status,s.next_due FROM schedules s JOIN schedule_versions v ON v.schedule=s.id AND v.version=s.version ORDER BY s.id LIMIT ?1 OFFSET ?2")
         .bind(limit+1).bind(offset).fetch_all(conn).await?;
-    let items:Vec<_>=rows.iter().take(limit as usize).map(|r|json!({"id":r.get::<i64,_>("id"),"name":r.get::<Option<String>,_>("name"),"status":r.get::<String,_>("status"),"next_due_utc_ms":r.get::<Option<i64>,_>("next_due")})).collect();
+    let items:Vec<_>=rows.iter().take(limit as usize).map(|r|json!({"id":r.get::<i64,_>("id"),"name":label(r.get("id"),r.get("name")),"status":r.get::<String,_>("status"),"next_due_utc_ms":r.get::<Option<i64>,_>("next_due")})).collect();
     Ok(
         json!({"schedules":items,"next_cursor":(rows.len()>limit as usize).then(||(i64::from(offset)+limit).to_string())}),
     )
 }
-async fn history(
+pub(crate) async fn history(
     conn: &mut SqliteConnection,
     id: i64,
     limit: Option<i64>,
     cursor: Option<&str>,
 ) -> Result<Value> {
     let (limit, offset) = page(limit, cursor)?;
-    let rows=sqlx::query("SELECT o.*,v.goal FROM schedule_occurrences o JOIN schedule_versions v ON v.schedule=o.schedule AND v.version=o.version WHERE o.schedule=? ORDER BY o.id DESC LIMIT ? OFFSET ?")
-        .bind(id).bind(limit+1).bind(offset).fetch_all(conn).await?;
-    let runs:Vec<_>=rows.iter().take(limit as usize).map(|r|json!({"execution":r.get::<String,_>("execution"),"version":r.get::<i64,_>("version"),"planned_utc_ms":r.get::<i64,_>("planned_utc"),"definition":r.get::<Option<String>,_>("goal"),"owner":r.get::<String,_>("owner"),"status":r.get::<String,_>("status"),"work":r.get::<Option<String>,_>("work"),"diagnostic":r.get::<Option<String>,_>("diagnostic")})).collect();
+    let rows=sqlx::query("SELECT o.*,v.goal,v.name,v.trigger_json,v.zone FROM schedule_occurrences o JOIN schedule_versions v ON v.schedule=o.schedule AND v.version=o.version WHERE o.schedule=? ORDER BY o.id DESC LIMIT ? OFFSET ?")
+        .bind(id).bind(limit+1).bind(offset).fetch_all(&mut *conn).await?;
+    let more = rows.len() > limit as usize;
+    let mut runs = Vec::new();
+    for r in rows.into_iter().take(limit as usize) {
+        let execution: String = r.try_get("execution")?;
+        let work: Option<String> = r.try_get("work")?;
+        let trigger: Trigger = serde_json::from_str(r.try_get("trigger_json")?)?;
+        let planned: i64 = r.try_get("planned_utc")?;
+        let sent = delivery(conn, &execution, work.as_deref()).await?;
+        let mut run = json!({"run_id":r.try_get::<i64,_>("id")?,"execution":execution,"version":r.try_get::<i64,_>("version")?,"planned_utc_ms":planned,
+            "scheduled_for":local(planned,trigger.zone(r.try_get("zone")?))?,"definition":r.try_get::<Option<String>,_>("goal")?,
+            "trigger":trigger,"owner":r.try_get::<String,_>("owner")?,"status":r.try_get::<String,_>("status")?,
+            "delivery":sent});
+        for (key, value) in [
+            ("name", r.try_get("name")?),
+            ("work", work),
+            ("diagnostic", r.try_get("diagnostic")?),
+        ] {
+            if let Some(value) = value {
+                run[key] = json!(value);
+            }
+        }
+        runs.push(run);
+    }
+    Ok(json!({"runs":runs,"next_cursor":more.then(||(i64::from(offset)+limit).to_string())}))
+}
+/// What became of the messages of one run, its Work and that Work's subtasks, from the receipts of their
+/// parts. The run's own status stays apart: a run that succeeded can have sent a message nobody confirmed.
+async fn delivery(conn: &mut SqliteConnection, exec: &str, work: Option<&str>) -> Result<Value> {
+    let parts: Vec<(String, i64)> = sqlx::query_as(
+        "WITH RECURSIVE tree(id) AS(SELECT id FROM work_nodes WHERE id=?2
+           UNION SELECT w.id FROM work_nodes w JOIN tree t ON w.parent=t.id)
+         SELECT state,count(*) FROM social_parts WHERE namespace=?1
+           OR namespace IN(SELECT r.execution FROM work_runs r JOIN tree t ON t.id=r.work) GROUP BY state",
+    )
+    .bind(exec)
+    .bind(work)
+    .fetch_all(conn)
+    .await?;
+    let count = |states: &[&str]| -> i64 {
+        parts
+            .iter()
+            .filter(|(state, _)| states.contains(&state.as_str()))
+            .map(|(_, count)| count)
+            .sum()
+    };
     Ok(
-        json!({"runs":runs,"next_cursor":(rows.len()>limit as usize).then(||(i64::from(offset)+limit).to_string())}),
+        json!({"evidence":if parts.is_empty(){"no_send_recorded"}else{"source_linked_receipts"},
+        "confirmed_parts":count(&["confirmed"]),"failed_parts":count(&["failed"]),
+        "unconfirmed_parts":count(&["dispatched","unknown"]),"not_sent_parts":count(&["prepared"])}),
     )
 }
+/// One call. A refusal keeps its own code; anything else wrong with the request is an invalid argument.
 pub(crate) async fn action(
+    conn: &mut SqliteConnection,
+    cfg: &Config,
+    scope: &Scope,
+    exec: &str,
+    request: &Request,
+) -> Result<Value> {
+    perform(conn, cfg, scope, exec, request)
+        .await
+        .map_err(|error| {
+            if error.is::<Refusal>() || error.is::<sqlx::Error>() {
+                error
+            } else {
+                Refusal::new("invalid_arguments", error.to_string()).into()
+            }
+        })
+}
+async fn perform(
     conn: &mut SqliteConnection,
     cfg: &Config,
     scope: &Scope,
@@ -294,23 +403,37 @@ pub(crate) async fn action(
     let now = tick()?;
     match request.clone() {
         Request::List { limit, cursor } => list(conn, limit, cursor.as_deref()).await,
-        Request::Create(task) => create(conn, cfg, scope, exec, task, now).await,
+        Request::Create(task) => {
+            // What a private notice's turn makes is its recipient's; Yuki's own stays hers.
+            let recipient = acting::recipient(conn, exec).await?;
+            let scope = &Scope {
+                principal: recipient.map_or_else(|| scope.principal.clone(), |(person, _)| person),
+                entry: scope.entry.clone(),
+                work: scope.work.clone(),
+                child: scope.child,
+            };
+            create(conn, cfg, scope, exec, task, now).await
+        }
         Request::Get { id } => {
-            authorize(conn, scope, id).await?;
+            authorize(conn, scope, exec, id, true).await?;
             definition(conn, id).await
         }
         Request::History { id, limit, cursor } => {
-            authorize(conn, scope, id).await?;
+            authorize(conn, scope, exec, id, true).await?;
             history(conn, id, limit, cursor.as_deref()).await
         }
         Request::Update { id, task } => {
-            authorize(conn, scope, id).await?;
+            authorize(conn, scope, exec, id, false).await?;
             update(conn, id, exec, task, now).await
         }
         Request::Change { id, action } => {
-            authorize(conn, scope, id).await?;
+            authorize(conn, scope, exec, id, false).await?;
             let changed = state_change(conn, id, action, now).await?;
-            Ok(json!({"id":id,"changed":changed}))
+            let mut result = json!({"id":id,"changed":changed});
+            if changed && action == Action::RunNow {
+                result["status"] = json!("queued");
+            }
+            Ok(result)
         }
     }
 }
@@ -527,7 +650,8 @@ mod receiver_tests {
             let saved = definition(&mut conn, id).await?;
             if denied {
                 assert_eq!(saved["run_count"], 0);
-                assert_eq!(saved["status"], "blocked");
+                // Paused by a person, it stays so (upstream automation/repository.py finish_run).
+                assert_eq!(saved["status"], "paused");
             } else {
                 assert_eq!(saved["run_count"], 1);
                 assert_eq!(saved["status"], "completed");

@@ -1,7 +1,8 @@
 //! Original v4 query contract over the same canonical events exposed by personal clients.
+mod forwards;
 mod receipts;
 mod rows;
-use super::{Kind, Matcher, Mode, Order, Query, Scope, index, scope};
+use super::{Kind, Matcher, Mode, Order, Query, Scope, index, reach};
 use crate::{
     Result,
     history::Change,
@@ -79,6 +80,11 @@ fn date(raw: Option<&str>) -> Result<Option<DateTime<Utc>>> {
             .with_timezone(&Utc))
     })
     .transpose()
+}
+/// The first stored millisecond at or after a boundary: half-open bounds keep their meaning when the
+/// caller's clock is finer than the ledger's.
+fn boundary(t: DateTime<Utc>) -> i64 {
+    t.timestamp_millis() + i64::from(!t.timestamp_subsec_nanos().is_multiple_of(1_000_000))
 }
 impl Request {
     pub(crate) fn parse(args: &str) -> Result<Self> {
@@ -202,7 +208,7 @@ async fn sources(
         result.insert(
             id.into(),
             json!({"conversation_id":id,"platform":r.platform,"scope":r.scope,
-            "conversation_name":if r.private(){r.display_name.as_str()}else{""},
+            "conversation_name":r.display_name,
             "binding_id":r.binding,"presence_id":Value::Null,"thread_id":r.thread,
             "person_id":r.person,"space_id":r.space,"generation":generation}),
         );
@@ -259,6 +265,7 @@ async fn receipt(db: &mut SqliteConnection, q: &Request, s: &Scope) -> Result<Op
 }
 
 async fn select(db: &mut SqliteConnection, q: &Request, s: &Scope, cutoff: i64) -> Result<Value> {
+    let chat = &crate::settings::get().conversation;
     let mut receipt = receipt(db, q, s).await?;
     let mut sources = sources(db, q, s, receipt.as_ref()).await?;
     let mut matched = serde_json::Map::new();
@@ -284,8 +291,8 @@ async fn select(db: &mut SqliteConnection, q: &Request, s: &Scope, cutoff: i64) 
             &sources,
             cutoff,
             center,
-            q.before.unwrap_or(0),
-            q.after.unwrap_or(0),
+            q.before.or(chat.around).unwrap_or(0),
+            q.after.or(chat.around).unwrap_or(0),
         )
         .await?;
         extra.insert("center_event_id".into(), json!(center));
@@ -316,7 +323,7 @@ async fn select(db: &mut SqliteConnection, q: &Request, s: &Scope, cutoff: i64) 
             cutoff,
             rows::Page {
                 cursor: q.cursor,
-                limit: q.limit.unwrap_or(20),
+                limit: q.limit.or(chat.recent).unwrap_or(20),
                 desc: matches!(q.order, Order::Recent),
                 filters: true,
             },
@@ -443,8 +450,10 @@ fn strip(value: &mut Value) {
         _ => {}
     }
 }
+/// A merged forward is read through `hub` for a call that has a receipt; without one nothing is asked.
 pub async fn run(
     store: &Store,
+    hub: &crate::gateway::qq::Hub,
     exec: &str,
     actor: &str,
     q: Request,
@@ -459,10 +468,11 @@ pub async fn run(
         .await?;
     loop {
         let mut tx = store.readers().begin().await?;
-        let s = scope(&mut tx, exec, actor).await?;
+        let s = reach(&mut tx, exec, actor).await?;
         if let Some(key) = operation
-            && let Some(saved) = receipts::replay(&mut tx, exec, key, &canonical, &s).await?
+            && let Some(mut saved) = receipts::replay(&mut tx, exec, key, &canonical, &s).await?
         {
+            receipts::quoted_speech(&mut tx, &mut saved, None).await?;
             return Ok(saved);
         }
         let unread:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM history_items WHERE visible AND indexed!=revision AND id<=?)").bind(item_cutoff).fetch_one(&mut *tx).await?;
@@ -471,9 +481,13 @@ pub async fn run(
             index::prepare_batch(store, item_cutoff).await?;
             continue;
         }
-        let result = select(&mut tx, &q, &s, cutoff).await?;
+        let mut result = select(&mut tx, &q, &s, cutoff).await?;
         if let Some(key) = operation {
+            let asked = forwards::asked(&mut tx, &result).await?;
             drop(tx);
+            if let Some(asked) = asked {
+                forwards::read(store, hub, (exec, actor), asked, &mut result).await?;
+            }
             store
                 .write(Mutation::History(Box::new(Change::PublicAnchor {
                     exec: exec.into(),
@@ -484,11 +498,12 @@ pub async fn run(
                 })))
                 .await?;
         } else {
-            let mut result = result;
+            receipts::quoted_speech(&mut tx, &mut result, None).await?;
             strip(&mut result);
             return Ok(result);
         }
     }
 }
+pub(crate) use forwards::number;
 pub(crate) use receipts::anchor;
 pub(crate) use receipts::material;

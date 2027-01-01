@@ -53,7 +53,7 @@ async fn profile(db: &mut SqliteConnection) -> Result<Value> {
         .await?
         .ok_or_else(|| "character_unavailable".into())
 }
-async fn route(db: &mut SqliteConnection, who: &Principal) -> Result<Value> {
+pub(super) async fn route(db: &mut SqliteConnection, who: &Principal) -> Result<Value> {
     let row=sqlx::query("SELECT e.actor_stage,c.platform,r.enabled,v.revision FROM proactive_routes r JOIN proactive_versions v ON v.person=r.person JOIN entries e ON r.entry=e.id JOIN assignments a ON a.id=e.actor_stage JOIN accounts c ON c.id=a.account_id WHERE r.person=?").bind(&who.root).fetch_optional(db).await?;
     Ok(match row {
         Some(r) => {
@@ -74,22 +74,37 @@ async fn change_route(db: &mut SqliteConnection, who: &Principal, b: &Route) -> 
     if let Some(old) = op.previous(db).await? {
         return Ok(old);
     }
-    let rows=sqlx::query("SELECT e.id,r.person IS NOT NULL FROM assignments a JOIN persons p ON p.id=a.original_person AND p.enabled LEFT JOIN entries e ON e.actor_stage=a.id AND e.scope='private' AND e.closed_at IS NULL AND EXISTS(SELECT 1 FROM assignments bot WHERE bot.id=e.bot_stage AND bot.kind='self' AND bot.status='active') LEFT JOIN proactive_routes r ON r.entry=e.id AND r.person=?1 WHERE a.kind='person' AND a.status='active' AND a.id=?2 AND coalesce(p.current_root,p.id)=?1 ORDER BY 2 DESC LIMIT 2").bind(&who.root).bind(&b.binding_id).fetch_all(&mut *db).await?;
+    let entry = destination(db, who, &b.binding_id, Some(b.expected_revision)).await?;
+    select(db, who, &entry).await?;
+    let event = work::action_event(db, who, &b.request_id, kind).await?;
+    let result = route(db, who).await?;
+    op.record(db, event, result).await
+}
+/// The private conversation a binding of this person's is reached in.
+pub(super) async fn destination(
+    db: &mut SqliteConnection,
+    who: &Principal,
+    binding: &str,
+    expected: Option<u64>,
+) -> Result<String> {
+    let rows=sqlx::query("SELECT e.id,r.person IS NOT NULL FROM assignments a JOIN persons p ON p.id=a.original_person AND p.enabled LEFT JOIN entries e ON e.actor_stage=a.id AND e.scope='private' AND e.closed_at IS NULL AND EXISTS(SELECT 1 FROM assignments bot WHERE bot.id=e.bot_stage AND bot.kind='self' AND bot.status='active') LEFT JOIN proactive_routes r ON r.entry=e.id AND r.person=?1 WHERE a.kind='person' AND a.status='active' AND a.id=?2 AND coalesce(p.current_root,p.id)=?1 ORDER BY 2 DESC LIMIT 2").bind(&who.root).bind(binding).fetch_all(&mut *db).await?;
     let first = rows.first().ok_or("not_found")?;
-    if route(db, who).await?["revision"] != b.expected_revision {
+    if let Some(expected) = expected
+        && route(db, who).await?["revision"] != expected
+    {
         return Err("version_conflict".into());
     }
     if rows.len() > 1 && !first.get::<bool, _>(1) {
         return Err("precondition_failed".into());
     }
-    let entry = first
+    Ok(first
         .get::<Option<String>, _>(0)
-        .ok_or("precondition_failed")?;
+        .ok_or("precondition_failed")?)
+}
+pub(super) async fn select(db: &mut SqliteConnection, who: &Principal, entry: &str) -> Result<()> {
     let nonce = crate::identity::new_id(db).await?;
-    sqlx::query("INSERT INTO proactive_routes(person,entry,revision,enabled) VALUES(?,?,?,1) ON CONFLICT(person) DO UPDATE SET entry=excluded.entry,revision=excluded.revision,enabled=1").bind(&who.root).bind(entry).bind(nonce).execute(&mut *db).await?;
-    let event = work::action_event(db, who, &b.request_id, kind).await?;
-    let result = route(db, who).await?;
-    op.record(db, event, result).await
+    sqlx::query("INSERT INTO proactive_routes(person,entry,revision,enabled) VALUES(?,?,?,1) ON CONFLICT(person) DO UPDATE SET entry=excluded.entry,revision=excluded.revision,enabled=1").bind(&who.root).bind(entry).bind(nonce).execute(db).await?;
+    Ok(())
 }
 pub(super) async fn apply(db: &mut SqliteConnection, who: &Principal, a: &Action) -> Result<Value> {
     let Action::Avatar(body, image) = a else {
@@ -256,7 +271,7 @@ async fn activity(db: &mut SqliteConnection, who: &Principal, id: &str) -> Resul
     credentials::uuid(id)?;
     views::entry(db, who, id).await?;
     let latest:Option<(i64,String)>=sqlx::query_as("SELECT t.id,t.kind FROM control_trace_entries t JOIN executions x ON x.id=t.execution JOIN events e ON e.id=x.source WHERE e.entry_id=? AND t.expires>unixepoch() ORDER BY t.id DESC LIMIT 1").bind(id).fetch_optional(&mut *db).await?;
-    let rows:Vec<i64>=sqlx::query_scalar("SELECT t.created FROM control_trace_entries t JOIN executions x ON x.id=t.execution JOIN events e ON e.id=x.source WHERE e.entry_id=? AND x.state='running' AND NOT x.cancelled AND t.kind='execution' AND t.state='running' AND t.expires>unixepoch() GROUP BY x.id HAVING t.id=max(t.id) ORDER BY t.id").bind(id).fetch_all(&mut *db).await?;
+    let rows:Vec<i64>=sqlx::query_scalar("SELECT t.created FROM control_trace_entries t JOIN executions x ON x.id=t.execution JOIN events e ON e.id=x.source WHERE e.entry_id=? AND x.state='running' AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id) AND t.kind='execution' AND t.state='running' AND t.expires>unixepoch() GROUP BY x.id HAVING t.id=max(t.id) ORDER BY t.id").bind(id).fetch_all(&mut *db).await?;
     let mut sources = Vec::new();
     for start in rows {
         sources.push(
@@ -280,7 +295,7 @@ async fn status(
     screen: Value,
     control: Value,
 ) -> Result<Value> {
-    let live:Vec<String>=sqlx::query_scalar("SELECT DISTINCT e.id FROM entries e JOIN assignments a ON e.actor_stage=a.id JOIN persons p ON p.id=a.original_person AND p.enabled JOIN events v ON v.entry_id=e.id JOIN executions x ON x.source=v.id JOIN control_trace_entries t ON t.execution=x.id AND t.kind='execution' AND t.state='running' AND t.expires>unixepoch() WHERE e.scope='private' AND e.closed_at IS NULL AND coalesce(p.current_root,p.id)=? AND x.state='running' AND NOT x.cancelled ORDER BY e.id").bind(&who.root).fetch_all(&mut *db).await?;
+    let live:Vec<String>=sqlx::query_scalar("SELECT DISTINCT e.id FROM entries e JOIN assignments a ON e.actor_stage=a.id JOIN persons p ON p.id=a.original_person AND p.enabled JOIN events v ON v.entry_id=e.id JOIN executions x ON x.source=v.id JOIN control_trace_entries t ON t.execution=x.id AND t.kind='execution' AND t.state='running' AND t.expires>unixepoch() WHERE e.scope='private' AND e.closed_at IS NULL AND coalesce(p.current_root,p.id)=? AND x.state='running' AND NOT x.cancelled AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id) ORDER BY e.id").bind(&who.root).fetch_all(&mut *db).await?;
     let rows:Vec<(String,i64,i64)>=sqlx::query_as("SELECT w.status,count(*),sum(w.updated >= (unixepoch()-86400)*1000) FROM work_nodes w JOIN persons p ON p.id=w.principal AND p.enabled JOIN entries e ON e.id=w.entry AND e.closed_at IS NULL WHERE coalesce(p.current_root,p.id)=? AND w.goal IS NOT NULL AND w.parent IS NULL AND NOT EXISTS(SELECT 1 FROM work_sources s JOIN invalidated_sources i ON i.source=s.event WHERE s.work=w.id) GROUP BY w.status").bind(&who.root).fetch_all(&mut *db).await?;
     let mut works = json!({"failed_recent":0});
     for (state, n, recent) in rows {

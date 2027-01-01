@@ -1,3 +1,4 @@
+use super::native_content::Members;
 use crate::{Result, tools::contract::Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,6 +31,14 @@ pub struct File {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
+/// One OneBot message, sent whole, and what else the raw action that said it carried.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Native {
+    pub message: Vec<Value>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub params: serde_json::Map<String, Value>,
+}
 /// One send, as its operation stores it: a contract-41 send call, or one part of a notification.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,8 +53,14 @@ pub struct Message {
     pub as_file: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sticker: Option<Emoji>,
+    /// The Host's own send of the picture it chose for an earlier send's `sticker`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_sticker: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<i64>,
+    /// What a plugin says to QQ as it is, segment by segment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onebot: Option<Native>,
     /// A v63 call named the kind its attachment binding was authorized as; another kind is
     /// refused, as v63 refused it.
     #[serde(skip)]
@@ -81,7 +96,9 @@ impl V63Message {
             file,
             as_file: self.attachment_kind.as_deref() == Some("file"),
             sticker: self.emoji,
+            is_sticker: false,
             reply_to: self.reply_to_event_id,
+            onebot: None,
             authorized_kind: self.attachment_kind,
         })
     }
@@ -167,21 +184,42 @@ impl Message {
         payload: &str,
     ) -> Result<Self> {
         let mut msg = Self::read(payload)?;
+        // Native segments are accepted only from the host's authorized plugin send.
+        if msg.onebot.is_some() {
+            let authorized: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM plugin_sends p JOIN operations o
+                 ON o.namespace=p.execution AND o.operation_id=p.operation
+                 WHERE p.execution=? AND p.operation=? AND o.payload=? AND o.target='send')",
+            )
+            .bind(exec)
+            .bind(op)
+            .bind(payload)
+            .fetch_one(&mut *conn)
+            .await?;
+            if !authorized {
+                return Err("native message requires a plugin send".into());
+            }
+        }
         if let Some(file) = &mut msg.file
-            && file.device.is_none()
-            && let Some(path) = file.path.take()
+            && let Some(path) = &file.path
         {
             let version: Option<String> = sqlx::query_scalar(
                 "SELECT id FROM media_versions WHERE execution=? AND operation=? AND basis=? AND digest IS NOT NULL",
             )
             .bind(exec)
             .bind(op)
-            .bind(crate::media::path_basis(&path))
+            .bind(crate::media::path_basis(path, file.device.as_deref()))
             .fetch_optional(&mut *conn)
             .await?;
-            file.artifact_id = Some(version.ok_or_else(|| {
-                crate::tools::contract::Refusal::new("file_unavailable", "这个文件没有冻结，未发送")
-            })?);
+            if version.is_some() {
+                (file.artifact_id, file.path, file.device) = (version, None, None);
+            } else if file.device.is_none() {
+                return Err(crate::tools::contract::Refusal::new(
+                    "file_unavailable",
+                    "这个文件没有冻结，未发送",
+                )
+                .into());
+            }
         }
         msg.validate()?;
         Ok(msg)
@@ -190,8 +228,8 @@ impl Message {
         if let Some(file) = &self.file
             && (file.path.is_some() || file.device.is_some())
         {
-            // A path is delivered only as the version frozen from it; a computer's path has no
-            // file bridge here.
+            // A path is delivered only as the version frozen from it, and one on a computer that is
+            // not this person's never is.
             return Err(crate::tools::contract::Refusal::new(
                 "not_supported",
                 "按电脑路径发送文件在本部署尚不可用，未发送",
@@ -209,7 +247,10 @@ impl Message {
                 .as_ref()
                 .is_some_and(|m| m.goal.trim().is_empty())
             || self.sticker.is_some() && artifact.is_some()
-            || self.text.trim().is_empty() && artifact.is_none() && self.sticker.is_none()
+            || self.text.trim().is_empty()
+                && artifact.is_none()
+                && self.sticker.is_none()
+                && self.onebot.is_none()
         {
             return Err("invalid social message".into());
         }
@@ -250,133 +291,104 @@ pub fn outbound_text(raw: &str) -> String {
         .into()
 }
 
-struct Candidate {
-    account: String,
-    native: String,
-    name: String,
-}
-
-async fn candidates(
-    conn: &mut SqliteConnection,
-    entry: &str,
-    text: &str,
-) -> Result<Vec<Candidate>> {
-    let mut names = BTreeSet::new();
-    let mut ids = BTreeSet::new();
-    for (_, tail) in text.match_indices('@').map(|(i, _)| (i, &text[i + 1..])) {
-        if let Some(id) = tail
-            .strip_prefix("{account:")
-            .and_then(|s| s.split_once('}').map(|p| p.0))
-        {
-            ids.insert(id);
-        }
-        let mut name = String::new();
-        for c in tail
-            .trim_start_matches([' ', '\t'])
-            .chars()
-            .take(64)
-            .take_while(|c| *c != '\n' && *c != '\r')
-        {
-            name.push(c);
-            names.insert(name.clone());
-        }
-    }
-    if names.is_empty() && ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows=sqlx::query("WITH matches AS(SELECT n.account,a.native,n.name,n.occurred,n.source,row_number() OVER(PARTITION BY n.account,n.name ORDER BY n.occurred DESC,n.source DESC) AS recent
-        FROM qq_social_names n JOIN accounts a ON a.id=n.account JOIN events e ON e.id=n.source LEFT JOIN assignments stage ON stage.id=e.actor_stage
-        WHERE n.entry=? AND (n.name IN(SELECT value FROM json_each(?)) OR n.account IN(SELECT value FROM json_each(?)))
-        AND (e.actor_stage IS NULL OR stage.status='active')) SELECT account,native,name FROM matches WHERE recent=1 ORDER BY occurred DESC,source DESC,account")
-        .bind(entry).bind(serde_json::to_string(&names)?).bind(serde_json::to_string(&ids)?).fetch_all(conn).await?;
-    rows.into_iter()
-        .map(|r| {
-            Ok(Candidate {
-                account: r.try_get("account")?,
-                native: r.try_get("native")?,
-                name: r.try_get("name")?,
-            })
-        })
-        .collect()
-}
-
 fn text_segment(text: &str) -> Value {
     json!({"type":"text","data":{"text":text}})
 }
-/// A name never selects the sending account itself; an explicit `{account:UUID}` still does.
-fn mentions(line: &str, candidates: &[Candidate], sender: Option<&str>) -> Vec<Value> {
-    let mut segments = Vec::new();
-    let mut literal = String::new();
-    let mut offset = 0;
-    while let Some(at) = line[offset..].find('@').map(|n| n + offset) {
-        literal.push_str(&line[offset..at]);
-        let tail = &line[at + 1..];
-        let word = line[..at]
-            .rsplit(char::is_whitespace)
-            .next()
-            .unwrap_or_default();
-        let suffix = tail.split_whitespace().next().unwrap_or_default();
-        if literal.ends_with('\\') {
-            literal.pop();
-            literal.push('@');
-            offset = at + 1;
-            continue;
-        }
-        if word.contains("://")
-            || (!word.is_empty()
-                && word
-                    .chars()
-                    .last()
-                    .is_some_and(|c| c.is_ascii_alphanumeric())
-                && suffix.contains('.'))
-        {
-            literal.push('@');
-            offset = at + 1;
-            continue;
-        }
-        let trimmed = tail.trim_start_matches([' ', '\t']);
-        let found = if let Some((id, rest)) = tail
-            .strip_prefix("{account:")
-            .and_then(|s| s.split_once('}'))
-        {
-            candidates
-                .iter()
-                .find(|c| c.account == id)
-                .map(|c| (c, line.len() - rest.len()))
-        } else {
-            candidates
-                .iter()
-                .filter(|c| {
-                    !c.name.is_empty()
-                        && trimmed.starts_with(&c.name)
-                        && Some(c.account.as_str()) != sender
-                })
-                .fold(None, |best: Option<&Candidate>, c| {
-                    if best.is_none_or(|b| c.name.len() > b.name.len()) {
-                        Some(c)
-                    } else {
-                        best
-                    }
-                })
-                .map(|c| (c, line.len() - trimmed.len() + c.name.len()))
-        };
-        if let Some((c, end)) = found {
-            if !literal.is_empty() {
-                segments.push(text_segment(&literal));
-                literal.clear();
+/// A text as the messages it leaves as, each a list of OneBot segments, and the accounts it named that are none here.
+/// Each mention keeps whom it names and how it reads, for the ledger and the receipt; the platform gets neither
+/// (`wire`). It is as long as it reads, and no cut falls inside it.
+fn bodies(
+    text: &str,
+    members: &Members,
+    limits: super::split::Limits,
+) -> Result<(Vec<Vec<Value>>, Vec<String>)> {
+    use super::split::{Spanned, spanned};
+    let named = members.name(text);
+    let mut place = 0;
+    let mut mentions = Vec::new();
+    let mut last = 0;
+    for (which, mention) in named.mentions.iter().enumerate() {
+        place += named.text[last..mention.start].chars().count();
+        let length = named.text[mention.start..mention.end].chars().count();
+        mentions.push((place, place + length, which));
+        place += length;
+        last = mention.end;
+    }
+    let whole = Spanned {
+        text: named.text.chars().collect(),
+        mentions,
+    };
+    let bodies = spanned(whole, limits)?
+        .into_iter()
+        .map(|part| {
+            let words = |start: usize, end: usize| part.text[start..end].iter().collect::<String>();
+            let mut segments = Vec::new();
+            let mut last = 0;
+            for (start, end, which) in &part.mentions {
+                if last < *start {
+                    segments.push(text_segment(&words(last, *start)));
+                }
+                let mention = &named.mentions[*which];
+                let mut kept = json!({"name":mention.label,"text":words(*start, *end)});
+                if !mention.account.is_empty() {
+                    kept["account"] = json!(mention.account);
+                }
+                segments.push(json!({"type":"at","data":{"qq":mention.native},"mention":kept}));
+                last = *end;
             }
-            segments.push(json!({"type":"at","data":{"qq":c.native}}));
-            offset = end;
-        } else {
-            literal.push('@');
-            offset = at + 1;
+            if last < part.text.len() {
+                segments.push(text_segment(&words(last, part.text.len())));
+            }
+            segments
+        })
+        .collect();
+    Ok((bodies, named.unresolved))
+}
+
+/// What the platform is sent of a planned part: nothing the plan keeps for itself.
+pub(super) fn wire(mut params: Value) -> Value {
+    if let Some(fields) = params.as_object_mut() {
+        fields.remove("unresolved_mentions");
+        fields.remove("answers");
+    }
+    for part in params["message"].as_array_mut().into_iter().flatten() {
+        if let Some(part) = part.as_object_mut() {
+            part.remove("mention");
         }
     }
-    literal.push_str(&line[offset..]);
-    if !literal.is_empty() {
-        segments.push(text_segment(&literal));
+    params
+}
+
+/// Whom the parts that arrived mention, each once, and the accounts the text named that are none here.
+pub(super) fn mentioned(parts: &[(bool, Value)]) -> (Vec<Value>, Vec<Value>) {
+    let mut accounts = BTreeSet::new();
+    let mut mentioned = Vec::new();
+    let mut unresolved = Vec::new();
+    for (arrived, params) in parts {
+        for literal in params["unresolved_mentions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            unresolved.push(json!({"text":literal,"error":"account_unavailable"}));
+        }
+        for part in params["message"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|_| *arrived)
+        {
+            if let Some(account) = part["mention"]["account"].as_str()
+                && accounts.insert(account.to_owned())
+            {
+                mentioned.push(
+                    json!({"account_id":account,"display_name":part["mention"]["name"],
+                    "reference":format!("@{{account:{account}}}")}),
+                );
+            }
+        }
     }
-    segments
+    (mentioned, unresolved)
 }
 
 #[derive(Debug)]
@@ -391,7 +403,7 @@ pub struct Part {
     pub version: Option<String>,
     pub action: String,
     pub params: Value,
-    /// Only a chat message of text or an image can carry the send's quote.
+    /// Only a chat message of text or an image can carry the send's quote, as upstream's `plan_send` has it.
     pub quotable: bool,
 }
 pub async fn plan(
@@ -403,67 +415,29 @@ pub async fn plan(
 ) -> Result<Vec<Part>> {
     msg.validate()?;
     let (entry, group, target) = (&route.entry, route.group, route.target);
-    let names = candidates(conn, entry, &msg.text).await?;
-    let sender: Option<String> =
-        sqlx::query_scalar("SELECT account_id FROM assignments WHERE id=?")
-            .bind(&route.stage)
-            .fetch_optional(&mut *conn)
-            .await?;
     let dest = if group { "group_id" } else { "user_id" };
     let send = if group {
         "send_group_msg"
     } else {
         "send_private_msg"
     };
-    let mut bodies = Vec::<Vec<Value>>::new();
-    if !msg.text.contains('@') {
-        bodies = super::split::plain(&msg.text, limits)
-            .into_iter()
-            .map(|s| vec![text_segment(&s)])
-            .collect();
-    } else {
-        for section in super::split::sections(&msg.text, limits.hard_max_messages) {
-            if section.is_empty() {
-                continue;
-            }
-            let segments = mentions(&section, &names, sender.as_deref());
-            let mut current = Vec::new();
-            let mut length = 0;
-            for part in segments {
-                if part["type"] == "text" {
-                    let mut chunk = String::new();
-                    for c in part["data"]["text"].as_str().unwrap().chars() {
-                        if length >= limits.max_qq_message_chars
-                            && bodies.len() + 1 < limits.hard_max_messages
-                        {
-                            if !chunk.is_empty() {
-                                current.push(text_segment(&chunk));
-                                chunk.clear();
-                            }
-                            bodies.push(std::mem::take(&mut current));
-                            length = 0;
-                        }
-                        chunk.push(c);
-                        length += 1;
-                    }
-                    if !chunk.is_empty() {
-                        current.push(text_segment(&chunk));
-                    }
-                } else {
-                    current.push(part);
-                    length += 1;
-                }
-            }
-            if !current.is_empty() {
-                if bodies.len() >= limits.hard_max_messages {
-                    bodies[limits.hard_max_messages - 1].push(text_segment("\n"));
-                    bodies[limits.hard_max_messages - 1].extend(current);
-                } else {
-                    bodies.push(current);
-                }
-            }
-        }
+    if let Some(native) = &msg.onebot {
+        let mut params = native.params.clone();
+        params.insert(dest.into(), json!(target));
+        params.insert("message".into(), json!(native.message));
+        return Ok(vec![Part {
+            version: None,
+            action: send.into(),
+            params: params.into(),
+            quotable: false,
+        }]);
     }
+    let members = if msg.text.contains('@') {
+        Members::read(conn, entry, &route.stage, &msg.text).await?
+    } else {
+        Members::default()
+    };
+    let (bodies, unresolved) = bodies(&msg.text, &members, limits)?;
     let mut parts = Vec::new();
     let mut image = None;
     if let Some(asset) = msg.artifact() {
@@ -483,10 +457,14 @@ pub async fn plan(
         if kind == "image" {
             // Every image is its own message after the text, with its own receipt: its order,
             // quote and media version never depend on sharing a message with a caption.
+            let mut data = json!({"file":reference});
+            if msg.is_sticker {
+                data["sub_type"] = json!(1);
+            }
             image = Some(Part {
                 version: Some(asset.clone()),
                 action: send.into(),
-                params: json!({dest:target,"message":[{"type":"image","data":{"file":reference}}]}),
+                params: json!({dest:target,"message":[{"type":"image","data":data}]}),
                 quotable: true,
             });
         } else if group {
@@ -513,12 +491,48 @@ pub async fn plan(
         quotable: true,
     }));
     parts.extend(image);
+    if let Some(first) = parts.first_mut().filter(|_| !unresolved.is_empty()) {
+        first.params["unresolved_mentions"] = json!(unresolved);
+    }
     Ok(parts)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn native_parts_require_the_recorded_plugin_operation() -> crate::Result<()> {
+        use sqlx::Connection;
+        let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+        sqlx::raw_sql(
+            "CREATE TABLE plugin_sends(execution,operation);
+                       CREATE TABLE operations(namespace,operation_id,payload,target);",
+        )
+        .execute(&mut db)
+        .await?;
+        let payload = r#"{"onebot":{"message":[{"type":"text","data":{"text":"hello"}}]}}"#;
+        sqlx::query("INSERT INTO operations VALUES('e','op',?,'send')")
+            .bind(payload)
+            .execute(&mut db)
+            .await?;
+        assert!(
+            Message::delivered(&mut db, "e", "op", payload)
+                .await
+                .is_err()
+        );
+        sqlx::query("INSERT INTO plugin_sends VALUES('e','op')")
+            .execute(&mut db)
+            .await?;
+        let ok = Message::delivered(&mut db, "e", "op", payload).await?;
+        assert!(ok.onebot.is_some());
+        assert!(
+            Message::delivered(&mut db, "e", "op", &payload.replace("hello", "changed"))
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn v63_sends_still_parse_after_upgrade() {
@@ -547,29 +561,72 @@ mod tests {
 
     #[test]
     fn a_name_never_mentions_the_sending_account() {
-        let candidates = [
-            Candidate {
-                account: "bot".into(),
-                native: "100".into(),
-                name: "Yuki".into(),
-            },
-            Candidate {
-                account: "alice".into(),
-                native: "200".into(),
-                name: "Alice".into(),
-            },
-        ];
+        let (bot, alice) = (
+            "00000000-0000-4000-8000-000000000100",
+            "00000000-0000-4000-8000-000000000200",
+        );
+        let members = Members::of(&[(bot, "100", "Yuki"), (alice, "200", "Alice")], bot);
+        let sent = |line: &str| {
+            let (messages, unresolved) = bodies(line, &members, Default::default()).unwrap();
+            (
+                wire(json!({"message":messages[0]}))["message"].take(),
+                unresolved,
+            )
+        };
         assert_eq!(
-            mentions("@Yuki @Alice hi", &candidates, Some("bot")),
-            vec![
-                json!({"type":"text","data":{"text":"@Yuki "}}),
-                json!({"type":"at","data":{"qq":"200"}}),
-                json!({"type":"text","data":{"text":" hi"}}),
-            ]
+            sent("@Yuki @Alice hi").0,
+            json!([
+                {"type":"text","data":{"text":"@Yuki "}},
+                {"type":"at","data":{"qq":"200"}},
+                {"type":"text","data":{"text":" hi"}},
+            ])
         );
         assert_eq!(
-            mentions("@{account:bot} hi", &candidates, Some("bot"))[0],
+            sent(&format!("@{{account:{bot}}} hi")).0[0],
             json!({"type":"at","data":{"qq":"100"}})
+        );
+        assert_eq!(
+            sent("@{account:nobody} hi"),
+            (
+                json!([{"type":"text","data":{"text":"@{account:nobody} hi"}}]),
+                vec!["@{account:nobody}".to_owned()]
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_text_with_a_mention_is_cut_like_any_other() {
+        let alice = "00000000-0000-4000-8000-000000000200";
+        let members = Members::of(&[(alice, "200", "Alice")], "");
+        let limits = crate::social::split::Limits {
+            max_qq_message_chars: 6,
+            hard_max_messages: 2,
+        };
+        let (messages, _) = bodies("@Alice 0123456789", &members, limits).unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0][0]["data"]["qq"], "200");
+        assert_eq!(messages[1], vec![text_segment("01234")]);
+        assert_eq!(messages[2], vec![text_segment("56789")]);
+        let (messages, _) = bodies("@all 今晚 @allen", &members, Default::default()).unwrap();
+        assert_eq!(
+            wire(json!({"message":messages[0]}))["message"],
+            json!([{"type":"at","data":{"qq":"all"}},{"type":"text","data":{"text":" 今晚 @allen"}}])
+        );
+    }
+
+    #[test]
+    fn a_receipt_names_whom_the_arrived_parts_mention() {
+        let part = |account: &str| json!({"message":[{"type":"at","data":{"qq":"1"},"mention":{"account":account,"name":"Ice","text":"@ Ice"}}]});
+        let mut lost = part("b");
+        lost["unresolved_mentions"] = json!(["@{account:x}"]);
+        let (who, unknown) = mentioned(&[(true, part("a")), (true, part("a")), (false, lost)]);
+        assert_eq!(
+            who,
+            vec![json!({"account_id":"a","display_name":"Ice","reference":"@{account:a}"})]
+        );
+        assert_eq!(
+            unknown,
+            vec![json!({"text":"@{account:x}","error":"account_unavailable"})]
         );
     }
 }

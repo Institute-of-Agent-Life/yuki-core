@@ -15,7 +15,7 @@ use sqlx::SqliteConnection;
 use std::sync::{Arc, LazyLock};
 
 static GOLD: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../fixtures/extract/v4-batch.json"))
+    serde_json::from_str(include_str!("extract/contract.json"))
         .expect("fixed v4 extraction contract")
 });
 #[derive(Clone, Serialize, Deserialize)]
@@ -42,6 +42,17 @@ fn age() -> u32 {
     3600
 }
 impl Config {
+    /// The job's own limits over a model profile.
+    pub(crate) fn new(profile: Profile) -> Self {
+        Self {
+            profile,
+            mode: Mode::FunctionTool,
+            trigger_count: trigger_count(),
+            max_events: trigger_count(),
+            max_characters: chars(),
+            max_wait_seconds: age(),
+        }
+    }
     pub fn validate(&self) -> Result<()> {
         self.profile.validate()?;
         if self.profile.native_web_search
@@ -100,8 +111,7 @@ pub async fn start(
         ))))
         .await?;
     let Some(cfg) = cfg else { return Ok(None) };
-    let client = reqwest::Client::builder()
-        .no_proxy()
+    let client = crate::https::client()?
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(chain::CONNECT_TIMEOUT)
         .timeout(std::time::Duration::from_secs(45))
@@ -152,6 +162,7 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
     let mut profile: Profile = serde_json::from_value(job["profile"].clone())?;
     crate::model::profile_store::runtime::ready(store, &mut profile)?;
     let task: Task = serde_json::from_value(job["task"].clone())?;
+    let place = &chain::place().await;
     let permit = attempt::invoke(
         store,
         attempt::Action::Dispatch {
@@ -164,32 +175,29 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
     if permit["dispatch_now"] != true {
         return Ok(());
     }
-    let walked =
-        chain::walk(
-            store,
-            &profile,
-            permit,
-            chain::Caller {
-                fixed: false,
-                finish: writer::temperature,
-                incomplete: "extraction_incomplete",
-            },
-            |hop| {
-                attempt::invoke(
-                    store,
-                    attempt::Action::Dispatch {
-                        logical: logical.into(),
-                        attempt: format!("{logical}:http:{}", hop.index),
-                        next: Some(hop),
-                    },
-                )
-            },
-            |hop, raw, _| async move {
-                Some(chain::send(client, chain::Proxy::Direct, &hop, &raw).await)
-            },
-            |hop, body| hop.protocol.usage(body),
-        )
-        .await?;
+    let walked = chain::walk(
+        store,
+        &profile,
+        permit,
+        chain::Caller {
+            fixed: false,
+            finish: writer::temperature,
+            incomplete: "extraction_incomplete",
+        },
+        |hop| {
+            attempt::invoke(
+                store,
+                attempt::Action::Dispatch {
+                    logical: logical.into(),
+                    attempt: format!("{logical}:http:{}", hop.key()),
+                    next: Some(hop),
+                },
+            )
+        },
+        |hop, raw, _| async move { Some(chain::send_in(place, client, &hop, &raw).await) },
+        |hop, body| hop.protocol.usage(body),
+    )
+    .await?;
     let chain::Walk::Answer(answer) = walked else {
         return Ok(());
     };
@@ -212,6 +220,7 @@ async fn dispatch(store: &Store, cfg: &Arc<Config>, client: &reqwest::Client) ->
                 unbilled_before_model: false,
                 body: text,
                 usage,
+                retry_after: None,
             },
         )
         .await?;

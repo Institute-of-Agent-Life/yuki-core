@@ -8,6 +8,7 @@ pub(crate) struct Active {
     turns: watch::Sender<BTreeMap<String, i64>>,
     foreground: watch::Sender<Foreground>,
     phases: watch::Sender<BTreeMap<&'static str, Timing>>,
+    pub(crate) watchdog: super::watchdog::Signal,
 }
 
 struct Foreground {
@@ -21,6 +22,7 @@ impl Default for Active {
         Self {
             turns: watch::channel(BTreeMap::new()).0,
             phases: watch::channel(BTreeMap::new()).0,
+            watchdog: super::watchdog::Signal::default(),
             foreground: watch::channel(Foreground {
                 running: 0,
                 last_activity: Instant::now(),

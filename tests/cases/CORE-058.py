@@ -5,8 +5,10 @@ import json
 import os
 import subprocess
 import sys
+import time
 import uuid
 
+from tests.harness import authority_nodes, notification_history
 from tests.harness.compact import Owner, reply, call
 from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer as QQ
@@ -116,7 +118,6 @@ def run(ctx):
                 ctx.equal("same publisher replay has one actual send", owner.rows("SELECT count(*) FROM social_outbound"), [(1,)])
                 for changed in [
                     {"text": "changed text"}, {"event_type": "other-type"}, {"agent_intent": "different intent"},
-                    {"target": {**original["target"], "conversation_id": alternate}},
                     {"ask_agent": True}, {"resume_waiting_work": True},
                 ]:
                     a.call("notification.publish", {**original, **changed}, False)
@@ -130,15 +131,27 @@ def run(ctx):
                 ctx.equal("publisher events have no fabricated human actor",
                           owner.rows("SELECT e.raw_actor,e.actor_stage,a.platform,a.namespace FROM notification_publications p JOIN events e ON e.id=p.event JOIN accounts a ON a.id=e.account_id ORDER BY p.event"),
                           [(None, None, "plugin", "news-a"), (None, None, "plugin", "news-b")])
-                quiet = a.call("notification.publish", request(entry, space, "ask-quiet", text="", ask_agent=True, agent_intent="Evaluate quietly"))
+                quiet = a.call("notification.publish", request(entry, space, "ask-quiet", text="", external_source="news-a", ask_agent=True, agent_intent="Evaluate quietly"))
                 raw, q = http.receive()
                 ctx.check("actual Main request includes original publisher", "news-a" in raw)
+                facts = "a notice's turn in a group is told that it is a group chat, and of no person"
+                ctx.equal(facts, notification_history.wakeup(json.loads(raw))[0], [{"scene": "群聊", "platform": "qq"}])
+                ctx.witness(notification_history.EXTERNAL + "test_group_wakeup_targets_the_group_without_a_person", facts)
                 reply(q, "quiet evaluation")
                 owner.until(lambda: owner.rows("SELECT id FROM executions WHERE id=? AND state='completed'", quiet["agent_execution"]))
                 ctx.equal("Main quiet keeps publication separate from public delivery",
                           [quiet["delivery_enqueued"], owner.rows("SELECT count(*) FROM social_outbound")], [False, [(2,)]])
                 ctx.equal("Main evaluation keeps its plugin origin",
                           owner.rows("SELECT x.original_actor,o.kind FROM executions x JOIN main_origins o ON o.ref=x.origin WHERE x.id=?", quiet["agent_execution"]), [(None, "plugin")])
+                # An event key belongs to its conversation (upstream notification_repository.py:1903-1920).
+                elsewhere = {**original, "target": {**original["target"], "conversation_id": alternate}}
+                apart = a.call("notification.publish", elsewhere)
+                actual.append(receive(ctx, qq, "send_group_msg", 5804))
+                owner.until(lambda: owner.rows("SELECT publication FROM notification_deliveries WHERE publication=? AND state='confirmed'", apart["notification_id"]))
+                again = a.call("notification.publish", elsewhere)
+                ctx.equal("the same key in another conversation is a notification of its own, once",
+                          [apart["notification_id"] != first["notification_id"], again["notification_id"], again["deduplicated"]],
+                          [True, apart["notification_id"], True])
                 hidden = a.call("notification.publish", request(private, space, "private-original",
                     target={"target_type":"private","target_id":owner.actor,"conversation_id":private}, text="Private notification canary"))
                 actual.append(receive(ctx, qq, "send_private_msg", 5803))
@@ -185,6 +198,8 @@ def run(ctx):
     proof["plugin_wait"] = original_wait(ctx, sdk, aux, plugin_root=True)
     proof["media_order_and_expiry"] = media_order_and_expiry(ctx, sdk, aux)
     proof["external_gateway"] = external_gateway(ctx, sdk, aux)
+    proof["history"] = notification_history.exercise(ctx, sdk, aux, private_owner, connected, receive)
+    authority_nodes.run(ctx)
     return proof
 
 
@@ -259,8 +274,8 @@ def agent_send(ctx, sdk, aux):
         owner, folder, entry, _, params = private_owner(ctx, sdk, plugin, http)
         peer = aux.Peer(owner, folder)
         environment = {**os.environ, "YUKI_NOTIFICATION_QQ": "offline-subscription"}
-        notice = dict(params, event_key="release-42", text="", ask_agent=True,
-                      summary="Subscription update", agent_intent="Announce the release",
+        notice = dict(params, event_key="release-42", text="", external_source=plugin, ask_agent=True,
+                      summary="Subscription update: Release 42", agent_intent="Announce the release",
                       payload={"title": "Release 42"})
         with owner.svc.running(environment=environment):
             owner.until((folder / "ready.json").exists)
@@ -300,11 +315,9 @@ def agent_send(ctx, sdk, aux):
                 event, = owner.rows("SELECT p.event FROM personal_deliveries p "
                                     "JOIN social_outbound o ON o.id=p.outbound "
                                     "WHERE o.namespace=? AND o.entry=? AND o.locator='5442'", execution, entry)
-                data = result["data"]
                 ctx.equal("agent receives the acknowledged event from its own publication destination",
-                          (result["ok"], result["mutation_committed"], data["status"], data["original_conversation_id"],
-                           data["event_id"], data["original_event_id"], data["delivered_text"]),
-                          (True, True, "succeeded", entry, event[0], event[0], "Release 42"))
+                          result, {"status": "succeeded", "event_id": event[0], "operation_id": owner.rows(
+                              "SELECT operation_id FROM model_tool_intents WHERE call_id='release42'")[0][0]})
                 reply(q, "done")
                 owner.until(lambda: owner.rows("SELECT id FROM executions WHERE id=? AND state='completed'", execution))
             finally:
@@ -367,11 +380,16 @@ def administrator_grants(ctx, sdk, aux):
             peer.call("notification.grant_target", {**grant,"target":second_target}, False)
             second = peer.call("notification.grant_target", {**grant,"key":"other-topic","target":second_target})
             pending = peer.call("notification.publish", params)
-            owner.until(lambda:owner.rows("SELECT state FROM notification_deliveries WHERE publication=?",pending["notification_id"])==[("failed",)])
-            ctx.equal("offline receiver is a settled predispatch refusal",owner.rows("SELECT error_category FROM notification_outbox_control WHERE publication=?",pending["notification_id"]),[("bot_unavailable",)])
+            # Upstream refuses nothing here: it waits for the Bot, and that is no attempt
+            # (plugin_host/notification_delivery.py:368-405, tests/unit/test_notification_preparation_sources.py:87-103).
+            time.sleep(1.5)
+            ctx.equal("a notification whose receiver is offline stays pending, without an attempt",owner.rows("SELECT d.state,c.attempts,c.error_category FROM notification_outbox_control c JOIN notification_deliveries d USING(publication,ordinal) WHERE publication=?",pending["notification_id"]),[("pending",0,None)])
             ctx.equal("offline refusal has not created a physical social attempt",owner.rows("SELECT count(*) FROM social_plans"),[(0,)])
             revoke = {"handle":handle,"key":"revoke-original","target":target}
             ctx.equal("real administrator revokes the original target", peer.call("notification.revoke_target", revoke), True)
+            owner.until(lambda:owner.rows("SELECT state FROM notification_deliveries WHERE publication=?",pending["notification_id"])==[("cancelled",)])
+            ctx.equal("a waiting notification whose target is revoked ends with why, and without an attempt",
+                      owner.rows("SELECT attempts,error_category FROM notification_outbox_control WHERE publication=?",pending["notification_id"]),[(0,"target_grant_revoked")])
             peer.call("notification.read", {"notification_id":pending["notification_id"]}, False)
             peer.call("notification.publish", params, False)
             ctx.equal("old grant acknowledgement remains historical", peer.call("notification.grant_target", grant), first)
@@ -386,7 +404,7 @@ def administrator_grants(ctx, sdk, aux):
                 ctx.equal("revoked predispatch refusal stays unsent while another target succeeds",
                           owner.rows("SELECT count(*) FROM social_outbound"), [(1,)])
                 ctx.equal("status exposes actual scoped durable delivery states",
-                          peer.call("notification.status", {}), {"outbox_failed":1,"outbox_confirmed":1})
+                          peer.call("notification.status", {}), {"outbox_cancelled":1,"outbox_confirmed":1})
             finally:
                 qq.close()
             (folder / ("finish-" + handle + ".json")).write_text(json.dumps({"ok":True,"data":{"grants":[first,second]}}))
@@ -421,6 +439,7 @@ def administrator_grants(ctx, sdk, aux):
 
 def commit_recovery(ctx, sdk, aux):
     from concurrent.futures import ThreadPoolExecutor
+    from tests.harness.control_outbox import left_failed
     from tests.harness.crash import kill_writer
     owner, folder, _, _, params = private_owner(ctx, sdk, "cut-news")
     peer = aux.Peer(owner, folder)
@@ -434,9 +453,13 @@ def commit_recovery(ctx, sdk, aux):
     before = owner.rows("SELECT id,event,delivery_execution FROM notification_publications")
     ctx.equal("publication and delivery intent survive missing plugin acknowledgement", len(before), 1)
     with owner.svc.running(environment=environment):
-        # Recovery starts before the receiver reconnects. Make the predispatch
-        # refusal deterministic, then explicitly resume the same original intent.
-        owner.until(lambda: owner.rows("SELECT state FROM notification_deliveries") == [("failed",)])
+        time.sleep(1.5)
+        ctx.equal("a recovered notification waits for its Bot, without an attempt",
+                  owner.rows("SELECT d.state,c.attempts,c.error_category FROM notification_outbox_control c JOIN notification_deliveries d USING(publication,ordinal)"),
+                  [("pending",0,None)])
+    # What an earlier version settled as refused is still resumed by an operator, as the same original intent.
+    left_failed(owner, (before[0][0], 1))
+    with owner.svc.running(environment=environment):
         ctx.equal("cold recovery has no physical attempt while receiver is offline",
                   owner.rows("SELECT count(*) FROM social_outbound"), [(0,)])
         outbox_id = owner.rows("SELECT id FROM notification_outbox_control")[0][0]
@@ -453,6 +476,7 @@ def commit_recovery(ctx, sdk, aux):
                 "id":str(outbox_id), "request_id":str(uuid.uuid4()),
                 "expected_revision":refused["revision"],
             }))
+            qq.idle(15)
             actual = receive(ctx, qq, "send_private_msg", 5810)
             owner.until(lambda: owner.rows("SELECT publication FROM notification_deliveries WHERE state='confirmed'"))
             replay = peer.call("notification.publish", params)

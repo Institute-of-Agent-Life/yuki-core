@@ -42,7 +42,7 @@ def approx(body):
     }
     raw = json.dumps(view, ensure_ascii=False)
     ascii = sum(c.isascii() for c in raw)
-    return (ascii + 2) // 3 + 2 * (len(raw) - ascii)
+    return (ascii + 2) // 3 + len(raw) - ascii
 
 
 def sha(v):
@@ -87,8 +87,8 @@ class Owner:
                 "account", "open", "qq", "compact", "100", 1, "--start", 1
             )
 
-    def op(self, *args):
-        return self.svc.command("operator", *map(str, args))
+    def op(self, *args, name=None):
+        return self.svc.command("operator", *map(str, args), name=name)
 
     def rows(self, sql, *args):
         with closing(

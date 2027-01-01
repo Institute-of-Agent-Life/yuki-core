@@ -31,7 +31,7 @@ pub async fn apply(
     let mut payload = if cancel {
         json!({"expected_revision":body["expected_revision"]})
     } else {
-        json!({"text":body["text"].as_str().ok_or("validation_error")?.trim()})
+        json!({"text":crate::commands::secrets::hidden(body["text"].as_str().ok_or("validation_error")?.trim())})
     };
     if let Some(target) = body["agent_target"].as_object() {
         let fields: serde_json::Map<String, Value> = target
@@ -52,6 +52,9 @@ pub async fn apply(
         }
         v["replay"] = json!(true);
         return Ok(v);
+    }
+    if !cancel && !who.live {
+        return Err("unauthenticated".into());
     }
     let event = action_event(conn, who, key, kind).await?;
     // Like the original Client9 message_key, private Work mail is named by the
@@ -85,6 +88,9 @@ pub async fn apply(
         if text.is_empty() || text.len() > 1024 * 1024 {
             return Err("validation_error".into());
         }
+        // A Work reads its input as words, so a credential typed there stays out of it.
+        let text = crate::commands::secrets::hidden(text);
+        let text = text.as_str();
         let target = &body["agent_target"];
         let content = if target.is_null() {
             text.to_string()
@@ -178,6 +184,12 @@ pub async fn receipt(conn: &mut SqliteConnection, who: &Principal, op: &str) -> 
             .ok_or("not_found")?;
     // The command has committed, even when the resulting Work is still queued.
     let kind = r.get::<&str, _>("class");
+    if let Some(code) = result["refused"].as_str() {
+        return Ok(
+            json!({"found":true,"status":"failed","operation_kind":kind,"payload_hash":r.get::<&str,_>("digest"),"event_id":r.get::<i64,_>("event"),
+            "result":{"work_id":result["work_id"]},"problem_code":code,"problem":{"code":code},"conversation_id":conversation,"target":r.get::<Option<String>,_>("target")}),
+        );
+    }
     let status = match kind {
         "client.work_cancel" | "client.work_input" => "succeeded",
         _ => "accepted",
@@ -232,8 +244,9 @@ pub async fn project(conn: &mut SqliteConnection, who: &Principal, id: &str) -> 
             .await?
             .filter(|a| a == "host")
             .map(|_| "host_execution");
+    let (goal, goal_source) = crate::work::unnamed::title(conn, id, r.get("goal")).await?;
     Ok(
-        json!({"work_id":id,"admission":admission,"conversation_id":r.get::<&str,_>("entry"),"generation":r.get::<i64,_>("generation"),"state":status,"revision":r.get::<i64,_>("revision"),"goal":r.get::<Option<String>,_>("goal"),"source":source,"result_delivery":delivery,"move":location,"waiting_kind":if status=="waiting_user"{Some("user")}else{None},"waiting_question":waiting,"child_count":r.get::<i64,_>("children"),"budget":{"root_id":r.get::<&str,_>("budget"),"models":r.get::<i64,_>("reserved_requests"),"model_limit":r.get::<i64,_>("max_requests"),"tools":tools,"tool_limit":tool_limit},"results":results,"updated_at":updates as f64/1000.}),
+        json!({"work_id":id,"admission":admission,"conversation_id":r.get::<&str,_>("entry"),"generation":r.get::<i64,_>("generation"),"state":status,"revision":r.get::<i64,_>("revision"),"goal":goal,"goal_source":goal_source,"source":source,"result_delivery":delivery,"move":location,"waiting_kind":if status=="waiting_user"{Some("user")}else{None},"waiting_question":waiting,"child_count":r.get::<i64,_>("children"),"budget":{"root_id":r.get::<&str,_>("budget"),"models":r.get::<i64,_>("reserved_requests"),"model_limit":r.get::<i64,_>("max_requests"),"tools":tools,"tool_limit":tool_limit},"results":results,"updated_at":updates as f64/1000.}),
     )
 }
 pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value) -> Result<Value> {
@@ -259,7 +272,8 @@ pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value)
         }
         return Err("selected_input_unavailable".into());
     }
-    let payload = json!({"text":text,"attachments":ids});
+    // A receipt keeps no digest of a typed credential either.
+    let payload = json!({"text":crate::commands::secrets::hidden(text),"attachments":ids});
     let fp = credentials::fingerprint("message", entry, &payload);
     if let Some(row) = super::receipts::before_mutation(conn, who, key).await? {
         let s: &str = row.get("digest");
@@ -276,6 +290,9 @@ pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value)
         result["replay"] = json!(true);
         return Ok(result);
     }
+    if !who.live {
+        return Err("unauthenticated".into());
+    }
     let row=sqlx::query("SELECT a.account_id,e.bot_stage FROM entries e JOIN assignments a ON a.id=e.actor_stage WHERE e.id=?").bind(entry).fetch_one(&mut *conn).await?;
     let parts = super::uploads::parts(conn, who, &ids).await?;
     let mut segments = vec![admit::Segment::Text { text: text.into() }];
@@ -285,6 +302,8 @@ pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value)
             kind: part.kind.clone(),
             reference: part.id.clone(),
             onebot: None,
+            sticker: None,
+            name: Some(part.name.clone()),
         });
         rendered.push_str(&format!(" [{}附件{}：{}]", part.kind, i, part.name));
     }
@@ -304,6 +323,7 @@ pub async fn message(conn: &mut SqliteConnection, who: &Principal, body: &Value)
         reply_bot: None,
         answer_work_id: None,
         text: (!parts.is_empty()).then_some(rendered),
+        group_name: None,
     };
     let (admitted, _) = admit::from_gateway(conn, frame, true).await?;
     let event = admitted["event"].as_i64().ok_or("message_unavailable")?;

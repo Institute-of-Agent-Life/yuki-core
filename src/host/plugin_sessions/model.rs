@@ -177,7 +177,7 @@ pub(in crate::host) async fn resolve_origin(
     let (_, authority) = scope::current(db, &c, false).await?;
     scope::context(&authority, row.get("context_profile"))?;
     // Authorization can run on a reader connection. It never acquires new holds here.
-    let revoked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM plugin_session_sources s JOIN events e ON e.id=s.source JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE s.plugin=? AND s.session=? AND (NOT p.enabled OR NOT r.enabled OR EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)))")
+    let revoked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM plugin_session_sources s JOIN events e ON e.id=s.source JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE s.plugin=? AND s.session=? AND ((NOT p.enabled AND p.current_root IS NULL) OR NOT r.enabled OR EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)))")
         .bind(plugin).bind(row.get::<&str,_>("session")).fetch_one(db).await?;
     if revoked {
         return Err("isolated session source unavailable".into());
@@ -270,6 +270,30 @@ pub(super) async fn invalidate(
     }
     Ok(())
 }
+/// Erase every session that holds one of these messages, a JSON list, as the erasure of a source does by trigger.
+/// `scrub_inactive` then ends what their turns had started.
+pub(crate) async fn erase_sources(db: &mut SqliteConnection, sources: &str) -> Result<()> {
+    for (statement, id) in [
+        (
+            "UPDATE plugin_sessions SET state='erased',name=NULL,instructions=NULL",
+            "id",
+        ),
+        ("UPDATE plugin_session_messages SET body=NULL", "session"),
+        (
+            "UPDATE plugin_session_turns SET state='redacted',model_params=NULL",
+            "session",
+        ),
+    ] {
+        sqlx::query(&format!(
+            "{statement} WHERE (plugin,{id}) IN(SELECT plugin,session FROM plugin_session_sources
+             WHERE source IN(SELECT value FROM json_each(?)))"
+        ))
+        .bind(sources)
+        .execute(&mut *db)
+        .await?;
+    }
+    Ok(())
+}
 pub(crate) async fn scrub_inactive(db: &mut SqliteConnection) -> Result<()> {
     let sessions: Vec<(String, String, String)> =
         sqlx::query_as("SELECT plugin,id,state FROM plugin_sessions WHERE state!='active'")
@@ -333,7 +357,7 @@ pub(crate) async fn authorize(db: &mut SqliteConnection, execution: &str) -> Res
     {
         return Err("original session grant unavailable".into());
     }
-    let revoked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM plugin_session_sources s JOIN events e ON e.id=s.source JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE s.plugin=? AND s.session=? AND (NOT p.enabled OR NOT r.enabled OR EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)))")
+    let revoked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM plugin_session_sources s JOIN events e ON e.id=s.source JOIN persons p ON p.id=e.raw_actor JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE s.plugin=? AND s.session=? AND ((NOT p.enabled AND p.current_root IS NULL) OR NOT r.enabled OR EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)))")
         .bind(row.get::<&str,_>("plugin")).bind(row.get::<&str,_>("session")).fetch_one(&mut *db).await?;
     if revoked {
         return Err("original session source unavailable".into());

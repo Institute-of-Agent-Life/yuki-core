@@ -129,6 +129,7 @@ pub(super) async fn write(
         {
             return Err("precondition_failed".into());
         }
+        let native = crate::identity::native(platform, native);
         // Admin v1 has no namespace field. Resolve only actual configured account/installation facts.
         let namespaces: Vec<String>=sqlx::query_scalar("SELECT namespace FROM accounts WHERE platform=?1 UNION SELECT namespace FROM host_installations WHERE platform=?1")
             .bind(platform).fetch_all(&mut *db).await?;
@@ -137,6 +138,7 @@ pub(super) async fn write(
         }
         let existing=sqlx::query("SELECT a.id,a.original_person,p.current_root FROM assignments a JOIN accounts c ON c.id=a.account_id LEFT JOIN persons p ON p.id=a.original_person WHERE c.platform=? AND c.namespace=? AND c.native=? AND a.status<>'ended'")
             .bind(platform).bind(&namespaces[0]).bind(native).fetch_optional(&mut *db).await?;
+        let created = existing.is_none();
         let binding = if let Some(row) = existing {
             let owner: Option<String> = row.try_get("original_person")?;
             let current: Option<String> = row.try_get("current_root")?;
@@ -146,7 +148,7 @@ pub(super) async fn write(
             row.try_get::<String, _>("id")?
         } else {
             let now = crate::host::personal::credentials::now()? * 1000;
-            let created = assignment::apply(
+            let opened = assignment::apply(
                 db,
                 &Action::Open {
                     platform: platform.into(),
@@ -162,7 +164,7 @@ pub(super) async fn write(
                 .bind(root)
                 .execute(&mut *db)
                 .await?;
-            created["assignment"]
+            opened["assignment"]
                 .as_str()
                 .ok_or("precondition_failed")?
                 .to_owned()
@@ -173,33 +175,41 @@ pub(super) async fn write(
             .execute(&mut *db)
             .await?;
         let state = read(db, "binding.get", &json!({"id":binding})).await?;
-        json!({"success":true,"resource_id":binding,"revision":state["revision"],"audit_id":operation(body)?,"effective_state":{"binding_id":binding,"person_id":root,"platform":platform,"status":state["status"],"revision":state["revision"]},"operation":null})
+        json!({"success":true,"resource_id":binding,"revision":state["revision"],"audit_id":operation(body)?,"effective_state":{"binding_id":binding,"created":created,"person_id":root,"platform":platform,"status":state["status"],"revision":state["revision"]},"operation":null})
     } else {
         let before = read(db, "binding.get", &json!({"id":id})).await?;
         if method != "binding.transfer" && body["expected_revision"] != before["revision"] {
             return Err("version_conflict".into());
         }
         if method == "binding.transfer" {
-            if before["status"] == "ended" {
+            // An App or ACP account is its person's by its devices, not by who is written to there.
+            if before["status"] == "ended"
+                || matches!(before["platform"].as_str(), Some("app" | "acp"))
+            {
                 return Err("precondition_failed".into());
             }
             let target = body["to_person"].as_str().ok_or("validation_error")?;
+            // A paused person can take an account over; it waits with them.
             let owner = identity::read(db, "person.get", &json!({"id":target})).await?;
-            if owner["enabled"] != true || owner["source_enabled"] != true {
+            if identity::forgotten(db, target).await? {
                 return Err("precondition_failed".into());
             }
-            let now = transition_time(db, &id).await?;
-            let next = assignment::apply(
-                db,
-                &Action::Transfer {
-                    stage: id.clone(),
-                    at: now,
-                    observed: now,
-                    person: Some(target.into()),
-                },
-            )
-            .await?;
-            json!({"old_binding_id":id,"binding_id":next["assignment"],"person_id":target,"replay":false})
+            if owner["id"] == before["current_person_id"] {
+                json!({"old_binding_id":id,"binding_id":id,"person_id":before["person_id"],"replay":false})
+            } else {
+                let now = transition_time(db, &id).await?;
+                let next = assignment::apply(
+                    db,
+                    &Action::Transfer {
+                        stage: id.clone(),
+                        at: now,
+                        observed: now,
+                        person: Some(target.into()),
+                    },
+                )
+                .await?;
+                json!({"old_binding_id":id,"binding_id":next["assignment"],"person_id":target,"replay":false})
+            }
         } else {
             match method {
                 "binding.unbind" => {

@@ -49,6 +49,13 @@ pub enum Change {
         args: String,
         result: Value,
     },
+    /// The files read in one message's forwards: they are numbered while the message is still there to read.
+    Forwards {
+        exec: String,
+        actor: String,
+        event: i64,
+        files: Vec<crate::media::forwards::Observed>,
+    },
     Index(index::Prepared),
     Transcript(String, String, i64, String),
     Anchor {
@@ -131,13 +138,14 @@ pub(crate) async fn project_transcript(
     {
         return Err("transcript must refer to an original audio segment".into());
     }
+    let text = crate::privacy::mentions::transcript(conn, source, text).await?;
     let inserted = sqlx::query(
         "INSERT INTO history_transcripts(source,segment,text) VALUES(?,?,?)
          ON CONFLICT(source,segment) DO NOTHING",
     )
     .bind(source)
     .bind(segment)
-    .bind(text)
+    .bind(&text)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -163,6 +171,12 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             args,
             result,
         } => query::original::anchor(conn, exec, actor, key, args, result).await,
+        Change::Forwards {
+            exec,
+            actor,
+            event,
+            files,
+        } => query::original::number(conn, exec, actor, *event, files).await,
         Change::Index(p) => index::publish(conn, p).await,
         Change::Transcript(exec, actor, source, segments) => {
             let attachments = original_audio_segments(conn, exec, actor, *source).await?;
@@ -189,10 +203,11 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 .execute(&mut *conn)
                 .await?;
             for f in fields.into_iter().filter(|f| f.source == "current") {
+                let text = crate::privacy::mentions::transcript(conn, *source, &f.text).await?;
                 sqlx::query("INSERT INTO history_transcripts VALUES(?,?,?)")
                     .bind(source)
                     .bind(f.segment_index)
-                    .bind(f.text)
+                    .bind(text)
                     .execute(&mut *conn)
                     .await?;
             }
@@ -209,7 +224,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         } => query::anchor(conn, exec, actor, key, args, rows, *cursor).await,
     }
 }
-pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
+pub async fn invoke(store: &Store, hub: &crate::gateway::qq::Hub, action: Action) -> Result<Value> {
     match action {
         Action::ChatQuery {
             execution,
@@ -218,7 +233,7 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
             operation,
         } => {
             let q = query::original::Request::parse(&args)?;
-            query::original::run(store, &execution, &actor, q, operation.as_deref()).await
+            query::original::run(store, hub, &execution, &actor, q, operation.as_deref()).await
         }
         Action::Query {
             execution,

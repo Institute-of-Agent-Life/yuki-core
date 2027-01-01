@@ -201,7 +201,7 @@ def run(ctx):
     seq = 0
 
     def human(
-        text, *, person=a, reply=None, platform="qq", source=None, answer_work_id=None
+        text, *, person=a, reply=None, platform="qq", source=None, answer_work_id=None, native=None
     ):
         nonlocal seq
         seq += 1
@@ -222,6 +222,8 @@ def run(ctx):
             "kind": "message",
             "segments": segments,
         }
+        if native is not None:
+            frame["native_id"] = native
         if answer_work_id is not None:
             frame["answer_work_id"] = answer_work_id
         return op("ingress", "record", json.dumps(frame), "--accept")["event"]
@@ -261,8 +263,15 @@ def run(ctx):
                 raise
             return json.loads(raw), q
 
-        def new_work(goal):
-            event = human(goal)
+        def beside():
+            """A message said to Yuki has its own turn, which is answered here; the wake of the Work that saw it."""
+            asked = [wire(), wire()]
+            woken, = [pair for pair in asked if "wait_signal" in str(pair[0]["messages"])]
+            answer(next(q for _, q in asked if q is not woken[1]))
+            return woken
+
+        def new_work(goal, native=None):
+            event = human(goal, native=native)
             _, q = wire()
             answer(q, task("accept-" + str(event), "accept", goal=goal))
             body, q = wire()
@@ -274,10 +283,11 @@ def run(ctx):
             event, work, exec, q = new_work("wait for an original input")
             # This event arrives while the original paid request is outside the writer.
             earlier = human("already here before registration")
+            until(lambda: rows("SELECT 1 FROM main_inputs WHERE event=? AND execution=?", earlier, exec))
             answer(
                 q,
                 task(
-                    "any",
+                    "early",
                     "wait",
                     wait_mode="any",
                     conditions=[
@@ -296,6 +306,22 @@ def run(ctx):
                 "pre-settlement input delivered to original Work",
                 "already here before registration" in str(woke["messages"]),
             )
+            answer(
+                q,
+                task(
+                    "any",
+                    "wait",
+                    wait_mode="any",
+                    conditions=[
+                        {"kind": "conversation"},
+                        {"kind": "time_due", "after_seconds": 3600},
+                    ],
+                ),
+            )
+            until(lambda: rows("SELECT id FROM work_waits WHERE work=? AND state='armed'", work))
+            seen = human("said while the Work waits")
+            woke, q = beside()
+            ctx.check("the woken Work reads what was said", "said while the Work waits" in str(woke["messages"]))
             anywait = op("work", "status", exec, a, work)
             ctx.equal(
                 "any consumes one hit and retains unmatched condition",
@@ -308,8 +334,9 @@ def run(ctx):
             )
             ctx.equal(
                 "single real input, single wake",
-                rows("SELECT count(*) FROM work_wait_routed WHERE event=?", earlier),
-                [(1,)],
+                rows("SELECT (SELECT count(*) FROM main_inputs i JOIN executions x ON x.id=i.execution AND x.source=i.event "
+                     "WHERE i.event=?),(SELECT count(*) FROM work_runs WHERE work=?)", seen, work),
+                [(1, 2)],
             )
             current = anywait["wake_execution"]
             answer(
@@ -369,7 +396,7 @@ def run(ctx):
                 "restart preserves partial terms and deadline", unchanged, allwait
             )
             evt = human("finish the second condition")
-            woke, q = wire()
+            woke, q = beside()
             ctx.check(
                 "all delivers current matching input",
                 "finish the second condition" in str(woke["messages"]),
@@ -417,7 +444,7 @@ def run(ctx):
                     "SELECT id FROM work_nodes WHERE id=? AND status='completed'", work2
                 )
             )
-            event3, question, owner, q = new_work("ask me for an original QQ reply")
+            event3, question, owner, q = new_work("ask me for an original QQ reply", "722")
             answer(
                 q,
                 call("ask-qq", "send", {"text": "which source should I use?"}),
@@ -575,6 +602,15 @@ def run(ctx):
                 return root, owner, pair(second, label)["result"], q2, q1
 
             parent, manager, child, pq, cq = branches("terminal-parent")
+            # A worker at a turn would hold its parent's finish (upstream _owned_execution_clause); one that waits
+            # does not, and it goes on by itself after its parent is over.
+            answer(cq, call("late-child-waits", "wait", {"for": [{"seconds": 4}]}))
+            until(
+                lambda: rows(
+                    "SELECT id FROM work_waits WHERE work=? AND state='armed'",
+                    child["child_id"],
+                )
+            )
             answer(
                 pq,
                 task("early-terminal", "complete", result="retained private partial"),
@@ -585,6 +621,7 @@ def run(ctx):
                     parent,
                 )
             )
+            _, cq = wire()
             answer(
                 cq,
                 call(
@@ -881,24 +918,25 @@ def run(ctx):
             _, pending, pending_owner, q = new_work(
                 "hold partial input until explicit resume"
             )
+            answer(q, call("partial-send", "send", {"text": "what shall I keep?"}))
+            while True:
+                notice = peer.receive()
+                if notice["action"] == "send_private_msg":
+                    break
+                peer.send({"echo": notice.get("echo"), "status": "ok", "retcode": 0, "data": {}})
+            peer.send({"echo": notice["echo"], "status": "ok", "retcode": 0, "data": {"message_id": 777}})
+            sent, q = wire()
+            partial_question = pair(sent, "partial-send")["result"]["event_id"]
             answer(
                 q,
-                task(
-                    "partial-all",
-                    "wait",
-                    wait_mode="all",
-                    conditions=[
-                        {"kind": "conversation"},
-                        {"kind": "time_due", "after_seconds": 3600},
-                    ],
-                ),
+                call("partial-all", "wait", {"all": True, "for": [{"question_event_id": partial_question}, {"seconds": 3600}]}),
             )
             until(
                 lambda: rows(
                     "SELECT id FROM work_waits WHERE work=? AND state='armed'", pending
                 )
             )
-            partial_event = human("retain this private partial match")
+            partial_event = human("retain this private partial match", reply="777")
             until(
                 lambda: rows(
                     "SELECT w.id FROM work_mail w JOIN work_wait_mail m ON m.mail=w.id WHERE w.work=? AND m.source_event=?",
@@ -963,14 +1001,13 @@ def run(ctx):
             peer.send({"echo": notice["echo"], "status": "ok", "retcode": 0, "data": {"message_id": 784}})
             sent, q = wire()
             receipt = pair(sent, "precise-send")["result"]
-            delivered = receipt["data"]
-            asked_event = delivered["event_id"]
+            asked_event = receipt["event_id"]
             ctx.equal(
                 "send reports the canonical confirmed question event",
-                (receipt["ok"], receipt["mutation_committed"], delivered["status"],
-                 delivered["delivered_text"], delivered["original_event_id"],
+                (receipt["status"], sorted(receipt), notice["params"]["message"],
                  rows("SELECT event FROM personal_live_deliveries WHERE locator='784'")),
-                (True, True, "succeeded", "which ledger?", asked_event, [(asked_event,)]),
+                ("succeeded", ["event_id", "operation_id", "status"],
+                 [{"type": "text", "data": {"text": "which ledger?"}}], [(asked_event,)]),
             )
             answer(q, call("not-delivered", "wait", {"for": [{"question_event_id": source}]}))
             rejected, q = wire()

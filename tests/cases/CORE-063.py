@@ -28,7 +28,13 @@ from tests.peers.chat.recorder import Recorder
 from tests.peers.onebot.peer import Peer
 
 GROUP = json.dumps(["qq", "compact", "700"], separators=(",", ":"))
-UNDECLARED = {"ok": False, "error": "undeclared_tool", "message": "本轮没有声明这个工具，未执行。"}
+
+
+def undeclared(name):
+    """Upstream's services/agent_runner.py `_undeclared`: the name, and nothing more."""
+    return {"ok": False, "error": "tool_not_declared", "message": f"没有名为 {name} 的工具；只调用当前声明的工具。"}
+
+
 # Names an earlier surface declared, each with arguments its own schema accepted. Upstream keeps the
 # first 23 in the read-only RECORDED_TOOL_NAMES map; the rest left without a successor.
 OLD_CALLS = [
@@ -199,6 +205,21 @@ def live(ctx, pinned):
             for name in ["execute_code", "lookup_tools", "use_coding_agent", "get_coding_agents", "external_agent"]:
                 ctx.check("the wire never declares " + name, name not in names)
             evidence["wire"] = {"names": names, "equal_to_pinned": True}
+            devices = [declared[name]["parameters"]["properties"]["device"]["description"]
+                       for name in ("run_command", "get_environment", "computer", "browser")]
+            told = "the declarations say where a device ID comes from, what a missing tab gives and what steer needs"
+            ctx.check(told, all("get_tasks" in text and "agents" in text for text in devices)
+                      and "get_tasks" in declared["get_environment"]["description"]
+                      and "tab_not_found" in declared["browser"]["description"]
+                      and all(word in declared["message_task"]["description"] for word in ("steer", "capabilities")))
+            ctx.witness("tests/integration/test_tool_intent_873_e2e.py::test_declarations_name_their_targets_and_discovery", told)
+            controls = {"get_tasks", "manage_task", "message_task", "set_short_note", "start_subtask", "wait"}
+            surface = "no retired name is declared, and every tool but the Work controls has its namespace and effect"
+            ctx.check(surface, not {name for name, _ in OLD_CALLS} & set(names)
+                      and all(t["namespace"] and t["effect"] for t in pinned["tools"] if t["name"] not in controls)
+                      and {"event_id", "conversation_id", "previous_id"} <= set(declared["manage_task"]["parameters"]["properties"]))
+            ctx.witness("tests/integration/test_tool_surface_cutover_e2e.py::test_offline_app_freezes_exactly_the_new_tool_surface",
+                        "the paid wire declares exactly the pinned 29 tools", surface)
 
             reply(answer, calls=[call("management", "yuki", {"command": "status"}),
                                  call("drawing", "draw", {"prompt": "一朵花"}),
@@ -207,7 +228,7 @@ def live(ctx, pinned):
             changes, order = results(wire, {"management", "drawing", "private"})
             ctx.equal("new calls settle in order", order, ["management", "drawing", "private"])
             ctx.equal("management reads live owner health", changes["management"]["ready"], True)
-            ctx.equal("no provider means no generated media", changes["drawing"]["error"], "drawing_unavailable")
+            ctx.equal("no provider means no generated media", changes["drawing"]["error"], "no_image_model")
             ctx.equal("no private bindings leave the owner", changes["private"]["error"], "private_input_unavailable")
             evidence["main_changes"] = changes
 
@@ -253,7 +274,7 @@ def live(ctx, pinned):
             ctx.equal("every refused call is paired in call order", order, ids)
             retired = []
             for name, args in OLD_CALLS:
-                ctx.equal("old name " + name + " is an undeclared tool", seen["old-" + name], UNDECLARED)
+                ctx.equal("old name " + name + " is an undeclared tool", seen["old-" + name], undeclared(name))
                 retired.append({"name": name, "arguments": args, "result": seen["old-" + name]})
             for key, name, args, field in shapes:
                 result = seen[key]
@@ -269,6 +290,9 @@ def live(ctx, pinned):
                                      " AND o.operation_id=i.operation_id WHERE i.call_id IN (%s)" % ",".join("?" * len(ids)), *ids))
             ctx.equal("no refused call was dispatched", [states.get(i) for i in ids], ["failed:0"] * len(ids))
             ctx.check("no refused call reached QQ, under an old name or a successor", quiet(qq))
+            ctx.witness("tests/unit/test_send_tool_contract.py::test_retired_send_name_cannot_create_a_new_social_delivery",
+                        "old name send_message is an undeclared tool", "no refused call was dispatched",
+                        "no refused call reached QQ, under an old name or a successor")
             evidence["refused_shapes"] = {key: seen[key] for key, _, _, _ in shapes}
             evidence["time_and_cursor"] = {"naive-since": seen["naive-since"], "opaque-cursor": seen["opaque-cursor"]}
 
@@ -358,6 +382,8 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
     wire, answer = owner.wire(model)
     seen, _ = results(wire, {c["id"] for c in calls})
     ctx.write("chain-results.json", {"results": seen, "search_requests": searched})
+    # Of a page over the budget, `data` holds the keys that still fit (capabilities/results.py:463-494).
+    seen["page-1"] = {**(seen["page-1"].get("data") or {}), **seen["page-1"]}
     first_page = seen["page-1"]
     ctx.check("a read_chat page returns its next_cursor as the string the next call takes",
               isinstance(first_page.get("next_cursor"), str) and first_page["next_cursor"] != "")
@@ -406,15 +432,17 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
               (seen["resume-neutral"].get("ok"), seen["resume-neutral"].get("error")),
               (False, "resume_requires_neutral_foreground"))
     long = seen["long"]
-    ctx.check("a truncated result offers read_more", long.get("truncated") is True and isinstance(long.get("read_more"), dict))
-    read_more = long.get("read_more") or {}
+    ctx.check("a truncated result offers read_more", long.get("truncated") is True and bool(long.get("read_more")))
+    # capabilities/results.py:398-402: a list, one read_result call for each place that goes on.
+    read_more = (long.get("read_more") or [{}])[0]
     ctx.check("read_more holds only read_result parameters",
-              set(read_more) <= {"handle", "path", "cursor"} and "handle" in read_more)
+              all(set(item) == {"handle", "path", "cursor"} and item["handle"] == long["artifact_handle"]
+                  for item in long.get("read_more") or [{}]))
     second = [call("page-2", "read_chat", {"limit": 1, "cursor": first_page.get("next_cursor")}),
               call("more", "read_result", read_more)]
     # Over the result budget, the around page is itself behind read_more: read its count there.
     if around.get("truncated") is True:
-        second.append(call("around-after", "read_result", {"handle": (around.get("read_more") or {}).get("handle"),
+        second.append(call("around-after", "read_result", {"handle": around.get("artifact_handle"),
                                                             "path": ["after"]}))
     reply(answer, calls=second)
     wire, answer = owner.wire(model)
@@ -422,10 +450,11 @@ def chain(ctx, owner, model, bridge, search, answer, first, space, qq):
     after = more["around-after"].get("value") if "around-after" in more else around.get("after")
     ctx.check("around with context returns the anchor's neighbours", isinstance(after, int) and after >= 1)
     ctx.write("chain-next.json", more)
+    more["page-2"] = {**(more["page-2"].get("data") or {}), **more["page-2"]}
     # Over the result budget a page shows only a preview; the cursor it hands on still moves.
     ctx.check("the next read_chat page continues from the cursor", more["page-2"].get("ok") is not False
-              and (more["page-2"].get("next_cursor"), more["page-2"].get("preview"), more["page-2"].get("events"))
-              != (first_page.get("next_cursor"), first_page.get("preview"), first_page.get("events")))
+              and (more["page-2"].get("next_cursor"), more["page-2"].get("events"))
+              != (first_page.get("next_cursor"), first_page.get("events")))
     ctx.check("read_result reads what read_more named", more["more"].get("ok") is not False)
     following = more["more"].get("next_cursor")
     if following is not None:
@@ -818,6 +847,18 @@ def manager(ctx):
                       (ran_on["foreign-run"].get("ok"), ran_on["foreign-run"].get("error")), (False, "device_not_authorized"))
             ctx.equal("only the command for the connected computer reached the Manager",
                       len(list(peer.folder.glob("call-*.json"))), 8)
+            ctx.equal("and the record says that the plugin carries it",
+                      owner.rows("SELECT way FROM terminal_work_calls WHERE handle=?", frame["params"]["handle"]), [("plugin",)])
+            ctx.equal("the command the plugin carries to the computer has a record that no Work waits for",
+                      owner.rows("SELECT stage,run,device,finish,settled FROM terminal_work_calls WHERE handle=?",
+                                 frame["params"]["handle"]), [("bound", "device-run-1", mine, "keep", 1)])
+            reply(answer, calls=[call("bound-run", "run_command", {"command": "cat a.txt", "device": mine, "on_finish": "wait"})])
+            wire, answer = owner.wire(model)
+            tied, _ = results(wire, {"bound-run"})
+            ctx.equal("a choice for its end that the plugin's own connection cannot carry is refused",
+                      (tied["bound-run"].get("ok"), tied["bound-run"].get("error")), (False, "on_finish_not_supported"))
+            ctx.equal("and the refused command reached no computer",
+                      len(list(peer.folder.glob("call-*.json"))), 8)
             reply(answer, "done")
             owner.finished(event)
     return {"received": received, "results": seen, "copied_sha256": hashlib.sha256(copied).hexdigest(),
@@ -828,6 +869,44 @@ def images(wire):
     """Every image a chat-protocol request shows the model, as its data URI."""
     return [part["image_url"]["url"] for m in wire["messages"] if isinstance(m.get("content"), list)
             for part in m["content"] if part.get("type") == "image_url"]
+
+
+def bundled_manager(ctx):
+    """The environment plugin an image carries: declared in the file YUKI_BUNDLED_PLUGINS names, so a deployment
+    has the environment's tools although its yuki.toml declares no plugin and upstream's switch is off."""
+    owner = Owner(ctx, "bundled-manager", 63)
+    peer = Manager(owner, ctx.working / "bundled-peer")
+    declarations = ctx.working / "bundled-plugins.toml"
+    declaration = peer.config(ctx, ["environment_status"], grants='["tool.call"]', plugin="env")
+    environment = {**os.environ, "YUKI_BUNDLED_PLUGINS": str(declarations), "PLUGIN_SYSTEM_ENABLED": "false"}
+
+    def refused(text):
+        declarations.write_text(text, encoding="utf-8")
+        done = subprocess.run([*owner.svc.checked_argv(), "doctor"], env=environment, capture_output=True, text=True,
+                              timeout=20)
+        return done.returncode != 0 and "YUKI_BUNDLED_PLUGINS" in done.stderr and str(declarations) not in done.stderr
+
+    with Recorder() as model:
+        owner.config(model, binding=False)
+        ctx.check("an image declares only official plugins", refused(declaration))
+        ctx.check("an unreadable declaration of the image's plugins is refused", refused("private = 1"))
+        declarations.write_text(declaration.replace('namespace="env"', 'namespace="official.env"'), encoding="utf-8")
+        with owner.svc.running(environment=environment):
+            owner.until(lambda: (peer.folder / "ready.json").is_file())
+            event = owner.human("环境好了吗")
+            wire, answer = owner.wire(model)
+            ctx.check("the plugin an image carries backs the environment's built-in tool",
+                      "get_environment" in wire_names(wire) and "environment_status" not in wire_names(wire))
+            reply(answer, calls=[call("bundled-status", "get_environment", {})])
+            frame = peer.take()
+            ctx.equal("the call reaches the image's plugin", frame["params"]["name"], "environment_status")
+            peer.answer(frame, {"sandbox": "ready"})
+            wire, answer = owner.wire(model)
+            ctx.equal("the image's plugin answers the model",
+                      results(wire, {"bundled-status"})[0]["bundled-status"]["sandbox"], "ready")
+            reply(answer, "done")
+            owner.finished(event)
+    return {"plugin": "official.env", "tool": "environment_status"}
 
 
 def image_result(ctx):
@@ -856,7 +935,7 @@ def image_result(ctx):
                                 "windows": ["茶单窗口 " + str(n) for n in range(80)]})
             wire, answer = owner.wire(model)
             shot = results(wire, {"shot"})[0]["shot"]
-            handle = (shot.get("read_more") or {}).get("handle")
+            handle = shot.get("artifact_handle")
             ctx.check("a screenshot result too large for its page is stored behind a handle", bool(handle))
             ctx.equal("the screenshot is shown to the request its call feeds", images(wire), [shown])
             reply(answer, "")
@@ -1256,7 +1335,7 @@ def v63_compacted_turn(ctx):
             ctx.check("before the long call the paid request is still a normal tool turn",
                       PUBLIC_COMPACT not in prompt and PRIVATE_COMPACT not in prompt
                       and "read_chat" in wire_names(normal))
-            reply(answer, calls=[call("v63-long", "read_chat", {"query": "升级前的长查询 " + "长" * 14_000})])
+            reply(answer, calls=[call("v63-long", "read_chat", {"query": "升级前的长查询 " + "长" * 28_000})])
             death.result()
         execution = owner.rows("SELECT id FROM executions WHERE source=?", event)[0][0]
         ctx.equal("the paid v63 turn stops with its call paired and nothing more bought",
@@ -1366,7 +1445,7 @@ def approved_install(ctx):
             peer.answer(frame, {"tea": "乌龙"})
             wire, answer = owner.wire(model)
             seen, _ = results(wire, {"tea"})
-            ctx.equal("the upgraded install's tool returns the plugin's result", seen["tea"], {"ok": True, "data": {"tea": "乌龙"}})
+            ctx.equal("the upgraded install's tool returns the plugin's result", seen["tea"], {"tea": "乌龙"})
             reply(answer, "done")
             owner.finished(event)
     ctx.equal("after two owner starts the install still holds its v63 approval", installed(), [(revision, grants, 1)])
@@ -1524,14 +1603,24 @@ def run(ctx):
     ctx.equal("a result with no business data, or an old failed receipt, is not read as confirmed",
               [outcome.state(v) == "confirmed" for v in ({}, {"state": "failed"}, None, {"ok": True}, {"id": 1})],
               [False, False, False, True, True])
-    from tests.harness import contract_fields
+    from tests.harness import contract_fields, cut_results, plugin_schemas, send_receipts, tool_picture_hints
     pinned = contract(ctx)
     contract_fields.verify(ctx, pinned)
     evidence, retired = live(ctx, pinned)
     ctx.write("direct-page-reader.json", direct_page(ctx))
     evidence["self_memory"] = self_memory(ctx)
     hosted = manager(ctx)
+    evidence["bundled_manager"] = bundled_manager(ctx)
     evidence["image_result"] = image_result(ctx)
+    evidence["plugin_schemas"] = plugin_schemas.exercise(ctx, Manager)
+    evidence["cut_results"] = cut_results.exercise(ctx, Manager)
+    evidence["send_receipts"] = send_receipts.exercise(ctx)
+    evidence["tool_picture_hints"] = tool_picture_hints.run(ctx)
+    if os.name == "posix":
+        from tests.harness import command_records, device_link, turn_commands
+        evidence["linked_computer"] = device_link.exercise(ctx, Manager, pair, PNG)
+        evidence["turn_commands"] = turn_commands.exercise(ctx, Manager)
+        evidence["command_records"] = command_records.exercise(ctx, Manager, pair)
     names = registration(ctx)
     names["approved_v63_install"] = approved_install(ctx)
     names["v63_pending_send"] = v63_pending_send(ctx)

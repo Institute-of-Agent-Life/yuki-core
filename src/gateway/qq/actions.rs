@@ -16,16 +16,18 @@ impl std::error::Error for NotEnqueued {}
 
 impl Hub {
     pub fn reply_limits(&self) -> crate::social::split::Limits {
-        self.0.as_ref().map(|inner| inner.reply).unwrap_or_default()
+        crate::settings::get()
+            .qq
+            .reply(self.inner().map(|inner| inner.reply).unwrap_or_default())
     }
     pub fn session(&self, stage: &str) -> Option<u64> {
-        let inner = self.0.as_ref()?;
+        let inner = self.inner()?;
         inner
             .active
             .lock()
             .unwrap()
             .iter()
-            .find(|(bot, _)| inner.bots[*bot].stage == stage)
+            .find(|(bot, _)| inner.stage(bot) == stage)
             .map(|(_, p)| p.session)
     }
     /// Echo and response belong to one authenticated socket generation. A broken socket
@@ -41,11 +43,21 @@ impl Hub {
         params: Value,
         binding: Option<(u64, &str)>,
     ) -> Result<Value> {
-        let inner = self.0.as_ref().ok_or(NotEnqueued("QQ not configured"))?;
-        let (bot, _) = inner
-            .bots
-            .iter()
-            .find(|(_, e)| e.stage == stage)
+        self.request_within(stage, action, params, binding, Duration::from_secs(3))
+            .await
+    }
+
+    pub(super) async fn request_within(
+        &self,
+        stage: &str,
+        action: &str,
+        params: Value,
+        binding: Option<(u64, &str)>,
+        wait: Duration,
+    ) -> Result<Value> {
+        let inner = self.inner().ok_or(NotEnqueued("QQ not configured"))?;
+        let bot = inner
+            .bot_of(stage)
             .ok_or(NotEnqueued("original receiver unavailable"))?;
         let reply = {
             let mut active = inner.active.lock().unwrap();
@@ -75,6 +87,6 @@ impl Hub {
             peer.probes.insert(echo, tx);
             rx
         };
-        Ok(tokio::time::timeout(Duration::from_secs(3), reply).await??)
+        Ok(tokio::time::timeout(wait, reply).await??)
     }
 }

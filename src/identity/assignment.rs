@@ -74,7 +74,7 @@ pub async fn resolve(
          ORDER BY at DESC LIMIT 1) AS at_occurrence
         FROM accounts acct LEFT JOIN assignments a ON a.account_id=acct.id AND (
           (?2 IS NOT NULL AND ?2<=?3 AND ?2>=coalesce(a.started_at,a.first_observed)
-           AND (a.ended_at IS NULL OR ?2<a.ended_at))
+           AND NOT a.end_unproven AND (a.ended_at IS NULL OR ?2<a.ended_at))
           OR (?2 IS NULL AND a.status<>'ended' AND a.first_observed<=?3
               AND (SELECT count(*) FROM assignments WHERE account_id=acct.id)=1))
         WHERE acct.id=?1",
@@ -93,7 +93,7 @@ pub async fn resolve(
     )
 }
 
-async fn insert(
+pub(super) async fn insert(
     conn: &mut SqliteConnection,
     account: &str,
     person: &Option<String>,
@@ -141,6 +141,7 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
             person,
             start,
         } => {
+            let native = super::native(platform, native);
             let id = new_id(conn).await?;
             sqlx::query(
                 "INSERT INTO accounts(id,platform,namespace,native) VALUES(?,?,?,?)
@@ -229,6 +230,11 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
                 .await?;
             sqlx::query("UPDATE entries SET closed_at=? WHERE closed_at IS NULL AND (actor_stage=? OR bot_stage=?)")
                 .bind(at).bind(stage).bind(stage).execute(&mut *conn).await?;
+            // Whoever was written to there of Yuki's own accord is not from now on, until they choose again.
+            sqlx::query("UPDATE proactive_routes SET enabled=0 WHERE entry IN(SELECT id FROM entries WHERE actor_stage=?)")
+                .bind(stage)
+                .execute(&mut *conn)
+                .await?;
             insert(conn, &account, person, Some(*at), *observed, Some(stage)).await
         }
         Action::Resolve { .. } => Err("resolution requires a reader".into()),

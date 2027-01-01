@@ -1,22 +1,63 @@
 use super::*;
 
+async fn create(db: &mut SqliteConnection, name: &str) -> Result<()> {
+    let id = crate::identity::new_id(db).await?;
+    put(
+        db,
+        "character-profile",
+        &json!({"id":id,"slug":id,"display_name":name,
+        "bio":"","accent":{"light":"#3A6BD6","dark":"#7FA4FF"},"revision":1,
+        "avatar_revision":0,"avatar":null,"default_avatar":null}),
+    )
+    .await
+}
+/// Before the first start: a character named here no longer follows the configuration file's name.
+pub(crate) async fn name_character(db: &mut SqliteConnection, name: &str) -> Result<Value> {
+    let name = name.trim();
+    if name.is_empty() || name.contains(char::is_control) {
+        return Err("invalid character name".into());
+    }
+    if get(db, "character-profile").await?.is_none() {
+        create(db, name).await?;
+        put(db, "character-name-managed", &json!(true)).await?;
+    }
+    let profile = read(db).await?;
+    Ok(
+        json!({"id":profile["id"],"display_name":profile["display_name"],
+        "revision":profile["revision"],"avatar_revision":profile["avatar_revision"]}),
+    )
+}
 pub(super) async fn start(db: &mut SqliteConnection, service: &Service) -> Result<()> {
     if get(db, "character-profile").await?.is_none() {
-        let id = crate::identity::new_id(db).await?;
-        put(
-            db,
-            "character-profile",
-            &json!({"id":id,"slug":id,"display_name":service.name,
-            "bio":"","accent":{"light":"#3A6BD6","dark":"#7FA4FF"},"revision":1,
-            "avatar_revision":0,"avatar":null,"default_avatar":null}),
-        )
-        .await?;
+        match &service.first_name {
+            Some(name) => {
+                name_character(db, name).await?;
+            }
+            None => create(db, &service.name).await?,
+        }
     } else if get(db, "character-name-managed").await?.is_none() {
         let mut value = read(db).await?;
         value["display_name"] = json!(service.name);
         put(db, "character-profile", &value).await?;
     }
-    Ok(())
+    put(db, "character-aliases", &json!(service.aliases)).await
+}
+/// What people call the character: its current name, and BOT_ALIASES as of this start.
+pub(crate) async fn names(db: &mut SqliteConnection) -> Result<Vec<String>> {
+    let mut names: Vec<String> = match get(db, "character-aliases").await? {
+        Some(aliases) => serde_json::from_value(aliases)?,
+        None => Vec::new(),
+    };
+    if let Some(profile) = get(db, "character-profile").await? {
+        names.extend(profile["display_name"].as_str().map(str::to_owned));
+    }
+    Ok(names)
+}
+/// The character's current name, or None before the first start gave it one.
+pub(crate) async fn character_name(db: &mut SqliteConnection) -> Result<Option<String>> {
+    Ok(get(db, "character-profile")
+        .await?
+        .and_then(|profile| profile["display_name"].as_str().map(str::to_owned)))
 }
 pub(super) async fn read(db: &mut SqliteConnection) -> Result<Value> {
     get(db, "character-profile")

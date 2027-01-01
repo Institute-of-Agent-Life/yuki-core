@@ -114,9 +114,7 @@ impl Protocol {
         };
         for item in calls.as_array().into_iter().flatten() {
             if !self.is_chat() && item["type"] == "web_search_call" {
-                if paid["tool_choice"] == "none"
-                    || !declared.iter().any(|d| d["type"] == "web_search")
-                {
+                if paid["tool_choice"] == "none" || !declared.iter().any(responses::searches) {
                     return Err("native tool absent from original paid request".into());
                 }
                 continue;
@@ -203,8 +201,11 @@ impl Protocol {
             return messages::replay(body, original);
         }
         if self.is_chat() {
-            self.items(body)?
-                .push(original["choices"][0]["message"].clone());
+            let mut message = original["choices"][0]["message"].clone();
+            if message["role"].is_null() {
+                message["role"] = json!("assistant");
+            }
+            self.items(body)?.push(message);
         } else {
             self.items(body)?.extend(
                 original["output"]
@@ -264,7 +265,7 @@ mod tests {
         let answer = json!({"choices":[{"message":{"tool_calls":[{"id":"original","function":{"name":"history_query","arguments":"{}"}}]}}]});
         assert_eq!(
             Protocol::Chat.check_declarations(&answer, &paid).unwrap()["original"],
-            tool_rejection::undeclared()
+            tool_rejection::undeclared("history_query")
         );
     }
     #[test]
@@ -291,6 +292,6 @@ mod tests {
         assert!(turn.intents[0].get("rejected").is_none());
         assert_eq!(turn.intents[0]["payload"]["max_results"], 7);
         assert_eq!(turn.intents[1]["rejected"], "tool_input_validation_failed");
-        assert_eq!(turn.intents[2]["rejected"], "undeclared_tool");
+        assert_eq!(turn.intents[2]["rejected"], "tool_not_declared");
     }
 }

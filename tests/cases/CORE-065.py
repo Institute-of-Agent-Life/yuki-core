@@ -17,6 +17,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from tests.harness import bridge_search, drawing, model_fallback, model_provider, model_switch, model_wire, native_sends
 from tests.harness.compact import Owner, call, reply
 from tests.harness.service import Service, previous_schema
 from tests.peers.chat.recorder import Recorder
@@ -612,7 +613,7 @@ def extraction_chain(ctx, evidence):
             ctx.equal("a head that does not declare the Task's schema mode is a local error, and nothing is sent",
                       (batch, sent is None, paid), ([("held", "model_capability_unavailable")], True, [(0,)]))
     # text_json: a hop that does not declare structured output is asked for JSON in the prompt alone, as the oracle
-    # asks every hop (structured.py L132-153); Messages has no plain JSON format and is skipped unsent.
+    # asks every hop (structured.py L132-155), Messages among them, which has no plain JSON format.
     with Recorder() as head, Recorder("/v1/messages") as messages, Recorder() as plain:
         owner = extraction_owner(ctx, "fallback-extraction-text-json", head, {
             "head": (base(head), "head-model", {"capabilities": schema}),
@@ -624,18 +625,21 @@ def extraction_chain(ctx, evidence):
             events.event(owner, "extract-text-json", "Text JSON fact")
             hraw, q = head.receive()
             q.put((QUOTA, 0, 429))
-            skipped = arrival(messages, 2)
-            if skipped:
-                skipped[1].put((QUOTA, 0, 429))
+            second = arrival(messages, 8)
+            mbody = json.loads(second[0]) if second else {}
+            if second:
+                second[1].put((QUOTA, 0, 429))
             got = arrival(plain, 8)
             tbody = json.loads(got[0]) if got else {}
             ctx.write("extraction-text-json.json", {
-                "head_format": json.loads(hraw).get("response_format"), "messages_sent": skipped is not None,
+                "head_format": json.loads(hraw).get("response_format"), "messages_sent": second is not None,
                 "plain_format": tbody.get("response_format", "absent"),
                 "plain_prompt": "Return one JSON object" in json.dumps(tbody.get("messages"))})
             ctx.equal("a head that declares structured output keeps its native JSON format",
                       json.loads(hraw).get("response_format"), {"type": "json_object"})
-            ctx.check("a Messages fallback, which has no plain JSON format, is skipped unsent", skipped is None)
+            ctx.equal("a Messages fallback, which has no plain JSON format, is asked for JSON in the prompt alone",
+                      ("Return one JSON object" in json.dumps(mbody.get("system")),
+                       mbody.get("output_config", {}).get("format"), mbody.get("tools")), (True, None, None))
             ctx.check("a fallback that does not declare structured output is asked for JSON in the prompt alone",
                       got is not None and "response_format" not in tbody
                       and "Return one JSON object" in json.dumps(tbody.get("messages")))
@@ -985,11 +989,13 @@ def empties(ctx, wire):
 
 
 def probe_proxy(ctx):
-    """An Admin probe keeps its proxy policy whatever connect bound its profile gives it."""
+    """Every model call takes the configured proxy: a chat turn on the shared client, and an Admin probe whose
+    connect bound gives it a client of its own."""
     with Recorder() as peer, Recorder() as proxy, ThreadPoolExecutor(max_workers=1) as pool:
         # timeout_seconds 5 bounds the connect phase below the default 10 seconds.
-        owner = profile_owner(ctx, "probe-proxy", peer, {"head": (base(peer), "head-model", {"timeout_seconds": 5.0})},
-                              None)
+        owner = profile_owner(ctx, "probe-proxy", peer, {"head": (base(peer), "head-model", {"timeout_seconds": 5.0}),
+                                                         "chat": (base(peer), "chat-model")},
+                              None, routes={"chat_agent": "chat"})
         environment = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
         environment["HTTP_PROXY"] = f"http://127.0.0.1:{proxy.server.server_port}"
         with owner.svc.running(environment=environment):
@@ -1005,6 +1011,13 @@ def probe_proxy(ctx):
                       (path, peer.wires.empty()), (peer.url, True))
             reply(q, "OK")
             ctx.check("the proxied probe reads its answer", probe.result(timeout=12)["ok"])
+            owner.human("a turn through the proxy")
+            try:
+                path, _, q = proxy.wires.get(timeout=8)
+            except queue.Empty:
+                path, q = None, None
+            ctx.equal("a chat turn goes through the configured proxy", (path, peer.wires.empty()), (peer.url, True))
+            reply(q, "OK")
 
 
 def card_module(ctx, card):
@@ -1027,6 +1040,24 @@ REFUSED_EMBEDDINGS = [
     ("cut", {"error": {"type": "server_error"}}, 16, 503),
     ("zero", {"error": {"type": "server_error"}, "usage": {"prompt_tokens": 0}}, 0, 503),
 ]
+
+
+def embedding_statuses(ctx, owner, peer, pool, execution):
+    """T0702: what an embedding endpoint refused is asked once, told by its kind, and never in its own words."""
+    for status, code, kind in ((401, "embedding_authentication_failed", "authentication"),
+                               (429, "embedding_rate_limited", "rate_limited"),
+                               (500, "embedding_provider_unavailable", "unavailable")):
+        before = len(owner.rows("SELECT id FROM model_attempts"))
+        query = pool.submit(vector_query, owner, execution, f"q-status-{status}", f"refused with {status}")
+        _, q = peer.receive()
+        q.put(({"error": {"message": "fixture-private-key"}}, 0, status))
+        told = query.result(timeout=30)
+        rows = owner.rows("SELECT state,refusal FROM model_attempts ORDER BY rowid")[before:]
+        name = f"an embedding query refused with {status} is sent once, kept as {kind}, and does not say what was answered"
+        ctx.equal(name, (rows, peer.wires.empty(), "fixture-private-key" in told.stdout + told.stderr),
+                  ([("rejected", kind)], True, False))
+        ctx.witness("tests/integration/test_embedding_connection_bundle.py::test_compatible_failure_has_one_request_no_"
+                    f"key_echo[{status}-{code}]", name)
 
 
 def embedding_refusals(ctx, wire):
@@ -1057,6 +1088,7 @@ def embedding_refusals(ctx, wire):
                               "WHERE e.purpose='query' LIMIT 1")[0][0]
             totals = owner.svc.command("operator", "model", "usage", root,
                                        name="command operator model usage <embedding root> succeeds")
+            embedding_statuses(ctx, owner, peer, pool, exec_id)
     # The shape a success without usage was stored in before this rule: an object whose counts are all null.
     with closing(sqlite3.connect(owner.svc.data / "core.sqlite")) as db:
         db.execute("UPDATE model_attempts SET usage_json='{\"input\":null}' WHERE id=(SELECT t.id FROM model_attempts t "
@@ -1125,6 +1157,13 @@ def run(ctx):
     extraction_chain(ctx, evidence)
     probe_proxy(ctx)
     empties(ctx, wire)
+    drawing.accounting(ctx)
+    model_fallback.run(ctx)
+    model_switch.run(ctx)
+    model_wire.run(ctx)
+    model_provider.run(ctx)
+    bridge_search.run(ctx)
+    native_sends.run(ctx)
     ctx.write("quota-empty-wire.json", wire)
     kinds(ctx)
     source_review(ctx)

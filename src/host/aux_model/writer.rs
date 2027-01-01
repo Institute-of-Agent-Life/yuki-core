@@ -59,7 +59,14 @@ async fn chat_body(
     for content in params["context"].as_array().into_iter().flatten() {
         messages.push(json!({"role":"system","content":content}));
     }
-    messages.push(json!({"role":"user","content":text(params, "text")?}));
+    let mut words = text(params, "text")?.to_owned();
+    if let Some(root) = params["origin"]["maintenance"].as_str()
+        && let Some(input) = crate::memory::upkeep::input(db, root).await?
+    {
+        // An upkeep item's material goes to the model from here: the plugin only names the item.
+        words = [input, words].join("\n\n").trim_end().to_owned();
+    }
+    messages.push(json!({"role":"user","content":words}));
     if let Some(turn) = params["origin"]["session"].as_str() {
         messages = super::super::plugin_sessions::model_input(db, plugin, generation, turn, params)
             .await?;
@@ -71,6 +78,8 @@ async fn chat_body(
     }
     Ok((layout, task))
 }
+
+const REFLECTION_OFF: &str = "self_reflection_disabled";
 
 async fn request(
     db: &mut SqliteConnection,
@@ -92,6 +101,16 @@ async fn request(
         }
         return Ok(json!({"request":row.get::<&str,_>("id")}));
     }
+    if let Some(root) = params["origin"]["maintenance"].as_str()
+        && !crate::memory::upkeep::admits(db, root, text(params, "call_id")?, purpose).await?
+    {
+        return Err("another request than the item's own".into());
+    }
+    let reflection = purpose == "reflect" && params["origin"]["maintenance"].is_string();
+    let settings = &crate::settings::get().reflection;
+    if reflection && !settings.enabled {
+        return Err(REFLECTION_OFF.into());
+    }
     let origin = scope::resolve(
         db,
         plugin,
@@ -105,6 +124,25 @@ async fn request(
     if let Some(task) = route.profile.profile_task.clone() {
         route.profile =
             crate::model::profile_store::runtime::select(db, &route.profile, &task).await?;
+        route.validate()?;
+        if params.get("task").is_some()
+            && !crate::model::profile_store::runtime::answers(&route.profile, &task)
+        {
+            return Err("model_profile_capability_unavailable".into());
+        }
+    }
+    let upkeep = match params["origin"]["maintenance"].as_str() {
+        Some(root) => crate::memory::upkeep::input(db, root).await?.is_some(),
+        None => false,
+    };
+    if upkeep && !reflection {
+        let most = crate::settings::get().dream.output;
+        route.profile.max_output = route.profile.max_output.min(most);
+        route.validate()?;
+    }
+    if reflection && let Some(tokens) = settings.max_output {
+        // A route takes no more output than its whole input budget.
+        route.profile.max_output = tokens.min(route.profile.max_input_units);
         route.validate()?;
     }
     let profile = &route.profile;
@@ -288,7 +326,9 @@ async fn request(
     .fetch_all(&mut *db)
     .await?;
     for (event, self_delivery) in sources {
-        if self_delivery && retained_review_reply(db, plugin, origin.event, event).await? {
+        if upkeep {
+            source::notify(db, plugin, &id, event).await?;
+        } else if self_delivery && retained_review_reply(db, plugin, origin.event, event).await? {
             source::retain_self_delivery(db, plugin, &id, event).await?;
         } else {
             source::acquire(db, plugin, &id, event).await?;
@@ -441,13 +481,16 @@ pub(super) async fn deferred(
     };
     let head: crate::runtime::main::Config = serde_json::from_str(row.try_get("profile")?)?;
     let last = usize::try_from(row.try_get::<i64, _>("last")?)?;
-    Ok(crate::model::chain::next(
+    let onward = crate::model::chain::next(
         &head,
         last,
         &serde_json::from_str::<Ask>(&ask)?,
         crate::model::chain::finished,
-    )?
-    .map(|(hop, _)| hop))
+    )?;
+    if let Some(record) = onward.record(logical)? {
+        attempt::apply(db, &record).await?;
+    }
+    Ok(onward.hop.map(|(hop, _)| hop))
 }
 
 async fn load(
@@ -580,7 +623,13 @@ async fn dispatch(
     }
     let origin: Value = serde_json::from_str(row.get("origin"))?;
     let mut foreground_generation = None;
-    if row.get::<&str, _>("purpose") == "reflect" && origin["maintenance"].is_string() {
+    let reflection =
+        row.get::<&str, _>("purpose") == "reflect" && origin["maintenance"].is_string();
+    if reflection {
+        // Off sends nothing, not even what was prepared while it was on.
+        if !crate::settings::get().reflection.enabled {
+            return Err(REFLECTION_OFF.into());
+        }
         foreground_generation = foreground.map(|(active, _)| active.foreground_generation());
         if let Err(error) =
             super::super::maintenance::check_reflection_foreground(db, foreground).await
@@ -598,7 +647,7 @@ async fn dispatch(
         Some(hop) => hop,
         None => crate::model::chain::route(&route.profile, 0)?,
     };
-    let attempt = format!("{logical}:http-{}", hop.index);
+    let attempt = format!("{logical}:http-{}", hop.key());
     // A budget denial rolls back the dispatch and its debit, and between hops ends the walk.
     sqlx::query("SAVEPOINT aux_hop").execute(&mut *db).await?;
     let granted = async {
@@ -611,6 +660,11 @@ async fn dispatch(
             },
         )
         .await?;
+        if permit["dispatch_now"] == true
+            && let Some(root) = origin["maintenance"].as_str()
+        {
+            crate::memory::upkeep::leaving(db, root).await?;
+        }
         // Count the attempt using its recorded timestamp, including when this transaction
         // crosses midnight.
         if permit["dispatch_now"] == true
@@ -643,6 +697,12 @@ async fn dispatch(
         .execute(&mut *db)
         .await?;
     permit["route"] = serde_json::to_value(&route)?;
+    permit["reflection"] = json!(reflection);
+    permit["upkeep"] = json!(match origin["maintenance"].as_str() {
+        Some(root) => crate::memory::upkeep::input(db, root).await?.is_some(),
+        None => false,
+    });
+    permit["transcript"] = json!(row.get::<&str, _>("purpose") == "transcript");
     if let Some(generation) = foreground_generation {
         permit["foreground_generation"] = json!(generation);
     }
@@ -750,6 +810,15 @@ pub(in crate::host) async fn apply(db: &mut SqliteConnection, change: &Change) -
                 next.as_deref(),
             )
             .await
+        }
+        Change::Ended { request } => {
+            sqlx::query(
+                "UPDATE host_aux_requests SET ended=1 WHERE id=? AND stopped IS NOT 'deferred'",
+            )
+            .bind(request)
+            .execute(db)
+            .await?;
+            Ok(Value::Null)
         }
         Change::Result {
             plugin,

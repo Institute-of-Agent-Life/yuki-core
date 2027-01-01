@@ -2,7 +2,7 @@ use super::source;
 use crate::Result;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub async fn erase(
     conn: &mut SqliteConnection,
@@ -42,19 +42,22 @@ pub(super) async fn erase_sources(
             }
         }
     }
+    let roots = serde_json::to_string(&sources)?;
     let sources: Vec<i64> = sqlx::query_scalar(
-        "WITH RECURSIVE erased(id) AS(SELECT value FROM json_each(?) UNION
+        "WITH RECURSIVE erased(id) AS(SELECT value FROM json_each(?1) UNION
          SELECT p.event FROM erased e JOIN notification_sources d ON d.source=e.id
          JOIN notification_publications p ON p.id=d.publication UNION
          SELECT anchor.event FROM erased e JOIN main_dependencies dep ON dep.event=e.id
          JOIN social_outbound o ON o.namespace=dep.execution JOIN personal_deliveries anchor ON anchor.outbound=o.id
-         JOIN participation_held_sources retained ON retained.source=anchor.event UNION
+         JOIN participation_held_sources retained ON retained.source=anchor.event WHERE NOT ?2 UNION
          SELECT anchor.event FROM erased e JOIN executions x ON x.source=e.id
          JOIN social_outbound o ON o.namespace=x.id JOIN personal_deliveries anchor ON anchor.outbound=o.id
-         JOIN participation_held_sources retained ON retained.source=anchor.event)
+         JOIN participation_held_sources retained ON retained.source=anchor.event WHERE NOT ?2)
          SELECT id FROM erased ORDER BY id",
     )
-    .bind(serde_json::to_string(&sources)?)
+    .bind(&roots)
+    // What Yuki said elsewhere outlives the person she said it for; who holds it is still asked to drop it, below.
+    .bind(family.is_some())
     .fetch_all(&mut *conn)
     .await?;
     let canonical = serde_json::to_string(&sources)?;
@@ -100,45 +103,98 @@ pub(super) async fn erase_sources(
         for owner in owners {
             obligations.entry(owner).or_default().push(*event);
         }
-        source::scrub(conn, *event).await?;
+        source::scrub(conn, *event, family).await?;
+    }
+    if family.is_some() {
+        let kept: Vec<(String, i64)> = sqlx::query_as(
+            "WITH gone(event) AS(SELECT value FROM json_each(?1)), said(execution) AS(
+               SELECT x.id FROM gone g JOIN executions x ON x.source=g.event
+               UNION SELECT d.execution FROM gone g JOIN main_dependencies d ON d.event=g.event)
+             SELECT h.owner,h.source FROM said s JOIN social_outbound o ON o.namespace=s.execution
+              JOIN personal_deliveries d ON d.outbound=o.id JOIN participation_held_sources h ON h.source=d.event
+              WHERE h.source NOT IN(SELECT event FROM gone) ORDER BY h.owner,h.source",
+        )
+        .bind(&canonical)
+        .fetch_all(&mut *conn)
+        .await?;
+        for (owner, event) in kept {
+            obligations.entry(owner).or_default().push(event);
+        }
+        crate::social::send::unanswer(conn, watermark).await?;
     }
     // The facts those events erased: every execution that showed one, whatever it depended on.
     source::redact_memory_reads(conn).await?;
-    // A participation reader can have a copy of an event authored by somebody else.
-    if let Some(members) = family {
-        let copies: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT DISTINCT h.owner,h.source FROM participation_held_sources h
-             JOIN event_person_mentions m ON m.event=h.source
-             WHERE m.person IN(SELECT value FROM json_each(?1))
-             UNION
-             SELECT DISTINCT h.owner,h.source FROM participation_held_sources h
-             JOIN personal_deliveries d ON d.event=h.source JOIN social_outbound o ON o.id=d.outbound
-             JOIN main_dependencies dep ON dep.execution=o.namespace JOIN event_person_mentions m ON m.event=dep.event
-             WHERE m.person IN(SELECT value FROM json_each(?1))
-             UNION
-             SELECT DISTINCT h.owner,h.source FROM participation_held_sources h
-             JOIN personal_deliveries d ON d.event=h.source JOIN social_outbound o ON o.id=d.outbound
-             JOIN executions x ON x.id=o.namespace JOIN event_person_mentions m ON m.event=x.source
-             WHERE m.person IN(SELECT value FROM json_each(?1))",
-        )
-        .bind(members)
-        .fetch_all(&mut *conn)
-        .await?;
-        for (owner, event) in copies {
-            obligations.entry(owner).or_default().push(event);
-        }
-    }
-    for (owner, mut refs) in obligations {
-        refs.sort_unstable();
-        refs.dedup();
-        sqlx::query("INSERT INTO owner_erasures(watermark,owner,sources) VALUES(?,?,?)")
-            .bind(watermark)
-            .bind(owner)
-            .bind(serde_json::to_string(&refs)?)
-            .execute(&mut *conn)
-            .await?;
-    }
+    owe(conn, watermark, obligations).await?;
     Ok(json!({"key":key,"watermark":watermark,"sources":sources}))
+}
+
+/// Ask each owner to drop its copies of these sources. One that already did is asked again only for new ones.
+async fn owe(
+    conn: &mut SqliteConnection,
+    watermark: i64,
+    obligations: BTreeMap<String, Vec<i64>>,
+) -> Result<()> {
+    for (owner, refs) in obligations {
+        let asked: Option<String> =
+            sqlx::query_scalar("SELECT sources FROM owner_erasures WHERE owner=? AND watermark=?")
+                .bind(&owner)
+                .bind(watermark)
+                .fetch_optional(&mut *conn)
+                .await?;
+        let asked: BTreeSet<i64> = serde_json::from_str(asked.as_deref().unwrap_or("[]"))?;
+        let all: BTreeSet<i64> = asked.iter().copied().chain(refs).collect();
+        if all == asked {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO owner_erasures(watermark,owner,sources) VALUES(?,?,?)
+             ON CONFLICT(owner,watermark) DO UPDATE SET sources=excluded.sources,proof=NULL",
+        )
+        .bind(watermark)
+        .bind(owner)
+        .bind(serde_json::to_string(&all)?)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// The messages a forget cleaned, as a JSON list, with what Yuki answered to one, which can repeat it.
+pub(super) async fn reached(conn: &mut SqliteConnection, watermark: i64) -> Result<String> {
+    let events: Vec<i64> = sqlx::query_scalar(
+        "WITH named(event) AS (SELECT event FROM mention_cleanups WHERE watermark=?1)
+         SELECT event FROM named
+         UNION
+         SELECT d.event FROM named m JOIN main_dependencies dep ON dep.event=m.event
+         JOIN social_outbound o ON o.namespace=dep.execution JOIN personal_deliveries d ON d.outbound=o.id
+         UNION
+         SELECT d.event FROM named m JOIN executions x ON x.source=m.event
+         JOIN social_outbound o ON o.namespace=x.id JOIN personal_deliveries d ON d.outbound=o.id",
+    )
+    .bind(watermark)
+    .fetch_all(conn)
+    .await?;
+    Ok(serde_json::to_string(&events)?)
+}
+
+/// Whoever holds one of these messages, for whatever purpose, can have a copy of it.
+pub(super) async fn owe_mentions(
+    conn: &mut SqliteConnection,
+    watermark: i64,
+    reached: &str,
+) -> Result<()> {
+    let copies: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT owner,source FROM source_holds WHERE source IN(SELECT value FROM json_each(?1))
+         UNION SELECT owner,source FROM maintenance_quality_dependencies WHERE source IN(SELECT value FROM json_each(?1))",
+    )
+    .bind(reached)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut obligations: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for (owner, event) in copies {
+        obligations.entry(owner).or_default().push(event);
+    }
+    owe(conn, watermark, obligations).await
 }
 
 pub async fn pending(conn: &mut SqliteConnection, owner: &str) -> Result<Value> {

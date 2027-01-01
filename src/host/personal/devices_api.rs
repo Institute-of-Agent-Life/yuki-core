@@ -254,11 +254,15 @@ async fn admin(store: &Store, h: &HeaderMap) -> Result<Principal> {
     Ok(who)
 }
 
-type Call = (Value, oneshot::Sender<Value>);
+pub(super) type Call = (Value, oneshot::Sender<Value>);
 static LINKS: LazyLock<Mutex<BTreeMap<String, mpsc::Sender<Call>>>> =
     LazyLock::new(Default::default);
-fn online(connection: &str) -> bool {
+pub(in crate::host) fn online(connection: &str) -> bool {
     LINKS.lock().unwrap().contains_key(connection)
+}
+/// Where commands for an open connection go. The caller has proven whose computer it is.
+pub(super) fn sender(connection: &str) -> Option<mpsc::Sender<Call>> {
+    LINKS.lock().unwrap().get(connection).cloned()
 }
 
 async fn connect(State(store): State<Store>, h: HeaderMap, ws: WebSocketUpgrade) -> Response {
@@ -385,11 +389,16 @@ async fn link(
 async fn directory(s: &Store, h: &HeaderMap) -> Result<Value> {
     let mut db = s.readers().begin().await?;
     let who = authorize(&mut db, h, Purpose::Chat).await?;
+    owned(&mut db, &who.root).await
+}
+
+/// A person's paired computers and the agents on them.
+pub(super) async fn owned(db: &mut SqliteConnection, root: &str) -> Result<Value> {
     let rows=sqlx::query("SELECT d.id,d.label,l.connection,l.capabilities FROM personal_devices d
         JOIN device_origins o ON o.device_id=d.id JOIN persons p ON p.id=o.original_person AND p.enabled
         LEFT JOIN agent_links l ON l.device=d.id WHERE d.purpose='connector' AND d.revoked IS NULL
         AND coalesce(p.current_root,p.id)=? ORDER BY d.created,d.id")
-        .bind(&who.root).fetch_all(&mut *db).await?;
+        .bind(root).fetch_all(&mut *db).await?;
     let mut devices = vec![];
     let mut instances = vec![];
     for row in rows {
@@ -539,9 +548,20 @@ async fn record_event(db: &mut SqliteConnection, who: &Principal, v: &Value) -> 
     let event = text(&v["event_id"])?;
     let kind = v["kind"].as_str().unwrap_or("progress");
     if terminal {
-        let run = original_run(db, who, operation).await?;
-        if run["device_id"] != who.device || run["request_id"] != text(&v["request_id"])? {
-            return Err("not_found".into());
+        // A command this Host sent out names its run after its call. A short one ends before that
+        // call has settled, so the call itself vouches for the report.
+        // Its record still does when the message behind it was forgotten and the arguments are gone.
+        let sent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM host_calls WHERE handle=?1 AND handle=?2 AND method='tool.call' AND state NOT IN('queued','not_dispatched') AND (json_extract(args,'$.device_id')=?3 OR EXISTS(SELECT 1 FROM terminal_work_calls WHERE handle=?1 AND device=?3)))")
+            .bind(operation)
+            .bind(text(&v["request_id"])?)
+            .bind(&who.device)
+            .fetch_one(&mut *db)
+            .await?;
+        if !sent {
+            let run = original_run(db, who, operation).await?;
+            if run["device_id"] != who.device || run["request_id"] != text(&v["request_id"])? {
+                return Err("not_found".into());
+            }
         }
     } else {
         let work: String = sqlx::query_scalar(
@@ -560,7 +580,15 @@ async fn record_event(db: &mut SqliteConnection, who: &Principal, v: &Value) -> 
     sqlx::query("INSERT INTO agent_events(device,event_id,operation,terminal,fingerprint,kind) VALUES(?,?,?,?,?,?) ON CONFLICT(device,event_id)
        DO UPDATE SET fingerprint=excluded.fingerprint WHERE fingerprint=excluded.fingerprint RETURNING event_id")
         .bind(&who.device).bind(event).bind(operation).bind(terminal).bind(credentials::hash(&v.to_string())).bind(kind)
-        .fetch_optional(db).await?.ok_or("request_conflict")?;
+        .fetch_optional(&mut *db).await?.ok_or("request_conflict")?;
+    if terminal
+        && kind == "completed"
+        && let Some(exit) = crate::host::terminal_work::Exit::of(operation, &v["result"])
+        && exit.run == operation
+    {
+        // Stored with the report, so it is acknowledged only once the Host has it.
+        crate::host::terminal_work::ended(db, &exit, None).await?;
+    }
     Ok(json!({"type":"ack","event_id":event}))
 }
 
@@ -665,7 +693,13 @@ async fn runs(
     if let Some(device) = &q.device_id {
         link(db, who, device, false).await?;
     }
-    let rows=sqlx::query("SELECT a.* FROM agent_runs a JOIN personal_devices d ON d.id=a.device AND d.revoked IS NULL
+    let rows=sqlx::query("WITH known AS(SELECT t.handle AS request_id,coalesce(t.run,t.handle) AS run,t.device,c.result,c.execution,t.work
+          FROM terminal_work_calls t JOIN host_calls c USING(handle)
+          WHERE t.device IS NOT NULL AND t.stage IN('sent','bound','ended','unknown') AND c.state NOT IN('queued','not_dispatched')
+          AND (t.run IS NOT NULL OR t.stage='unknown' OR t.settled=0)
+         UNION ALL SELECT o.request_id,o.run,o.device,o.result,o.execution,x.work_id FROM agent_runs o JOIN executions x ON x.id=o.execution
+          WHERE NOT EXISTS(SELECT 1 FROM terminal_work_calls WHERE handle=o.request_id AND stage IS NOT NULL))
+        SELECT a.* FROM known a JOIN personal_devices d ON d.id=a.device AND d.revoked IS NULL
         JOIN device_origins o ON o.device_id=d.id JOIN persons p ON p.id=o.original_person AND p.enabled
         WHERE coalesce(p.current_root,p.id)=?1 AND (?2 IS NULL OR a.device=?2) AND (?3 IS NULL OR a.run=?3)
         AND (?4 IS NULL OR a.request_id>?4) ORDER BY a.request_id")
@@ -678,11 +712,13 @@ async fn runs(
         if crate::host::devices::recheck(db, exec, &args)
             .await
             .is_err()
-            || crate::privacy::source::execution_erased(db, exec, row.get("source")).await?
+            || crate::host::terminal_work::forgotten(db, exec, row.get("work")).await?
         {
             continue;
         }
-        let result: Value = serde_json::from_str(row.get("result"))?;
+        // Its record is what makes it known; the first answer may never have come.
+        let result: Value =
+            serde_json::from_str(row.get::<Option<&str>, _>("result").unwrap_or("null"))?;
         let mut v = fields(
             &result["data"],
             &["status", "pending", "uncertain", "exit_code"],
@@ -696,6 +732,17 @@ async fn runs(
         }
         if !v["pending"].is_boolean() {
             v["pending"] = json!(true);
+        }
+        // The first answer only said how it began; its record knows how it stands.
+        if let Some((status, pending, code)) =
+            crate::host::terminal_work::standing(db, row.get("request_id")).await?
+        {
+            v["uncertain"] = json!(status == "unknown");
+            v["status"] = json!(status);
+            v["pending"] = json!(pending);
+            if code.is_some() {
+                v["exit_code"] = json!(code);
+            }
         }
         items.push(v);
         if items.len() > q.count()? {
@@ -849,12 +896,16 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 type Channel = BufReader<tokio::net::UnixStream>;
 #[cfg(not(unix))]
 type Channel = BufReader<tokio::io::DuplexStream>;
+fn manager_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("YUKI_ENV_MANAGER_SOCKET")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| crate::settings::get().directories.sandbox_socket.clone())
+}
 #[cfg(unix)]
 async fn socket() -> Result<Channel> {
     use std::os::unix::fs::FileTypeExt;
-    let path = std::path::PathBuf::from(
-        std::env::var_os("YUKI_ENV_MANAGER_SOCKET").ok_or("plugin_grant_unavailable")?,
-    );
+    let path = manager_path().ok_or("plugin_grant_unavailable")?;
     if !path.is_absolute()
         || !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket())
     {
@@ -867,7 +918,42 @@ async fn socket() -> Result<Channel> {
     Err("plugin_grant_unavailable".into())
 }
 
+/// The Manager's store, as it was last named on this socket. A Manager that starts again makes its socket
+/// anew, so the name holds for as long as the socket is the same one and answers.
+static NAMED: LazyLock<Mutex<Option<Named>>> = LazyLock::new(Mutex::default);
+#[derive(Clone)]
+struct Named {
+    place: Place,
+    /// None for a Manager without a name.
+    name: Option<String>,
+}
+type Place = (u64, u64, i64, i64);
+#[cfg(unix)]
+fn place() -> Option<Place> {
+    use std::os::unix::fs::MetadataExt;
+    let found = std::fs::symlink_metadata(manager_path()?).ok()?;
+    Some((found.dev(), found.ino(), found.ctime(), found.ctime_nsec()))
+}
+#[cfg(not(unix))]
+fn place() -> Option<Place> {
+    None
+}
+
 async fn open(method: &str, args: Value, key: Option<&str>) -> Result<(Value, Channel)> {
+    let asked = place();
+    let answer = exchange(method, args, key).await;
+    match &answer {
+        Ok((header, _)) => {
+            if let (Some(place), Some(name)) = (asked, header["manager"].as_str()) {
+                let name = Some(name.to_owned());
+                *NAMED.lock().unwrap() = Some(Named { place, name });
+            }
+        }
+        Err(_) => forget_manager(),
+    }
+    answer
+}
+async fn exchange(method: &str, args: Value, key: Option<&str>) -> Result<(Value, Channel)> {
     let result = timeout(Duration::from_secs(7), async {
         let mut stream = socket().await?;
         let mut message = json!({"method":method,"args":args});
@@ -898,8 +984,142 @@ async fn open(method: &str, args: Value, key: Option<&str>) -> Result<(Value, Ch
         .map_err(|_| "plugin_grant_unavailable")?
         .map_err(|_| "plugin_grant_unavailable".into())
 }
-async fn rpc(method: &str, args: Value, key: &str) -> Result<Value> {
+/// Whether the environment's Manager answers its socket. True where none is configured.
+pub(crate) async fn environment_reachable() -> bool {
+    manager_path().is_none()
+        || timeout(Duration::from_secs(7), socket())
+            .await
+            .is_ok_and(|opened| opened.is_ok())
+}
+/// One file of Yuki's own environment, as its Manager reads it. None where no Manager is configured.
+pub(crate) async fn environment_file(path: &str) -> Result<Option<Vec<u8>>> {
+    use crate::media::blob::MAX_BYTES;
+    if manager_path().is_none() {
+        return Ok(None);
+    }
+    let (header, mut stream) = open("files_read", json!({"path":path}), None)
+        .await
+        .map_err(|_| "sandbox_unavailable")?;
+    if header.get("error").is_some() {
+        return Err("source_file_unavailable".into());
+    }
+    let size = header["size"].as_u64().ok_or("sandbox_unavailable")?;
+    if size > MAX_BYTES as u64 {
+        return Err("workspace_media_too_large".into());
+    }
+    let mut bytes = vec![0; size as usize];
+    timeout(Duration::from_secs(60), stream.read_exact(&mut bytes))
+        .await
+        .map_err(|_| "sandbox_unavailable")?
+        .map_err(|_| "sandbox_unavailable")?;
+    if header["sha256"] != format!("{:x}", sha2::Sha256::digest(&bytes)).as_str() {
+        return Err("file_changed_during_read".into());
+    }
+    Ok(Some(bytes))
+}
+/// Write one whole file into the environment under its original request. None when the Manager took
+/// no byte of it; an answer lost after that is uncertain.
+pub(super) async fn environment_write(
+    args: Value,
+    data: &[u8],
+    request: &str,
+) -> Result<Option<Value>> {
+    let Ok((header, mut stream)) = open("workspace_write", args, Some(request)).await else {
+        return Ok(None);
+    };
+    if header["ready"] != true {
+        // The receipt of an earlier write under this request, or a refusal.
+        return Ok(Some(header));
+    }
+    let answer = timeout(Duration::from_secs(300), async {
+        stream.get_mut().write_all(data).await?;
+        let mut line = Vec::new();
+        (&mut stream)
+            .take(262145)
+            .read_until(b'\n', &mut line)
+            .await?;
+        Ok::<Value, Box<dyn std::error::Error + Send + Sync>>(serde_json::from_slice(&line)?)
+    })
+    .await;
+    Ok(Some(match answer {
+        Ok(Ok(value)) if value.is_object() => value,
+        _ => json!({"error":"sandbox_unavailable","uncertain":true}),
+    }))
+}
+/// Whether this deployment names a Manager the Host can ask.
+pub(crate) fn managed() -> bool {
+    manager_path().is_some()
+}
+/// What became of a request that may have started a command.
+pub(crate) enum Submitted {
+    Answer(Value),
+    /// The Manager took no byte of it.
+    Unsent,
+    Lost,
+}
+/// One command with its private values, on the only method that takes them.
+/// `manager` is the store it is meant for, where that is known: another one does not take it.
+pub(crate) async fn submit_private(
+    args: &Value,
+    values: &Value,
+    key: &str,
+    manager: Option<&str>,
+) -> Submitted {
+    let mut frame =
+        json!({"method":"terminal_exec_private","args":args,"request_id":key,"secret_env":values});
+    if let Some(manager) = manager {
+        frame["manager"] = json!(manager);
+    }
+    let data = format!("{frame}\n");
+    if data.len() > 262144 {
+        return Submitted::Answer(json!({"error":"request_too_large","admitted":false}));
+    }
+    let limit = Duration::from_secs(7);
+    let Ok(Ok(mut stream)) = timeout(limit, socket()).await else {
+        forget_manager();
+        return Submitted::Unsent;
+    };
+    let answer = timeout(limit, async {
+        stream.get_mut().write_all(data.as_bytes()).await?;
+        let mut line = Vec::new();
+        (&mut stream)
+            .take(262145)
+            .read_until(b'\n', &mut line)
+            .await?;
+        Ok::<Value, Box<dyn std::error::Error + Send + Sync>>(serde_json::from_slice(&line)?)
+    })
+    .await;
+    match answer {
+        Ok(Ok(value)) if value.is_object() => Submitted::Answer(value),
+        _ => {
+            forget_manager();
+            Submitted::Lost
+        }
+    }
+}
+pub(crate) async fn rpc(method: &str, args: Value, key: &str) -> Result<Value> {
     Ok(open(method, args, Some(key)).await?.0)
+}
+/// The durable id of the Manager's store, asked for once per Manager. None where it has none, or none answers.
+pub(crate) async fn manager() -> Option<String> {
+    let place = place()?;
+    let named = NAMED.lock().unwrap().clone();
+    if let Some(named) = named.filter(|named| named.place == place) {
+        return named.name;
+    }
+    let answer = rpc("manager_identity", json!({}), "manager-identity")
+        .await
+        .ok()?;
+    let name = answer["manager"].as_str().map(str::to_owned);
+    *NAMED.lock().unwrap() = Some(Named {
+        place,
+        name: name.clone(),
+    });
+    name
+}
+/// The next command asks for the name again.
+pub(crate) fn forget_manager() {
+    *NAMED.lock().unwrap() = None;
 }
 pub(super) async fn read_manager(method: &str) -> Result<Value> {
     let v = rpc(method, json!({}), &credentials::random::<24>()?).await?;

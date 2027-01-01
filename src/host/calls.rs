@@ -43,6 +43,56 @@ async fn actor(conn: &mut SqliteConnection, exec: &str) -> Result<String> {
             .await?,
     )
 }
+/// Where a gateway's part goes, by which Bot and for whom, as it is accepted: a late receipt belongs there even if the
+/// Work has moved again or the conversation is closed by then.
+async fn accept(conn: &mut SqliteConnection, r: &Request, who: &str) -> Result<()> {
+    let moved: Option<String> = sqlx::query_scalar(
+        "SELECT n.principal FROM personal_send_moves p JOIN personal_work_moves m ON m.id=p.location
+         JOIN work_nodes n ON n.id=m.work WHERE p.execution=? AND p.operation=?",
+    )
+    .bind(&r.execution)
+    .bind(&r.parent)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let sender = match moved {
+        Some(principal) => principal,
+        None => super::participation::self_binding(conn, &r.execution)
+            .await?
+            .map_or_else(|| who.to_owned(), |(origin, _, _)| origin),
+    };
+    let kept = sqlx::query(
+        "INSERT INTO gateway_deliveries(namespace,child,entry,stage,sender,window)
+         SELECT ?1,?2,d.id,i.bot_stage,?3,coalesce((SELECT generation FROM main_windows WHERE conversation=d.id),1)
+         FROM entries d JOIN host_installations i ON i.plugin=?4 WHERE d.id=?5
+         ON CONFLICT(namespace,child) DO UPDATE SET entry=entry",
+    )
+    .bind(&r.execution)
+    .bind(&r.operation)
+    .bind(sender)
+    .bind(&r.plugin)
+    .bind(r.args["route"]["entry"].as_str())
+    .execute(conn)
+    .await?
+    .rows_affected();
+    if kept != 1 {
+        return Err("original delivery route unrecorded".into());
+    }
+    Ok(())
+}
+/// The conversation, Bot and sender a part was accepted with.
+async fn accepted(
+    conn: &mut SqliteConnection,
+    exec: &str,
+    operation: &str,
+) -> Result<Option<(String, String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT entry,stage,sender FROM gateway_deliveries WHERE namespace=? AND child=?",
+    )
+    .bind(exec)
+    .bind(operation)
+    .fetch_optional(conn)
+    .await?)
+}
 async fn gate(conn: &mut SqliteConnection, r: &Request, id: &str, generation: &str) -> Result<()> {
     let grant = grants::methods()["methods"]
         .get(&r.method)
@@ -180,7 +230,19 @@ async fn identity(conn: &mut SqliteConnection, r: &Request) -> Result<(String, S
 pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value> {
     match change {
         Change::Open(r) => {
-            let install=sqlx::query("SELECT revision,generation FROM host_installations WHERE plugin=? AND enabled AND online").bind(&r.plugin).fetch_optional(&mut *conn).await?.ok_or("original plugin instance unavailable")?;
+            let install=sqlx::query("SELECT revision,generation FROM host_installations WHERE plugin=? AND enabled AND online").bind(&r.plugin).fetch_optional(&mut *conn).await?;
+            let Some(install) = install else {
+                // Disabled or away since the turn began (upstream capability_adapter.py:158-159); nothing was sent.
+                return Err(if r.method == "tool.call" {
+                    crate::tools::contract::Refusal::new(
+                        "plugin_tool_denied",
+                        "当前真实事件不能调用该插件工具",
+                    )
+                    .into()
+                } else {
+                    "original plugin instance unavailable".into()
+                });
+            };
             let revision: String = install.try_get("revision")?;
             let generation: String = install.try_get("generation")?;
             if revision != r.revision {
@@ -244,6 +306,9 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                     .await?;
                 h
             };
+            if r.method == "gateway.dispatch_part" {
+                accept(conn, r, &who).await?;
+            }
             if r.method == "tool.call" {
                 super::terminal_work::open(conn, r, &handle, &generation).await?;
                 super::media::retain_inputs(conn, r, &handle).await?;
@@ -274,6 +339,24 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             grants::schema(&r.method, "host_to_plugin", &params)?;
             if r.method=="media.process" || (matches!(r.method.as_str(),"gateway.dispatch_part" | "gateway.prepare_part") && r.args.get("media").is_some()) || (r.method=="tool.call" && r.args.get("media").is_some() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM host_installations i,json_each(i.grants) g WHERE i.plugin=? AND g.value='media.open')").bind(&r.plugin).fetch_one(&mut *conn).await?) {
                 super::media::select(conn,r,&handle,&who).await?;
+            }
+            if matches!(
+                r.method.as_str(),
+                "gateway.dispatch_part" | "gateway.recall"
+            ) {
+                // For the gateway to end what depends on a forgotten message and nothing else. It is no part of the
+                // call's own record, and too many go unsaid. What the chosen media depend on is bound by now.
+                let sources: Vec<i64> = sqlx::query_scalar(
+                    "SELECT source FROM executions WHERE id=?1 AND source IS NOT NULL
+                     UNION SELECT event FROM main_dependencies WHERE execution=?1 LIMIT 1025",
+                )
+                .bind(&r.execution)
+                .fetch_all(&mut *conn)
+                .await?;
+                if sources.len() <= 1024 {
+                    params["arguments"]["sources"] = json!(sources);
+                    grants::schema(&r.method, "host_to_plugin", &params)?;
+                }
             }
             Ok(
                 json!({"handle":handle,"generation":generation,"params":params,"state":"queued","send":true}),
@@ -449,11 +532,27 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             };
             let valid = valid && provider_state == state;
             let state = provider_state;
+            let accepted = if method == "gateway.dispatch_part" {
+                accepted(conn, &exec, row.try_get("operation")?).await?
+            } else {
+                None
+            };
+            // What went out without a record of where cannot be kept, quoted or taken back: nobody is told it was sent.
+            let unrecorded = publish
+                && state == "confirmed"
+                && method == "gateway.dispatch_part"
+                && accepted.is_none();
+            let state = if unrecorded { "unknown" } else { state };
             let data = if publish && valid {
                 body.clone()
             } else {
                 json!({"unavailable":true})
             };
+            // What came of a command is a fact of it, whether or not anybody may still be told, or in time.
+            if valid && method == "tool.call" {
+                let delivered = publish && original_state != "unknown";
+                super::terminal_work::observed(conn, handle, body, delivered).await?;
+            }
             if original_state == "unknown" {
                 let saved = if publish && valid {
                     Some(data.to_string())
@@ -510,26 +609,28 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
                 if let Some(version) = args["media"]["artifact_id"].as_str() {
                     sqlx::query("INSERT OR IGNORE INTO social_part_versions SELECT ?1,?2,v.id FROM media_versions v JOIN host_media_selected sel ON sel.version=v.id AND sel.digest=v.digest WHERE sel.handle=?3 AND v.id=?4").bind(&exec).bind(row.get::<String,_>("operation")).bind(handle).bind(version).execute(&mut *conn).await?;
                 }
-                // Late ACKs belong to the route accepted before dispatch even
-                // if the Work has moved again or its destination is now closed.
-                let frozen: Option<(String,String,String)> = sqlx::query_as(
-                    "SELECT n.principal,d.id,d.bot_stage FROM operations o
-                     JOIN personal_send_moves p ON p.execution=o.namespace AND p.operation=o.parent
-                     JOIN personal_work_moves m ON m.id=p.location JOIN entries d ON d.id=m.destination
-                     JOIN work_nodes n ON n.id=m.work WHERE o.namespace=? AND o.operation_id=?",
-                ).bind(&exec).bind(row.get::<&str, _>("operation")).fetch_optional(&mut *conn).await?;
-                if let Some((origin, scene, stage)) =
-                    frozen.or(super::participation::self_binding(conn, &exec).await?)
-                {
-                    if scene != entry {
-                        return Err("original delivery scene changed".into());
-                    }
-                    sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,observed_at) VALUES(?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))")
-                        .bind(stage).bind(entry).bind(body["locator"].as_str()).bind(&exec).bind(row.try_get::<String,_>("operation")?).bind(origin).bind(args["part"].to_string()).execute(&mut *conn).await?;
-                } else {
-                    sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,observed_at) SELECT e.bot_stage,e.entry_id,?,x.id,?,e.raw_actor,?,CAST(unixepoch('subsec')*1000 AS INTEGER) FROM executions x JOIN events e ON e.id=x.source WHERE x.id=? AND e.entry_id=?")
-                    .bind(body["locator"].as_str()).bind(row.try_get::<String,_>("operation")?).bind(args["part"].to_string()).bind(row.try_get::<String,_>("execution")?).bind(entry).execute(&mut *conn).await?;
+                let parent: Option<String> = sqlx::query_scalar(
+                    "SELECT parent FROM operations WHERE namespace=? AND operation_id=?",
+                )
+                .bind(&exec)
+                .bind(row.get::<&str, _>("operation"))
+                .fetch_one(&mut *conn)
+                .await?;
+                let mut body_kept = super::stickers::labelled(
+                    conn,
+                    &exec,
+                    parent.as_deref().unwrap_or_default(),
+                    &args["part"].to_string(),
+                )
+                .await?;
+                crate::commands::secrets::kept(&mut body_kept);
+                let body_kept = body_kept.to_string();
+                let (kept, stage, sender) = accepted.ok_or("original delivery route unrecorded")?;
+                if kept != entry {
+                    return Err("original delivery scene changed".into());
                 }
+                sqlx::query("INSERT INTO social_outbound(stage,entry,locator,namespace,child,original_actor,body,observed_at) VALUES(?,?,?,?,?,?,?,CAST(unixepoch('subsec')*1000 AS INTEGER))")
+                    .bind(stage).bind(entry).bind(body["locator"].as_str()).bind(&exec).bind(row.try_get::<String,_>("operation")?).bind(sender).bind(&body_kept).execute(&mut *conn).await?;
             }
             sqlx::query("UPDATE host_calls SET state=?,result=? WHERE handle=?")
                 .bind(state)

@@ -186,21 +186,21 @@ class Scene:
 
     def confirmed_send(self, wire, call_id, locator, target_kind):
         receipt = result(wire, call_id)
-        data = receipt["data"]
         self.ctx.equal("scheduled send reports its committed status on " + call_id,
-                       (receipt["ok"], receipt["mutation_committed"], receipt["retryable"],
-                        data["action"], data["status"], data["target"]["kind"]),
-                       (True, True, False, "send_message", "succeeded", target_kind))
+                       (receipt["status"], sorted(receipt), self.rows(
+                           "SELECT CASE p.scope WHEN 'group' THEN 'space' ELSE 'person' END FROM model_tool_intents i "
+                           "JOIN social_plans p ON p.namespace=i.execution AND p.operation_id=i.operation_id WHERE i.call_id=?",
+                           call_id)),
+                       ("succeeded", ["event_id", "operation_id", "status"], [(target_kind,)]))
         anchored = self.rows(
-            "SELECT i.operation_id,d.event,a.entry,a.stage FROM model_tool_intents i "
+            "SELECT i.operation_id,d.event FROM model_tool_intents i "
             "JOIN social_parts s ON s.namespace=i.execution AND s.operation_id=i.operation_id "
             "JOIN social_outbound a ON a.namespace=s.namespace AND a.child=s.child "
             "JOIN personal_deliveries d ON d.outbound=a.id WHERE i.call_id=? AND a.locator=?",
             call_id, str(locator),
         )
         self.ctx.equal("scheduled receipt is paired to its original QQ ACK on " + call_id,
-                       anchored, [(data["operation_id"], data["original_event_id"],
-                                   data["original_conversation_id"], data["presence_id"])])
+                       anchored, [(receipt["operation_id"], receipt["event_id"])])
 
     def deliver(self, peer, action, locator):
         while True:
@@ -590,7 +590,7 @@ def run(ctx):
             answer(q, calls=[("late-send", "send", {"text": "wrong recipient"})])
             s.until(
                 lambda: s.rows(
-                    "SELECT id FROM schedule_occurrences WHERE schedule=? AND status='blocked'",
+                    "SELECT id FROM schedule_occurrences WHERE schedule=? AND status='uncertain'",
                     old["id"],
                 )
             )

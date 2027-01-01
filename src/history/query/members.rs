@@ -50,15 +50,17 @@ pub(crate) async fn scope(
     effects::authorize(db, exec, actor, false).await?;
     if let Some((origin, entry, _)) = crate::host::participation::self_binding(db, exec).await? {
         return Ok(super::Scope {
+            whole: false,
             home: entry.clone(),
             entries: vec![entry],
             subject: origin,
         });
     }
-    let registered: Option<(String,String)>=sqlx::query_as("WITH RECURSIVE family(id) AS(SELECT ?1 UNION SELECT o.parent FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL) SELECT o.ref,o.conversation FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin AND o.kind='self' JOIN entries e ON e.id=o.conversation AND e.scope='group' LIMIT 1")
+    let registered: Option<(String,String)>=sqlx::query_as("WITH RECURSIVE family(id) AS(SELECT ?1 UNION SELECT o.parent FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin WHERE o.parent IS NOT NULL) SELECT o.ref,o.conversation FROM family f JOIN executions x ON x.id=f.id JOIN main_origins o ON o.ref=x.origin AND o.kind='self' JOIN entries e ON e.id=o.conversation AND (e.scope='group' OR o.ref LIKE 'wakeup:%') LIMIT 1")
         .bind(exec).fetch_optional(&mut *db).await?;
     if let Some((origin, entry)) = registered {
         return Ok(super::Scope {
+            whole: false,
             home: entry.clone(),
             entries: vec![entry],
             subject: origin,
@@ -101,12 +103,12 @@ pub(crate) async fn read(
     if q.target_id.is_some() && q.display_name.as_ref().is_some_and(|v| !v.is_empty()) {
         return Err("target_selector_conflict".into());
     }
-    let s = scope(db, exec, actor).await?;
+    let s = super::reach(db, exec, actor).await?;
     let entries = serde_json::to_string(&s.entries)?;
     let selected = if let Some(id) = &q.target_id {
         id.clone()
     } else if let Some(name) = q.display_name.as_ref().filter(|v| !v.is_empty()) {
-        let ids:Vec<String>=sqlx::query_scalar("SELECT DISTINCT s.id FROM contact_spaces s JOIN entries d ON (d.space=s.space_key OR lower(d.space)=s.id) WHERE d.id IN(SELECT value FROM json_each(?1)) AND coalesce((SELECT json_extract(e.envelope,'$.group_name') FROM events e WHERE e.entry_id=d.id AND json_extract(e.envelope,'$.group_name') IS NOT NULL AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) ORDER BY e.id DESC LIMIT 1),'')=?2 ORDER BY s.id")
+        let ids:Vec<String>=sqlx::query_scalar("SELECT DISTINCT s.id FROM contact_spaces s JOIN entries d ON (d.space=s.space_key OR lower(d.space)=s.id) WHERE d.id IN(SELECT value FROM json_each(?1)) AND s.name=?2 ORDER BY s.id")
             .bind(&entries).bind(name).fetch_all(&mut *db).await?;
         if ids.len() != 1 {
             return Err(if ids.is_empty() {

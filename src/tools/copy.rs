@@ -10,6 +10,14 @@ fn choose_one() -> Refusal {
     )
 }
 
+/// The message has no such attachment, or there is no such message for who asks.
+pub(crate) fn no_attachment() -> Refusal {
+    Refusal::new(
+        "attachment_not_found",
+        "这条消息没有该附件；先读聊天记录，用真实 event_id 与从 0 开始的 attachment",
+    )
+}
+
 /// Where a file comes from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
@@ -22,6 +30,17 @@ pub enum Source {
     Artifact(String),
     /// One attachment of a chat message.
     Attachment { event: i64, index: i64 },
+}
+
+/// The attachment a path of the shared originals names: `<directory of its message>/<number>-<digest>.<extension>`.
+fn cached(path: &str) -> Option<Source> {
+    let mut parts = path
+        .strip_prefix(crate::media::handles::CACHE)?
+        .splitn(3, '/');
+    let _conversation = parts.next()?;
+    let event = parts.next()?.parse().ok().filter(|n| *n > 0)?;
+    let index = parts.next()?.split_once('-')?.0.parse().ok()?;
+    Some(Source::Attachment { event, index })
 }
 
 /// The one selected source; any other combination is choose_one_source.
@@ -39,17 +58,28 @@ pub fn source(args: &Value) -> Result<Source, Refusal> {
         return Err(choose_one());
     }
     let text = |key: &str| args[key].as_str().map(str::to_owned);
+    // A number no message can have is one that has no attachment (upstream `attachment_not_found`).
+    let number = |key: &str| {
+        args[key].as_i64().ok_or_else(|| {
+            if args[key].is_number() {
+                no_attachment()
+            } else {
+                choose_one()
+            }
+        })
+    };
     Ok(if let Some(path) = text("path") {
-        Source::Path {
-            path,
-            device: text("device"),
+        let device = text("device");
+        match cached(&path) {
+            Some(attachment) if device.is_none() => attachment,
+            _ => Source::Path { path, device },
         }
     } else if let Some(id) = text("artifact_id") {
         Source::Artifact(id)
     } else {
         Source::Attachment {
-            event: args["event_id"].as_i64().ok_or_else(choose_one)?,
-            index: args["attachment"].as_i64().ok_or_else(choose_one)?,
+            event: number("event_id")?,
+            index: number("attachment")?,
         }
     })
 }
@@ -99,5 +129,22 @@ mod tests {
         ] {
             assert_eq!(request(&refused).unwrap_err().error, "choose_one_source");
         }
+        let original = "/inputs/media-cache/v1/conversation/42/3-abc.png";
+        assert_eq!(
+            source(&json!({"path":original})).unwrap(),
+            Source::Attachment {
+                event: 42,
+                index: 3
+            }
+        );
+        for other in [
+            json!({"path":original,"device":"d1"}),
+            json!({"path":"/inputs/media-cache/v1/conversation/42/"}),
+            json!({"path":"/workspace/42/3-abc.png"}),
+        ] {
+            assert!(matches!(source(&other).unwrap(), Source::Path { .. }));
+        }
+        let beyond = json!({"event_id":1_u64 << 63,"attachment":0,"destination":"b"});
+        assert_eq!(request(&beyond).unwrap_err().error, "attachment_not_found");
     }
 }

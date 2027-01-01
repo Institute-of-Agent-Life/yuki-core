@@ -3,7 +3,6 @@ import json
 import hashlib
 import os
 import sqlite3
-import select
 from contextlib import closing
 from tests.harness.compact import Owner,call,reply
 from tests.harness.crash import kill_writer
@@ -37,9 +36,9 @@ def run(ctx):
                     key=f'original-send-{i}';reply(q,calls=[call(key,'send',{'text':f'original message {i}'})])
                     physical=peer.receive();ctx.equal('original send reaches the native group',physical['action'],'send_group_msg')
                     peer.send({'status':'ok','retcode':0,'data':{'message_id':4000+i},'echo':physical['echo']})
-                    wire,q=o.wire(model);data=receipt(wire,key)['result']['data']
+                    wire,q=o.wire(model);data=receipt(wire,key)['result']
                     event=o.rows('SELECT d.event FROM personal_deliveries d JOIN social_outbound b ON b.id=d.outbound WHERE b.locator=?',str(4000+i))[0][0]
-                    ctx.equal('native send exposes its own confirmed delivery anchor and actual text',(data['status'],data['event_id'],data['original_event_id'],data['delivered_text']),('succeeded',event,event,f'original message {i}'))
+                    ctx.equal('native send exposes its own confirmed delivery anchor and actual text',(data,physical['params']['message']),({'status':'succeeded','operation_id':operation(key),'event_id':event},[{'type':'text','data':{'text':f'original message {i}'}}]))
                     sent.append(event)
                 reply(q);o.finished(source)
             finally:peer.close()
@@ -66,10 +65,10 @@ def run(ctx):
                     wire,q=o.wire(model);result=receipt(wire,key);observations.append({'event':event,'wire':packet,'receipt':result});return result,packet
                 result,_=invoke('confirmed-recall',sent[0],True)
                 ctx.equal('paused and rerouted group recalls through the original sender',result['state'],'confirmed')
-                ctx.equal('recall reports original Presence',result['result']['presence_id'],o.bot['assignment'])
-                expected=dict(fixture['original_results'][0]['result'])
-                expected.update(operation_id=operation('confirmed-recall'),presence_id=o.bot['assignment'],target={'kind':'space','id':o.rows('SELECT id FROM contact_spaces WHERE space_key=?',group)[0][0]})
-                ctx.equal('confirmed recall preserves every original result field',result['result'],outcome.data(expected))
+                ctx.equal('recall reports original Presence',o.rows('SELECT b.stage FROM social_outbound b WHERE b.recalled=1'),[(o.bot['assignment'],)])
+                # Of the original result the model reads its outcome and its operation (upstream agent_adapter.py `receipt_view`).
+                expected={'status':fixture['original_results'][0]['result']['status'],'operation_id':operation('confirmed-recall')}
+                ctx.equal('confirmed recall preserves every original result field',result['result'],expected)
                 ctx.equal('confirmed native recall marks the original outbound',o.rows('SELECT recalled FROM social_outbound WHERE locator=?','4000'),[(1,)])
                 result,_=invoke('retained-recall',sent[0]);ctx.equal('second call consumes confirmed receipt without a new packet',result['state'],'confirmed')
                 result,_=invoke('unknown-recall',sent[1],True,'unrecognized')
@@ -83,7 +82,7 @@ def run(ctx):
                 result,_=invoke('not-own-message',current);ctx.equal('human inbound cannot be recalled',result['state'],'failed')
                 reply(q);o.finished(current)
                 ctx.equal('each original part acquires at most one physical recall',o.rows('SELECT count(*) FROM social_recalls'),[(3,)])
-                ctx.equal('replacement bot received no recall',select.select([other.socket],[],[],0)[0],[])
+                ctx.equal('replacement bot received no recall',[p for p in (other,) if not p.idle(0)],[])
             finally:peer.close();other.close()
         with o.svc.running(environment=env):
             event=o.human('Read original unknown recall after restart')
@@ -99,7 +98,7 @@ def run(ctx):
                 wire,q=o.wire(model);offline=receipt(wire,'offline-original')
                 ctx.equal('offline original rejects even when replacement is online',offline['state'],'failed')
                 ctx.equal('offline original acquires no recall',o.rows('SELECT count(*) FROM social_recalls'),[(3,)])
-                ctx.equal('replacement socket stays empty',select.select([other.socket],[],[],0)[0],[])
+                ctx.equal('replacement socket stays empty',[p for p in (other,) if not p.idle(0)],[])
                 reply(q);o.finished(offline_event)
             finally:other.close()
             crash_exec=o.rows('SELECT id FROM executions WHERE source=?',offline_event)[0][0]

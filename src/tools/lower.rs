@@ -12,7 +12,7 @@ use crate::{
         search_tool,
         tools::{self as memory, Evidence},
     },
-    model::search,
+    model::{drawing, search},
     work::{self, schedule, wait},
 };
 use chrono::{DateTime, Duration, FixedOffset};
@@ -23,10 +23,11 @@ pub enum Request {
     Send,
     Recall,
     Status,
+    /// A management command of the families this Host runs for the model.
+    Manage(String),
     ShortNote(transient::Note),
     Chat(original::Request),
     Contacts(contacts::Contacts),
-    Conversations(contacts::Conversations),
     Members(members::Request),
     ReadResult(results::Read),
     SearchMemory(search_tool::Request),
@@ -34,6 +35,7 @@ pub enum Request {
     /// web_search, and read_webpage as a search over one URL.
     Search(search::Query),
     View(View),
+    Draw(drawing::Request),
     /// A Manager method and the arguments its RPC takes.
     Sandbox(Method, Value),
     Work(work::Request),
@@ -130,6 +132,19 @@ fn search_day(value: &Value, end: bool) -> Result<Option<String>, Refusal> {
     Ok(Some(local.date_naive().format("%Y-%m-%d").to_string()))
 }
 
+/// Whether a read_chat call asks for a listing: a content filter, a page position or an order.
+fn narrowed(args: &Value) -> bool {
+    let given = |key: &str| args.get(key).is_some_and(|v| !v.is_null());
+    ["author", "platform", "scope", "since", "until", "cursor"]
+        .into_iter()
+        .any(given)
+        || args.get("order").is_some()
+        || args["query"].as_str().is_some_and(|q| !q.is_empty())
+        || args["has"]
+            .as_array()
+            .is_some_and(|kinds| !kinds.is_empty())
+}
+
 pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
     use Builtin::*;
     Ok(match tool {
@@ -137,20 +152,26 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
         Yuki => match args["command"].as_str().map(str::trim) {
             Some("status") => Request::Status,
             Some("") | None => return Err(invalid("command 不能为空")),
-            _ => return Err(unsupported("该管理命令")),
+            Some(line) => Request::Manage(line.into()),
         },
-        Draw => {
-            return Err(Refusal::new(
-                "drawing_unavailable",
-                "没有可用的绘图服务，未生成或计费",
-            ));
-        }
-        RunCommand if args.get("secrets").is_some() => {
-            return Err(Refusal::new(
-                "private_input_unavailable",
-                "当前没有可验证的本人私有输入授权，未执行",
-            ));
-        }
+        // Whether anything can draw it, and each reference's source, is the drawing's to settle.
+        Draw => Request::Draw(drawing::Request {
+            prompt: text(args, "prompt").ok_or_else(|| invalid("参数 prompt：必填"))?,
+            aspect: text(args, "aspect"),
+            format: text(args, "format"),
+            references: args["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    Ok(drawing::Reference {
+                        what: text(item, "what")
+                            .ok_or_else(|| invalid("参数 references.what：必填"))?,
+                        source: copy::source(item),
+                    })
+                })
+                .collect::<Result<_, Refusal>>()?,
+        }),
         Send => Request::Send,
         RecallMessage => Request::Recall,
         SetShortNote => Request::ShortNote(transient::Note {
@@ -160,6 +181,12 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             text: text(args, "text").ok_or_else(|| invalid("参数 text：必填"))?,
         }),
         ReadChat => {
+            if args["around"].is_i64() && narrowed(args) {
+                return Err(Refusal::new(
+                    "around_with_filters",
+                    "around 只读该事件及其前后，不接受其他筛选、cursor 或 order",
+                ));
+            }
             let mut out = pick(
                 args,
                 &[
@@ -227,54 +254,34 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                 platform: Some(platform),
                 scope: None,
             });
-            let display_name = text(args, "name").unwrap_or_default();
-            let limit = args["limit"].as_i64().unwrap_or(contacts::PAGE);
-            let page = text(args, "cursor");
-            let contact = |kind: &str, target_id: Option<String>| {
-                Request::Contacts(contacts::Contacts {
-                    account: text(args, "account"),
-                    kind: kind.into(),
-                    target_id,
-                    subject_ref: None,
-                    display_name: display_name.clone(),
-                    source: source.clone(),
-                    limit,
-                    cursor: page.clone(),
-                })
+            let target = match Target::parse(&args["target"])? {
+                None => None,
+                Some(target) => {
+                    let mut one = contacts::Target::default();
+                    match target {
+                        Target::Conversation(id) => one.conversation_id = Some(id),
+                        Target::Binding(id) => one.binding_id = Some(id),
+                        Target::Space(id) => one.space_id = Some(id),
+                        Target::Person(id) => one.person_id = Some(id),
+                        _ => return Err(invalid("参数 target：不接受该键")),
+                    }
+                    Some(one)
+                }
             };
-            match Target::parse(&args["target"])? {
-                Some(Target::Conversation(id)) => Request::Conversations(contacts::Conversations {
-                    target: Some(contacts::Target {
-                        conversation_id: Some(id),
-                        ..Default::default()
-                    }),
-                    source: source.clone(),
-                    display_name: display_name.clone(),
-                    limit,
-                    cursor: page.clone(),
-                }),
-                Some(Target::Binding(id)) => Request::Conversations(contacts::Conversations {
-                    target: Some(contacts::Target {
-                        binding_id: Some(id),
-                        ..Default::default()
-                    }),
-                    source: source.clone(),
-                    display_name: display_name.clone(),
-                    limit,
-                    cursor: page.clone(),
-                }),
-                Some(Target::Space(id)) => contact("space", Some(id)),
-                Some(Target::Person(id)) => contact("person", Some(id)),
-                Some(_) => return Err(invalid("参数 target：不接受该键")),
-                None => contact(
-                    match args["type"].as_str() {
-                        Some("group") => "space",
-                        Some("person") => "person",
-                        _ => "any",
-                    },
-                    None,
-                ),
-            }
+            Request::Contacts(contacts::Contacts {
+                account: text(args, "account"),
+                kind: match args["type"].as_str() {
+                    Some("group") => "space",
+                    Some("person") => "person",
+                    _ => "any",
+                }
+                .into(),
+                target,
+                display_name: text(args, "name").unwrap_or_default(),
+                source,
+                limit: args["limit"].as_i64().unwrap_or(contacts::PAGE),
+                cursor: text(args, "cursor"),
+            })
         }
         GetMembers => {
             let mut q = members::Request {
@@ -298,7 +305,8 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     .as_object()
                     .is_some_and(|o| o.iter().any(|(k, v)| k != "fact_id" && !v.is_null()));
                 if others {
-                    return Err(invalid(
+                    return Err(Refusal::new(
+                        "invalid_arguments",
                         "fact_id 读取单条记忆时不要再给 query、target、limit 或时间范围",
                     ));
                 }
@@ -324,7 +332,10 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     }
                 };
                 Request::SearchMemory(search_tool::Request {
-                    query: text(args, "query"),
+                    // A blank query asks for the listing, as no query does.
+                    query: text(args, "query")
+                        .map(|q| q.trim().to_owned())
+                        .filter(|q| !q.is_empty()),
                     target,
                     limit: args["limit"].as_u64().map(|n| n as usize),
                     purpose: None,
@@ -471,11 +482,19 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             let mut wire = Map::new();
             for (key, value) in args.as_object().into_iter().flatten() {
                 match key.as_str() {
+                    // No name is an ordinary command.
+                    "secrets" if value.as_array().is_some_and(Vec::is_empty) => None,
                     "id" => wire.insert("run_id".into(), value.clone()),
                     "device" => wire.insert("device_id".into(), value.clone()),
                     "cursor" => wire.insert("cursor".into(), json!(cursor(value)?)),
                     _ => wire.insert(key.clone(), value.clone()),
                 };
+            }
+            if let (Computer | Browser, Some((side, pixels))) =
+                (tool, crate::settings::get().tooling.screenshot)
+            {
+                wire.insert("max_dimension".into(), json!(side));
+                wire.insert("max_pixels".into(), json!(pixels));
             }
             Request::Sandbox(
                 tool.method().expect("sandbox tool method"),
@@ -483,8 +502,17 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
             )
         }
         GetTasks => {
-            if args.get("agents").is_some() || args.get("history").is_some() {
-                return Err(unsupported("编码 Agent 目录"));
+            if args.get("history").is_some() {
+                return Err(unsupported("编码 Agent 的历史"));
+            }
+            if let Some(agents) = args.get("agents") {
+                // A session is known to the device alone, which only its delegation may ask.
+                if agents.get("agent").is_some() || agents.get("session").is_some() {
+                    return Err(unsupported("编码 Agent 的会话"));
+                }
+                return Ok(Request::Work(work::Request::Agents {
+                    device: text(agents, "device"),
+                }));
             }
             Request::Work(if let Some(id) = text(args, "id") {
                 if args["native_usage"] == true {
@@ -523,6 +551,7 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     note: args.get("note").filter(|v| !v.is_null()).cloned(),
                 },
                 "finish" => work::Request::Finish {
+                    id,
                     result: text(args, "result").unwrap_or_default(),
                 },
                 "fail" => work::Request::Stop {
@@ -535,9 +564,16 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     reason,
                     cancel: true,
                 },
+                "move" => work::Request::Move {
+                    id,
+                    target: text(args, "conversation_id"),
+                    previous: text(args, "previous_id"),
+                },
+                "pause" => work::Request::Pause { id },
                 "resume" => work::Request::Resume {
                     id,
                     text: text(args, "text"),
+                    event_id: args["event_id"].as_i64(),
                 },
                 "release" => work::Request::Release { id },
                 _ => return Err(invalid("未知的 action")),
@@ -675,6 +711,58 @@ pub fn stored(target: &str, payload: &str) -> crate::Result<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draw_lowers_every_declared_field_without_a_route() {
+        let draw = |args: Value| match lower(Builtin::Draw, &args) {
+            Ok(Request::Draw(request)) => request,
+            _ => panic!("draw did not lower: {args}"),
+        };
+        for aspect in ["square", "portrait", "landscape"] {
+            assert_eq!(
+                draw(json!({"prompt":"p","aspect":aspect}))
+                    .aspect
+                    .as_deref(),
+                Some(aspect)
+            );
+        }
+        for format in ["png", "jpeg", "webp"] {
+            assert_eq!(
+                draw(json!({"prompt":"p","format":format}))
+                    .format
+                    .as_deref(),
+                Some(format)
+            );
+        }
+        let request = draw(json!({"prompt":"p","references":[
+            {"what":"a","path":"/workspace/report.png"},
+            {"what":"b","artifact_id":"00000000-0000-4000-8000-000000000001"},
+            {"what":"c","event_id":42,"attachment":0},
+            {"what":"d","path":"x","artifact_id":"y"},
+            {"what":"e"}]}));
+        assert_eq!(
+            request
+                .references
+                .iter()
+                .map(|r| r.what.as_str())
+                .collect::<String>(),
+            "abcde"
+        );
+        assert_eq!(
+            request.references[2].source,
+            Ok(Source::Attachment {
+                event: 42,
+                index: 0
+            })
+        );
+        // Neither two sources nor none is chosen for the caller.
+        for wrong in &request.references[3..] {
+            assert_eq!(
+                wrong.source.as_ref().unwrap_err().error,
+                "choose_one_source"
+            );
+        }
+    }
 
     #[test]
     fn result_paths_keep_the_type_of_every_component() {
@@ -831,18 +919,21 @@ mod tests {
             lower(Builtin::SearchMemory, &json!({"fact_id":3,"query":null})),
             Ok(Request::Memory(memory::Request::Read(3)))
         ));
-        for args in [
-            json!({"fact_id":3,"query":"q"}),
-            json!({"fact_id":3,"limit":5}),
-            json!({"fact_id":3,"target":{"self":true}}),
-            json!({"fact_id":0}),
+        for (args, code) in [
+            (json!({"fact_id":3,"query":"q"}), "invalid_arguments"),
+            (json!({"fact_id":3,"limit":5}), "invalid_arguments"),
+            (
+                json!({"fact_id":3,"target":{"self":true}}),
+                "invalid_arguments",
+            ),
+            (json!({"fact_id":0}), "tool_input_validation_failed"),
         ] {
             assert_eq!(
                 lower(Builtin::SearchMemory, &args)
                     .err()
                     .map(|r| r.error)
                     .as_deref(),
-                Some("tool_input_validation_failed")
+                Some(code)
             );
         }
     }

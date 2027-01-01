@@ -1,5 +1,5 @@
 mod attribution;
-mod commands;
+pub(crate) mod commands;
 mod distill;
 pub mod embedding;
 pub(crate) mod evidence;
@@ -8,18 +8,20 @@ pub mod facts;
 pub(crate) mod index;
 pub(crate) mod layers;
 mod metadata;
+pub(crate) mod preferences;
 pub(crate) mod profiles;
-mod rank;
+pub(crate) mod rank;
 pub(crate) mod retrieve;
 pub(crate) mod scope;
 pub(crate) mod search_tool;
 mod temporal;
 pub mod tools;
+pub(crate) mod upkeep;
 use crate::{
     Result,
     store::{Mutation, Store},
 };
-pub use commands::route;
+pub(crate) use commands::route;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::SqliteConnection;
@@ -74,6 +76,12 @@ pub enum Action {
     Episodes {
         #[command(subcommand)]
         command: layers::Episodes,
+    },
+    /// Every conversation's ID, kind and owner.
+    Conversations,
+    /// The text and title of facts, by their comma-separated numbers.
+    Content {
+        facts: String,
     },
     /// Dream run boundaries: the watermark moves only when a run finishes.
     Dream {
@@ -144,6 +152,8 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
         }
         Action::Resident { command } => layers::resident(store, command).await,
         Action::Episodes { command } => layers::episodes(store, command).await,
+        Action::Conversations => layers::conversations(store).await,
+        Action::Content { facts } => layers::fact_content(store, &facts).await,
         Action::Dream { command } => layers::dream(store, command).await,
         Action::Edit {
             execution,

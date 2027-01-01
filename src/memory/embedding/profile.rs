@@ -43,6 +43,15 @@ pub enum Dialect {
     OpenaiCompatible,
     QwenDashscope,
 }
+impl Dialect {
+    /// The most texts one request may carry.
+    pub(crate) fn batch_limit(self) -> usize {
+        match self {
+            Self::OpenaiCompatible => 100,
+            Self::QwenDashscope => 20,
+        }
+    }
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
@@ -64,14 +73,17 @@ pub struct Profile {
     #[serde(default = "instruct")]
     pub query_instruction: String,
 }
+/// The most characters one document may send.
+const LONGEST: usize = 8192;
+/// As many as upstream's provider takes at once.
 fn batch() -> usize {
-    16
+    20
 }
 fn current_template() -> u8 {
     2
 }
 fn limit() -> usize {
-    2048
+    4000
 }
 fn instruct() -> String {
     "Retrieve personal memory facts relevant to the conversational query.".into()
@@ -80,26 +92,37 @@ pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 impl Profile {
+    /// Upstream's default connection, still without an address or a key.
+    pub(crate) fn upstream() -> Self {
+        Self {
+            provider: Dialect::QwenDashscope,
+            model: "qwen3.7-text-embedding".into(),
+            base_url: String::new(),
+            dimensions: 1024,
+            key_env: None,
+            credential_hash: None,
+            credential: None,
+            batch_size: batch(),
+            max_characters: limit(),
+            template_version: current_template(),
+            query_instruction: instruct(),
+        }
+    }
     fn validate(&self) -> Result<()> {
         let url = reqwest::Url::parse(&self.base_url)?;
-        let loopback = url
-            .host_str()
-            .and_then(|s| s.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
-            .is_some_and(|ip| ip.is_loopback());
-        if !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        if !matches!(url.scheme(), "http" | "https")
             || url.query().is_some()
             || url.fragment().is_some()
             || !url.username().is_empty()
             || url.password().is_some()
             || self.model.trim().is_empty()
             || !(1..=8192).contains(&self.dimensions)
-            || !(1..=100).contains(&self.batch_size)
-            || !(16..=8192).contains(&self.max_characters)
+            || !(1..=self.provider.batch_limit()).contains(&self.batch_size)
+            || !(16..=LONGEST).contains(&self.max_characters)
             || !matches!(self.template_version, 1 | 2)
             || (self.provider == Dialect::QwenDashscope
                 && (self.key_env.is_none()
                     || self.dimensions != 1024
-                    || self.batch_size > 20
                     || self.query_instruction.trim().is_empty()))
         {
             return Err("invalid embedding route, model, dimensions or batch limits".into());
@@ -242,10 +265,63 @@ pub fn document(
     .take(max)
     .collect()
 }
+/// Whether the text `hash` was made from is the same after the fact's kind, category, key and body became
+/// `after`. Neither the template nor the limit of the request is kept, but the text it sent is the start of the
+/// document under one of the templates, so an equal start with that hash is the text itself.
+pub(crate) fn unchanged(before: [&str; 4], after: [&str; 4], hash: &str) -> bool {
+    let texts = [1, 2].map(|version| {
+        [before, after].map(|[kind, category, key, body]| {
+            document(kind, category, key, body, usize::MAX, version)
+        })
+    });
+    if texts.iter().all(|[before, after]| before == after) {
+        return true;
+    }
+    texts.iter().any(|[before, after]| {
+        let (length, same) = (before.chars().count(), before == after);
+        let mut start = Sha256::new();
+        before
+            .chars()
+            .zip(after.chars())
+            .take(LONGEST)
+            .take_while(|(old, new)| old == new)
+            .enumerate()
+            .any(|(n, (c, _))| {
+                start.update(c.encode_utf8(&mut [0; 4]).as_bytes());
+                (same || n + 1 < length) && format!("{:x}", start.clone().finalize()) == hash
+            })
+    })
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_changed_fact_keeps_the_vector_of_a_text_that_did_not_change() {
+        let fact = |key, body| ["fact", "people", key, body];
+        let sent = |[kind, category, key, body]: [&str; 4], max, version| {
+            digest(document(kind, category, key, body, max, version).as_bytes())
+        };
+        let (old, new) = (
+            fact("friend", "常和 1001 一起玩"),
+            fact("friend", "常和 某人 一起玩"),
+        );
+        assert!(!unchanged(old, new, &sent(old, 2048, 2)));
+        assert!(!unchanged(old, new, &sent(old, 2048, 1)));
+        // The number stood after the limit, so the request never carried it.
+        assert!(unchanged(old, new, &sent(old, 40, 2)));
+        assert!(unchanged(old, old, &sent(old, 2048, 2)));
+        // The first template already sent a long number as "[id]".
+        let (old, new) = (fact("friend", "10010 来过"), fact("friend", "[id] 来过"));
+        assert!(unchanged(old, new, &sent(old, 2048, 1)));
+        assert!(!unchanged(old, new, &sent(old, 2048, 2)));
+        let key = fact("1001", "常和 1001 一起玩");
+        assert!(!unchanged(
+            key,
+            fact("某人", "常和 1001 一起玩"),
+            &sent(key, 2048, 2)
+        ));
+    }
     #[test]
     fn current_template_preserves_numbers_and_separates_the_profile_cache() {
         let text = "Ａ１２３４ \t 12345 12345678901234567890 123456789012345678901";

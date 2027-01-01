@@ -79,17 +79,14 @@ async fn distill(
     {
         return Err("invalid episode or proposal".into());
     }
-    let rows=sqlx::query("SELECT e.id,e.entry_id,d.space,coalesce(p.current_root,p.id) AS person,v.quote,v.source_version,e.envelope
-        FROM memory_evidence v JOIN events e ON e.id=v.event
-        JOIN entries d ON d.id=e.entry_id AND d.closed_at IS NULL
-        JOIN assignments a ON a.id=e.actor_stage AND a.kind='person' AND a.status='active' AND a.original_person=e.raw_actor
-        JOIN assignments bot ON bot.id=e.bot_stage AND bot.status='active'
-        JOIN persons p ON p.id=e.raw_actor AND p.enabled
-        JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled
-        WHERE v.fact=? AND v.kind='event' AND v.quote IS NOT NULL AND json_extract(e.envelope,'$.kind')='message'
-        AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=e.id)
-        ORDER BY e.id,v.id LIMIT 257")
-        .bind(episode["fact"].as_str()).fetch_all(&mut *db).await?;
+    // The same rows make an episode pending; what counts as the person's words is evidence::find_quote's rule.
+    let rows = sqlx::query(
+        "SELECT event,entry_id,space,person,quote,source_version FROM memory_distill_quotes
+        WHERE fact=? ORDER BY event,id LIMIT 257",
+    )
+    .bind(episode["fact"].as_str())
+    .fetch_all(&mut *db)
+    .await?;
     if rows.is_empty() || rows.len() > 256 {
         return Err("missing or oversized original message set".into());
     }
@@ -97,7 +94,7 @@ async fn distill(
     let mut speakers = vec![];
     let mut space = None;
     for (n, row) in rows.iter().enumerate() {
-        let id: i64 = row.try_get("id")?;
+        let id: i64 = row.try_get("event")?;
         let entry: &str = row.try_get("entry_id")?;
         let author: &str = row.try_get("person")?;
         if !r.admits_entry(entry) || entry != r.base.home {
@@ -122,16 +119,8 @@ async fn distill(
             return Err("speaker did not supply the evidence".into());
         }
         let quote: String = row.try_get("quote")?;
-        let raw: Value = serde_json::from_str(row.try_get("envelope")?)?;
-        let words: String = raw["segments"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|part| part["type"] == "text")
-            .filter_map(|part| part["text"].as_str())
-            .collect();
         let proof = evidence::event_proof(db, id, &quote).await?;
-        if !words.contains(&quote) || proof.version != row.try_get::<String, _>("source_version")? {
+        if proof.version != row.try_get::<String, _>("source_version")? {
             return Err("original evidence changed".into());
         }
         sources.push(Source::Event { id, quote });

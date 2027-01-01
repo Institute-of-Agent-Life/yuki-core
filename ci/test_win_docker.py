@@ -224,6 +224,26 @@ class WinDocker(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "source hash mismatch"):
                 win.source_identity(received)
 
+    def test_carried_wheel_requires_the_locked_digest_and_host(self):
+        import plugin_api10 as api
+
+        body = b"locked wheel"
+        file = {"filename": "one-1-py3-none-any.whl", "url": "https://files.pythonhosted.org/one",
+                "hashes": {"sha256": win.digest(body)}}
+
+        def fetch(line, **served):
+            index = json.dumps({"files": [dict(file, **served)]}).encode()
+            with patch.object(api, "urlopen", side_effect=[io.BytesIO(index), io.BytesIO(body)]):
+                return api.wheel(line)
+
+        line = "one==1 --hash=sha256:" + win.digest(body)
+        self.assertEqual(fetch(line), (file["filename"], body))
+        other = "one==1 --hash=sha256:" + win.digest(b"other")
+        for refused, served in ((other, {}), (other, {"hashes": {"sha256": win.digest(b"other")}}),
+                                (line, {"url": "https://example.invalid/one"}), (line, {"filename": "../one.whl"})):
+            with self.subTest(served=served), self.assertRaises(ValueError):
+                fetch(refused, **served)
+
     def test_carried_release_requires_the_original_digest_and_size(self):
         import released_host as rh
         import time

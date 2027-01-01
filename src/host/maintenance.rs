@@ -9,13 +9,16 @@ mod reembed;
 mod reflection_budget;
 mod scope;
 mod tools;
+mod upkeep;
 use crate::{Result, store::Store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::SqliteConnection;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) use reembed::profiles as embedding_profiles;
 pub(crate) use reflection_budget::ReflectionBudget;
+pub(crate) use upkeep::{most as upkeep_most, ready as upkeep_ready};
 
 #[derive(Debug)]
 pub(crate) struct ReflectionDeferred;
@@ -44,14 +47,24 @@ pub struct Scope {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    #[serde(default)]
     pub scopes: BTreeMap<String, Scope>,
+    /// The Host's own memory upkeep, which reads every scope: for an official plugin alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
     #[serde(default)]
     pub embedding_routes: BTreeMap<String, crate::memory::embedding::profile::Profile>,
 }
 impl Policy {
     pub(super) fn validate(&self, install: &super::Install) -> Result<()> {
-        if self.scopes.is_empty() || !install.grants.contains("forget.owner") {
+        if (self.scopes.is_empty() && !self.automatic) || !install.grants.contains("forget.owner") {
             return Err("maintenance requires installed scopes and erasure support".into());
+        }
+        if self.automatic
+            && (!install.namespace.starts_with("official.")
+                || !upkeep::METHODS.iter().all(|m| install.grants.contains(*m)))
+        {
+            return Err("automatic upkeep is for an official plugin with all its grants".into());
         }
         for profile in self.embedding_routes.values() {
             crate::memory::embedding::Config {
@@ -93,6 +106,7 @@ pub struct Change {
     pub params: Value,
     pub paid_request: Option<String>,
     pub foreground: Option<(crate::runtime::main::activity::Active, u32)>,
+    pub upkeep: Option<upkeep::Here>,
 }
 pub(super) async fn configure(db: &mut SqliteConnection, install: &super::Install) -> Result<()> {
     if let Some(policy) = &install.maintenance {
@@ -119,7 +133,11 @@ pub(super) async fn callback(
         params: params.clone(),
         paid_request: None,
         foreground: reflection_foreground(store),
+        upkeep: None,
     };
+    if method.starts_with(upkeep::PREFIX) {
+        return upkeep::callback(store, change()).await;
+    }
     let first = super::write(store, super::Change::Maintenance(Box::new(change()))).await?;
     if method == "maintenance.extract.preview" && params.get("request").is_none() {
         let receipt = super::aux_model::callback(
@@ -168,6 +186,9 @@ async fn mark_success(db: &mut SqliteConnection) -> Result<()> {
 }
 
 pub(super) async fn apply(db: &mut SqliteConnection, c: &Change) -> Result<Value> {
+    if c.method.starts_with(upkeep::PREFIX) {
+        return upkeep::apply(db, c).await;
+    }
     let def = super::grants::schema(&c.method, "plugin_to_host", &c.params)?;
     super::domain::active(
         db,
@@ -237,7 +258,7 @@ pub(super) async fn check_reflection_foreground(
     let queued = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM main_turns t JOIN executions x ON x.id=t.execution
          WHERE x.source IS NOT NULL AND x.state IN ('pending','running') AND NOT x.cancelled
-           AND NOT EXISTS(SELECT 1 FROM work_suspensions w WHERE w.work=x.work_id))",
+           AND NOT EXISTS(SELECT 1 FROM work_held h WHERE h.work=x.work_id))",
     )
     .fetch_one(db)
     .await?;
@@ -280,6 +301,7 @@ async fn maintenance_success_follows_the_receipt_transaction() {
 }
 
 pub(crate) use background::{is_background, resolve_origin};
+pub(crate) use upkeep::routes as upkeep_routes;
 pub(crate) async fn authorize(db: &mut SqliteConnection, execution: &str) -> Result<()> {
     background::authorize(db, execution).await?;
     reembed::authorize(db, execution).await

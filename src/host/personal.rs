@@ -1,12 +1,15 @@
 mod artifacts;
+pub(crate) mod chat;
 mod client21;
 pub(crate) mod connector;
 pub(crate) mod credentials;
 pub(crate) mod delivery;
-mod devices_api;
+pub(crate) mod device_link;
+pub(crate) mod devices_api;
 mod domains;
 mod grants;
 mod http;
+pub(crate) mod moves;
 mod native;
 mod profile_api;
 mod receipts;
@@ -26,7 +29,7 @@ use crate::{
 use credentials::Purpose;
 pub use http::router;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 #[derive(clap::Subcommand, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "method", rename_all = "snake_case")]
@@ -54,7 +57,10 @@ pub enum Operator {
 }
 pub enum Request {
     PublishWork(String, String, String),
+    OpenSend(String, String, String),
     Operator(Operator),
+    /// A code typed from an account whose person is paused: the person, and the code.
+    Join(String, String),
     Pair {
         purpose: Purpose,
         code_hash: String,
@@ -95,6 +101,10 @@ pub async fn write(store: &Store, r: Request) -> Result<Value> {
 pub async fn apply(conn: &mut SqliteConnection, r: &Request) -> Result<Value> {
     match r {
         Request::PublishWork(exec, actor, op) => delivery::publish(conn, exec, actor, op).await,
+        Request::Join(person, code) => {
+            Ok(json!({"merged":credentials::claim(conn, code, person).await?}))
+        }
+        Request::OpenSend(exec, actor, op) => delivery::open(conn, exec, actor, op).await,
         Request::Operator(Operator::Issue {
             owner,
             request_id,
@@ -134,7 +144,11 @@ pub async fn apply(conn: &mut SqliteConnection, r: &Request) -> Result<Value> {
             purpose,
             command,
         } => {
-            let who = selection::authenticate(conn, token_hash, *purpose, selection, true).await?;
+            // A message or Work input this entry took before it was paused is answered again as it
+            // was, and a Work can still be cancelled there; both refuse a new input themselves.
+            let answered = matches!(command, Command::Message(_) | Command::Work(..));
+            let who =
+                selection::authenticate(conn, token_hash, *purpose, selection, !answered).await?;
             match command {
                 Command::ConnectionProof(plugin) if *purpose == Purpose::Connector => {
                     connector::proof(conn, &who, plugin).await

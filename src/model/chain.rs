@@ -16,23 +16,14 @@ use crate::{
     runtime::main::Config,
     store::Store,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{borrow::Cow, future::Future, time::Duration};
+use std::{borrow::Cow, future::Future, sync::LazyLock, time::Duration};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Bounds the connect phase only, before any request byte reaches the provider (oracle #697).
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Whether a caller's shared client goes through the system proxy. A client built for
-/// another connect bound keeps the caller's policy.
-#[derive(Clone, Copy)]
-pub(crate) enum Proxy {
-    /// Main, auxiliary calls and extraction never use a proxy.
-    Direct,
-    /// Independent search and the Admin probe honour the system proxy.
-    System,
-}
 
 pub(crate) enum Exchange {
     /// No request byte reached the provider: preparing the request or connecting failed.
@@ -44,18 +35,70 @@ pub(crate) enum Exchange {
         status: u16,
         bytes: Vec<u8>,
         complete: bool,
+        /// The body stopped because the profile's own time was over.
+        late: bool,
+        /// How long the provider asks its caller to wait, in seconds.
+        retry_after: Option<f64>,
     },
+}
+
+/// The name of the variable a profile's key is read from.
+fn variable(cfg: &Config) -> Option<String> {
+    cfg.profile_binding.as_ref()?.profile["api_key_env"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The kind of failure behind a request nobody answered (oracle LLMTimeoutError, LLMUnavailableError).
+fn failure(error: &Error) -> &'static str {
+    if error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(reqwest::Error::is_timeout)
+    {
+        "timeout"
+    } else {
+        "unavailable"
+    }
+}
+
+static CALLS: LazyLock<Option<tokio::sync::Semaphore>> = LazyLock::new(|| {
+    let most = crate::settings::get().limits.model_calls;
+    most.map(tokio::sync::Semaphore::new)
+});
+
+/// One of the GLOBAL_LLM_CONCURRENCY calls a deployment makes at a time, held until the whole answer
+/// is read. Whoever records an attempt takes its place first: one that is stopped while it waits has
+/// recorded nothing, and a recorded attempt is one that was sent. The writer is never held meanwhile.
+pub(crate) type Place = Option<tokio::sync::SemaphorePermit<'static>>;
+
+pub(crate) async fn place() -> Place {
+    match CALLS.as_ref() {
+        Some(calls) => calls.acquire().await.ok(),
+        None => None,
+    }
+}
+
+/// Sends a request that no attempt records.
+pub(crate) async fn send(client: &reqwest::Client, cfg: &Config, raw: &str) -> Exchange {
+    send_in(&place().await, client, cfg, raw).await
 }
 
 /// Sends one physical attempt. Only a failure before the connection exists proves the
 /// provider never saw the request; a failure after it may follow a paid acceptance.
-pub(crate) async fn send(
+pub(crate) async fn send_in(
+    _place: &Place,
     client: &reqwest::Client,
-    proxy: Proxy,
     cfg: &Config,
     raw: &str,
 ) -> Exchange {
-    let client = match client_for(client, proxy, cfg) {
+    // A profile may be loaded without its key; it fails here, unsent, so that a chain goes on.
+    if cfg.credentials.as_ref().is_some_and(|held| held.missing) {
+        return Exchange::NotSent(
+            "credential_missing",
+            "provider_credential_unavailable".into(),
+        );
+    }
+    let client = match client_for(client, cfg) {
         Ok(client) => client,
         Err(error) => return Exchange::NotSent("not_sent", error),
     };
@@ -72,7 +115,9 @@ pub(crate) async fn send(
         Err(error) => return Exchange::Unknown(error.into()),
     };
     let status = response.status().as_u16();
+    let retry_after = super::retry::asked(response.headers());
     let mut bytes = Vec::new();
+    let mut late = false;
     let complete = loop {
         match response.chunk().await {
             Ok(Some(part)) if bytes.len() + part.len() <= 8 * 1024 * 1024 => bytes.extend(part),
@@ -82,7 +127,10 @@ pub(crate) async fn send(
                 break false;
             }
             Ok(None) => break true,
-            _ => break false,
+            Err(error) => {
+                late = error.is_timeout();
+                break false;
+            }
         }
     };
     let utf8 = std::str::from_utf8(&bytes).is_ok();
@@ -90,6 +138,8 @@ pub(crate) async fn send(
         status,
         bytes,
         complete: complete && utf8,
+        late,
+        retry_after,
     }
 }
 
@@ -120,27 +170,36 @@ pub(crate) fn connect_bound(cfg: &Config) -> Result<Duration> {
 }
 
 /// The caller's shared client, which connects within CONNECT_TIMEOUT, or for another bound
-/// a client of its own with the caller's proxy policy.
+/// a client of its own. Every model call honours the system proxy, as upstream's do.
 pub(crate) fn client_for<'a>(
     client: &'a reqwest::Client,
-    proxy: Proxy,
     cfg: &Config,
 ) -> Result<Cow<'a, reqwest::Client>> {
     let connect = connect_bound(cfg)?;
     if connect == CONNECT_TIMEOUT {
         return Ok(Cow::Borrowed(client));
     }
-    let builder = match proxy {
-        Proxy::Direct => reqwest::Client::builder().no_proxy(),
-        Proxy::System => reqwest::Client::builder(),
-    };
     Ok(Cow::Owned(
-        builder
+        crate::https::client()?
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(connect)
             .build()?,
     ))
+}
+
+/// The profile as this one request is sent with: its own connection, and whose request it is told
+/// apart from the prompt (oracle JSONHTTPProvider._prepare).
+pub(crate) fn in_session(cfg: &Config, session: Option<&str>) -> Config {
+    let mut cfg = cfg.clone();
+    if let (Some(session), Some(held)) = (session, &cfg.credentials) {
+        let mut held = held.as_ref().clone();
+        held.headers
+            .retain(|name, _| !name.eq_ignore_ascii_case("x-session-id"));
+        held.headers.insert("x-session-id".into(), session.into());
+        cfg.credentials = Some(std::sync::Arc::new(held));
+    }
+    cfg
 }
 
 fn prepare(client: &reqwest::Client, cfg: &Config, raw: &str) -> Result<reqwest::RequestBuilder> {
@@ -235,6 +294,7 @@ pub(crate) fn route(head: &Config, index: usize) -> Result<Hop> {
         revision: profile.contract(),
         request: None,
         output: None,
+        resend: 0,
     })
 }
 
@@ -243,10 +303,8 @@ pub(crate) fn native_tools(body: &Value) -> bool {
     body["tools"].as_array().is_some_and(|items| {
         items.iter().any(|t| {
             t["googleSearch"].is_object()
-                || matches!(
-                    t["type"].as_str(),
-                    Some("web_search" | "web_search_20250305")
-                )
+                || t["type"] == "web_search_20250305"
+                || super::responses::searches(t)
         })
     })
 }
@@ -317,24 +375,67 @@ fn build(
     Ok((sending, body))
 }
 
-/// The first hop after `after` that admits the request. A hop passed over is neither reserved
-/// nor sent (oracle executor: capability and capacity refusals skip the hop).
+/// A hop passed over, and why, in the oracle's words.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Skipped {
+    pub hop: i64,
+    pub profile_id: Option<String>,
+    pub outcome: String,
+}
+
+/// Where a walk goes next: the first hop that admits the request, if any, and those before it that
+/// do not. A hop passed over is neither reserved nor sent (oracle executor: capability and capacity
+/// refusals skip the hop).
+pub(crate) struct Onward {
+    pub hop: Option<(Hop, Config)>,
+    pub skipped: Vec<Skipped>,
+}
+
+impl Onward {
+    /// What records the hops passed over, if there are any.
+    pub(crate) fn record(&self, logical: &str) -> Result<Option<Action>> {
+        if self.skipped.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Action::Skip {
+            logical: logical.into(),
+            hops: serde_json::to_string(&self.skipped)?,
+        }))
+    }
+}
+
 pub(crate) fn next(
     head: &Config,
     after: usize,
     ask: &Ask,
     finish: fn(&Config, &mut Value),
-) -> Result<Option<(Hop, Config)>> {
+) -> Result<Onward> {
+    let mut skipped = Vec::new();
     for index in after + 1..=fallbacks(head).len() {
-        let Ok((cfg, body)) = build(head, index, ask, finish) else {
-            continue;
-        };
         let mut hop = route(head, index)?;
+        let (cfg, body) = match build(head, index, ask, finish) {
+            Ok(built) => built,
+            Err(refusal) => {
+                let outcome = match refusal {
+                    Refusal::Capacity => "skipped_capacity",
+                    Refusal::Capability | Refusal::Unreachable => "skipped_capability",
+                };
+                skipped.push(Skipped {
+                    hop: hop.index,
+                    profile_id: hop.profile_id,
+                    outcome: outcome.into(),
+                });
+                continue;
+            }
+        };
         hop.request = Some(body.to_string());
         hop.output = Some(cfg.max_output);
-        return Ok(Some((hop, cfg)));
+        return Ok(Onward {
+            hop: Some((hop, cfg)),
+            skipped,
+        });
     }
-    Ok(None)
+    Ok(Onward { hop: None, skipped })
 }
 
 /// The head's body for a logical request, under the rule every later hop passes. A route
@@ -362,13 +463,18 @@ pub(crate) fn keep(head: &Config, ask: &Ask) -> Result<Option<String>> {
     Ok(Some(serde_json::to_string(ask)?))
 }
 
-/// Between hops only a definite budget exhaustion ends the chain on the refusal already
-/// recorded; any other failure keeps its type and reaches the caller.
+/// Between sends a definite budget exhaustion ends the chain on the refusal already recorded, and so
+/// does a compaction that was withdrawn meanwhile; any other failure keeps its type and reaches the caller.
 fn advance(granted: Result<Value>) -> Result<Option<Value>> {
     match granted {
         Ok(granted) if granted["dispatch_now"] == true => Ok(Some(granted)),
         Ok(_) => Ok(None),
-        Err(error) if error.is::<BudgetExhausted>() => Ok(None),
+        Err(error)
+            if error.is::<BudgetExhausted>()
+                || error.is::<crate::context::compact_public::job::Withdrawn>() =>
+        {
+            Ok(None)
+        }
         Err(error) => Err(error),
     }
 }
@@ -390,7 +496,29 @@ pub(crate) enum Walk {
     Interrupted,
 }
 
+/// How often a profile takes the same bytes again after a refusal of the transport's kind. One
+/// physical request is all a provider-native tool gets, for it leaves no local receipt.
+fn resends(cfg: &Config, raw: &str) -> u64 {
+    let most = cfg
+        .profile_binding
+        .as_ref()
+        .and_then(|binding| binding.profile["max_retries"].as_u64())
+        .unwrap_or(0);
+    if most > 0 && serde_json::from_str::<Value>(raw).is_ok_and(|body| native_tools(&body)) {
+        return 0;
+    }
+    most
+}
+
+/// The oracle's wait before resend `n`: random, up to a quarter second doubling to two.
+async fn pause(n: u64) {
+    let most = (250_u64 << n.saturating_sub(1).min(3)).min(2000);
+    let wait = getrandom::u32().map_or(most, |random| u64::from(random) % (most + 1));
+    tokio::time::sleep(Duration::from_millis(wait)).await;
+}
+
 /// Sends one logical request from its granted first permit along the head's frozen chain.
+/// A profile first gets its own bounded resends of a request the transport refused.
 /// It records every attempt that ends without an answer to judge, and moves on only past a
 /// refusal that proves the provider never accepted the request, and only for a request whose
 /// reservation kept the logical request its hops are built from: one that carries a hop's
@@ -423,6 +551,7 @@ where
         Some(ask) => ask.hop(&hop(head, index)?),
         None => carried(head, index)?,
     };
+    let mut resent = 0;
     loop {
         let attempt = permit["attempt"]
             .as_str()
@@ -434,29 +563,57 @@ where
             .to_owned();
         // Each send is handed the permit its own hop was granted (a foreground generation is
         // per grant).
-        let Some(exchange) = send(cfg.clone(), raw.clone(), permit.clone()).await else {
-            attempt::invoke(store, Action::Unknown { attempt }).await?;
+        let addressed = in_session(&cfg, permit["session"].as_str());
+        let Some(exchange) = send(addressed, raw.clone(), permit.clone()).await else {
+            let diagnostic = Some("interrupted".into());
+            attempt::invoke(
+                store,
+                Action::Unknown {
+                    attempt,
+                    diagnostic,
+                },
+            )
+            .await?;
             return Ok(Walk::Interrupted);
         };
         let receipt = match exchange {
-            Exchange::NotSent(refusal, _) => {
+            Exchange::NotSent(refusal, error) => {
+                // The operator who inspects the request reads which variable is missing; no chat is told.
+                let diagnostic = match refusal {
+                    "credential_missing" => variable(&cfg),
+                    "connect_failed" if failure(&error) == "timeout" => {
+                        Some("connect_timeout".to_owned())
+                    }
+                    _ => None,
+                };
                 attempt::invoke(
                     store,
                     Action::NotSent {
                         attempt,
                         refusal: refusal.into(),
+                        diagnostic,
                     },
                 )
                 .await?
             }
-            Exchange::Unknown(_) => {
-                attempt::invoke(store, Action::Unknown { attempt }).await?;
+            Exchange::Unknown(error) => {
+                let diagnostic = Some(failure(&error).into());
+                attempt::invoke(
+                    store,
+                    Action::Unknown {
+                        attempt,
+                        diagnostic,
+                    },
+                )
+                .await?;
                 return Ok(Walk::Settled);
             }
             Exchange::Answer {
                 status,
                 bytes,
                 complete,
+                late,
+                retry_after,
             } => {
                 let body = String::from_utf8_lossy(&bytes).into_owned();
                 let usage = usage(&cfg, &body).to_string();
@@ -468,7 +625,7 @@ where
                             body,
                             usage,
                             partial_bytes: Some(bytes),
-                            diagnostic: caller.incomplete.into(),
+                            diagnostic: if late { "timeout" } else { caller.incomplete }.into(),
                             unknown: true,
                             status: status.into(),
                         },
@@ -493,15 +650,41 @@ where
                         unbilled_before_model: false,
                         body,
                         usage,
+                        retry_after,
                     },
                 )
                 .await?
             }
         };
-        let Some(ask) = ask.as_ref().filter(|_| receipt["not_accepted"] == true) else {
+        if receipt["not_accepted"] != true {
+            return Ok(Walk::Settled);
+        }
+        if resent < resends(&cfg, &raw)
+            && receipt["refusal"].as_str().is_some_and(attempt::resendable)
+        {
+            resent += 1;
+            pause(resent).await;
+            let mut again = route(head, index)?;
+            again.request = Some(raw);
+            again.output = Some(cfg.max_output);
+            again.resend = resent;
+            let Some(granted) = advance(dispatch(again).await)? else {
+                return Ok(Walk::Settled);
+            };
+            permit = granted;
+            continue;
+        }
+        let Some(ask) = ask.as_ref() else {
             return Ok(Walk::Settled);
         };
-        let Some((hop, next_cfg)) = next(head, index, ask, caller.finish)? else {
+        let onward = next(head, index, ask, caller.finish)?;
+        let logical = permit["logical"]
+            .as_str()
+            .ok_or("missing logical request")?;
+        if let Some(record) = onward.record(logical)? {
+            attempt::invoke(store, record).await?;
+        }
+        let Some((hop, next_cfg)) = onward.hop else {
             return Ok(Walk::Settled);
         };
         let next_index = usize::try_from(hop.index)?;
@@ -511,6 +694,7 @@ where
         permit = granted;
         index = next_index;
         cfg = next_cfg;
+        resent = 0;
     }
 }
 
@@ -738,6 +922,8 @@ mod tests {
                         status,
                         bytes,
                         complete: true,
+                        late: false,
+                        retry_after: None,
                     })
                 }
             },
@@ -758,7 +944,13 @@ mod tests {
     }
 
     #[test]
-    fn only_budget_exhaustion_between_hops_settles_on_the_earlier_refusal() {
+    fn only_an_exhausted_budget_or_a_withdrawal_between_sends_settles_on_the_earlier_refusal() {
+        assert!(matches!(
+            advance(Err(Box::new(
+                crate::context::compact_public::job::Withdrawn
+            ))),
+            Ok(None)
+        ));
         assert!(matches!(
             advance(Err(Box::new(BudgetExhausted("root budget exhausted")))),
             Ok(None)

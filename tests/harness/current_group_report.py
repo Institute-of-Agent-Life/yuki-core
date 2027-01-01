@@ -4,6 +4,7 @@ import hashlib
 import json
 from tests.harness import outcome
 from tests.harness.compact import Owner, call, reply
+from tests.harness.group_attribution import provenance
 from tests.peers.chat.recorder import Recorder
 
 
@@ -79,13 +80,15 @@ def run(ctx):
                         ],
                     )
                     wire, q = owner.wire(model)
-                    fact = json.loads(
+                    (shown,) = json.loads(
                         next(
                             m["content"]
                             for m in wire["messages"]
                             if m.get("tool_call_id") == "read"
                         )
-                    )
+                    )["memories"]
+                    # The model's row leaves the provenance out, as upstream's does.
+                    fact = provenance(owner, "read", shown["fact_id"])
                     evidence = owner.rows(
                         "SELECT e.relation,e.event,e.author FROM memory_evidence e JOIN memory_facts f ON f.id=e.fact WHERE f.number=?",
                         number,

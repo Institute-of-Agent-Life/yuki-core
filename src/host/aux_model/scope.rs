@@ -66,6 +66,61 @@ pub(in crate::host) async fn resolve(
     .await
 }
 
+/// The execution of a call this plugin is answering, under the authority it was made with.
+pub(in crate::host) async fn called(
+    db: &mut SqliteConnection,
+    plugin: &str,
+    generation: &str,
+    handle: &str,
+    new_request: bool,
+) -> Result<String> {
+    let row = sqlx::query(
+        "SELECT c.execution,c.generation,c.state,c.revision,i.revision AS installed,
+                coalesce(x.original_actor,x.origin) AS actor
+         FROM host_calls c JOIN executions x ON x.id=c.execution
+         JOIN host_installations i ON i.plugin=c.plugin
+         WHERE c.handle=? AND c.plugin=?",
+    )
+    .bind(handle)
+    .bind(plugin)
+    .fetch_one(&mut *db)
+    .await?;
+    if row.get::<&str, _>("revision") != row.get::<&str, _>("installed")
+        || new_request
+            && (row.get::<&str, _>("generation") != generation
+                || row.get::<&str, _>("state") != "dispatched")
+    {
+        return Err("original host call is unavailable".into());
+    }
+    let exec: String = row.get("execution");
+    effects::authorize(db, &exec, row.get("actor"), new_request).await?;
+    Ok(exec)
+}
+
+/// The conversation of a message this plugin was shown, as long as it may be read.
+pub(in crate::host) async fn observed(
+    db: &mut SqliteConnection,
+    plugin: &str,
+    generation: &str,
+    event: i64,
+    new_request: bool,
+) -> Result<String> {
+    Ok(sqlx::query_scalar(
+        "SELECT e.entry_id FROM events e JOIN entries d ON d.id=e.entry_id
+         JOIN persons p ON p.id=e.raw_actor JOIN persons root ON root.id=coalesce(p.current_root,p.id)
+         JOIN assignments a ON a.id=e.actor_stage JOIN assignments b ON b.id=e.bot_stage
+         WHERE e.id=?1 AND p.enabled AND root.enabled AND d.closed_at IS NULL
+         AND a.status='active' AND b.status='active'
+         AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
+         AND NOT EXISTS(SELECT 1 FROM participation_erased_mentions f JOIN participation_held_sources h
+             ON h.source=f.event AND h.owner=?3 WHERE f.event=e.id)
+         AND (NOT ?2 OR EXISTS(SELECT 1 FROM host_observations
+             WHERE plugin=?3 AND generation=?4 AND event=e.id)
+             OR EXISTS(SELECT 1 FROM source_holds WHERE owner=?3 AND source=e.id))",
+    ).bind(event).bind(new_request).bind(plugin).bind(generation)
+        .fetch_one(&mut *db).await?)
+}
+
 pub(in crate::host) async fn resolve_non_session(
     db: &mut SqliteConnection,
     plugin: &str,
@@ -87,26 +142,7 @@ pub(in crate::host) async fn resolve_non_session(
         if !route.origins.contains("call") {
             return Err("route excludes host call origins".into());
         }
-        let row = sqlx::query(
-            "SELECT c.execution,c.generation,c.state,c.revision,i.revision AS installed,
-                    coalesce(x.original_actor,x.origin) AS actor
-             FROM host_calls c JOIN executions x ON x.id=c.execution
-             JOIN host_installations i ON i.plugin=c.plugin
-             WHERE c.handle=? AND c.plugin=?",
-        )
-        .bind(handle)
-        .bind(plugin)
-        .fetch_one(&mut *db)
-        .await?;
-        if row.get::<&str, _>("revision") != row.get::<&str, _>("installed")
-            || new_request
-                && (row.get::<&str, _>("generation") != generation
-                    || row.get::<&str, _>("state") != "dispatched")
-        {
-            return Err("original host call is unavailable".into());
-        }
-        let exec: String = row.get("execution");
-        effects::authorize(db, &exec, row.get("actor"), new_request).await?;
+        let exec = called(db, plugin, generation, handle, new_request).await?;
         let entry: String = sqlx::query_scalar(
             "SELECT coalesce(e.entry_id,o.conversation) FROM executions x
              LEFT JOIN events e ON e.id=x.source LEFT JOIN main_origins o ON o.ref=x.origin
@@ -121,26 +157,15 @@ pub(in crate::host) async fn resolve_non_session(
             return Err("route excludes observed event origins".into());
         }
         let event = input["event"].as_i64().ok_or("original event required")?;
-        let entry: String = sqlx::query_scalar(
-            "SELECT e.entry_id FROM events e JOIN entries d ON d.id=e.entry_id
-             JOIN persons p ON p.id=e.raw_actor JOIN persons root ON root.id=coalesce(p.current_root,p.id)
-             JOIN assignments a ON a.id=e.actor_stage JOIN assignments b ON b.id=e.bot_stage
-             WHERE e.id=?1 AND p.enabled AND root.enabled AND d.closed_at IS NULL
-             AND a.status='active' AND b.status='active'
-             AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
-             AND NOT EXISTS(SELECT 1 FROM participation_erased_mentions f JOIN participation_held_sources h
-                 ON h.source=f.event AND h.owner=?3 WHERE f.event=e.id)
-             AND (NOT ?2 OR EXISTS(SELECT 1 FROM host_observations
-                 WHERE plugin=?3 AND generation=?4 AND event=e.id)
-                 OR EXISTS(SELECT 1 FROM source_holds WHERE owner=?3 AND source=e.id))",
-        ).bind(event).bind(new_request).bind(plugin).bind(generation)
-            .fetch_one(&mut *db).await?;
+        let entry = observed(db, plugin, generation, event, new_request).await?;
         if route.jev.is_some() {
             super::super::participation::authorize_review(db, plugin, event).await?;
         }
         (entry, None, Some(event))
     };
-    if !route.entries.contains(&entry) {
+    // Upkeep reads every conversation, one item at a time; no other origin has this name.
+    let every = input["maintenance"].is_string() && route.entries.contains("*");
+    if !every && !route.entries.contains(&entry) {
         return Err("entry outside installed auxiliary route".into());
     }
     Ok(Origin {
@@ -167,6 +192,12 @@ pub(super) async fn execution(
     {
         execution::eligible(db, &exec).await?;
         return Ok(exec);
+    }
+    if let Some(parent) = &origin.parent
+        && crate::privacy::source::execution_erased(db, parent, None).await?
+    {
+        // What it read was forgotten meanwhile: the copy of its sources below would no longer say so.
+        return Err("original execution source erased".into());
     }
     let exec = new_id(db).await?;
     let reference = format!("plugin-aux:{exec}");

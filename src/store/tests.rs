@@ -1,4 +1,6 @@
+mod admission;
 mod upstream;
+mod writer;
 
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -105,6 +107,24 @@ async fn fixture() -> (Temp, SqliteDriver, SqlitePool) {
     (temp, driver, pool)
 }
 
+/// A new store with one private message and what memory was made of it, for tests that need more than this module sees.
+pub(crate) struct Tea {
+    driver: SqliteDriver,
+    _temp: Temp,
+}
+impl Tea {
+    pub(crate) async fn new() -> Self {
+        let (_temp, mut driver, readers) = fixture().await;
+        readers.close().await;
+        seed_history_event(driver.connection()).await;
+        seed_tea(driver.connection()).await;
+        Self { driver, _temp }
+    }
+    pub(crate) fn conn(&mut self) -> &mut SqliteConnection {
+        self.driver.connection()
+    }
+}
+
 #[tokio::test]
 async fn public_health_does_not_require_history_tables_or_provider_access() {
     use axum::extract::State;
@@ -126,7 +146,7 @@ async fn public_health_does_not_require_history_tables_or_provider_access() {
     control.worker("memory_vectors", true, Some(&vectors));
     store.control = Some(control);
     // The probe sees only the singleton operational metadata table. The
-    // detailed vector, Work, Automation and Dream tables are all absent.
+    // detailed vector, Work, Automation and Dream tables are all absent, and stay so.
     let mut probe = store.clone();
     probe.readers = SqlitePool::connect("sqlite::memory:").await.unwrap();
     probe.probes = probe.readers.clone();
@@ -134,8 +154,20 @@ async fn public_health_does_not_require_history_tables_or_provider_access() {
         .execute(probe.probes())
         .await
         .unwrap();
+    // A registration table that cannot be read fails the answer, as upstream's health has it.
+    assert_eq!(
+        crate::health(State(probe.clone())).await.unwrap_err(),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    for table in [
+        "CREATE TABLE accounts(id TEXT,platform TEXT,native TEXT)",
+        "CREATE TABLE assignments(id TEXT,account_id TEXT,kind TEXT,status TEXT,display_name TEXT)",
+        "CREATE TABLE host_installations(platform TEXT,bot_stage TEXT,enabled INTEGER,online INTEGER)",
+    ] {
+        sqlx::query(table).execute(probe.probes()).await.unwrap();
+    }
     assert!(crate::memory::embedding::status(&probe).await.is_err());
-    let public = crate::health(State(probe.clone())).await.0;
+    let public = crate::health(State(probe.clone())).await.unwrap().0;
     assert_eq!(public["status"], "ok");
     assert_eq!(public["memory"], json!({"mode":"hybrid","degraded":false}));
     assert_eq!(
@@ -143,13 +175,13 @@ async fn public_health_does_not_require_history_tables_or_provider_access() {
         json!({"enabled":false,"running":false})
     );
     probe.readers.close().await;
-    let unavailable = crate::health(State(probe)).await.0;
+    let unavailable = crate::health(State(probe)).await.unwrap().0;
     assert_eq!(unavailable["database_read"], "unavailable");
     assert_eq!(unavailable["database_writer"], "accepting");
     assert_eq!(unavailable["status"], "degraded");
     vectors.abort();
     let _ = vectors.await;
-    let stopped = crate::health(State(store.clone())).await.0;
+    let stopped = crate::health(State(store.clone())).await.unwrap().0;
     assert_eq!(stopped["database"], "ok");
     assert_eq!(stopped["status"], "degraded");
     assert_eq!(stopped["memory"]["degraded"], true);
@@ -332,7 +364,10 @@ async fn r01_unknown_close_stops_new_writers_while_reader_works() {
     let health = store.health().await;
     assert!(health.reader_ok);
     assert!(!health.writer_accepting);
-    let public = crate::health(axum::extract::State(store.clone())).await.0;
+    let public = crate::health(axum::extract::State(store.clone()))
+        .await
+        .unwrap()
+        .0;
     assert_eq!(public["database_read"], "ok");
     assert_eq!(public["database_writer"], "stopped");
     assert_eq!(public["status"], "degraded");
@@ -655,6 +690,7 @@ async fn queued_host_part_survives_process_exit_as_proven_unsent() {
     sqlx::raw_sql("INSERT INTO accepted_sources VALUES(1);
        INSERT INTO executions(id,source,original_actor,state) VALUES('run',1,'00000000-0000-4000-8000-000000000088','running')").execute(&mut *conn).await.unwrap();
     let install = Install {
+        bundled: false,
         external_search: None,
         gateway_media: None,
         notifications: None,
@@ -689,7 +725,7 @@ async fn queued_host_part_survives_process_exit_as_proven_unsent() {
         args: json!({}),
     };
     let declaration = crate::memory::scope::hash(&serde_json::to_value(&install).unwrap());
-    domain::apply(conn, &Change::Configure(vec![install]))
+    domain::apply(conn, &Change::Configure(vec![install], vec![]))
         .await
         .unwrap();
     let g = domain::apply(
@@ -1018,6 +1054,7 @@ async fn queued_command(
        INSERT INTO executions(id,source,original_actor,state) VALUES('command',2,'00000000-0000-4000-8000-000000000088','running')")
         .execute(&mut *conn).await.unwrap();
     let install = Install {
+        bundled: false,
         external_search: None,
         gateway_media: None,
         notifications: None,
@@ -1052,7 +1089,7 @@ async fn queued_command(
         args: json!({"text":"/game go"}),
     };
     let declaration = crate::memory::scope::hash(&serde_json::to_value(&install).unwrap());
-    domain::apply(conn, &Change::Configure(vec![install]))
+    domain::apply(conn, &Change::Configure(vec![install], vec![]))
         .await
         .unwrap();
     let generation = domain::apply(conn, &Change::Start("game".into(), false, declaration))
@@ -1070,6 +1107,511 @@ async fn queued_command(
         .await
         .unwrap();
     (request, generation)
+}
+
+/// PLUGIN_SYSTEM_ENABLED=false runs no added plugin, and the start after it finds each as it was.
+#[tokio::test]
+async fn plugins_the_switch_keeps_off_come_back_as_they_were() {
+    use crate::host::{Change, Install, domain};
+    async fn enabled(conn: &mut SqliteConnection) -> Vec<(String, bool)> {
+        sqlx::query_as("SELECT plugin,enabled FROM host_installations ORDER BY plugin")
+            .fetch_all(conn)
+            .await
+            .unwrap()
+    }
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    let installs: Vec<Install> = ["kept", "stopped"]
+        .iter()
+        .map(|id| {
+            serde_json::from_value(json!({
+                "id": id, "namespace": id, "program": std::env::current_exe().unwrap(),
+                "args": [], "grants": [], "tools": []
+            }))
+            .unwrap()
+        })
+        .collect();
+    let off = vec!["kept".to_owned(), "stopped".to_owned()];
+    let before = vec![("kept".to_owned(), true), ("stopped".to_owned(), false)];
+    let none = vec![("kept".to_owned(), false), ("stopped".to_owned(), false)];
+    let on = Change::Configure(installs.clone(), vec![]);
+    domain::apply(conn, &on).await.unwrap();
+    domain::apply(conn, &Change::Enable("stopped".into(), false))
+        .await
+        .unwrap();
+    // Two starts without the plugins forget no more than one does.
+    for _ in 0..2 {
+        domain::apply(conn, &Change::Configure(vec![], off.clone()))
+            .await
+            .unwrap();
+        assert_eq!(enabled(conn).await, none);
+    }
+    domain::apply(conn, &on).await.unwrap();
+    assert_eq!(enabled(conn).await, before);
+    // One that was taken out of the configuration is not remembered.
+    for change in [
+        Change::Configure(vec![], off),
+        Change::Configure(vec![], vec![]),
+        on,
+    ] {
+        domain::apply(conn, &change).await.unwrap();
+    }
+    assert_eq!(enabled(conn).await, none);
+}
+
+/// Upstream: _bootstrap_pending_plugins (deployment_setup/service.py:847). A stopped Host takes the decisions as they
+/// were shown, all or none, and the start that follows finds them.
+#[tokio::test]
+async fn the_plugins_of_a_stopped_host_are_as_they_were_decided() {
+    use crate::host::{Change, Install, domain};
+    use crate::operator::domain::plugins::decide;
+    let declaration = |id: &str, grants: &[&str]| json!({"id":id,"namespace":id,"program":std::env::current_exe().unwrap(),"grants":grants});
+    let tables = vec![
+        declaration("new", &["tool.call"]),
+        declaration("old", &[]),
+        declaration("unseen", &["tool.call"]),
+    ];
+    let installs: Vec<Install> = tables
+        .iter()
+        .map(|table| serde_json::from_value(table.clone()).unwrap())
+        .collect();
+    let body = |number: u8, plugins: serde_json::Value| json!({"request_id":format!("00000000-0000-4000-8000-0000000000{number:02}"),"plugins":plugins});
+    let new = json!({"enabled":true,"permissions":["tool.call"],"declaration":tables[0]});
+    let old = json!({"enabled":false,"permissions":[],"declaration":tables[1]});
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    domain::apply(conn, &Change::Configure(vec![installs[1].clone()], vec![]))
+        .await
+        .unwrap();
+    async fn state(conn: &mut SqliteConnection) -> Vec<(String, bool, String)> {
+        sqlx::query_as("SELECT plugin,enabled,grants FROM host_installations ORDER BY plugin")
+            .fetch_all(conn)
+            .await
+            .unwrap()
+    }
+    let row = |id: &str, enabled: bool, grants: &str| (id.to_owned(), enabled, grants.to_owned());
+    let before = vec![row("old", true, "[]")];
+    assert_eq!(state(conn).await, before);
+
+    // Permissions or a declaration that were not shown, and a plugin that is gone, refuse the whole of it.
+    let mut wider = new.clone();
+    wider["permissions"] = json!([]);
+    let mut other = new.clone();
+    other["declaration"]["args"] = json!(["later"]);
+    for (id, decision, reason) in [
+        ("new", wider, "changed"),
+        ("new", other, "changed"),
+        ("gone", new.clone(), "missing"),
+    ] {
+        let asked = body(1, json!({"old":old,id:decision}));
+        let done = decide(conn, &installs, &tables, &asked).await.unwrap();
+        assert_eq!(done["refused"], json!({"plugin":id,"reason":reason}));
+        assert_eq!(state(conn).await, before);
+    }
+
+    let asked = body(2, json!({"new":new,"old":old}));
+    let done = decide(conn, &installs, &tables, &asked).await.unwrap();
+    assert_eq!(done["changed"], 2);
+    let decided = vec![row("new", true, "[\"tool.call\"]"), row("old", false, "[]")];
+    assert_eq!(state(conn).await, decided);
+    // The same request answers from its receipt, and another finds nothing to do.
+    assert_eq!(
+        decide(conn, &installs, &tables, &asked).await.unwrap(),
+        done
+    );
+    let mut again = asked.clone();
+    again["request_id"] = body(3, json!({}))["request_id"].clone();
+    let nothing = decide(conn, &installs, &tables, &again).await.unwrap();
+    assert_eq!(nothing["changed"], 0);
+    let mut conflict = asked;
+    conflict["plugins"]["old"]["enabled"] = json!(true);
+    assert!(decide(conn, &installs, &tables, &conflict).await.is_err());
+
+    // The start: what was decided stays, and the plugin nobody was asked about gets its first approval there.
+    domain::apply(conn, &Change::Configure(installs.clone(), vec![]))
+        .await
+        .unwrap();
+    let mut started = decided;
+    started.push(row("unseen", true, "[\"tool.call\"]"));
+    assert_eq!(state(conn).await, started);
+}
+
+/// Two spellings of one QQ number were two accounts. One of them has the number afterwards: a Bot's before a
+/// person's, a closed one before an open one of the same person. No two people become one, and a message known
+/// under the other spelling is still known.
+#[tokio::test]
+async fn a_qq_number_has_one_account_and_joins_nobody() {
+    use crate::identity::{assignment::Action, person::Change};
+    use crate::ingress::admit::{Frame, from_gateway};
+    const BEFORE: &str = "00000000-0000-4000-8000-000000000";
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    let person = |n: u32| format!("{BEFORE}{n:03}");
+    for n in 1..=16 {
+        crate::identity::person::apply(conn, &Change::Create(person(n), format!("P{n}")))
+            .await
+            .unwrap();
+    }
+    // As an operator could write them before numbers had one spelling. No person: a Bot's own account.
+    let mut stages = std::collections::BTreeMap::new();
+    for (native, owner) in [
+        // Two people with a number each, and one number between them.
+        ("0200", Some(1)),
+        ("202", Some(1)),
+        ("200", Some(2)),
+        ("201", Some(2)),
+        // One number of one person, whose first spelling an operator closed.
+        ("0300", Some(3)),
+        ("300", Some(3)),
+        // A closed spelling and somebody else's open one.
+        ("0310", Some(4)),
+        ("310", Some(5)),
+        ("0400", Some(6)),
+        ("label", Some(7)),
+        // The Bot was opened after the person who had its number.
+        ("500", Some(8)),
+        ("0500", None),
+        ("0600", None),
+        ("600", None),
+        // One person's two spellings, both open.
+        ("0700", Some(9)),
+        ("700", Some(9)),
+    ] {
+        let opened = crate::identity::assignment::apply(
+            conn,
+            &Action::Open {
+                platform: "qq".into(),
+                namespace: "spelling".into(),
+                native: format!("before-{native}"),
+                observed: 1,
+                person: owner.map(person),
+                start: Some(1),
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE accounts SET native=? WHERE native=?")
+            .bind(native)
+            .bind(format!("before-{native}"))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        stages.insert(
+            native,
+            (
+                opened["account"].as_str().unwrap().to_owned(),
+                opened["assignment"].as_str().unwrap().to_owned(),
+            ),
+        );
+    }
+    for native in ["0300", "0310"] {
+        let close = Action::Enabled {
+            stage: stages[native].1.clone(),
+            enabled: false,
+            at: 2,
+        };
+        crate::identity::assignment::apply(conn, &close)
+            .await
+            .unwrap();
+    }
+    // Merged one after another by a build that left the steps between.
+    for n in 11..=16 {
+        sqlx::query("UPDATE persons SET current_root=? WHERE id=?")
+            .bind(person(n - 1))
+            .bind(person(n))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    let message = |native: &str, source: &str| -> Frame {
+        serde_json::from_value(json!({"source":source,"native_id":source,"account":stages[native].0,
+            "bot_stage":stages["0600"].1,"space":null,"topic":null,"occurred":10,"observed":20,"kind":"message",
+            "segments":[{"type":"text","text":"再说一遍"}]}))
+        .unwrap()
+    };
+    let (first, _) = from_gateway(conn, message("0700", "m1"), true)
+        .await
+        .unwrap();
+    assert_eq!(first["accepted"], true);
+    // The plain spelling has messages as well, so it keeps the number.
+    for (native, source) in [("700", "m2"), ("0200", "m3")] {
+        from_gateway(conn, message(native, source), true)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql("DROP TABLE qq_account_spellings")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/0140_qq_account_numbers.sql"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+    let current: Vec<(String, Option<String>, String, String)> = sqlx::query_as(
+        "SELECT a.native,s.original_person,s.status,a.id FROM accounts a JOIN assignments s ON s.account_id=a.id
+         WHERE a.namespace='spelling' ORDER BY a.native",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    let row = |native: &str, owner: Option<u32>, status: &str, was: &str| {
+        (
+            native.to_owned(),
+            owner.map(person),
+            status.to_owned(),
+            stages[was].0.clone(),
+        )
+    };
+    assert_eq!(
+        current,
+        [
+            row("0200", Some(1), "disabled", "0200"),
+            // The closed account answers for the number of the one person who has both.
+            row("0300", Some(3), "disabled", "300"),
+            row("0310", Some(4), "disabled", "0310"),
+            row("0500", Some(8), "disabled", "500"),
+            // Of a Bot's two accounts the one that was in use is the Bot.
+            row("0600", None, "disabled", "600"),
+            row("0700", Some(9), "active", "0700"),
+            row("200", Some(2), "active", "200"),
+            row("201", Some(2), "active", "201"),
+            row("202", Some(1), "active", "202"),
+            row("300", Some(3), "disabled", "0300"),
+            row("310", Some(5), "disabled", "310"),
+            row("400", Some(6), "active", "0400"),
+            row("500", None, "active", "0500"),
+            row("600", None, "active", "0600"),
+            row("700", Some(9), "active", "700"),
+            row("label", Some(7), "active", "label"),
+        ]
+    );
+    let roots: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id,current_root FROM persons WHERE id LIKE ?||'%' ORDER BY id")
+            .bind(BEFORE)
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    let expected: Vec<_> = (1..=16)
+        .map(|n| (person(n), (n > 10).then(|| person(10))))
+        .collect();
+    assert_eq!(
+        roots, expected,
+        "a person was joined, or is more than one step from who they are now"
+    );
+
+    // A message of the one person is the same message under either spelling, and is not run again. The number
+    // two people have shares nothing.
+    let (again, created) = from_gateway(conn, message("700", "m1"), true)
+        .await
+        .unwrap();
+    assert_eq!((&again, created), (&first, false));
+    let (_, created) = from_gateway(conn, message("200", "m3"), true)
+        .await
+        .unwrap();
+    assert!(created, "one person's message is taken for another's");
+}
+
+/// A minute's requests are all counted, however many there are; commands and chat are counted apart,
+/// and a refused request takes no place. The minute is the one they were let through in.
+#[tokio::test]
+async fn a_minute_of_requests_is_counted_whole() {
+    use crate::ingress::limits::within;
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    sqlx::raw_sql("INSERT INTO entries(id,scope,space) VALUES('group','group','[\"qq\",\"history\",\"700\"]');
+      WITH RECURSIVE n(i) AS(SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<5006)
+      INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+       SELECT i,'scope','m'||i,'group','a','00000000-0000-4000-8000-000000000088','human','self',
+        1000,'{\"kind\":\"message\",\"text\":\"hi\"}','[]' FROM n;
+      INSERT INTO admitted_requests SELECT id,raw_actor,'[\"qq\",\"history\",\"700\"]','chat',100000
+       FROM events WHERE id BETWEEN 2 AND 5000;")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    // 4999 were let through. Each limit has one place left, and the refused message takes none.
+    for limits in [[Some(5000), None], [None, Some(5000)]] {
+        assert!(within(conn, 5001, false, 100_000, limits).await.unwrap());
+        assert!(!within(conn, 5002, false, 100_000, limits).await.unwrap());
+        assert!(within(conn, 5003, true, 100_000, limits).await.unwrap());
+        sqlx::query("DELETE FROM admitted_requests WHERE event>5000")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    let one = [Some(1), Some(1)];
+    assert!(within(conn, 5005, false, 160_000, one).await.unwrap());
+    let kept: Vec<i64> = sqlx::query_scalar("SELECT event FROM admitted_requests")
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(kept, [5005], "requests older than the minute are kept");
+    // It was seen long before it was let through, and still holds its place for a minute.
+    assert!(!within(conn, 5006, false, 161_000, one).await.unwrap());
+}
+
+/// A group's switch is counted among its sender's commands and its group's, whether or not the group or the
+/// sender is known here. The same switch again keeps its answer and takes no second place.
+#[tokio::test]
+async fn a_group_switch_is_counted_once_as_a_command() {
+    use crate::ingress::{
+        group_recovery::Source,
+        limits::{Switch, switch_within, within},
+    };
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    let asked = |sender: &str, group: &str, occurred: i64, bot: &str| Switch {
+        source: Source {
+            namespace: "history".into(),
+            group: group.into(),
+            bot: bot.into(),
+            stage: "self".into(),
+            sender: sender.into(),
+            native: format!("{bot}-{occurred}"),
+            occurred,
+            session: 1,
+        },
+        enable: true,
+    };
+    let limits = [Some(2), Some(3)];
+    for (switch, allowed, first) in [
+        (asked("1", "700", 1, "2"), true, true),
+        (asked("1", "700", 1, "2"), true, false),
+        // Another Bot of the group heard the same one.
+        (asked("1", "700", 1, "3"), true, false),
+        (asked("1", "701", 2, "2"), true, true),
+        (asked("1", "702", 3, "2"), false, true),
+        (asked("1", "702", 3, "2"), false, false),
+        // Nobody this Host knows, in the group's last two places.
+        (asked("9", "700", 4, "2"), true, true),
+        (asked("8", "700", 5, "2"), true, true),
+        (asked("7", "700", 6, "2"), false, true),
+    ] {
+        assert_eq!(
+            switch_within(conn, &switch, 100_000, limits).await.unwrap(),
+            json!({"allowed":allowed,"first":first}),
+            "{} {}",
+            switch.source.sender,
+            switch.source.occurred
+        );
+    }
+    // The sender's commands and switches share one minute, and chat has its own.
+    assert!(!within(conn, 1, true, 100_000, limits).await.unwrap());
+    assert!(within(conn, 1, false, 100_000, limits).await.unwrap());
+}
+
+/// What is a command, a confirmation or chat is read once, after the Bot's own mentions in front.
+#[tokio::test]
+async fn a_message_is_read_the_same_way_for_everyone() {
+    use crate::{
+        ingress::{
+            admit::Frame,
+            reading::{Ask, read},
+        },
+        privacy::confirmation::Request,
+    };
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    sqlx::raw_sql("WITH n(i) AS(VALUES(2),(3),(9))
+      INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+       SELECT i,'scope','m'||i,'private','a','00000000-0000-4000-8000-000000000088','human','self',1,'{\"kind\":\"message\"}','[]' FROM n;
+      INSERT INTO accepted_sources(event_id) VALUES(2);
+      INSERT INTO executions(id,source,original_actor,state) VALUES('asked',2,'00000000-0000-4000-8000-000000000088','completed');
+      INSERT INTO chat_commands(event,execution,state) VALUES(2,'asked','asked');
+      INSERT INTO own_erasure_previews VALUES(3,'00000000-0000-4000-8000-000000000088','[]');")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let text = |text: &str| json!([{"type":"text","text":text}]);
+    let mention = |account: &str, segment: usize, end: usize| {
+        json!({"type":"mention","account":account,"native":"2","label":"Yuki",
+            "span":{"segment":segment,"start":0,"end":end}})
+    };
+    let rendered = |account: &str, said: &str| {
+        (
+            json!([mention(account, 0, 9), {"type":"text","text":said}]),
+            Some(format!("[提及Agent]{said}")),
+        )
+    };
+    let quoted = json!([{"type":"reply","native_id":"1"},{"type":"text","text":"确认 2"}]);
+    for ((segments, shown), expected) in [
+        (rendered("b", " /ai help"), "command"),
+        (rendered("b", " 确认 2"), "confirm"),
+        (rendered("b", " 你好"), "chat"),
+        (rendered("a", " /ai help"), "chat"),
+        ((text("[提及Agent] /ai help"), None), "chat"),
+        (
+            (
+                json!([{"type":"text","text":"@bot /ai help"}, mention("b", 0, 4)]),
+                None,
+            ),
+            "command",
+        ),
+        ((text("/ai 你好"), None), "chat"),
+        ((text("/ai status"), None), "command"),
+        ((text("/ai admin session compact"), None), "session"),
+        ((text("/ai forgetme"), None), "preview"),
+        ((text("/ai forgetme 确认 3"), None), "invalid"),
+        ((text("确认 2"), None), "confirm"),
+        ((quoted, None), "invalid"),
+        ((text("确认 3"), None), "agree"),
+        // Nothing waits under this number, whatever else waits.
+        ((text("确认 7"), None), "chat"),
+        ((text("确认收到"), None), "chat"),
+    ] {
+        let frame: Frame = serde_json::from_value(json!({"source":"m9","native_id":null,"account":"a",
+            "bot_stage":"self","space":null,"topic":null,"occurred":null,"observed":1,"kind":"message",
+            "segments":segments,"text":shown}))
+        .unwrap();
+        let reading = read(conn, 9, &frame).await.unwrap();
+        let asked = match reading.ask {
+            Ask::Chat => "chat",
+            Ask::Session => "session",
+            Ask::Command => "command",
+            Ask::Plugin(_) => "plugin",
+            Ask::Confirm(_) => "confirm",
+            Ask::Other(_) => "other",
+            Ask::Forget(Request::Preview) => "preview",
+            Ask::Forget(Request::Invalid) => "invalid",
+            Ask::Forget(Request::Agree(_)) => "agree",
+        };
+        assert_eq!(asked, expected, "{}", reading.text);
+    }
+}
+
+/// What a limit refused stays a message of its conversation, and memory takes nothing from it.
+#[tokio::test]
+async fn a_refused_message_stays_in_the_history() {
+    let (_temp, mut driver, _readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    sqlx::query("INSERT INTO accepted_sources(event_id) VALUES(1)")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let person = "00000000-0000-4000-8000-000000000088";
+    sqlx::query(
+        "INSERT INTO executions(id,source,original_actor,state) VALUES('refused',1,?,'pending')",
+    )
+    .bind(person)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO limited_inputs(event,execution,notice) VALUES(1,'refused','late')")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let shown: (bool, bool) = sqlx::query_as(&format!(
+        "SELECT (SELECT visible FROM history_items WHERE source_event=1),NOT {}",
+        crate::context::event::command("1")
+    ))
+    .fetch_one(conn)
+    .await
+    .unwrap();
+    assert_eq!(shown, (true, false));
 }
 
 async fn close_group(conn: &mut SqliteConnection, group: &str) {
@@ -1219,4 +1761,444 @@ async fn a_command_open_before_a_disable_stays_refused_after_a_quick_enable() {
         ("not_dispatched", "intent", "refused"),
         "a command queued before a disable reached the plugin after a quick enable ({dispatched:?})"
     );
+}
+
+const HERE: crate::memory::upkeep::Place<'static> = crate::memory::upkeep::Place {
+    name: "Yuki",
+    zone: "Asia/Shanghai",
+    vectors: None,
+};
+
+/// What an import brought is neither reflected on nor organised again, and what was said here before it still is.
+#[tokio::test]
+async fn an_import_is_taken_over_without_touching_what_was_here() {
+    use crate::memory::upkeep::{self, Claim};
+    let (_temp, mut driver, readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    sqlx::raw_sql(
+        "UPDATE events SET envelope='{\"source\":\"new\",\"account\":\"a\",\"bot_stage\":\"self\",\"observed\":1,\"kind\":\"message\",\"segments\":[{\"type\":\"text\",\"text\":\"canary\"}]}';
+         INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,envelope,mentions)
+          SELECT 2,source_scope,'old',entry_id,account_id,raw_actor,actor_stage,bot_stage,observed_at,replace(envelope,'canary','brought'),mentions FROM events WHERE id=1;
+         INSERT INTO accepted_sources VALUES(2);
+         INSERT INTO executions(id,source,original_actor,state) VALUES('run',2,'00000000-0000-4000-8000-000000000088','running');
+         INSERT INTO memory_facts(id,kind,person,visibility,fact_key,created_execution,status) VALUES
+          ('one','person','00000000-0000-4000-8000-000000000088','subject','drink','run','active'),
+          ('two','person','00000000-0000-4000-8000-000000000088','subject','drink','run','active');
+         INSERT INTO memory_versions(fact,revision,body,confidence,execution) SELECT id,1,'likes green tea',0.9,'run' FROM memory_facts;
+         INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote)
+          SELECT id,'event','2','v'||id,'private','00000000-0000-4000-8000-000000000088','run',2,'brought' FROM memory_facts;
+         INSERT INTO upgrade_vector_holds SELECT id,revision FROM memory_facts;",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let slots = ["2026-01-01:04".to_owned()];
+    // At six in the morning of that day, so that the nights and hours since are still to come.
+    let now = 1_767_218_400_000;
+    upkeep::taken_over(conn, 1, &slots, &slots, now)
+        .await
+        .unwrap();
+    let used: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind,state FROM memory_upkeep_runs WHERE slot='2026-01-01:04' ORDER BY kind",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    let ended = |kind: &str| (kind.to_owned(), "completed".to_owned());
+    assert_eq!(used, [ended("dream"), ended("reflection")]);
+    let open = async |conn: &mut sqlx::SqliteConnection, kind: &str| {
+        let opened = upkeep::open(conn, "memory", kind, HERE.zone, true)
+            .await
+            .unwrap();
+        opened["run"].as_str().unwrap().to_owned()
+    };
+    let run = open(&mut *conn, "reflection").await;
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    let Claim::New(_, prepared) = claim else {
+        panic!("the message from before the import is still due")
+    };
+    let read = prepared.input.to_string();
+    assert!(read.contains("canary") && !read.contains("brought"));
+    let run = open(&mut *conn, "dream").await;
+    upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    let due = upkeep::partitions(conn, "memory", &run, "", None)
+        .await
+        .unwrap();
+    assert!(due.is_empty());
+    // The profile somebody else keeps of them counts as made from what came along.
+    let made: Vec<(String, bool)> =
+        sqlx::query_as("SELECT audience,signature IS NOT NULL FROM memory_profiles")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(made, [("private".to_owned(), true)]);
+    readers.close().await;
+}
+
+/// Two memories of one person that say the same, and what the group heard of it.
+async fn seed_tea(conn: &mut sqlx::SqliteConnection) {
+    sqlx::raw_sql(
+        "INSERT INTO accepted_sources VALUES(1);
+         INSERT INTO executions(id,source,original_actor,state) VALUES('run',1,'00000000-0000-4000-8000-000000000088','running');
+         INSERT INTO memory_facts(id,kind,person,space,visibility,fact_key,created_execution,status) VALUES
+          ('one','person','00000000-0000-4000-8000-000000000088',NULL,'subject','drink','run','active'),
+          ('two','person','00000000-0000-4000-8000-000000000088',NULL,'subject','drink','run','active'),
+          ('here','person_group','00000000-0000-4000-8000-000000000088','room','subject','drink','run','active');
+         INSERT INTO memory_versions(fact,revision,body,confidence,execution) SELECT id,1,'likes green tea with honey',0.9,'run' FROM memory_facts;
+         INSERT INTO extract_fact_details(fact,category,kind,importance,temporal_mode) SELECT id,'preference','preference',3,'persistent' FROM memory_facts;
+         INSERT INTO memory_evidence(fact,kind,source_key,source_version,entry,author,origin_execution,event,quote)
+          SELECT id,'event','1','v'||id,'private','00000000-0000-4000-8000-000000000088','run',1,'canary' FROM memory_facts;",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+}
+
+/// A night's consolidation on the real schema: planned inside one partition, applied once, and taken back.
+#[tokio::test]
+async fn upkeep_merges_inside_one_partition_once_and_can_take_it_back() {
+    use crate::memory::upkeep::{self, Claim, Reply};
+    let (_temp, mut driver, readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    seed_tea(conn).await;
+    let opened = upkeep::open(conn, "memory", "dream", HERE.zone, true)
+        .await
+        .unwrap();
+    let run = opened["run"].as_str().unwrap().to_owned();
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    assert!(matches!(claim, Claim::Idle(phase) if phase == "organize"));
+    let numbers: Vec<i64> = sqlx::query_scalar("SELECT number FROM memory_facts ORDER BY number")
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    let partitions = upkeep::partitions(conn, "memory", &run, "", None)
+        .await
+        .unwrap();
+    let page = upkeep::page(&partitions);
+    assert_eq!(page["partitions"].as_array().unwrap().len(), 2);
+    // The group's fact is never offered with the person's own, and naming them together is refused.
+    let mixed = [vec![numbers[0], numbers[2]]];
+    assert!(
+        upkeep::queue(conn, "memory", &run, &mixed, &[])
+            .await
+            .is_err()
+    );
+    let pair = [vec![numbers[0], numbers[1]]];
+    upkeep::queue(conn, "memory", &run, &pair, &[numbers[2]])
+        .await
+        .unwrap();
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    let Claim::New(id, prepared) = claim else {
+        panic!("a cluster is due")
+    };
+    sqlx::raw_sql(
+        "INSERT INTO main_origins(ref,kind,conversation) VALUES('upkeep','plugin','private');
+        INSERT INTO executions(id,origin,state) VALUES('call','upkeep','running')",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    upkeep::bind(conn, "call", &prepared).await.unwrap();
+    upkeep::opened(conn, "memory", &id, "call", &prepared)
+        .await
+        .unwrap();
+    upkeep::current(conn, "call").await.unwrap();
+    // The Host names the one request an item may make, and counts it when it leaves.
+    let call = format!("{id}:1");
+    let admits = async |conn: &mut sqlx::SqliteConnection, call: &str, purpose: &str| {
+        upkeep::admits(conn, "call", call, purpose).await.unwrap()
+    };
+    assert!(admits(&mut *conn, &call, "dream").await);
+    assert!(!admits(&mut *conn, "another", "dream").await);
+    assert!(!admits(&mut *conn, &call, "select").await);
+    upkeep::leaving(conn, "call").await.unwrap();
+    let sent: (i64, i64) = sqlx::query_as(
+        "SELECT r.calls,i.sent FROM memory_upkeep_runs r JOIN memory_upkeep_items i ON i.run=r.id WHERE i.execution='call'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(sent, (1, 1));
+    // An unusable reply gets one repair and changes nothing.
+    let (item, repair) = upkeep::settle(conn, "memory", &id, Reply::Value(json!([])))
+        .await
+        .unwrap();
+    assert!(repair && item.attempt == 2);
+    let merge = json!({"actions":[{"operation":"merge","source_refs":["memory_1","memory_2"],"anchor_ref":"memory_2"}]});
+    for _ in 0..2 {
+        let (item, repair) = upkeep::settle(conn, "memory", &id, Reply::Value(merge.clone()))
+            .await
+            .unwrap();
+        assert_eq!(
+            (item.state.as_str(), item.reason, repair),
+            ("applied", None, false)
+        );
+    }
+    let states = "SELECT id,revision,status FROM memory_facts ORDER BY number";
+    let facts: Vec<(String, i64, String)> =
+        sqlx::query_as(states).fetch_all(&mut *conn).await.unwrap();
+    assert_eq!(facts[0], ("one".into(), 2, "retracted".into()));
+    assert_eq!(facts[1], ("two".into(), 1, "active".into()));
+    let proofs = "SELECT count(*) FROM memory_evidence WHERE fact='two'";
+    let count: i64 = sqlx::query_scalar(proofs)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    assert!(upkeep::current(conn, "call").await.is_err());
+    // Nothing is taken back while the run is still at work.
+    assert!(
+        upkeep::rollback(conn, Some("memory"), Some(&run), None)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE memory_upkeep_runs SET state='completed',completed_at='now' WHERE id=?")
+        .bind(&run)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let undone = upkeep::rollback(conn, Some("memory"), Some(&run), None)
+        .await
+        .unwrap();
+    assert_eq!(undone["operations"][0]["rolled_back"], true);
+    let bases: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT execution) FROM memory_versions WHERE fact='one' AND revision>1",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(bases, 1, "what was taken back rests on the undo alone");
+    let facts: Vec<(String, i64, String)> =
+        sqlx::query_as(states).fetch_all(&mut *conn).await.unwrap();
+    assert_eq!(facts[0], ("one".into(), 3, "active".into()));
+    let body: String =
+        sqlx::query_scalar("SELECT body FROM memory_versions WHERE fact='one' AND revision=3")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(body, "likes green tea with honey");
+    let count: i64 = sqlx::query_scalar(proofs)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    readers.close().await;
+}
+
+/// A plan waits for the person who asked for it: one group's answer is bought to be looked at and nothing changes; the
+/// started run uses that same answer; a cancelled one asks nothing more; and a rollback stops at a later change.
+#[tokio::test]
+async fn a_plan_asks_nothing_until_somebody_does_and_applies_what_it_showed() {
+    use crate::memory::upkeep::{self, Claim, Reply, manual};
+    let (_temp, mut driver, readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    seed_tea(conn).await;
+    let refused = manual::plan(conn, 1).await.err().unwrap();
+    assert!(crate::said(&*refused).contains("没有运行"));
+    sqlx::query("INSERT INTO host_installations(plugin,namespace,revision,grants,tools,enabled,online) VALUES('memory','memory','1','[\"maintenance.upkeep.next\"]','[]',1,1)")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(manual::plan(conn, 1).await.unwrap().changed);
+    assert!(!manual::plan(conn, 1).await.unwrap().changed);
+    assert!(manual::waits(conn, 1, "dream plan", "").await.unwrap());
+    let (run, state): (String, String) = sqlx::query_as("SELECT id,state FROM memory_upkeep_runs")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(state, "planned");
+    assert_eq!(
+        upkeep::asked(conn, "memory", "dream", false).await.unwrap()["run"],
+        json!(run)
+    );
+    let numbers: Vec<i64> = sqlx::query_scalar("SELECT number FROM memory_facts ORDER BY number")
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    upkeep::queue(conn, "memory", &run, &[vec![numbers[0], numbers[1]]], &[])
+        .await
+        .unwrap();
+    assert!(!manual::waits(conn, 1, "dream plan", "").await.unwrap());
+    // What starting it may cost is counted on the models of the route it would be asked on.
+    let route = json!({"profile":{"endpoint":"http://127.0.0.1:9/v1/chat/completions","model":"fixture","name":"Yuki","merge_ms":0,
+        "root_slots":4,"max_input_units":100000,"max_output":128},"purposes":["dream"],"origins":["maintenance"],"entries":["private"]});
+    sqlx::query("INSERT INTO host_aux_routes VALUES('memory','1','dream',?)")
+        .bind(route.to_string())
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let text = manual::plan(conn, 1).await.unwrap().text;
+    assert!(text.contains("候选簇 1，预计最多调用 2 次"), "{text}");
+    sqlx::query("DELETE FROM host_aux_routes")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    assert!(matches!(claim, Claim::Idle(phase) if phase == "planned"));
+    assert!(manual::back(conn, "run", &run).await.is_err());
+
+    sqlx::raw_sql(
+        "UPDATE memory_upkeep_items SET preview='asked',asked_at=unixepoch('now');
+         INSERT INTO main_origins(ref,kind,conversation) VALUES('upkeep','plugin','private');
+         INSERT INTO executions(id,origin,state) VALUES('call','upkeep','running')",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let group: i64 = sqlx::query_scalar("SELECT number FROM memory_upkeep_items")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    let asked = format!("{run} {group}");
+    assert!(
+        manual::waits(conn, 1, "dream preview", &asked)
+            .await
+            .unwrap()
+    );
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    let Claim::New(id, prepared) = claim else {
+        panic!("the group somebody wants to see is due")
+    };
+    upkeep::bind(conn, "call", &prepared).await.unwrap();
+    upkeep::opened(conn, "memory", &id, "call", &prepared)
+        .await
+        .unwrap();
+    upkeep::current(conn, "call").await.unwrap();
+    upkeep::leaving(conn, "call").await.unwrap();
+    let merge = json!({"actions":[{"operation":"merge","source_refs":["memory_1","memory_2"],"anchor_ref":"memory_2"}]});
+    let (item, repair) = upkeep::settle(conn, "memory", &id, Reply::Value(merge.clone()))
+        .await
+        .unwrap();
+    assert_eq!((item.state.as_str(), repair), ("open", false));
+    let states = "SELECT status FROM memory_facts ORDER BY number";
+    let facts: Vec<String> = sqlx::query_scalar(states)
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(facts, ["active", "active", "active"]);
+    let shown = manual::preview(conn, "run", &run, group).await.unwrap();
+    assert!(shown.text.contains("merge") && shown.text.contains("尚未写入"));
+    let claim = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap();
+    assert!(matches!(claim, Claim::Idle(phase) if phase == "planned"));
+
+    // Cancelled: the request is refused where it would leave, and the run is not offered again.
+    manual::cancel(conn, &run).await.unwrap();
+    assert!(manual::cancel(conn, &run).await.is_err());
+    assert!(upkeep::current(conn, "call").await.is_err());
+    assert!(upkeep::asked(conn, "memory", "dream", true).await.unwrap()["run"].is_null());
+    // Going on needs a model, which this deployment does not have.
+    let refused = manual::start(conn, &run, manual::RESUME)
+        .await
+        .err()
+        .unwrap();
+    assert!(crate::said(&*refused).contains("没有配置可用的模型"));
+    sqlx::query("UPDATE memory_upkeep_runs SET state='running',completed_at=NULL")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let Claim::Open(again) = upkeep::claim(conn, "memory", &run, &HERE).await.unwrap() else {
+        panic!("the answer that was shown is used")
+    };
+    assert_eq!(
+        (again.call(), again.execution),
+        (item.call(), item.execution)
+    );
+    let (item, _) = upkeep::settle(conn, "memory", &id, Reply::Value(merge))
+        .await
+        .unwrap();
+    assert_eq!(item.state, "applied");
+    sqlx::raw_sql(
+        "UPDATE memory_upkeep_runs SET state='completed',completed_at='now';
+         INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES('two',2,'likes black tea',0.9,'run');
+         UPDATE memory_facts SET revision=2 WHERE id='two'",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let stopped = manual::back(conn, "run", &run).await.unwrap();
+    assert!(!stopped.changed && stopped.text.contains("后来又变了"));
+    let facts: Vec<String> = sqlx::query_scalar(states)
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(facts, ["retracted", "active", "active"]);
+    readers.close().await;
+}
+
+/// Joining and settling keep to one person and one place, and lose neither evidence nor history.
+#[tokio::test]
+async fn memories_are_joined_and_settled_inside_one_audience() {
+    use crate::memory::upkeep::join;
+    let (_temp, mut driver, readers) = fixture().await;
+    let conn = driver.connection();
+    seed_history_event(conn).await;
+    seed_tea(conn).await;
+    let numbers: Vec<i64> = sqlx::query_scalar("SELECT number FROM memory_facts ORDER BY number")
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    let (one, two, here) = (numbers[0], numbers[1], numbers[2]);
+    for (source, target) in [(one, one), (one, here), (one, here + 1)] {
+        assert!(join::merge(conn, "run", source, target).await.is_err());
+    }
+    assert!(
+        join::resolve(conn, "run", "/ai ", one, &[two, here])
+            .await
+            .is_err()
+    );
+    let states = "SELECT s.status,s.conflict_state FROM memory_fact_states s JOIN memory_facts f ON f.id=s.id ORDER BY f.number";
+    let clear = |status: &str| (status.to_owned(), "clear".to_owned());
+    let found: Vec<(String, String)> = sqlx::query_as(states).fetch_all(&mut *conn).await.unwrap();
+    assert_eq!(found, [clear("active"), clear("active"), clear("active")]);
+    // A disputed alternative is chosen: its own words come back, and the other one goes.
+    sqlx::raw_sql(
+        "UPDATE memory_facts SET status='retracted',revision=2 WHERE id='two';
+         INSERT INTO memory_versions(fact,revision,body,confidence,execution) VALUES('two',2,NULL,0.9,'run');
+         INSERT INTO memory_conflict_flags(fact,role) VALUES('one','original'),('two','alternative')",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let text = join::resolve(conn, "run", "/ai ", two, &[one, one, two])
+        .await
+        .unwrap();
+    assert!(text.contains("失效 1 条") && text.contains("/ai memory restore"));
+    let body: String = sqlx::query_scalar("SELECT v.body FROM memory_versions v JOIN memory_facts f ON f.id=v.fact AND f.revision=v.revision WHERE f.id='two'")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(body, "likes green tea with honey");
+    let found: Vec<(String, String)> = sqlx::query_as(states).fetch_all(&mut *conn).await.unwrap();
+    assert_eq!(
+        found,
+        [clear("retracted"), clear("active"), clear("active")]
+    );
+    assert!(join::merge(conn, "run", one, two).await.is_err());
+    // Past its end, a memory goes out of use once.
+    sqlx::query("UPDATE extract_fact_details SET temporal_mode='temporary',valid_until='2020-01-01T00:00:00Z' WHERE fact='two'")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(
+        join::expire(conn, "run")
+            .await
+            .unwrap()
+            .contains("更新 1 条")
+    );
+    assert!(
+        join::expire(conn, "run")
+            .await
+            .unwrap()
+            .contains("更新 0 条")
+    );
+    sqlx::query("DELETE FROM memory_retrieval_fts")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let text = join::reindex(conn).await.unwrap();
+    assert_eq!(text, "记忆索引已重建：事实 1，索引 1，缺失 0，孤儿 0。");
+    readers.close().await;
 }

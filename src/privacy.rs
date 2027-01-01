@@ -1,6 +1,8 @@
 pub(crate) mod confirmation;
 pub(crate) mod forget;
+pub(crate) mod mentions;
 mod owner_erasure;
+pub(crate) mod secrets;
 pub mod source;
 use crate::{
     Result,
@@ -36,6 +38,18 @@ pub enum Action {
     ForgetStatus {
         key: String,
     },
+    /// Clear forgotten people's command secrets now, and say where the file is.
+    CommandSecrets,
+    /// Store one person's command secret. Give the value only through --arguments-stdin.
+    StoreSecret {
+        person: String,
+        name: String,
+        value: String,
+    },
+    /// Stop waiting for an earlier command secrets file that no longer exists.
+    SecretPlaceGone {
+        path: String,
+    },
     Erase {
         key: String,
         person: String,
@@ -70,8 +84,41 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
             let mut tx = store.readers().begin().await?;
             owner_erasure::pending(&mut tx, &owner).await
         }
+        Action::CommandSecrets => secrets::check(store).await,
+        Action::StoreSecret {
+            person,
+            name,
+            value,
+        } => secrets::save(store, &person, &name, &value).await,
+        Action::SecretPlaceGone { path } => secrets::gone(store, &path).await,
+        Action::Forget { key, person } => {
+            let asked = key.clone();
+            store
+                .write(Mutation::Privacy(Action::Forget { key, person }))
+                .await?;
+            // Until this succeeds the status says so, and the Host keeps trying.
+            let _ = secrets::clear(store).await;
+            let mut tx = store.readers().begin().await?;
+            forget::status(&mut tx, &asked).await
+        }
         update => store.write(Mutation::Privacy(update)).await,
     }
+}
+
+/// Messages and memories an upgrade took over name people who were forgotten here before: clear those names the
+/// way each forget cleared the ones it found, in the order they happened. A message then stands as it would had it
+/// arrived after the forget; one cleaned before, and what plugins and turns made of it since, is not touched again.
+pub(crate) async fn scrub_imported(conn: &mut SqliteConnection) -> Result<()> {
+    let forgets: Vec<(String, i64)> =
+        sqlx::query_as("SELECT members,watermark FROM person_forgets ORDER BY watermark")
+            .fetch_all(&mut *conn)
+            .await?;
+    let marks: Vec<i64> = forgets.iter().map(|(_, watermark)| *watermark).collect();
+    let due = mentions::due(conn, &marks).await?;
+    for (members, watermark) in forgets {
+        mentions::scrub(conn, &members, watermark, &due[&watermark]).await?;
+    }
+    Ok(())
 }
 
 pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value> {
@@ -98,8 +145,11 @@ pub async fn apply(conn: &mut SqliteConnection, action: &Action) -> Result<Value
             watermark,
             proof,
         } => owner_erasure::ack(conn, owner, key, *watermark, proof).await,
-        Action::Read { .. } | Action::Pending { .. } | Action::ForgetStatus { .. } => {
-            Err("read command belongs on snapshot reader".into())
-        }
+        Action::Read { .. }
+        | Action::Pending { .. }
+        | Action::ForgetStatus { .. }
+        | Action::CommandSecrets
+        | Action::StoreSecret { .. }
+        | Action::SecretPlaceGone { .. } => Err("read command belongs on snapshot reader".into()),
     }
 }

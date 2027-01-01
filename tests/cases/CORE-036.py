@@ -28,6 +28,8 @@ def load(ctx, card):
 
 
 def run(ctx):
+    # Upstream has it off until a deployment turns it on (config.py:251).
+    os.environ.setdefault("CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED", "true")
     previous = load(ctx, "CORE-018")
     aux = load(ctx, "CORE-050")
     sdk = ctx.working / "sdk"
@@ -486,8 +488,9 @@ def run(ctx):
                 [(None, None)],
             )
             ctx.check(
-                "SELF model input excludes unrelated member",
-                "nearby group member" not in str(body),
+                # Upstream `ContextAssembler._assemble_activation` gives a turn of Yuki's own the group's common history.
+                "SELF model input holds what the group said",
+                "nearby group member" in str(body),
             )
             reply(
                 q,
@@ -508,6 +511,14 @@ def run(ctx):
                     "SELECT id FROM executions WHERE id=? AND state='completed'",
                     self_exec,
                 )
+            )
+            ctx.equal(
+                "a proposal's turn has its Work from the start, named by the proposal, and ends it",
+                s.rows(
+                    "SELECT w.goal,w.status FROM work_nodes w JOIN executions x ON x.work_id=w.id WHERE x.id=?",
+                    self_exec,
+                ),
+                [("start from the original SELF scene", "completed")],
             )
             actual = p.call("participation.feedback", {"key": proposal["key"]})
             ctx.equal(
@@ -1197,6 +1208,11 @@ def external(ctx, sdk, aux):
                 partial,
             )
             ctx.check("cold unknown creates no model request", http.wires.empty())
+        with o.svc.running(environment={**os.environ, "CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED": "false"}):
+            o.until(lambda: o.rows("SELECT plugin FROM host_installations WHERE plugin='gateway' AND online"))
+            p.call("participation.self_propose", cut, False)
+            ctx.equal("a deployment without participation still reports what was already said",
+                      p.call("participation.feedback", {"key": cut["key"]}), partial)
         competing = ctx.working / "competing-participant"
         competing.mkdir()
         with (o.svc.data / "yuki.toml").open("a", encoding="utf-8") as config:

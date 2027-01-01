@@ -115,8 +115,31 @@ impl Bundle {
                 text.into_bytes()
             }
         };
+        self.staged(configuration, &referenced_keys(document), request)
+    }
+
+    pub(super) fn edit(&self, request: &Value) -> Result<Prepared> {
+        if request["expected_revision"].as_u64() != Some(self.revision) {
+            return Err("version_conflict".into());
+        }
+        let original = self
+            .configuration
+            .as_ref()
+            .ok_or("configuration_unavailable")?;
+        let edits = request["edits"].as_array().ok_or("validation_error")?;
+        let text = std::str::from_utf8(&original.data).map_err(|_| "validation_error")?;
+        let text = Catalog::parse(text)?.edit(edits)?;
+        let references = referenced_keys(&Catalog::parse(&text)?.public);
+        self.staged(text.into_bytes(), &references, request)
+    }
+
+    fn staged(
+        &self,
+        configuration: Vec<u8>,
+        references: &BTreeSet<String>,
+        request: &Value,
+    ) -> Result<Prepared> {
         let mut keys = self.keys.clone();
-        let references = referenced_keys(document);
         if let Some(updates) = request["api_keys"].as_object() {
             for (name, value) in updates {
                 if !references.contains(name) {
@@ -147,14 +170,66 @@ impl Bundle {
     }
 }
 
-// This internal write material contains server-only fields. Public receipts contain hashes only.
-#[derive(Serialize, Deserialize)]
+/// The bytes of a save. They go from here to staged files beside the real ones, never to the database.
 pub(super) struct Prepared {
     pub before_configuration: Option<String>,
     pub before_secrets: Option<String>,
     pub configuration: Vec<u8>,
     pub secrets: Option<Vec<u8>>,
     pub revision: u64,
+}
+
+/// A save as the database keeps it: which bytes it replaces and with which, by digest.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Plan {
+    pub before_configuration: Option<String>,
+    pub before_secrets: Option<String>,
+    pub configuration: String,
+    pub secrets: Option<String>,
+    pub revision: u64,
+}
+
+/// The file each part of a save waits in, private to its owner. `operation` is the hash its record is kept under.
+pub(super) fn staged(operation: &str) -> [String; 2] {
+    let name = operation.rsplit(':').next().unwrap_or_default();
+    let name = name.get(..32).unwrap_or(name);
+    ["secret", "config"].map(|part| format!(".profile-{name}-{part}.tmp"))
+}
+
+impl Prepared {
+    pub(super) fn plan(&self) -> Plan {
+        let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        Plan {
+            before_configuration: self.before_configuration.clone(),
+            before_secrets: self.before_secrets.clone(),
+            configuration: digest(&self.configuration),
+            secrets: self.secrets.as_deref().map(digest),
+            revision: self.revision,
+        }
+    }
+    /// Put the bytes that would change into their staged files.
+    pub(super) fn stage(&self, root: &Root, operation: &str) -> Result<()> {
+        let plan = self.plan();
+        let [secret, config] = staged(operation);
+        discard(root, operation)?;
+        if let Some(secrets) = &self.secrets
+            && plan.secrets != plan.before_secrets
+        {
+            root.stage(&secret, secrets)?;
+        }
+        if plan.before_configuration.as_ref() != Some(&plan.configuration) {
+            root.stage(&config, &self.configuration)?;
+        }
+        root.sync()
+    }
+}
+
+pub(super) fn discard(root: &Root, operation: &str) -> Result<()> {
+    for name in staged(operation) {
+        root.unlink(&name)?;
+    }
+    Ok(())
 }
 
 pub(super) fn referenced_keys(document: &Value) -> BTreeSet<String> {

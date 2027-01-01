@@ -4,7 +4,7 @@ use sqlx::Row;
 
 pub(super) fn capability(method: &str) -> Option<&'static str> {
     Some(match method {
-        "person.list" | "person.get" => "identity.person.read",
+        "person.list" | "person.get" | "person.family" => "identity.person.read",
         "person.create" => "identity.person.create",
         "person.rename" => "identity.person.rename",
         "person.merge" => "identity.person.merge",
@@ -34,6 +34,15 @@ pub(super) fn dto(body: &Value, schema: &str) -> Result<Value> {
     validate(schema, &value)?;
     Ok(value)
 }
+/// Whether this person or whoever they became was forgotten: nothing is given to them any more.
+pub(super) async fn forgotten(db: &mut SqliteConnection, person: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM persons p JOIN forgotten_people f ON f.person IN(p.id,p.current_root) WHERE p.id=?)",
+    )
+    .bind(person)
+    .fetch_one(db)
+    .await?)
+}
 pub(super) async fn read(db: &mut SqliteConnection, method: &str, args: &Value) -> Result<Value> {
     if method == "person.list" {
         let after = args["after"].as_str().unwrap_or("");
@@ -56,6 +65,23 @@ pub(super) async fn read(db: &mut SqliteConnection, method: &str, args: &Value) 
         return Ok(json!({"items":items,"next_cursor":next}));
     }
     let original = id(args)?;
+    if method == "person.family" {
+        // Everybody a merge or a forget of this person reaches, each with their version.
+        let members: Vec<(String, i64, bool)> = sqlx::query_as(
+            "SELECT p.id,p.revision,p.current_root IS NULL FROM persons p JOIN persons t ON t.id=?
+             WHERE coalesce(p.current_root,p.id)=coalesce(t.current_root,t.id) ORDER BY p.id",
+        )
+        .bind(&original)
+        .fetch_all(db)
+        .await?;
+        let root = members.iter().find(|(_, _, root)| *root);
+        let root = root.ok_or("not_found")?.0.clone();
+        let members: Vec<Value> = members
+            .iter()
+            .map(|(id, revision, _)| json!([id, revision]))
+            .collect();
+        return Ok(json!({"id":root,"members":members}));
+    }
     let row=sqlx::query("SELECT p.id AS source,p.enabled AS source_enabled,p.revision AS source_revision,r.* FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id) WHERE p.id=?")
         .bind(&original).fetch_optional(&mut *db).await?.ok_or("not_found")?;
     let root: String = row.try_get("id")?;

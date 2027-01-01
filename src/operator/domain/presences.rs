@@ -79,6 +79,7 @@ async fn register(db: &mut SqliteConnection, body: &Value) -> Result<String> {
     ) {
         return Err("precondition_failed".into());
     }
+    let native = crate::identity::native(platform, native);
     let namespaces: Vec<String> = sqlx::query_scalar("SELECT namespace FROM accounts WHERE platform=?1 UNION SELECT namespace FROM host_installations WHERE platform=?1")
         .bind(platform).fetch_all(&mut *db).await?;
     if namespaces.len() != 1 {
@@ -221,8 +222,9 @@ pub(super) async fn write(
                     return Err("precondition_failed".into());
                 }
                 let target = body["to_person"].as_str().ok_or("validation_error")?;
-                let person = identity::read(db, "person.get", &json!({"id":target})).await?;
-                if person["enabled"] != true || person["source_enabled"] != true {
+                // A paused person can take an account over; it waits with them.
+                identity::read(db, "person.get", &json!({"id":target})).await?;
+                if identity::forgotten(db, target).await? {
                     return Err("precondition_failed".into());
                 }
                 let at = bindings::transition_time(db, &id).await?;

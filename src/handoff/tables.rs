@@ -7,6 +7,24 @@ pub(super) struct Table {
     pub since: u32,
     pub required: bool,
 }
+/// What a live import leaves to the history file: keys, receipts and states of work, payments and
+/// deliveries that are not started again.
+pub(super) const WORK: [&str; 12] = [
+    "runtime_work",
+    "runtime_work_inputs",
+    "runtime_work_budgets",
+    "runtime_work_effects",
+    "runtime_work_journal",
+    "runtime_work_moves",
+    "runtime_work_recovery",
+    "runtime_delivery_intents",
+    "model_invocations",
+    "external_agent_sessions",
+    "external_agent_executions",
+    "client_update_operations",
+];
+/// Their columns that can repeat what somebody wrote.
+pub(super) const WORDS: [&str; 2] = ["reason", "exit_reason"];
 pub(super) const ALL: &[Table] = &[
     Table {
         name: "persons",
@@ -60,14 +78,14 @@ pub(super) const ALL: &[Table] = &[
     Table {
         name: "chat_events",
         key: "id",
-        fields: "id origin_key native_message_id event_kind content reply_to_event_id occurred_at observed_at canonical_event_id canonical_conversation_id author_kind author_account_id author_person_id suppression_status",
+        fields: "id origin_key native_message_id event_kind content segments_json caused_by_event_id reply_to_event_id reply_to_message_id occurred_at observed_at canonical_event_id canonical_conversation_id author_kind author_account_id author_person_id suppression_status",
         since: 157,
         required: true,
     },
     Table {
         name: "memory_facts",
         key: "id",
-        fields: "id scope_type visibility_type kind memory_key category content title authority status conflict_state supersedes_id valid_from valid_until created_at updated_at canonical_subject_person_id canonical_subject_space_id canonical_visibility_person_id canonical_visibility_space_id",
+        fields: "id scope_type visibility_type kind memory_key category content title authority status review_state conflict_state supersedes_id valid_from valid_until created_at updated_at canonical_subject_person_id canonical_subject_space_id canonical_visibility_person_id canonical_visibility_space_id",
         since: 157,
         required: true,
     },

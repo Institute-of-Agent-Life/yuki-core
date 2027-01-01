@@ -1,5 +1,6 @@
 """Loopback Chat Completions. Exposes the exact serialized request and explicit transport faults."""
 
+import hashlib
 import json
 import queue
 import threading
@@ -7,7 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class Recorder:
-    def __init__(self, path="/v1/chat/completions", binding_status=200):
+    def __init__(self, path="/v1/chat/completions", binding_status=200, patience=25):
+        # patience: seconds a request may wait for the case to answer it.
         self.path = path
         self.wires = queue.Queue()
         self.deliveries = []
@@ -15,6 +17,10 @@ class Recorder:
         # A case may answer a binding call itself: binding_reply(call) returns the body.
         self.binding_reply = None
         self.header_shapes = []
+        # Whose request each one says it is, in order: x-session-id, or None.
+        self.sessions = []
+        # The digest of the key each one brought, in order, whichever header its protocol keeps it in.
+        self.key_digests = []
         recorder = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -30,7 +36,13 @@ class Recorder:
                 })
                 if "x-goog-api-key" in self.headers:
                     recorder.header_shapes[-1]["google_key"] = True
-                status = 200
+                if "x-client-label" in self.headers:
+                    recorder.header_shapes[-1]["client_label"] = self.headers["x-client-label"]
+                recorder.sessions.append(self.headers.get("x-session-id"))
+                key = (self.headers.get("x-api-key") or self.headers.get("x-goog-api-key")
+                       or (self.headers.get("Authorization") or "").removeprefix("Bearer "))
+                recorder.key_digests.append(hashlib.sha256(key.encode()).hexdigest())
+                status, told = 200, {}
                 if self.path == "/binding":
                     status = binding_status
                     call = json.loads(raw)
@@ -49,9 +61,13 @@ class Recorder:
                 else:
                     answer = queue.Queue()
                     recorder.wires.put((self.path, raw, answer))
-                    result = answer.get(timeout=25)
+                    result = answer.get(timeout=patience)
+                    if result is None:  # read whole, then dropped before any status line
+                        self.close_connection = True
+                        return
                     body, missing = result[:2]
-                    if len(result)==3: status=result[2]
+                    if len(result) > 2: status = result[2]
+                    if len(result) > 3: told = result[3]
                 raw = (
                     body
                     if isinstance(body, bytes)
@@ -64,6 +80,8 @@ class Recorder:
                     if isinstance(body, bytes)
                     else "application/json",
                 )
+                for name, value in told.items():
+                    self.send_header(name, value)
                 self.send_header("Content-Length", str(len(raw) + missing))
                 self.end_headers()
                 try:

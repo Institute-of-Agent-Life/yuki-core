@@ -12,6 +12,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import closing
+from tests.harness import layer_nodes, skills
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -41,8 +42,10 @@ def run(ctx):
         s.model = model
         o.config(model, "root_tool_calls=96\n")
         s.start()
-        prefix = resident_prefix(ctx, s)
+        rows = resident_rows(ctx, s)
         states = []
+        first_run(ctx, s)
+        prefix = resident_prefix(ctx, s, rows)
         watermark(ctx, s, states)
         compared_once(ctx, s, states)
         group_index(ctx, s)
@@ -55,6 +58,12 @@ def run(ctx):
         counts = migration(ctx, s)
         ctx.write("dream-publication-boundary.json", publication_boundary(ctx, s))
         s.stop()
+    # Upstream's own resident and episode-index scenes, on a store of their own.
+    with Recorder() as model:
+        layer_nodes.run(ctx, model)
+    # Skills share the prompt's cached part and the night that rewrites it (EXT-048).
+    with Recorder() as model:
+        skills.run(ctx, model)
     ctx.write("resident-prefix-by-audience.json", prefix)
     ctx.write("memory-migration-counts.json", counts)
     ctx.write("domain-source-review.json", review)
@@ -64,10 +73,13 @@ def run(ctx):
 
 MACHINE = {
     "row": "one per audience: a private chat's person root (private:<root>) or a group (space:<space>)",
-    "states": {"absent": "no row: the index is empty and the tail starts after the newest finished Dream run; a run"
+    "states": {"absent": "no row: the index is empty; a run"
                          " that defers, refuses or leaves the audience whole, or first sees it after begin, leaves an"
                          " empty row at the watermark its reads used",
                "unlocked": "Dream may compare its leavers once", "locked": "the owner holds the impressions"},
+    "published": "a prompt reads the row, the core sets, the titles and the facts' states as the last finished run"
+                 " left them; an edit since keeps the earlier ones beside it until the next finished run; a fact"
+                 " withdrawn, contested or losing its evidence leaves at once and nothing takes its place",
     "events": {
         "show": "read only",
         "set": "owner impressions, all visible here, at most 10, no duplicate: absent|unlocked|locked -> locked, revision+1",
@@ -78,7 +90,8 @@ MACHINE = {
                  " lock and revision equal the plan's,"
                  " the row is unlocked and the core's own fields equal what it generates at that snapshot; only the"
                  " selection is the owner's; a kept impression keeps its source and since; an edited plan locks the"
-                 " row; revision+1",
+                 " row; revision+1. An outside plan, naming neither base lock nor pool, is held to the revision, the"
+                 " unlocked row and the facts visible now",
         "dream_begin": "one running run with the fact snapshot; registers every audience with a row and every"
                        " audience with a new episode, shown or hidden only reversibly, found from the read"
                        " watermark; records each one's revision, lock, the watermark its reads use and a digest of"
@@ -215,8 +228,15 @@ def label(kind, owner):
     return kind + ":" + owner
 
 
-def resident_prefix(ctx, s):
-    """Fail condition 1: a group's prefix never loads a private fact."""
+def publish(s, episodes=None):
+    """One finished Dream run: everything written before it may now be shown."""
+    run = begin(s)
+    finish(s, run["run"], episodes=episodes)
+    return run
+
+
+def resident_rows(ctx, s):
+    """Fail condition 1's facts and core sets, all written before the first Dream run."""
     o = s.o
     # Facts about SELF, the group and other members are explicit administration: Alice is the administrator.
     o.op("person", "set-admin", o.actor, "true")
@@ -242,6 +262,21 @@ def resident_prefix(ctx, s):
     s.badminton, s.group_principle = badminton, group_principle
     s.group_episode = s.fact(g, group(s.space), "本群第一次约羽毛球", "episode", "2026-11-03")
     whispered_episode = s.fact(g, group(s.space), "群里传开蓝色鲸鱼", "episode", "2026-11-04")
+    listed = s.mem("conversations")
+    ctx.equal("the owner lists every conversation with its kind and owner", [listed["through"], listed["conversations"]],
+              [0, [{"id": i, "kind": "private" if scope == "private" else "space", "person": who, "space": where}
+                   for i, scope, who, where in o.rows(
+                       "SELECT n.id,n.scope,coalesce(p.current_root,p.id),n.space FROM entries n LEFT JOIN assignments a"
+                       " ON a.id=n.actor_stage LEFT JOIN persons p ON p.id=a.original_person ORDER BY n.id")]])
+    ctx.equal("the owner reads facts' text by number, and no other fact",
+              s.mem("content", "%d,%d,%d" % (badminton, s.group_episode, 10 ** 9)),
+              {"facts": {str(badminton): {"text": "本群周五晚上一起打羽毛球", "title": None},
+                         str(s.group_episode): {"text": "本群第一次约羽毛球", "title": None}}})
+    ctx.equal("a shown set names the facts its group asked to have remembered, and SELF has none",
+              [s.mem("resident", "show", "--space", s.space)["explicit"], s.mem("resident", "show", "--self")["explicit"]],
+              [[n for n, in o.rows("SELECT f.number FROM memory_facts f JOIN memory_attributions a ON a.fact=f.id WHERE"
+                                   " f.space=? AND f.kind='group' AND a.authority='explicit' ORDER BY f.number", s.space)],
+               []])
     members, s.members = [], {}
     for k in range(20):
         pid = "00000000-0000-4000-8000-%012d" % (680 + k)
@@ -289,6 +324,22 @@ def resident_prefix(ctx, s):
     ctx.equal("a group whose last listed fact was erased is due for cleanup, and one whose only candidate has"
               " private-chat evidence is not", s.mem("resident", "status")["due_owners"], [label("space", s.space2)])
 
+    for name, entry in (("group", s.group_entry), ("private chat", s.private_entry)):
+        shown, index = s.mem("resident", "render", "--entry", entry), render(s, entry)
+        ctx.equal("before the first finished Dream the %s shows no resident segment and no index" % name,
+                  [shown["text"], shown["fact_ids"], shown["omitted_explicit"], index["index_text"],
+                   index["memorable"] + index["window"]], ["", [], 0, "", []])
+    return {"secret_self": secret_self, "private_principle": private_principle, "explicit": explicit,
+            "whispered": whispered, "whispered_episode": whispered_episode, "members": members,
+            "principles": principles}
+
+
+def resident_prefix(ctx, s, rows):
+    """Fail condition 1: a group's prefix never loads a private fact. What is shown is what a Dream published."""
+    o, badminton, group_principle = s.o, s.badminton, s.group_principle
+    secret_self, private_principle, explicit, whispered, whispered_episode, members, principles = (
+        rows[k] for k in ("secret_self", "private_principle", "explicit", "whispered", "whispered_episode", "members",
+                          "principles"))
     rendered = s.mem("resident", "render", "--entry", s.group_entry)
     ctx.equal("the group render keeps only its own group facts and the principles evidenced in this group",
               rendered["fact_ids"], [badminton, group_principle])
@@ -298,27 +349,30 @@ def resident_prefix(ctx, s):
               private["fact_ids"], [explicit, secret_self, private_principle, group_principle])
     s.refused("a group fact with private-chat evidence cannot enter the group core set",
               "resident", "set", "--space", s.space, "--facts", str(whispered))
-    index = render(s, s.group_entry)
-    ctx.equal("without a finished Dream run the group's visible episodes wait in the current inputs",
-              [index["index_text"], index["recent"]], ["", [s.group_episode]])
     s.refused("an episode with private-chat evidence cannot become a group impression",
               "episodes", "set", "--entry", s.group_entry, "--facts", str(whispered_episode))
     g = s.turn("这周还打羽毛球吗？", "3068")
     head, tail = system(g["wire"]), runtime(g["wire"])
-    ctx.check("the group's system prefix ends with its resident segment",
-              head.endswith("\n[本群]\n- 本群周五晚上一起打羽毛球（fact:%d）\n[我自己的原则]\n- 在群里先听再说（fact:%d）"
-                            % (badminton, group_principle)))
+    ctx.check("the group's system prefix ends with its resident segment, then the published index",
+              "\n[本群]\n- 本群周五晚上一起打羽毛球（fact:%d）\n[我自己的原则]\n- 在群里先听再说（fact:%d）\n\n经历目录"
+              % (badminton, group_principle) in head and head.endswith("（fact:%d）" % s.group_episode))
     ctx.check("the group's system prefix loads no private fact", "蓝色鲸鱼" not in head and "香菜" not in head)
-    ctx.check("the group's new episode waits in the current inputs, outside the system prefix",
-              "（fact:%d）" % s.group_episode in tail and "（fact:%d）" % s.group_episode not in head)
+    ctx.check("the group's published episode is in the system prefix, never in the current inputs",
+              "（fact:%d）" % s.group_episode in head and "（fact:%d）" % s.group_episode not in tail)
     hidden = [whispered_episode] + members
     ctx.check("no private-evidence episode and no member's own episode reaches the group's turn",
               not any("（fact:%d）" % n in head + tail for n in hidden))
     s.done(g)
     appointment, said = s.command("/ai memory add 下周三复诊")
+    p = s.turn("刚才让你记的呢？")
+    ctx.check("a fact asked for since the last finished Dream is in no part of the next turn",
+              "[对方明确要求记住的]\n- 我不吃香菜（fact:%d）\n[" % explicit in system(p["wire"])
+              and "（fact:%d）" % appointment not in system(p["wire"]) + runtime(p["wire"]))
+    s.done(p)
+    publish(s)
     p = s.turn("还记得我们的暗号吗？")
     mine = system(p["wire"])
-    ctx.check("the facts asked for through the private command lead the next turn's system prefix",
+    ctx.check("the facts asked for through the private command lead the system prefix once a Dream publishes them",
               "[对方明确要求记住的]\n- 我不吃香菜（fact:%d）\n- 下周三复诊（fact:%d）" % (explicit, appointment) in mine)
     ctx.check("the private chat's system prefix carries its private principle",
               "- 只在 Alice 私聊里守的约定：蓝色鲸鱼（fact:%d）" % secret_self in mine)
@@ -335,12 +389,17 @@ def resident_prefix(ctx, s):
                                   " AND t.state!='dispatched'", p["execution"]))
     ctx.equal("a late reply to the cleaned request is held and nothing is resent",
               [late, s.model.wires.empty()], [[("response_held", None)], True])
-    # A principle evidenced in the group, corrected in the private chat without new evidence: in the group's next
-    # turn only the version the correction wrote ties that turn to the private event.
+    # A principle evidenced in the group, corrected in the private chat without new evidence: in the group's
+    # turn after the next Dream only the version the correction wrote ties that turn to the private event.
     g = s.turn("本群约定：周六早上八点集合。", "3068")
     saturday = s.fact(g, own("global"), "周六早上八点集合")
     s.done(g)
     s.mem("resident", "set", "--self", "--facts", "%s,%d" % (principles, saturday))
+    before = s.mem("resident", "render", "--entry", s.group_entry)["fact_ids"]
+    publish(s)
+    ctx.equal("a principle the owner adds enters the prefix at the next finished Dream",
+              [before, s.mem("resident", "render", "--entry", s.group_entry)["fact_ids"]],
+              [[badminton, group_principle], [badminton, group_principle, saturday]])
     c = s.turn("集合改到九点了。")
     fid = o.rows("SELECT id FROM memory_facts WHERE number=?", saturday)[0][0]
     read = o.op("memory", "read", c["execution"], o.actor, "--fact", fid, "--admin")["items"][0]
@@ -348,8 +407,13 @@ def resident_prefix(ctx, s):
         {"action": "correct", "fact": fid, "revision": read["revision"], "proof": read["proof"], "body": "周六早上九点集合"},
         ensure_ascii=False), "--admin")
     s.done(c)
+    corrected = s.mem("resident", "render", "--entry", s.group_entry)
+    ctx.equal("a corrected principle leaves the prefix at once, its new wording waiting for a Dream",
+              [corrected["fact_ids"], "集合" in corrected["text"]], [[badminton, group_principle], False])
+    s.first_snapshot = publish(s)["snapshot"]
     g = s.turn("周六几点见？", "3068")
-    ctx.check("the group's next prefix shows the corrected principle", "- 周六早上九点集合（fact:%d）" % saturday in system(g["wire"]))
+    ctx.check("the group's prefix shows the corrected principle once a Dream publishes it",
+              "- 周六早上九点集合（fact:%d）" % saturday in system(g["wire"]))
     o.op("privacy", "erase", "erase-correction", o.actor, json.dumps([c["event"]]))
     ctx.equal("erasing the event that wrote the shown version cleans the kept request that showed it",
               o.rows("SELECT r.request_json FROM model_requests r JOIN activations a ON a.id=r.activation"
@@ -415,11 +479,10 @@ def episode(s, text, day):
     return number
 
 
-def watermark(ctx, s, states):
-    """Fail condition 2: a new day whose Dream has not finished never moves the watermark."""
+def first_run(ctx, s):
+    """The store's first finished Dream run builds every audience's row."""
     me = label("private", s.alice)
     first = begin(s)
-    s.first_snapshot = first["snapshot"]
     ctx.equal("a window of 15 has no leaver to compare", audience(first, me)["offerable"], [])
     known = sorted([me, label("space", s.space)] + [label("private", m) for m in s.members])
     done = finish(s, first["run"])
@@ -439,17 +502,22 @@ def watermark(ctx, s, states):
     ctx.equal("each member's row lists the member's own episodes in date order and no impression",
               [[s.row("private", m)[k] for k in ("recent", "memorable")] for m in sorted(s.members)],
               [[s.members[m], []] for m in sorted(s.members)])
+    s.first, s.first_published = first["run"], published
+
+
+def watermark(ctx, s, states):
+    """Fail condition 2: a new day whose Dream has not finished never moves the watermark."""
+    me, snapshot = label("private", s.alice), s.first_snapshot
     before = render(s)
-    ctx.equal("the index lists the window and the tail is empty",
-              [before["window"], before["recent"], before["through"]], [s.episodes, [], first["snapshot"]])
+    ctx.equal("the published index lists the window at the last finished run's snapshot",
+              [before["window"], before["through"]], [s.episodes, snapshot])
     sixteenth = episode(s, "和 Alice 的第16件事", 16)
     s.sixteenth = sixteenth
     after = render(s)
-    ctx.equal("a new episode waits in the current inputs and the index bytes stay",
-              [after["index_text"], after["recent"]], [before["index_text"], [sixteenth]])
+    ctx.equal("a new episode changes nothing the index shows before the next finished run", after, before)
     running = begin(s)
     s.refused("a second Dream run cannot begin while one runs", "dream", "begin")
-    ctx.equal("a running Dream run moves no watermark", render(s)["through"], first["snapshot"])
+    ctx.equal("a running Dream run moves no watermark", render(s)["through"], snapshot)
     s.stop()
     # The day has turned: the last finished run completed yesterday, as its rows say; the running one has not
     # finished.
@@ -458,8 +526,8 @@ def watermark(ctx, s, states):
           ("UPDATE memory_episode_indexes SET as_of=strftime('%Y-%m-%dT%H:%M:%SZ',as_of,'-1 day')", ()))
     s.start()
     crossed = render(s)
-    ctx.equal("a new day without a finished Dream keeps the watermark and the tail",
-              [crossed["through"], crossed["recent"], crossed["window"]], [first["snapshot"], [sixteenth], s.episodes])
+    ctx.equal("a new day without a finished Dream keeps the watermark and the window",
+              [crossed["through"], crossed["window"]], [snapshot, s.episodes])
     row, cleanup = s.row("private", s.alice), s.core_set(s.space2)
     # After a stage: the run has recorded a selection that archives the leaver and a cleanup set.
     stage(s, running["run"], episodes={me: {"selected": [], "reason": "日常闲聊"}},
@@ -468,25 +536,24 @@ def watermark(ctx, s, states):
               "日常闲聊" not in json.dumps(s.o.rows("SELECT * FROM memory_dream_audiences"), ensure_ascii=False))
     between = render(s)
     ctx.equal("a read after a stage sees neither a new row, a new set nor a new watermark",
-              [between["through"], between["recent"], between["window"], s.row("private", s.alice),
-               s.core_set(s.space2)], [first["snapshot"], [sixteenth], s.episodes, row, cleanup])
+              [between, s.row("private", s.alice), s.core_set(s.space2)], [crossed, row, cleanup])
     failed = finish(s, running["run"], "failed")
     if s.o.rows("SELECT published_state_event_id,published_at FROM memory_dream_runs WHERE id=?",
                 running["run"]) != [(None, None)]:
         raise AssertionError("failed Dream published a boundary")
     if s.o.rows("SELECT published_state_event_id,published_at FROM memory_dream_runs WHERE id=?",
-                first["run"]) != published:
+                s.first) != s.first_published:
         raise AssertionError("a later write or failed Dream moved the last published boundary")
     ctx.equal("a failed Dream run publishes nothing it staged and keeps the watermark",
               [failed["written"], s.row("private", s.alice), s.core_set(s.space2), render(s)["through"]],
-              [0, row, cleanup, first["snapshot"]])
+              [0, row, cleanup, snapshot])
     t = s.turn("今天怎么样？")
     ctx.check("the turn's system index still ends at the last finished run",
               "（fact:%d）" % s.episodes[-1] in system(t["wire"]) and "（fact:%d）" % sixteenth not in system(t["wire"]))
-    ctx.check("the turn's current inputs carry the episode after the watermark",
-              "（fact:%d）" % sixteenth in runtime(t["wire"]))
+    ctx.check("the turn's current inputs carry no episode after the watermark",
+              "（fact:%d）" % sixteenth not in runtime(t["wire"]) and "今天新记下的经历" not in runtime(t["wire"]))
     s.done(t)
-    states.append({"event": "dream_finish failed", "through": first["snapshot"], "tail": [sixteenth]})
+    states.append({"event": "dream_finish failed", "through": snapshot, "waiting": [sixteenth]})
 
 
 def compared_once(ctx, s, states):
@@ -503,12 +570,12 @@ def compared_once(ctx, s, states):
               [audience(pending, her)[k] for k in ("offerable", "pool", "room")], [[c[0]], [c[0]], 10])
     deferred = finish(s, pending["run"])
     ctx.equal("an audience that needs a comparison and gets none waits untouched",
-              [me in deferred["deferred"], s.row("private", s.alice)["revision"], render(s)["recent"]],
-              [True, 1, [s.sixteenth]])
+              [me in deferred["deferred"], s.row("private", s.alice)["revision"], render(s)["window"]],
+              [True, 1, s.episodes])
     waiting = render(s, s.carol_entry)
-    ctx.equal("an audience deferred at its first run keeps its own watermark: its episodes wait in the current inputs",
-              [her in deferred["deferred"], waiting["through"], waiting["recent"], waiting["index_text"]],
-              [True, s.first_snapshot, c, ""])
+    ctx.equal("an audience deferred at its first run keeps its own watermark and shows no index yet",
+              [her in deferred["deferred"], waiting["through"], waiting["window"], waiting["index_text"]],
+              [True, s.first_snapshot, [], ""])
     run = begin(s)
     ctx.equal("the next run offers the deferred audience's leaver again", audience(run, her)["offerable"], [c[0]])
     # A group fact written while the run compares: the run's snapshot does not cover it.
@@ -581,6 +648,10 @@ def compared_once(ctx, s, states):
     c += [s.fact(t, person(CAROL), "Carol 的第%d件事" % d, "episode", "2026-10-%02d" % d, actor=CAROL)
           for d in range(17, 28)]
     s.done(t)
+    before = render(s)
+    ctx.equal("a retitled episode keeps the title a prompt last showed until a Dream publishes the new one",
+              ["（未命名经历）（fact:%d）" % s.episodes[6] in before["index_text"], "第七天的经历" in before["index_text"]],
+              [True, False])
     s.stop()
     # A rewrite supersedes the original episode, as an attribution change does; a contest flags Carol's
     # impression, which her row keeps while it is hidden.
@@ -595,13 +666,11 @@ def compared_once(ctx, s, states):
            (c[1],)))
     s.start()
     shown = render(s)
-    ctx.equal("a rewritten episode takes its original's place at once and is not listed as new",
-              [fifth in shown["window"], rewrite in shown["window"], shown["recent"]], [False, True, []])
-    ctx.check("a retitled episode keeps its number and shows its new title",
-              "第七天的经历（fact:%d）" % s.episodes[6] in shown["index_text"])
+    ctx.equal("a rewritten episode leaves the index at once and nothing takes its place before the next finished run",
+              shown["window"], [n for n in before["window"] if n != fifth])
     ctx.equal("a rewrite of an archived episode stays archived: it is neither listed nor new",
-              [s.first_rewrite in shown["memorable"] + shown["window"] + shown["recent"],
-               "第1件事（改写）" in shown["index_text"] + shown["recent_text"]], [False, False])
+              [s.first_rewrite in shown["memorable"] + shown["window"],
+               "第1件事（改写）" in shown["index_text"]], [False, False])
     run = begin(s)
     ctx.equal("neither a rewrite nor a retitle is offered as a new episode",
               [audience(run, me)["offerable"], audience(run, me)["pool"]], [[], []])
@@ -615,6 +684,10 @@ def compared_once(ctx, s, states):
     expected[expected.index(fifth)] = rewrite
     ctx.equal("the rewrite replaces its original in place and the month count does not grow",
               [row["recent"], row["months"]], [expected, {"2026-11": 1}])
+    shown = render(s)
+    ctx.equal("the finished run shows the rewrite in its original's place", shown["window"], expected)
+    ctx.check("a retitled episode keeps its number and shows its new title once a Dream publishes it",
+              "第七天的经历（fact:%d）" % s.episodes[6] in shown["index_text"])
     ctx.equal("an audience over the ten-impression limit alone is refused, and the run publishes the rest",
               [done["rejected"], s.row("private", s.carol), row["through"]],
               [[{"owner": her, "code": "too_many"}], held, run["snapshot"]])
@@ -637,8 +710,10 @@ def group_index(ctx, s):
     resident = "\n[本群]\n- 本群周五晚上一起打羽毛球（fact:%d）\n[我自己的原则]\n- 在群里先听再说（fact:%d）" % (
         s.badminton, s.group_principle)
     s.mem("episodes", "set", "--entry", s.group_entry, "--facts", str(s.group_episode))
-    ctx.equal("the owner's group impression is listed for the group", render(s, s.group_entry)["memorable"],
-              [s.group_episode])
+    waiting = render(s, s.group_entry)["memorable"]
+    publish(s)
+    ctx.equal("the owner's group impression is listed for the group once a Dream publishes it",
+              [waiting, render(s, s.group_entry)["memorable"]], [[], [s.group_episode]])
     g = s.turn("这周还有什么安排？", "3068")
     head = system(g["wire"])
     ctx.check("a healthy group turn carries the resident segment, then the index with its impression",
@@ -646,7 +721,8 @@ def group_index(ctx, s):
     s.done(g)
     months = o.rows("SELECT months FROM memory_episode_indexes WHERE owner_kind='space' AND owner_id=?", s.space)[0][0]
     s.stop()
-    # A row the index reader cannot decode: the P2.1 read fails, the P1 read does not.
+    # A row the index reader cannot decode: the P2.1 read fails, the P1 read does not. The program text names
+    # the index too, so what is looked for is the index's own heading.
     s.sql(("UPDATE memory_episode_indexes SET months='{\"2026-11\":\"unreadable\"}' WHERE owner_kind='space'"
            " AND owner_id=?", (s.space,)))
     s.start()
@@ -654,7 +730,7 @@ def group_index(ctx, s):
     head, tail = system(g["wire"]), runtime(g["wire"])
     ctx.check("a failed episode index keeps the group's resident segment as rendered", head.endswith(resident))
     ctx.check("a failed episode index puts no index and no new episodes in the turn",
-              "经历目录" not in head and "今天新记下的经历" not in tail)
+              "经历目录（" not in head and "今天新记下的经历" not in tail)
     s.done(g)
     s.stop()
     s.sql(("UPDATE memory_episode_indexes SET months=? WHERE owner_kind='space' AND owner_id=?", (months, s.space)),
@@ -665,7 +741,7 @@ def group_index(ctx, s):
     s.start()
     shown = render(s, s.group_entry)
     ctx.check("a group impression that gains a private-chat evidence row leaves the group's index",
-              s.group_episode not in shown["memorable"] + shown["window"] + shown["recent"])
+              s.group_episode not in shown["memorable"] + shown["window"])
     g = s.turn("这周的羽毛球还打吗？", "3068")
     ctx.check("the group's turn no longer carries the impression with private-chat evidence",
               "（fact:%d）" % s.group_episode not in system(g["wire"]) + runtime(g["wire"]))
@@ -753,6 +829,34 @@ def locked_plans(ctx, s, states):
                for m in s.mem("episodes", "show", "--entry", s.private_entry)["memorable"]}, kept)
     ctx.equal("an applied plan cannot apply twice",
               [r["code"] for r in s.mem("episodes", "apply", json.dumps(plan))["rejected"]], ["revision_changed"])
+    # Upstream's plan file: a model's own choice, with neither the base lock nor the pool.
+    core = s.mem("episodes", "generate", "--entry", s.private_entry)["plans"][0]
+    both = core["generated"]
+    row = s.row("private", s.alice)
+
+    def outside(**fields):
+        p = {k: core[k] for k in ("owner", "base_revision", "through", "recent")}
+        done = s.mem("episodes", "apply", json.dumps({"plans": [{**p, "generated": both, "memorable": both, **fields}]}))
+        return done["applied"] or [r["code"] for r in done["rejected"]]
+    ctx.equal("an outside plan of another revision, or listing a fact this chat does not see, is refused",
+              [outside(base_revision=core["base_revision"] - 1), outside(memorable=[10 ** 9]),
+               outside(recent=[10 ** 9]), s.row("private", s.alice)],
+              [["revision_changed"], ["unavailable_fact"], ["unavailable_fact"], row])
+    chosen = outside(through=core["through"] - 1, generated=both[1:], memorable=both[1:])
+    after = s.row("private", s.alice)
+    ctx.equal("a model's own choice applies to the unlocked row it was made for and takes no lock",
+              [[a["edited"], a["locked"], a["revision"]] for a in chosen] + [after["locked"]],
+              [[False, False, core["base_revision"] + 1], False])
+    ctx.equal("an outside plan never moves the watermark back",
+              s.mem("episodes", "show", "--entry", s.private_entry)["through"], core["through"])
+    outside(base_revision=core["base_revision"] + 1)
+    shown = s.mem("episodes", "show", "--entry", s.private_entry)["memorable"]
+    ctx.equal("an impression the model added is marked as Dream's", [[m["fact_id"] for m in shown],
+                                                                 [m["source"] for m in shown if m["fact_id"] == both[0]]],
+              [both, ["dream"]])
+    s.mem("episodes", "lock", "--entry", s.private_entry)
+    ctx.equal("a locked row takes no outside plan either", outside(base_revision=core["base_revision"] + 3), ["locked"])
+    s.mem("episodes", "unlock", "--entry", s.private_entry)
     s.eighteenth = eighteenth
 
 
@@ -788,21 +892,23 @@ def boundaries(ctx, s):
 
     def shown():
         r = render(s, entry)
-        return sorted(r["window"] + r["recent"])
+        return r["memorable"] + r["window"]
 
     run = begin(s)
     ctx.equal("a first-met audience with 16 episodes offers its oldest", audience(run, her)["offerable"], [e[0]])
     s.mem("episodes", "set-title", e[0], "Erin 的开头")
     done = finish(s, run["run"], episodes={her: {"selected": [], "reason": "日常"}})
-    ctx.equal("a retitle while the run compares refuses that audience's selection and archives nothing",
-              [done["conflicts"], shown()], [[{"owner": her, "code": "pool_changed"}], e])
+    ctx.equal("a retitle while the run compares refuses that audience's selection and builds nothing for it",
+              [done["conflicts"], shown(), [s.row("private", ERIN)[k] for k in ("recent", "months")]],
+              [[{"owner": her, "code": "pool_changed"}], [], [[], {}]])
     run = begin(s)
     ctx.equal("the next run offers the leaver again", audience(run, her)["offerable"], [e[0]])
     between(s, ERIN, "UPDATE memory_facts SET status='retracted' WHERE number=%d" % e[15])
     done = finish(s, run["run"], episodes={her: {"selected": [], "reason": "日常"}})
     settled(s)
-    ctx.equal("a retraction between staging and publish refuses the audience, and its reads keep all the window allows",
-              [done["conflicts"], shown()], [[{"owner": her, "code": "pool_changed"}], e[:15]])
+    ctx.equal("a retraction between staging and publish refuses the audience and builds nothing for it",
+              [done["conflicts"], shown(), [s.row("private", ERIN)[k] for k in ("recent", "months")]],
+              [[{"owner": her, "code": "pool_changed"}], [], [[], {}]])
 
     t = s.turn("又一件事。", account=account)
     e.append(s.fact(t, person(ERIN), "Erin 的第17件事", "episode", "2026-09-17", actor=ERIN))
@@ -902,8 +1008,9 @@ def derived_at_finish(ctx, s, states):
     fixture(s, status(restored, "active"))
     finish(s, run["run"])
     waiting = render(s, entry)
-    ctx.equal("an audience first seen after begin keeps the watermark its reads used: its episode waits in the"
-              " current inputs", [waiting["recent"], waiting["through"]], [[restored], paused["snapshot"]])
+    ctx.equal("an audience first seen after begin keeps the watermark its reads used and shows no index until the"
+              " next run", [waiting["window"], waiting["through"], restored > waiting["through"]],
+              [[], paused["snapshot"], True])
     run = begin(s)
     finish(s, run["run"])
     ctx.equal("the next run builds that audience's row", (s.row("space", space) or {}).get("recent"), [restored])
@@ -1056,9 +1163,10 @@ def shown_reads(ctx, s):
                    "Bob 上周搬家", "episode", "2026-11-21")
     s.done(g)
     s.mem("episodes", "set-title", moved, "Bob 搬家")
+    publish(s)
     shown = s.turn("群里最近有什么新鲜事？", "3068")
     ctx.check("the group's turn shows the episode about Bob, by its title",
-              "Bob 搬家（fact:%d）" % moved in runtime(shown["wire"]))
+              "Bob 搬家（fact:%d）" % moved in system(shown["wire"]))
     o.op("privacy", "forget", "forget-bob", BOB)
     ctx.equal("forgetting the person an episode is about erases it and cleans the request that showed it",
               [o.rows("SELECT status,title FROM memory_facts WHERE number=?", moved), requests(o, shown["execution"])],
@@ -1081,8 +1189,10 @@ def shown_reads(ctx, s):
     w = s.turn("记一下：周末去看海。")
     sea = s.fact(w, person(o.actor), "周末去看海", "episode", "2026-11-22")
     s.done(w)
+    # The new episode pushes the oldest out of Alice's window, so her row is written only with a comparison.
+    publish(s, {label("private", s.alice): {"selected": [], "reason": "日常"}})
     r = s.turn("周末有什么安排？")
-    ctx.check("the private turn shows the new episode", "（fact:%d）" % sea in runtime(r["wire"]))
+    ctx.check("the private turn shows the episode a Dream published", "（fact:%d）" % sea in system(r["wire"]))
     s.done(r)
     later_event_of(w)
     ctx.equal("erasing a later event of the version's writer erases the episode and cleans the request that showed it",
@@ -1140,6 +1250,9 @@ def migration(ctx, s):
               o.rows("SELECT f.status,f.title,(SELECT count(*) FROM memory_versions WHERE fact=f.id AND body IS NOT NULL)"
                      " FROM memory_facts f WHERE number=?", forgotten), [("erased", None, 0)])
 
+    ctx.equal("a forgotten episode keeps no title pending publication",
+              o.rows("SELECT prompt_before_title FROM memory_facts WHERE number=?", forgotten), [(None,)])
+
     def counted():
         return {"facts": o.rows("SELECT count(*) FROM memory_facts")[0][0],
                 "versions": o.rows("SELECT count(*) FROM memory_versions")[0][0],
@@ -1155,7 +1268,18 @@ def migration(ctx, s):
     # The upstream downgrade by meaning: the derived tables, their triggers and the title column go;
     # the facts stay. Then this reader's upgrade runs again over that store.
     with closing(sqlite3.connect(o.svc.data / "core.sqlite")) as db:
-        db.executescript("DROP TABLE maintenance_dream_facts; DROP TABLE maintenance_dream_operations;"
+        # DROP TABLE also removes triggers from later, independent features. Their migrations
+        # still own live tables, so preserve only the hooks attached to the dropped tables.
+        hooks = db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name IN "
+                           "('forget_upkeep_read','forget_profile_cites','forget_dream_profile',"
+                           "'erase_terminal_run_memory','forget_drawing_memory','forget_drawing_memory_later')"
+                           " ORDER BY rowid").fetchall()
+        ctx.equal("all later redaction hooks are present before the downgrade", len(hooks), 6)
+        db.executescript("DROP TRIGGER erase_prompt_title; DROP TRIGGER dream_fact_contested;"
+                         " DROP TRIGGER dream_fact_resolved; DROP INDEX pending_memory_titles;"
+                         " ALTER TABLE memory_facts DROP COLUMN prompt_before_title;"
+                         " DELETE FROM _sqlx_migrations WHERE version IN(85,89,238);"
+                         " DROP TABLE maintenance_dream_facts; DROP TABLE maintenance_dream_operations;"
                          " DROP TABLE maintenance_dream_runs;"
                          " DROP TRIGGER dream_fact_created; DROP TRIGGER dream_fact_changed;"
                          " DROP TRIGGER dream_operator_published; DROP TABLE memory_fact_state_events;"
@@ -1171,6 +1295,16 @@ def migration(ctx, s):
                          " DROP TABLE memory_reads; ALTER TABLE memory_facts DROP COLUMN title;"
                          " DELETE FROM _sqlx_migrations WHERE version=67;")
     ctx.equal("the upgrade runs again over the downgraded store", o.svc.command("migrate")["schema_version"], shipped)
+    # 238 belongs entirely to maintenance_dream_runs and replays above. Restore the
+    # 271 column and hooks for the unrelated tables this partial downgrade kept.
+    with closing(sqlite3.connect(o.svc.data / "core.sqlite")) as db, db:
+        sql = (ctx.root / "migrations/0271_overheard_drawings.sql").read_text()
+        db.execute(sql[sql.index("ALTER TABLE memory_read_redactions"):sql.index("DROP TRIGGER")])
+        for _, statement in hooks:
+            db.execute(statement)
+        ctx.equal("the upgraded store retains the later redaction hooks",
+                  [db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)).fetchone()
+                   for name, _ in hooks], [(statement,) for _, statement in hooks])
     s.start()
     ctx.equal("the upgrade starts the read record empty", [o.rows("SELECT count(*) FROM " + table)[0][0]
                                                          for table in READS], [0, 0])
@@ -1223,7 +1357,7 @@ def migration(ctx, s):
             "rebuilt_audiences": len(rebuilt["applied"]), "forgotten_fact": forgotten,
             "lost_on_downgrade": ["memory_resident_sets (owner choices)", "memory_episode_indexes (owner locks)",
                                   "memory_dream_runs", "memory_dream_audiences", "memory_dream_sets",
-                                  "memory_facts.title",
+                                  "memory_facts.title", "memory_facts.prompt_before_title",
                                   "memory_reads (the facts each kept request showed: a later erasure of a fact"
                                   " cleans only requests kept after the upgrade)",
                                   "memory_read_redactions (which executions such an erasure cleaned)"],

@@ -9,7 +9,7 @@ use crate::{
     runtime::effects::{self, Outcome},
     store::Store,
     tools::{
-        contract::{Builtin, PAGE_READER},
+        contract::{Builtin, Method, PAGE_READER},
         lower::{self, Request},
     },
 };
@@ -46,7 +46,8 @@ struct Dispatch {
     hub: crate::gateway::qq::Hub,
 }
 impl Dispatch {
-    async fn one(self, t: Intent) -> Result<()> {
+    /// `read` says that the call changes nothing.
+    async fn one(self, t: Intent, read: bool) -> Result<()> {
         let Self {
             store,
             cfg,
@@ -61,6 +62,7 @@ impl Dispatch {
                 exec.clone(),
                 actor.clone(),
                 id.clone(),
+                read,
             ))
             .await?
             != true
@@ -90,7 +92,7 @@ impl Dispatch {
             if let Some(code) = code {
                 let refusal = crate::tools::contract::Refusal::new(
                     code,
-                    "主动私聊只向当前收件人报告，未执行此操作。",
+                    "这次主动私聊只汇报，不执行操作；对方同意后会在普通对话里处理。",
                 );
                 return crate::tools::refuse(&store, &exec, &actor, &id, &refusal).await;
             }
@@ -157,6 +159,43 @@ impl Dispatch {
             Request::View(_) => {
                 crate::media::perform(store, cfg, &hub, exec, actor, id).await?;
             }
+            Request::Draw(request) => {
+                crate::model::drawing::perform(store, &hub, exec, actor, id, &request).await?;
+            }
+            // A drawing's id is read and waited for like a command's; no Manager knows it.
+            Request::Sandbox(Method::Read | Method::Control, ref wire)
+                if crate::model::drawing::readable(
+                    store,
+                    exec,
+                    actor,
+                    wire["run_id"].as_str().unwrap_or_default(),
+                )
+                .await? =>
+            {
+                use crate::model::drawing;
+                if tool == Builtin::ControlCommand {
+                    return crate::tools::refuse(
+                        store,
+                        exec,
+                        actor,
+                        id,
+                        &drawing::uncontrollable(),
+                    )
+                    .await;
+                }
+                let run = wire["run_id"].as_str().unwrap_or_default();
+                let wait = wire["wait_seconds"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 30.0);
+                drawing::read(
+                    store,
+                    (exec, actor, id),
+                    run,
+                    std::time::Duration::from_secs_f64(wait),
+                )
+                .await?;
+            }
             Request::SearchMemory(q) => {
                 crate::memory::search_tool::perform(store, exec, actor, id, &q).await?;
             }
@@ -170,21 +209,46 @@ impl Dispatch {
                 return effect.provide(PAGE_READER, original).await;
             }
             Request::Search(q) if cfg.bridge_search => {
-                crate::model::search::tool(store, exec, actor, id, q, cfg.bridge_search_limit)
-                    .await?
+                crate::model::search::tool(
+                    store,
+                    exec,
+                    actor,
+                    id,
+                    q,
+                    cfg.bridge_search_limit.map(|limit| {
+                        crate::settings::get()
+                            .context
+                            .search_results
+                            .unwrap_or(limit)
+                    }),
+                )
+                .await?
             }
             Request::Chat(q) => {
-                if let Err(error) =
-                    crate::history::query::original::run(store, exec, actor, q, Some(id.as_str()))
-                        .await
+                if let Err(error) = crate::history::query::original::run(
+                    store,
+                    &hub,
+                    exec,
+                    actor,
+                    q,
+                    Some(id.as_str()),
+                )
+                .await
                 {
-                    crate::tools::reject(store, exec, actor, id, error.to_string()).await?;
+                    match error.downcast_ref::<crate::tools::contract::Refusal>() {
+                        Some(refusal) => {
+                            crate::tools::refuse(store, exec, actor, id, refusal).await?;
+                        }
+                        None => {
+                            crate::tools::reject(store, exec, actor, id, error.to_string()).await?;
+                        }
+                    }
                 }
             }
             request @ (Request::Members(_)
             | Request::Contacts(_)
-            | Request::Conversations(_)
             | Request::Status
+            | Request::Manage(_)
             | Request::ShortNote(_)
             | Request::ReadResult(_)) => {
                 crate::tools::perform(store, exec, actor, id, request).await?;
@@ -201,9 +265,7 @@ impl Dispatch {
                 let delivery: Result<()> = async {
                     crate::media::freeze_send_path(store, exec, actor, id, &t.payload).await?;
                     use crate::host::personal;
-                    let moved =
-                        personal::delivery::route(&mut *store.readers().acquire().await?, exec, id)
-                            .await?;
+                    let moved = personal::delivery::settled(store, exec, actor, id).await?;
                     if moved.is_some_and(|d| matches!(d.platform.as_str(), "app" | "acp")) {
                         personal::write(
                             store,
@@ -236,11 +298,10 @@ impl Dispatch {
                     let refusal =
                         if let Some(r) = err.downcast_ref::<crate::tools::contract::Refusal>() {
                             r.clone()
-                        } else if err.is::<crate::social::destination::Refused>() {
-                            crate::tools::contract::Refusal::new(
-                                &err.to_string(),
-                                "无法送达这个目标，未发送。",
-                            )
+                        } else if let Some(refused) =
+                            err.downcast_ref::<crate::social::destination::Refused>()
+                        {
+                            crate::tools::contract::Refusal::new(refused.0, refused.told())
                         } else {
                             return Err(err);
                         };
@@ -252,8 +313,58 @@ impl Dispatch {
                 }
             }
             Request::Sandbox(method, mut wire) => {
-                use crate::tools::contract::Method;
                 let provider = effect.provider(method.rpc()).await?;
+                if method == Method::Exec && wire.get("secrets").is_some() {
+                    // Private values go to an installed Manager's own environment, never to an effect
+                    // peer or a person's computer.
+                    let refusal = if provider.is_none() {
+                        Some((
+                            "private_input_unavailable",
+                            "当前没有可验证的本人私有输入授权，未执行",
+                        ))
+                    } else if wire.get("device_id").is_some() {
+                        Some(("secret_local_only", "密钥只在 Yuki 自己的电脑使用。"))
+                    } else {
+                        None
+                    };
+                    if let Some((code, message)) = refusal {
+                        let refusal = crate::tools::contract::Refusal::new(code, message);
+                        return crate::tools::refuse(store, exec, actor, id, &refusal).await;
+                    }
+                }
+                if matches!(method, Method::Read | Method::Control)
+                    && provider.is_some()
+                    && let Some(run) = wire["run_id"].as_str().map(str::to_owned)
+                {
+                    // A command started on a person's computer is read and controlled there.
+                    let device = crate::host::personal::device_link::run_device(
+                        &mut *store.readers().acquire().await?,
+                        &run,
+                    )
+                    .await?;
+                    if let Some(device) = device {
+                        wire["device_id"] = json!(device);
+                    }
+                }
+                if matches!(method, Method::Computer | Method::Browser) && provider.is_some() {
+                    let refusal = screen_refusal(store, exec, method, &wire).await?;
+                    if let Some(refusal) = refusal {
+                        return crate::tools::refuse(store, exec, actor, id, &refusal).await;
+                    }
+                    let work: Option<String> =
+                        sqlx::query_scalar("SELECT work_id FROM executions WHERE id=?")
+                            .bind(exec)
+                            .fetch_one(store.readers())
+                            .await?;
+                    // Whose tabs and input these are, and the picture's final size: the
+                    // environment produces it and nothing here rescales it.
+                    wire["owner"] = json!(work);
+                    // A deployment's own limits are already in the call.
+                    if wire.get("max_dimension").is_none() {
+                        wire["max_dimension"] = json!(SCREENSHOT_MAX_DIMENSION);
+                        wire["max_pixels"] = json!(SCREENSHOT_MAX_PIXELS);
+                    }
+                }
                 // A sandbox tool runs as its Manager method from an installed plugin, or at the
                 // configured effect peer that stands in for one.
                 if provider.is_some() || cfg.binding_endpoint.is_some() {
@@ -284,17 +395,19 @@ impl Dispatch {
                 if matches!(method, Method::Exec | Method::Read | Method::Control)
                     && let Some(device) = wire["device_id"].as_str()
                 {
-                    let reached = match (&provider, method) {
-                        (Some(plugin), Method::Exec) => {
-                            crate::host::personal::connector::live(
-                                &mut *store.readers().acquire().await?,
-                                plugin,
-                                device,
-                            )
-                            .await?
+                    let mut db = store.readers().acquire().await?;
+                    let reached = match &provider {
+                        Some(plugin) => {
+                            crate::host::personal::device_link::linked(&mut db, device).await?
+                                || method == Method::Exec
+                                    && crate::host::personal::connector::live(
+                                        &mut db, plugin, device,
+                                    )
+                                    .await?
                         }
-                        _ => false,
+                        None => false,
                     };
+                    drop(db);
                     if !reached {
                         return effect.unavailable(tool).await;
                     }
@@ -329,6 +442,42 @@ impl Dispatch {
         Ok(())
     }
 }
+/// Upstream's defaults of COMPUTER_SCREENSHOT_MAX_DIMENSION and COMPUTER_SCREENSHOT_MAX_PIXELS.
+const SCREENSHOT_MAX_DIMENSION: u32 = 1568;
+const SCREENSHOT_MAX_PIXELS: u32 = 1_150_000;
+
+/// A screen action refused before anything is sent (upstream _screen_action).
+async fn screen_refusal(
+    store: &Store,
+    exec: &str,
+    method: crate::tools::contract::Method,
+    wire: &Value,
+) -> Result<Option<crate::tools::contract::Refusal>> {
+    use crate::tools::contract::{Method, Refusal};
+    if method != Method::Computer {
+        return Ok(None);
+    }
+    let action = wire["action"].as_str().unwrap_or_default();
+    if wire.get("device_id").is_some()
+        && matches!(action, "paste" | "wake" | "sleep" | "snapshot" | "restore")
+    {
+        return Ok(Some(Refusal::new(
+            "device_not_supported",
+            "paste、wake、sleep、snapshot、restore 只作用于 Yuki 自己的电脑，省略 device",
+        )));
+    }
+    if matches!(action, "snapshot" | "restore")
+        && !crate::host::devices::administrator(&mut *store.readers().acquire().await?, exec)
+            .await?
+    {
+        return Ok(Some(Refusal::new(
+            "permission_denied",
+            "整机快照与还原仅限超级管理员",
+        )));
+    }
+    Ok(None)
+}
+
 /// One effect handed to its provider: an installed plugin tool, or else the configured peer.
 struct Effect {
     store: Store,
@@ -392,6 +541,11 @@ impl Effect {
                     .fetch_one(store.readers())
                     .await?;
                     if state == "intent" {
+                        if let Some(refusal) =
+                            error.downcast_ref::<crate::tools::contract::Refusal>()
+                        {
+                            return crate::tools::refuse(&store, &exec, &actor, &id, refusal).await;
+                        }
                         return crate::tools::reject(&store, &exec, &actor, &id, error.to_string())
                             .await;
                     }
@@ -496,8 +650,12 @@ async fn pair(
         } else {
             start + 1
         };
-        crate::tools::batch::execute(&intents[start..end], |intent| dispatch.clone().one(intent))
-            .await?;
+        let width = crate::settings::get().tooling.parallel;
+        crate::tools::batch::execute(&intents[start..end], width, |intent: Intent| {
+            let read = safe(&intent);
+            dispatch.clone().one(intent, read)
+        })
+        .await?;
         #[cfg(test)]
         if intents[start..end].iter().any(|t| t.name() == "send") {
             crate::store::tests::commit_barrier("delivered-before-pair").await;
@@ -532,13 +690,20 @@ pub async fn run(
     hub: &crate::gateway::qq::Hub,
 ) -> Result<()> {
     let mut audio_deadline = None;
+    // Files a request of this turn can no longer show. They stay out of it, so they are not asked for again.
+    let mut gone = std::collections::HashMap::new();
+    let soul_file = crate::settings::get().directories.soul_file(data);
     loop {
         if *cancel.borrow() {
             return Ok(());
         }
         let audio = if let Some(processor) = cfg.audio_processor.as_deref() {
             let deadline = *audio_deadline.get_or_insert_with(|| {
-                tokio::time::Instant::now() + std::time::Duration::from_secs(8)
+                tokio::time::Instant::now()
+                    + crate::settings::get()
+                        .audio
+                        .timeout
+                        .unwrap_or(std::time::Duration::from_secs(8))
             });
             tokio::select! {
                 _ = cancel.changed() => return Ok(()),
@@ -547,8 +712,10 @@ pub async fn run(
         } else {
             None
         };
-        let soul = std::fs::read_to_string(data.join("SOUL.md"))?;
-        let step = write(store, cfg, Change::Prepare(exec.to_owned(), soul, audio)).await?;
+        let soul = std::fs::read_to_string(&soul_file)?;
+        crate::media::changed_files(store, exec, &mut gone).await?;
+        let next = Change::Prepare(exec.to_owned(), soul, audio, gone.clone());
+        let step = write(store, cfg, next).await?;
         if step["audio_input_changed"] == true {
             continue;
         }
@@ -597,6 +764,10 @@ pub async fn run(
                 .fetch_one(store.readers())
                 .await?;
         let entry = usize::try_from(entry.unwrap_or(0))?;
+        let place = tokio::select! {
+            _ = cancel.changed() => return Ok(()),
+            place = chain::place() => place,
+        };
         let permit = attempt::invoke(
             store,
             Action::Dispatch {
@@ -605,7 +776,13 @@ pub async fn run(
                 next: Some(chain::route(cfg, entry)?),
             },
         )
-        .await?;
+        .await;
+        if let Err(error) = &permit
+            && error.is::<crate::context::compact_public::job::Withdrawn>()
+        {
+            continue;
+        }
+        let permit = permit?;
         if permit["dispatch_now"] != true {
             return Err("original model request already dispatched".into());
         }
@@ -623,23 +800,31 @@ pub async fn run(
                     store,
                     Action::Dispatch {
                         logical: logical.into(),
-                        attempt: format!("{logical}:http:{}", hop.index),
+                        attempt: format!("{logical}:http:{}", hop.key()),
                         next: Some(hop),
                     },
                 )
             },
             |hop, raw, _| {
                 let mut cancel = cancel.clone();
+                let place = &place;
                 async move {
                     tokio::select! {
                         _ = cancel.changed() => None,
-                        exchange = chain::send(client, chain::Proxy::Direct, &hop, &raw) => Some(exchange),
+                        exchange = chain::send_in(place, client, &hop, &raw) => Some(exchange),
                     }
                 }
             },
             |hop, body| hop.protocol.usage(body),
         )
-        .await?;
+        .await;
+        // A turn cancelled between two sends is dispatched no more, and that is no failure of its own.
+        if walked.is_err() && *cancel.borrow() {
+            return Ok(());
+        }
+        let walked = walked?;
+        // The tools an answer asks for may call a model themselves.
+        drop(place);
         let chain::Walk::Answer(answer) = walked else {
             continue;
         };
@@ -720,6 +905,7 @@ pub async fn run(
                 .map(|d| d.intents)
                 .unwrap_or_else(|_| json!([]))
                 .to_string();
+            let answered = attempt_id.clone();
             attempt::invoke(
                 store,
                 Action::Response {
@@ -730,6 +916,20 @@ pub async fn run(
                 },
             )
             .await?;
+            // The watchdog reads this row, so it looks once the answer is stored.
+            let replaced: std::result::Result<bool, sqlx::Error> = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM model_attempts a JOIN model_attempts head ON head.logical=a.logical AND head.hop=0
+                  WHERE a.id=? AND a.hop>0 AND head.refusal IN('model_unavailable','authentication'))",
+            )
+            .bind(answered)
+            .fetch_one(store.readers())
+            .await;
+            match replaced {
+                Ok(true) => store.active_turns.watchdog.check(),
+                Ok(false) => {}
+                // The answer is stored and paid for: this only asks for an earlier look.
+                Err(_) => eprintln!("Whether a fallback answered could not be read"),
+            }
             #[cfg(test)]
             crate::store::tests::commit_barrier("profile-paid-response").await;
             #[cfg(test)]

@@ -7,10 +7,10 @@ and new sends. The later sections turn each blocking finding of the first review
 import http.client
 import json
 import os
-import select
 import sqlite3
 import stat
 import struct
+import subprocess
 import sys
 import time
 import uuid
@@ -19,7 +19,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from itertools import count
 
-from tests.harness import CaseFailure, outcome
+from tests.harness import (CaseFailure, adopted_bot, closed_group, conversation_settings, drawing, group_names, group_recovery,
+                           media_rounds, message_views, outcome, plugin_vision, reconnection, route_takeover,
+                           separate_pictures, social_delivery, sticker_descriptions, sticker_platforms, sticker_recovery,
+                           tool_settings, without_participation)
 from tests.harness.snowluma import lifecycle
 from tests.harness.compact import Owner, call, reply
 from tests.peers.chat.recorder import Recorder
@@ -48,12 +51,22 @@ KEYS = {
 RELAY_MEDIA = {"application": "core072-relay", "tenant": "core072-tenant"}
 # Both long forms and exact short aliases use native group authorization.
 OFF, ON = "/ai admin group current disable", "/ai admin group current enable"
+# What upstream says to the person who switched a group (services/group_recovery.py, services/commands/admin.py).
+SWITCHED_ON = "已启用当前群并恢复可用路由；会话和记忆保持不变。"
+SWITCH_REPEATED = "该启用请求已处理；如需再次恢复，请发送一条新的 /ai admin group current enable。"
+SWITCH_DENIED = "操作未完成：“group disable”只限超级管理员。"
+SWITCH_CONFLICT = "操作未完成：idempotency_conflict。这次请求已经执行过另一个内容，没有再执行。"
 MEMBER = "00000000-0000-4000-8000-000000000721"
 OFFICIAL_PERSON = "00000000-0000-4000-8000-000000000722"
 
 
 def space(platform, namespace, group):
     return json.dumps([platform, namespace, group], separators=(",", ":"))
+
+
+def switched_off(group):
+    where = space("qq", NAMESPACE, group)
+    return f"已停用群 {where}：启用 → 停用，已立即生效。撤回：/ai admin group {where} enable"
 
 
 def png(rgb):
@@ -81,7 +94,7 @@ def expect(peer, action):
 
 
 def quiet(peer, seconds=0.4):
-    return select.select([peer.socket], [], [], seconds)[0] == []
+    return peer.idle(seconds)
 
 
 def layout(frames):
@@ -172,7 +185,7 @@ class Scene:
         main = "" if model is None else (
             f"\n[main]\nendpoint={json.dumps(model.url)}\nmodel=\"fixture\"\nname=\"Yuki\"\nmax_output=256\n"
             "root_slots=8\nmax_input_units=4000000\nmerge_ms=1\n")
-        groups = "".join(f'"{group}"="open"\n' for group in range(700, 713))
+        groups = "".join(f'"{group}"="open"\n' for group in range(700, 715))
         (self.data / "yuki.toml").write_text(
             self.base + main + f'\n[qq]\nnamespace="{NAMESPACE}"\ndesignated_ingress="{BOT}"\n'
             f'[qq.groups]\n{groups}'
@@ -395,6 +408,8 @@ def images(s):
         lines, _ = send("lines-image", {"text": "第一句\n第二句", "file": {"artifact_id": "pic-d"}},
                         [{"message_id": 8107}, {"message_id": 8108}, {"message_id": 8109}])
         ctx.equal("text lines split as usual before the picture", layout(lines), [["text"], ["text"], ["image"]])
+        ctx.equal("each line keeps its words, and the picture has none",
+                  [f["params"]["message"][0]["data"].get("text") for f in lines], ["第一句", "第二句", None])
 
         # The sending Bot's own name is never turned into a mention of itself.
         peer.send(s.packet("Yuki is here", group="702", user=BOT, nickname="Yuki"))
@@ -431,12 +446,20 @@ def images(s):
                   s.rows("SELECT file_id FROM social_outbound WHERE namespace=? AND child=?", execution,
                          group_receipt["parts"][0]["child"]), [("/core072-group-file",)])
 
-        # S1: a quote asked of a file and its caption, whose first part cannot carry it.
-        s.intent(execution, "file-quote", {"text": "文件说明", "file": {"artifact_id": "doc-g"}, "reply_to": event})
+        # S1: a quote of a message from another conversation. One asked of a file and its caption goes with the caption,
+        # as upstream has it (adapters/onebot/social.py:65); separate_pictures sends that.
+        _, elsewhere, _ = s.trigger(peer, "a line of another group", group="703")
+        s.intent(execution, "file-quote", {"text": "文件说明", "file": {"artifact_id": "doc-g"}, "reply_to": elsewhere})
         unquotable = s.refuse("a quote the first part cannot carry is refused", "social", "deliver", execution,
                               "file-quote", o.actor)
-        ctx.equal("the refusal has its own kind", kind(unquotable), "reply_target_unquotable")
+        ctx.equal("the refusal has its own kind", kind(unquotable), "reply_event_unavailable")
         ctx.check("the refused quote sends nothing", quiet(peer))
+        stack.callback(separate_pictures.scenes(ctx, s, peer, pool, execution, event, trigger, ack, expect, quiet).close)
+    upstream = separate_pictures.UPSTREAM
+    ctx.witness(upstream + "test_f3_text_picture_text_leaves_picture_alone",
+                "text, image, text leave as three messages", "the image message carries no caption")
+    ctx.witness(upstream + "test_f11_text_lines_split_as_usual_before_picture",
+                "text lines split as usual before the picture", "each line keeps its words, and the picture has none")
     return {"text_image_text": {"layout": layout(wire), "parts": [p["state"] for p in receipt["parts"]]
                                 + [p["state"] for p in after["parts"]], "replay_sent": 0},
             "quote_and_mention": layout(quoted), "image_only": layout(alone), "lines_then_image": layout(lines),
@@ -444,7 +467,7 @@ def images(s):
             "private_file": {"action": file["action"], "locator": private_receipt["parts"][0]["locator"]},
             "group_file": {"action": upload["action"], "file_id": "/core072-group-file"},
             "whole_batch_replay": {"children": 3, "sends_added": 0},
-            "file_caption_quote": kind(unquotable)}
+            "quote_from_elsewhere": kind(unquotable)}
 
 
 def disabled(s):
@@ -475,10 +498,10 @@ def disabled(s):
         _, _, execution = s.trigger(peer, "an ordinary line before the switch")
         peer.send(s.packet(OFF, user="201"))
         ctx.equal("a member who is not a superuser cannot switch the group off", replied(peer),
-                  "group control: denied")
+                  SWITCH_DENIED)
         ctx.equal("the refused switch leaves the group open", route(), [])
         peer.send(s.packet("/ai off", user="200"))
-        ctx.equal("the superuser's disable closes the group", replied(peer), "group control: disabled")
+        ctx.equal("the superuser's disable closes the group", replied(peer), switched_off("700"))
         ctx.equal("the group's one switch is off and pins no Bot", route(), [(None, 0)])
         late = s.packet("/game again", user="201")
         peer.send(late)
@@ -492,20 +515,23 @@ def disabled(s):
         s.intent(execution, "after-off", {"text": "关群后的新消息"})
         s.refuse("a new send to the closed group is refused", "social", "deliver", execution, "after-off", o.actor)
         ctx.check("nothing reaches the closed group's wire", quiet(peer))
+        ctx.witness("tests/unit/test_social_concurrency.py::"
+                    "test_explicit_group_send_does_not_require_autonomous_participation[False]",
+                    "a new send to the closed group is refused", "nothing reaches the closed group's wire")
         ctx.equal("the refused send never left its intent",
                   s.rows("SELECT state FROM operations WHERE namespace=? AND operation_id='after-off'", execution),
                   [("intent",)])
         peer.send(s.packet("/ai on", user="200"))
         probe = expect(peer, "get_group_member_info")
         ack(peer, probe, {"user_id": int(BOT), "group_id": 700})
-        ctx.equal("enable opens the group through recovery", replied(peer), "group recovery: enabled")
+        ctx.equal("enable opens the group through recovery", replied(peer), SWITCHED_ON)
         ctx.equal("the group's one switch is on again and still pins no Bot", route(), [(None, 1)])
         peer.send(s.packet("/game resume", user="201"))
         s.until(lambda: invoked() == ["/game start", "/game resume"])
-    return {"denied_member_switch": "group control: denied", "closed_by_superuser": True,
+    return {"denied_member_switch": SWITCH_DENIED, "closed_by_superuser": True,
             "closed_group": {"plugin_command_admitted": False, "plugin_invocations": 1, "new_send": "refused",
                              "wire_frames": 0},
-            "reopened": {"reply": "group recovery: enabled", "plugin_invocations": 2},
+            "reopened": {"reply": SWITCHED_ON, "plugin_invocations": 2},
             "short_aliases": {"off": "disabled", "on": "enabled"},
             "plugin_platform_spaces": {"status": "pending",
                                        "reason": "a gateway plugin's own Space has no enabled switch in the core"}}
@@ -799,7 +825,7 @@ def closed(s):
                 s.until(lambda: s.rows("SELECT state FROM host_command_events WHERE event=?", event) == [("queued",)])
                 peer.send(s.packet(OFF, group="703", user="200"))
                 ctx.equal("the superuser closes the group while a command waits", s.replied(peer),
-                          "group control: disabled")
+                          switched_off("703"))
             finally:
                 hold.unlink(missing_ok=True)
             settled = s.until(lambda: (r := s.rows("SELECT state FROM host_command_events WHERE event=?", event))
@@ -822,11 +848,11 @@ def closed(s):
                 s.until(lambda: s.rows("SELECT state FROM host_command_events WHERE event=?", event) == [("queued",)])
                 peer.send(s.packet(OFF, group="711", user="200"))
                 ctx.equal("the superuser closes the group while a command waits behind another", s.replied(peer),
-                          "group control: disabled")
+                          switched_off("711"))
                 peer.send(s.packet(ON, group="711", user="200"))
                 probe = expect(peer, "get_group_member_info")
                 ack(peer, probe, {"user_id": int(BOT), "group_id": 711})
-                ctx.equal("the superuser opens the group again at once", s.replied(peer), "group recovery: enabled")
+                ctx.equal("the superuser opens the group again at once", s.replied(peer), SWITCHED_ON)
             finally:
                 hold.unlink(missing_ok=True)
             settled = s.until(lambda: (r := s.rows("SELECT state FROM host_command_events WHERE event=?", event))
@@ -950,7 +976,7 @@ def spellings(s):
             ctx.equal("a send to the older spelling goes to group 708", wire["params"]["group_id"], 708)
             ctx.equal("that send is confirmed", [p["state"] for p in receipt["parts"]], ["confirmed"])
             peer.send(s.packet(OFF, group="708", user="200"))
-            ctx.equal("the superuser closes group 708", s.replied(peer), "group control: disabled")
+            ctx.equal("the superuser closes group 708", s.replied(peer), switched_off("708"))
             s.intent(execution, "after-708-off", {"text": "关群后"})
             s.refuse("a send to the closed group under its older spelling is refused", "social", "deliver", execution,
                      "after-708-off", o.actor)
@@ -1073,11 +1099,11 @@ def two_bots(s):
 
         ctx.equal("@B is answered by B before the switch", attempt("before the switch"), (True, ["confirmed"]))
         peer.send(s.packet(OFF, group="704", user="200"))
-        ctx.equal("the superuser closes the two-Bot group", s.replied(peer), "group control: disabled")
+        ctx.equal("the superuser closes the two-Bot group", s.replied(peer), switched_off("704"))
         peer.send(s.packet(ON, group="704", user="200"))
         probe = expect(peer, "get_group_member_info")
         ack(peer, probe, {"user_id": int(BOT), "group_id": 704})
-        ctx.equal("the superuser opens it again", s.replied(peer), "group recovery: enabled")
+        ctx.equal("the superuser opens it again", s.replied(peer), SWITCHED_ON)
         ctx.equal("@B is answered by B after the switch", attempt("after the switch"), (True, ["confirmed"]))
         ctx.equal("the switch pins no Bot to the configured group", s.route("704"), [(None, 1)])
     return {"answered_by_b": [a[0] for a in answers], "route_after": "unpinned"}
@@ -1105,7 +1131,7 @@ def notices(s):
         held = []
         while True:
             frame = peer.receive()
-            if frame["action"] == "send_group_msg" and frame["params"]["message"] == "group control: disabled":
+            if frame["action"] == "send_group_msg" and frame["params"]["message"] == switched_off("705"):
                 ack(peer, frame, {"message_id": 9500})
                 break
             held.append(frame)
@@ -1142,20 +1168,44 @@ def control_replay(s):
         peer = s.connect(s.key)
         stack.callback(peer.close)
         peer.send(s.packet(OFF, group="706", user="200"))
-        ctx.equal("the superuser closes the group", s.replied(peer), "group control: disabled")
+        ctx.equal("the superuser closes the group", s.replied(peer), switched_off("706"))
         on = s.packet(ON, group="706", user="200")
         peer.send(on)
         probe = expect(peer, "get_group_member_info")
         ack(peer, probe, {"user_id": int(BOT), "group_id": 706})
-        ctx.equal("the superuser opens it again", s.replied(peer), "group recovery: enabled")
+        ctx.equal("the superuser opens it again", s.replied(peer), SWITCHED_ON)
         peer.send(s.packet(ON, group="706", user="200", mid=on["message_id"]))
         ctx.equal("the same enable under its native message answers as before", s.replied(peer),
-                  "group recovery: enabled")
+                  SWITCH_REPEATED)
         peer.send(s.packet(OFF, group="706", user="200", mid=on["message_id"]))
         ctx.equal("a disable under the enable's native message is a conflict", s.replied(peer),
-                  "group control: conflict")
+                  SWITCH_CONFLICT)
         ctx.equal("the conflicting replay leaves the group open", s.route("706"), [(None, 1)])
-    return {"same_action": "group recovery: enabled", "other_action": "group control: conflict"}
+        # Another platform's gateway is no part of what the switch depends on, there or gone.
+        def relay():
+            return s.rows("SELECT online FROM host_installations WHERE plugin='relay' AND enabled")
+
+        def receipts():
+            return s.rows("SELECT count(*) FROM group_recovery_receipts WHERE native_group='706'")[0][0]
+
+        for gone in (False, True):
+            s.until(lambda: relay() == [(1,)])
+            peer.send(s.packet(OFF, group="706", user="200"))
+            ctx.equal("the superuser closes the group beside another platform", s.replied(peer), switched_off("706"))
+            before, on = receipts(), s.packet(ON, group="706", user="200")
+            peer.send(on)
+            probe = expect(peer, "get_group_member_info")
+            if gone:
+                s.op("host", "enable", "relay", "false")
+                s.until(lambda: not relay())
+            ack(peer, probe, {"user_id": int(BOT), "group_id": 706})
+            name = "a group opens by its own platform's connection alone: another platform's is " + ("gone" if gone else "there")
+            ctx.equal(name, (s.replied(peer), s.route("706"), receipts() - before, s.event(on["message_id"])),
+                      (SWITCHED_ON, [(None, 1)], 1, []))
+            ctx.witness("tests/unit/test_group_route_recovery.py::"
+                        "test_group_recovery_depends_only_on_its_actual_platform_connection[%s]" % gone, name)
+        s.op("host", "enable", "relay", "true")
+    return {"same_action": SWITCH_REPEATED, "other_action": SWITCH_CONFLICT}
 
 
 def restarted_notice(s):
@@ -1178,7 +1228,7 @@ def restarted_notice(s):
         peer.send(s.packet(ON, group="705", user="200"))
         probe = expect(peer, "get_group_member_info")
         ack(peer, probe, {"user_id": int(BOT), "group_id": 705})
-        ctx.equal("the superuser opens the notice group again", s.replied(peer), "group recovery: enabled")
+        ctx.equal("the superuser opens the notice group again", s.replied(peer), SWITCHED_ON)
         rpc = s.publish("acked-before-restart", group, "重启前已确认")
         notification = s.until(lambda: s.replies([rpc]))[rpc]["result"]["notification_id"]
         sent = expect(peer, "send_group_msg")
@@ -1186,7 +1236,7 @@ def restarted_notice(s):
         s.until(lambda: delivery(notification) == [("confirmed",)])
         peer.send(s.packet(OFF, group="705", user="200"))
         ctx.equal("the superuser closes the notice group before the restart", s.replied(peer),
-                  "group control: disabled")
+                  switched_off("705"))
     # The platform's receipt is committed and the delivery's own row is not, as if the process had
     # stopped between the two writes.
     with closing(sqlite3.connect(s.data / "core.sqlite")) as db:
@@ -1252,11 +1302,11 @@ def model(s):
                     o.finished(event)
                     ctx.equal("the file goes first as one file segment, then its caption",
                               [layout([file]), layout([caption])], [[["file"]], [["text"]]])
-                    data = result.get("data") or {}
-                    evidence["as_file"] = {"attachment_kind": data.get("attachment_kind"),
-                                           "texts": [p.get("delivered_text") for p in data.get("parts") or []]}
+                    evidence["as_file"] = {"artifact_id": result.get("artifact_id"), "words": "图片说明" in json.dumps(
+                        result, ensure_ascii=False), "parts": [(p["kind"], p["status"]) for p in result.get("parts") or []]}
                     ctx.equal("a PNG sent as a file reads back as a file and its caption", evidence["as_file"],
-                              {"attachment_kind": "file", "texts": ["", "图片说明"]})
+                              {"artifact_id": "pic-f", "words": False,
+                               "parts": [("file", "succeeded"), ("text", "succeeded")]})
 
                 def as_file_lines():
                     message = s.packet("send me the picture as a file with two lines", private=True)
@@ -1279,11 +1329,11 @@ def model(s):
                     o.finished(event)
                     ctx.equal("a file and two caption lines leave as three messages", layout(frames),
                               [["file"], ["text"], ["text"]])
-                    data = result.get("data") or {}
-                    evidence["as_file_lines"] = {"attachment_kind": data.get("attachment_kind"),
-                                                 "texts": [p.get("delivered_text") for p in data.get("parts") or []]}
+                    evidence["as_file_lines"] = {"artifact_id": result.get("artifact_id"),
+                                                 "parts": [(p["kind"], p["status"]) for p in result.get("parts") or []]}
                     ctx.equal("a file with a two-line caption reads back as a file and both lines",
-                              evidence["as_file_lines"], {"attachment_kind": "file", "texts": ["", "图片说明", "第二行"]})
+                              evidence["as_file_lines"], {"artifact_id": "pic-l", "parts": [
+                                  ("file", "succeeded"), ("text", "succeeded"), ("text", "succeeded")]})
 
                 def as_file_alone():
                     """r3 B8: a file with no caption line reads back as a file with its own receipt."""
@@ -1303,12 +1353,34 @@ def model(s):
                     reply(q, "done")
                     o.finished(event)
                     ctx.equal("a file with no caption leaves as one file message", layout([file]), [["file"]])
-                    data = result.get("data") or {}
-                    evidence["as_file_alone"] = {"attachment_kind": data.get("attachment_kind"),
-                                                 "parts": [(p.get("artifact_id"), p.get("delivered_text"))
-                                                           for p in data.get("parts") or []]}
+                    evidence["as_file_alone"] = {**result, "event_id": s.rows(
+                        "SELECT d.event FROM personal_deliveries d JOIN social_outbound a ON a.id=d.outbound"
+                        " WHERE a.namespace=?", execution) == [(result.get("event_id"),)]}
+                    evidence["as_file_alone"].pop("operation_id", None)
                     ctx.equal("a file with no caption reads back as a file with its own receipt",
-                              evidence["as_file_alone"], {"attachment_kind": "file", "parts": [("pic-z", "")]})
+                              evidence["as_file_alone"], {"status": "succeeded", "artifact_id": "pic-z", "event_id": True})
+
+                def named_text():
+                    """What the model is told of a text that mentions somebody: the words as sent, and whom they name."""
+                    message = s.packet("say my name", private=True)
+                    peer.send(message)
+                    _, q = o.wire(http)
+                    event = s.event(message["message_id"])[0][0]
+                    reply(q, calls=[call("named-text", "send", {"text": "@ Alice 收到 @{account:%s}" % MEMBER})])
+                    sent = expect(peer, "send_private_msg")
+                    ack(peer, sent, {"message_id": 8330})
+                    wire, q = o.wire(http)
+                    data = json.loads(next(m["content"] for m in wire["messages"]
+                                           if m.get("tool_call_id") == "named-text"))
+                    reply(q, "done")
+                    o.finished(event)
+                    account = o.user["account"]
+                    ctx.equal("the model reads whom its text mentioned, and which account it named is none here",
+                              (sent["params"]["message"][0], "delivered_text" in data, data.get("mentioned_accounts"),
+                               data.get("unresolved_mentions")),
+                              ({"type": "at", "data": {"qq": "200"}}, False,
+                               [{"account_id": account, "display_name": "Alice", "reference": "@{account:%s}" % account}],
+                               [{"text": "@{account:%s}" % MEMBER, "error": "account_unavailable"}]))
 
                 def inbound(source, occurred):
                     """A message from the relay's own room, accepted under the relay's own application."""
@@ -1526,7 +1598,7 @@ def model(s):
                               evidence["gateway"]["dispatched"],
                               [{"text": "selected result", "media": None}, {"text": None, "media": picture}])
 
-                steps(as_file, as_file_lines, as_file_alone, gateway, image_text, uploaded, legacy_plan,
+                steps(as_file, as_file_lines, as_file_alone, named_text, gateway, image_text, uploaded, legacy_plan,
                       legacy_picture)
     finally:
         # The sections after this one start from the configuration without QQ or Main.
@@ -1584,6 +1656,26 @@ def snowluma(s):
         ctx.equal("authenticated health endpoint", code, 200)
         return body
 
+    # Without a data directory, and beside a setting no server would start with.
+    def declared(provider):
+        done = subprocess.run([service.checked_argv()[0], "gateway", "doctor", "--provider", provider], capture_output=True,
+                              text=True, timeout=20, env={**s.env, "ONEBOT_ACCESS_TOKEN": key, "ASR_ENABLED": "neither"})
+        return done.returncode, done.stdout
+
+    code, printed = declared("snowluma")
+    contract = json.loads(printed) if code == 0 else {}
+    actions = {item["action"]: item for item in contract.pop("core_actions", ())}
+    ctx.equal("the gateway contract names the path, the actions the core relies on, and that nothing was asked",
+              (code, contract, sorted(actions), actions.get("get_image"), key in printed,
+               [word for word in ("access_token", "cookie", "qq_number") if word in printed.casefold()]),
+              (0, {"provider_id": "snowluma", "protocol": "onebot_v11", "reverse_ws_paths": [path],
+                   "contract_status": "declared", "live_probe": "not_run", "provider_private_actions": "not_guaranteed"},
+               ["get_forward_msg", "get_friend_msg_history", "get_group_member_info", "get_group_msg_history", "get_image",
+                "send_group_msg", "send_private_msg"],
+               {"action": "get_image", "effect": "read", "provider_capability": "media_fetch",
+                "required_parameters": ["file"]}, False, []))
+    for provider in ("telegram", "app", "acp"):
+        ctx.equal("no OneBot contract is declared for " + provider, declared(provider), (2, ""))
     (s.data / "yuki.toml").write_text(s.base, encoding="utf-8")
     with service.running(environment={**s.env, "ONEBOT_ACCESS_TOKEN": ""}):
         ctx.equal("an unconfigured lifecycle token is never accepted", read("Bearer " + key)[0], 401)
@@ -1610,8 +1702,13 @@ def snowluma(s):
             ctx.equal("missing, foreign and malformed bearer credentials fail", read(auth)[0], 401)
         offline = state()
         ctx.equal("the monitor starts offline", offline["connected"], False)
-        with closing(Peer(service.address, BOT, key, path=path)) as peer:
+        # Its close is on the wire and nobody has read it when the account itself connects.
+        stranger = Peer(service.address, BOT, None, path=path)
+        with closing(Peer(service.address, BOT, key, path=path)) as peer, closing(stranger):
             s.until(lambda: state()["good"])
+            ctx.equal("a refused socket that is still closing does not hold the account",
+                      (stranger.receive(), stranger.closure, state()["connected"]),
+                      (None, (1008, "Missing Authorization Header"), True))
             for secret, reason in ((None, "Missing Authorization Header"), ("wrong", "Authorization Header is invalid"),
                                    (key, "provider_conflict")):
                 with closing(Peer(service.address, BOT, secret, path=path + "/")) as duplicate:
@@ -1642,6 +1739,8 @@ def snowluma(s):
         s.until(lambda: not state()["connected"])
         with closing(Peer(service.address, BOT, key, path=path + "/")) as peer:
             s.until(lambda: state()["online"])
+            ctx.equal("the account connects again when its first connection is gone, by the path with a slash",
+                      state()["connected"], True)
             target = s.packet("missed while reconnecting", private=True)
             target["time"] = packet["time"]
             old = s.packet("beyond maximum replay age", private=True)
@@ -1659,6 +1758,21 @@ def snowluma(s):
             ctx.equal("history respects age, original identity and replay deduplication",
                       [len(s.event(p["message_id"])) for p in (packet, target, old)], [1, 1, 0])
         s.until(lambda: not state()["connected"])
+        upstream = "tests/integration/test_onebot_reverse_ws_auth.py::"
+        ctx.witness(upstream + "test_unauthenticated_socket_is_refused_for_the_token_not_the_online_account",
+                    "a rejected socket receives a close", "authentication precedes duplicate-account checks")
+        ctx.witness(upstream + "test_closing_unauthenticated_socket_does_not_hold_the_account",
+                    "a refused socket that is still closing does not hold the account")
+        doctor, named = "tests/unit/test_gateway_providers.py::test_", (
+            "the gateway contract names the path, the actions the core relies on, and that nothing was asked")
+        ctx.witness(doctor + "builtin_provider_doctor_freezes_the_core_onebot_contract", named)
+        ctx.witness(doctor + "gateway_doctor_does_not_require_runtime_settings", named)
+        for provider in ("telegram", "app", "acp"):
+            ctx.witness(doctor + "onebot_doctor_declares_only_the_onebot_provider[%s]" % provider,
+                        "no OneBot contract is declared for " + provider)
+        ctx.witness("tests/unit/test_gateway_providers.py::test_snowluma_registers_dedicated_websocket_routes",
+                    "a refused socket that is still closing does not hold the account",
+                    "the account connects again when its first connection is gone, by the path with a slash")
         return {"initial": offline, "live": live, "busy": busy, "closed": state(), "conflict": "provider_conflict",
                 "catchup": target["message_id"]}
 
@@ -1667,29 +1781,59 @@ def run(ctx):
     s = Scene(ctx)
     source = review(ctx)
     ctx.write("domain-source-review.json", source)
+    # Each fail condition and each review finding runs on its own groups; a red run reports every
+    # section's first failure. These share one owner and one store, so they run one after another. The model
+    # section runs first, before other sections leave messages waiting for Main.
+    shared = (("B10-B11", model, "model-send-receipts.json"),
+              (2, namespace, "qq-native-namespace.json"), (3, images, "image-part-effects.json"),
+              (4, disabled, "disabled-group-denials.json"), (1, credentials, "credential-switch-races.json"),
+              ("B3", keyfile, "key-file-writes.json"), ("B4", rotations, "rotate-identities.json"),
+              ("B5", bare, "bare-group-spaces.json"), ("B6", closed, "closed-group-commands.json"),
+              ("B7", two_bots, "two-bot-group-switch.json"), ("B8", notices, "closed-group-notifications.json"),
+              ("closed", lambda s: closed_group.scenes(s, space, NAMESPACE, expect, ack, quiet), "closed-group-calls.json"),
+              ("B9", control_replay, "group-control-replays.json"),
+              ("r2-B3", restarted_notice, "restarted-group-notification.json"),
+              ("r3-B2-B4", spellings, "group-spellings.json"), ("r3-rows", older_rows, "older-group-rows.json"),
+              ("snowluma", snowluma, "snowluma-lifecycle.json"), ("deployment", lifecycle, "snowluma-deployment.json"))
+    # Each of these has its own data directory, owner process, loopback port, peers and recorder, and changes no
+    # state of this process, so they run beside the ones above and one another.
+    apart = (("recovery", group_recovery.scenes, "group-recovery.json"),
+             ("takeover", route_takeover.scenes, "route-takeover.json"),
+             ("delivery", social_delivery.scenes, "social-delivery.json"),
+             ("views", message_views.scenes, "message-view-counts.json"),
+             ("names", group_names.messages, "group-names.json"),
+             ("window", reconnection.windows, "history-windows.json"),
+             ("boundaries", reconnection.boundaries, "history-boundaries.json"),
+             ("adoption", adopted_bot.scenes, "adopted-bot.json"),
+             ("called", adopted_bot.called, "called-by-name.json"),
+             ("alone", without_participation.scenes, "without-participation.json"),
+             ("limits", adopted_bot.limits, "deployment-limits.json"),
+             ("conversation", conversation_settings.scenes, "conversation-settings.json"),
+             ("tools", tool_settings.scenes, "tool-settings.json"),
+             ("drawing", lambda ctx: drawing.delivery(ctx, ack, expect), "drawing-delivery.json"),
+             ("stickers", sticker_recovery.scenes, "sticker-delivery.json"),
+             ("platform-stickers", sticker_platforms.scenes, "platform-stickers.json"),
+             ("described-stickers", sticker_descriptions.scenes, "described-stickers.json"),
+             ("plugin-vision", plugin_vision.scenes, "plugin-vision.json"),
+             ("media-rounds", media_rounds.scenes, "media-rounds.json"))
+
+    def ran(section, on):
+        try:
+            return section(on), None
+        except Exception as error:
+            return None, error
+
     evidence = {}
     failures = []
-    # Each fail condition and each review finding runs on its own groups; a red run reports every
-    # section's first failure. The model section runs first, before other sections leave messages
-    # waiting for Main.
-    for name, section, artifact in (("B10-B11", model, "model-send-receipts.json"),
-                                    (2, namespace, "qq-native-namespace.json"), (3, images, "image-part-effects.json"),
-                                    (4, disabled, "disabled-group-denials.json"),
-                                    (1, credentials, "credential-switch-races.json"),
-                                    ("B3", keyfile, "key-file-writes.json"), ("B4", rotations, "rotate-identities.json"),
-                                    ("B5", bare, "bare-group-spaces.json"), ("B6", closed, "closed-group-commands.json"),
-                                    ("B7", two_bots, "two-bot-group-switch.json"),
-                                    ("B8", notices, "closed-group-notifications.json"),
-                                    ("B9", control_replay, "group-control-replays.json"),
-                                    ("r2-B3", restarted_notice, "restarted-group-notification.json"),
-                                    ("r3-B2-B4", spellings, "group-spellings.json"),
-                                    ("r3-rows", older_rows, "older-group-rows.json"),
-                                    ("snowluma", snowluma, "snowluma-lifecycle.json"),
-                                    ("deployment", lifecycle, "snowluma-deployment.json")):
-        try:
-            evidence[artifact] = section(s)
-            ctx.write(artifact, evidence[artifact])
-        except Exception as error:
+    with ThreadPoolExecutor(4) as pool:
+        in_turn = pool.submit(lambda: [ran(section, s) for _, section, _ in shared])
+        beside = [pool.submit(ran, section, ctx) for _, section, _ in apart]
+        outcomes = in_turn.result() + [one.result() for one in beside]
+    for (name, _, artifact), (found, error) in zip(shared + apart, outcomes, strict=True):
+        if error is None:
+            evidence[artifact] = found
+            ctx.write(artifact, found)
+        else:
             failures.append(f"fail {name}: {type(error).__name__}: {error}")
     if failures:
         ctx.write("section-failures.json", failures)

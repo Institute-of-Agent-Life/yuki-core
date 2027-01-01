@@ -8,6 +8,7 @@ use crate::{
     Result,
     runtime::effects,
     store::{Mutation, Store},
+    tools::contract::Refusal,
 };
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -78,6 +79,23 @@ async fn fact(conn: &mut SqliteConnection, number: i64) -> Result<String> {
             .await?,
     )
 }
+/// The fact a read names, if it is current and this reader may read it. One that does not exist, was
+/// withdrawn, has expired or is out of reach is refused alike, by upstream's code.
+async fn readable(conn: &mut SqliteConnection, r: &Reader, number: i64) -> Result<String> {
+    let id: Option<String> = sqlx::query_scalar("SELECT id FROM retrieval_documents WHERE number=? AND (valid_until IS NULL OR julianday(valid_until)>julianday('now')) AND (? OR scope_type<>'self')")
+        .bind(number)
+        .bind(crate::settings::get().reflection.self_memory)
+        .fetch_optional(&mut *conn)
+        .await?;
+    if let Some(id) = id
+        && !super::scope::visible(conn, r, Some(&id), "", 1)
+            .await?
+            .is_empty()
+    {
+        return Ok(id);
+    }
+    Err(Refusal::new("memory_not_found", "没有这条记忆，或你无权读取它").into())
+}
 pub(super) async fn original_event(
     conn: &mut SqliteConnection,
     exec: &str,
@@ -88,6 +106,13 @@ pub(super) async fn original_event(
         .bind(exec)
         .fetch_one(&mut *conn)
         .await?;
+    // A notice is nobody's statement, and what its turn read is none of its recipient's either.
+    if crate::runtime::acting::recipient(conn, exec)
+        .await?
+        .is_some()
+    {
+        return Err("untrusted_evidence_event".into());
+    }
     if let Some(n) = evidence.tool {
         // A turn a message started cites that message; a SELF turn cites what its own tools
         // returned (upstream unsupported_evidence_reference).
@@ -316,7 +341,10 @@ async fn save(
         matches!(s.about, About::Person(_)) && requested(conn, r, exec, s.user_requested).await?;
     commit(conn, r, exec, op, &edit, explicit).await
 }
-async fn commit(
+fn worded(source: &Source) -> bool {
+    matches!(source, Source::Event { quote, .. } if !quote.trim().is_empty())
+}
+pub(super) async fn commit(
     conn: &mut SqliteConnection,
     r: &Reader,
     exec: &str,
@@ -324,6 +352,9 @@ async fn commit(
     edit: &Edit,
     explicit: bool,
 ) -> Result<Value> {
+    let last: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM memory_evidence")
+        .fetch_one(&mut *conn)
+        .await?;
     let mut receipt = facts::edit(conn, r, exec, &r.actor, op, edit, false).await?;
     let id = receipt["fact"].as_str().ok_or("fact receipt missing")?;
     // A correction changes the current basis without rewriting the author's past evidence.
@@ -335,12 +366,11 @@ async fn commit(
         .bind(id)
         .execute(&mut *conn)
         .await?;
-        if matches!(edit, Edit::Add { .. }) {
-            sqlx::query("UPDATE memory_evidence SET attribution='explicit' WHERE fact=?")
-                .bind(id)
-                .execute(&mut *conn)
-                .await?;
-        }
+        sqlx::query("UPDATE memory_evidence SET attribution='explicit' WHERE fact=? AND id>?")
+            .bind(id)
+            .bind(last)
+            .execute(&mut *conn)
+            .await?;
     } else if matches!(edit, Edit::Correct { .. }) {
         sqlx::query("DELETE FROM memory_attributions WHERE fact=? AND authority='explicit' AND supersedes IS NULL")
             .bind(id)
@@ -364,22 +394,20 @@ async fn act(
 ) -> Result<Value> {
     let (number, edit) = match change {
         Request::Read(number) => {
-            let id = fact(conn, *number).await?;
+            let id = readable(conn, r, *number).await?;
             let value = facts::read(conn, r, Some(&id), "", 1, false, false).await?;
-            let mut row = value["items"][0].clone();
+            let row = &value["items"][0];
             sqlx::query("INSERT INTO memory_paid_reads VALUES(?,?,?,?) ON CONFLICT(execution,fact) DO UPDATE SET revision=excluded.revision,proof=excluded.proof").bind(exec).bind(&id).bind(row["revision"].as_i64()).bind(row["proof"].as_str()).execute(&mut *conn).await?;
             bind_sources(conn, exec, &id).await?;
-            // The proof stays with the paid read; the model sees the excerpts this chat may show and a count
-            // of the rest, never a row's ID, author or text beyond that (#692).
-            let fields = row.as_object_mut().ok_or("fact read without a row")?;
-            fields.remove("proof");
-            fields.remove("readable_evidence");
+            // The proof stays with the paid read; the model sees the row a search shows, with the excerpts
+            // this chat may show and a count of the rest, never a row's ID, author or text beyond that (#692).
+            let mut memory = super::search_tool::memory(conn, &id).await?;
             let (shown, hidden) = shown_evidence(conn, r, &id).await?;
-            row["evidence"] = json!(shown);
+            memory["evidence"] = json!(shown);
             if hidden > 0 {
-                row["evidence_hidden"] = json!(hidden);
+                memory["evidence_hidden"] = json!(hidden);
             }
-            return Ok(row);
+            return Ok(json!({"memories":[memory]}));
         }
         Request::Save(s) => return save(conn, r, exec, op, s).await,
         Request::Correct { fact, .. } | Request::Invalidate { fact } => (*fact, change),
@@ -403,10 +431,12 @@ async fn act(
             body: content.clone(),
             confidence: None,
             metadata: Some(super::metadata::Patch::default()),
-            evidence: if evidence.given() {
-                vec![original_event(conn, exec, op, evidence).await?]
-            } else {
-                vec![]
+            // Omitted evidence is the current message, as for a new memory; a turn with no message
+            // of its own, or one without words, corrects without adding any.
+            evidence: match original_event(conn, exec, op, evidence).await {
+                Ok(source) if evidence.given() || worded(&source) => vec![source],
+                Err(e) if evidence.given() => return Err(e),
+                _ => vec![],
             },
         },
         _ => Edit::Retract {
@@ -481,10 +511,12 @@ async fn shown_evidence(
     id: &str,
 ) -> Result<(Vec<Value>, i64)> {
     let readable = super::evidence::readable(conn, r, &r.actor, id, false).await?;
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_evidence WHERE fact=?")
-        .bind(id)
-        .fetch_one(&mut *conn)
-        .await?;
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memory_evidence WHERE fact=? AND quote IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_one(&mut *conn)
+    .await?;
     // A private chat's counterpart as recorded: a row is judged by whom it belonged to when written, so a
     // merge since shows no one the chat another person had then.
     const PLACE: &str = "SELECT n.scope,n.space,s.original_person FROM entries n LEFT JOIN assignments s ON s.id=n.actor_stage WHERE n.id=?";
@@ -574,7 +606,11 @@ pub async fn apply(
             sqlx::query("ROLLBACK TO memory_tool")
                 .execute(&mut *conn)
                 .await?;
-            ("failed", json!({"error":e.to_string()}))
+            let out = match e.downcast_ref::<Refusal>() {
+                Some(refusal) => json!({"error":refusal.error,"message":refusal.message}),
+                None => json!({"error":e.to_string()}),
+            };
+            ("failed", out)
         }
     };
     sqlx::query("RELEASE memory_tool")

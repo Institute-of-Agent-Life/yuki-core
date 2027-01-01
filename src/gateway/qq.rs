@@ -1,14 +1,24 @@
 mod actions;
 pub use actions::NotEnqueued;
+pub(crate) use forward::Node;
+pub(crate) use snowluma::PATH as SNOWLUMA_PATH;
 mod activity;
+mod adopt;
+mod card;
 mod credentials;
+mod early;
+mod forward;
 mod frame;
+mod joining;
 pub(crate) fn native_id(v: &serde_json::Value) -> Option<String> {
     frame::id(v)
 }
 mod projection;
+mod quote;
 mod recovery;
 mod snowluma;
+mod stages;
+mod takeover;
 
 use crate::{Result, store::Store};
 use axum::{
@@ -23,6 +33,7 @@ use axum::{
 };
 use clap::Subcommand;
 use credentials::{Admission, Credentials};
+use early::{Early, Missed};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -30,7 +41,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -153,7 +164,12 @@ pub enum Action {
 }
 
 #[derive(Clone)]
-pub struct Hub(Option<Arc<Inner>>);
+pub struct Hub(Arc<Gateway>);
+/// The QQ gateway, set at the start, or later when a deployment without `[qq]` adopts its Bot.
+struct Gateway {
+    inner: OnceLock<Arc<Inner>>,
+    adoption: Option<adopt::Adoption>,
+}
 struct Inner {
     monitor: snowluma::Monitor,
     reply: crate::social::split::Limits,
@@ -162,9 +178,21 @@ struct Inner {
     designated: String,
     groups: HashMap<String, GroupPolicy>,
     bots: HashMap<String, Bot>,
+    /// The assignment each Bot speaks as now.
+    stages: Mutex<HashMap<String, String>>,
+    /// Held while the connections are written down, so the last to write says how things are.
+    publishing: tokio::sync::Mutex<()>,
     credentials: Credentials,
     shared: Option<Shared>,
+    /// The Bot came from the database, not from `[qq]`.
+    adopted: bool,
     topology: tokio::sync::RwLock<()>,
+    /// One change of who answers a group at a time.
+    routing: tokio::sync::Mutex<()>,
+    /// Goes up by one when a takeover begins to be written, and by one when it has been.
+    takeovers: AtomicU64,
+    /// The commands that were answered with the way to open their group, for a while.
+    hinted: Mutex<HashMap<String, std::time::Instant>>,
     active: Mutex<HashMap<String, Peer>>,
     /// Connections a verified key switch replaced, by session: each settles only its own
     /// in-flight receipts until it closes or drains, and none of its events is accepted.
@@ -187,15 +215,42 @@ struct Peer {
     generation: u64,
     tx: mpsc::Sender<String>,
     cancel: watch::Sender<Phase>,
-    echoes: HashSet<String>,
+    /// Typing statuses told, each with who waits for its answer.
+    echoes: HashMap<String, tokio::sync::oneshot::Sender<Value>>,
     probes: HashMap<String, tokio::sync::oneshot::Sender<Value>>,
     matched: u64,
-    leases: HashMap<String, activity::Leases>,
+    leases: HashMap<String, activity::Lease>,
 }
 
 impl Hub {
+    fn inner(&self) -> Option<&Arc<Inner>> {
+        self.0.inner.get()
+    }
+    /// Whether a Bot of QQ is connected. None where QQ is not started.
+    pub(crate) fn healthy(&self) -> Option<bool> {
+        self.inner().map(|_| self.connected())
+    }
+    /// The assignments of the connected Bots.
+    pub(crate) fn stages(&self) -> Vec<String> {
+        let Some(inner) = self.inner() else {
+            return Vec::new();
+        };
+        let bots: Vec<String> = inner.active.lock().unwrap().keys().cloned().collect();
+        bots.iter().map(|bot| inner.stage(bot)).collect()
+    }
+    /// How QQ is. None when nothing was connected yet and nothing here says that something will be.
+    pub(crate) fn health(&self) -> Option<super::health::Owner> {
+        self.inner()
+            .and_then(|inner| inner.monitor.health(inner))
+            .or_else(|| {
+                snowluma::configured().then(|| super::health::Owner {
+                    enabled: true,
+                    ..Default::default()
+                })
+            })
+    }
     pub(crate) fn connected(&self) -> bool {
-        self.0.as_ref().is_some_and(|inner| {
+        self.inner().is_some_and(|inner| {
             inner
                 .active
                 .lock()
@@ -205,12 +260,116 @@ impl Hub {
         })
     }
     pub async fn new(store: Store, config: Option<Config>, data: &Path) -> Result<Self> {
-        let Some(config) = config else {
+        let mut adoption = None;
+        let (config, adopted) = match config {
+            Some(config) => (Some(config), false),
+            None if crate::settings::get().qq.adopts() => match adopt::known(&store).await? {
+                adopt::Known::One(config) => (Some(*config), true),
+                adopt::Known::Nobody => {
+                    adoption = Some(adopt::Adoption::new(store.clone(), data.to_owned()));
+                    (None, true)
+                }
+                adopt::Known::Unclear(reason) => {
+                    eprintln!(
+                        "{}",
+                        json!({"notice":format!("QQ is not started: {reason}")})
+                    );
+                    (None, false)
+                }
+            },
+            None => (None, false),
+        };
+        let inner = OnceLock::new();
+        if let Some(config) = config {
+            let built = Arc::new(Inner::build(store, config, data, adopted).await?);
+            if adopted {
+                stages::follow(&built);
+            }
+            let _ = inner.set(built);
+        } else {
             store
                 .write(crate::store::Mutation::ParticipationQq(vec![], vec![]))
                 .await?;
-            return Ok(Self(None));
-        };
+            store
+                .write(crate::store::Mutation::QqConnections(vec![]))
+                .await?;
+        }
+        Ok(Self(Arc::new(Gateway { inner, adoption })))
+    }
+    pub fn shutdown(&self) {
+        if let Some(inner) = self.inner() {
+            let active = inner.active.lock().unwrap();
+            let retired = inner.retired.lock().unwrap();
+            for peer in active.values().chain(retired.values()) {
+                let _ = peer.cancel.send(Phase::Closed);
+            }
+        }
+    }
+
+    pub fn router(&self) -> Router {
+        let router = snowluma::routes(self.clone());
+        if self.inner().is_none() {
+            return router;
+        }
+        router.merge(
+            Router::new()
+                .route("/onebot/{bot}", get(upgrade))
+                .with_state(self.clone()),
+        )
+    }
+    pub async fn operator(&self, action: Action) -> Result<Value> {
+        let inner = self.inner().ok_or("QQ not configured")?;
+        match action {
+            Action::Status { bot } => {
+                let mut status = {
+                    let active = inner.active.lock().unwrap();
+                    let peer = active.get(&bot);
+                    json!({"online":peer.is_some(),"matched_echoes":peer.map(|p|p.matched).unwrap_or(0)})
+                };
+                if let (Some(fields), Some(keys)) = (
+                    status.as_object_mut(),
+                    inner
+                        .credentials
+                        .status(&bot)
+                        .and_then(|v| v.as_object().cloned()),
+                ) {
+                    fields.extend(keys);
+                }
+                Ok(status)
+            }
+            Action::Route { event } => {
+                let target: Option<String> = sqlx::query_scalar(
+                    "SELECT json_extract(envelope,'$.reply_bot') FROM events WHERE id=?",
+                )
+                .bind(event)
+                .fetch_one(inner.store.readers())
+                .await?;
+                let active = inner.active.lock().unwrap();
+                Ok(
+                    json!({"bot":target,"online":target.as_ref().is_some_and(|id|active.contains_key(id))}),
+                )
+            }
+            Action::Typing {
+                event,
+                lease,
+                begin,
+            } => activity::change(inner, event, lease, begin, None).await,
+            Action::Rotate { bot, file } => inner.credentials.stage(&bot, &file),
+        }
+    }
+}
+
+impl Inner {
+    async fn build(store: Store, mut config: Config, data: &Path, adopted: bool) -> Result<Self> {
+        // A Bot is keyed by its number in the spelling its account has.
+        for number in config
+            .bots
+            .iter_mut()
+            .map(|bot| &mut bot.self_id)
+            .chain([&mut config.designated_ingress])
+        {
+            *number = crate::identity::native("qq", number).to_owned();
+        }
         if config.reply.max_qq_message_chars == 0 || config.reply.hard_max_messages == 0 {
             return Err("QQ split limits must be positive".into());
         }
@@ -246,112 +405,49 @@ impl Hub {
             groups: configured,
             ..config
         };
-        let receivers = bots.values().map(|bot| bot.stage.clone()).collect();
-        let groups = config
-            .groups
-            .iter()
-            .map(|(group, policy)| {
-                (
-                    config.namespace.clone(),
-                    group.clone(),
-                    bots[&config.designated_ingress].stage.clone(),
-                    !matches!(policy, GroupPolicy::Paused),
-                )
-            })
-            .collect();
-        store
-            .write(crate::store::Mutation::ParticipationQq(receivers, groups))
-            .await?;
-        for (group, policy) in &config.groups {
-            if matches!(policy, GroupPolicy::Paused) {
-                store
-                    .write(crate::store::Mutation::SeedPausedGroup(
-                        config.namespace.clone(),
-                        group.clone(),
-                        bots[&config.designated_ingress].stage.clone(),
-                    ))
-                    .await?;
-            }
-        }
         let first: i64 = sqlx::query_scalar("SELECT abs(random() % 4611686018427387904)+1")
             .fetch_one(store.readers())
             .await?;
-        Ok(Self(Some(Arc::new(Inner {
-            monitor: snowluma::Monitor::new()?,
+        let inner = Self {
+            monitor: snowluma::Monitor::new(),
             reply: config.reply,
             store,
             namespace: config.namespace,
             designated: config.designated_ingress,
             groups: config.groups,
+            stages: Mutex::new(
+                bots.iter()
+                    .map(|(id, bot)| (id.clone(), bot.stage.clone()))
+                    .collect(),
+            ),
+            publishing: tokio::sync::Mutex::new(()),
             bots,
             credentials,
             shared,
+            adopted,
             topology: tokio::sync::RwLock::new(()),
+            routing: tokio::sync::Mutex::new(()),
+            takeovers: AtomicU64::new(0),
+            hinted: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
             retired: Mutex::new(HashMap::new()),
             next: AtomicU64::new(first as u64),
-        }))))
-    }
-    pub fn shutdown(&self) {
-        if let Some(inner) = &self.0 {
-            let active = inner.active.lock().unwrap();
-            let retired = inner.retired.lock().unwrap();
-            for peer in active.values().chain(retired.values()) {
-                let _ = peer.cancel.send(Phase::Closed);
+        };
+        inner.store.write(inner.participation()).await?;
+        inner.publish().await?;
+        for (group, policy) in &inner.groups {
+            if matches!(policy, GroupPolicy::Paused) {
+                inner
+                    .store
+                    .write(crate::store::Mutation::SeedPausedGroup(
+                        inner.namespace.clone(),
+                        group.clone(),
+                        inner.stage(&inner.designated),
+                    ))
+                    .await?;
             }
         }
-    }
-
-    pub fn router(&self) -> Router {
-        let router = snowluma::routes(self.clone());
-        if self.0.is_none() {
-            return router;
-        }
-        router.merge(
-            Router::new()
-                .route("/onebot/{bot}", get(upgrade))
-                .with_state(self.clone()),
-        )
-    }
-    pub async fn operator(&self, action: Action) -> Result<Value> {
-        let inner = self.0.as_ref().ok_or("QQ not configured")?;
-        match action {
-            Action::Status { bot } => {
-                let mut status = {
-                    let active = inner.active.lock().unwrap();
-                    let peer = active.get(&bot);
-                    json!({"online":peer.is_some(),"matched_echoes":peer.map(|p|p.matched).unwrap_or(0)})
-                };
-                if let (Some(fields), Some(keys)) = (
-                    status.as_object_mut(),
-                    inner
-                        .credentials
-                        .status(&bot)
-                        .and_then(|v| v.as_object().cloned()),
-                ) {
-                    fields.extend(keys);
-                }
-                Ok(status)
-            }
-            Action::Route { event } => {
-                let target: Option<String> = sqlx::query_scalar(
-                    "SELECT json_extract(envelope,'$.reply_bot') FROM events WHERE id=?",
-                )
-                .bind(event)
-                .fetch_one(inner.store.readers())
-                .await?;
-                let active = inner.active.lock().unwrap();
-                Ok(
-                    json!({"bot":target,"online":target.as_ref().is_some_and(|id|active.contains_key(id))}),
-                )
-            }
-            Action::Typing {
-                event,
-                lease,
-                begin,
-            } => activity::change(inner, event, lease, begin).await,
-            Action::Rotate { bot, file } => inner.credentials.stage(&bot, &file),
-        }
+        Ok(inner)
     }
 }
 
@@ -361,9 +457,10 @@ async fn upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let Some(inner) = hub.0 else {
+    let Some(inner) = hub.inner().cloned() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let bot = crate::identity::native("qq", &bot).to_owned();
     if !inner.bots.contains_key(&bot) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -373,7 +470,7 @@ async fn upgrade(
         .and_then(|h| h.strip_prefix("Bearer "))
         .map_or(Admission::Refused, |key| inner.credentials.admit(&bot, key));
     if matches!(admission, Admission::Refused)
-        || headers.get("x-self-id").and_then(|v| v.to_str().ok()) != Some(&bot)
+        || claimed(&headers).as_ref() != Some(&bot)
         || headers.get("x-client-role").and_then(|v| v.to_str().ok()) != Some("Universal")
     {
         return StatusCode::FORBIDDEN.into_response();
@@ -384,15 +481,27 @@ async fn upgrade(
         .on_upgrade(move |socket| admitted(inner, bot, socket, admission, deadline))
 }
 
-/// A connection with a staged key first proves it is the Bot; nothing it sends before that counts.
-async fn identity(bot: &str, session: u64, socket: &mut WebSocket) -> Result<bool> {
+/// The account number a connection says it is, which proves nothing.
+fn claimed(headers: &HeaderMap) -> Option<String> {
+    let name = headers.get("x-self-id")?.to_str().ok()?;
+    frame::user(&Value::String(name.to_owned()))
+}
+
+/// Ask the account a connection is signed in to, which must be the Bot. The events that come
+/// before the answer are kept in `held`; they count only once the answer is right.
+async fn identity(
+    bot: &str,
+    session: u64,
+    socket: &mut WebSocket,
+    held: &mut Early,
+) -> Result<bool> {
     let echo = format!("identity-{session}");
     let ask = json!({"action":"get_login_info","params":{},"echo":echo});
     socket.send(Message::Text(ask.to_string().into())).await?;
-    login(bot, &echo, socket).await
+    login(bot, &echo, socket, held).await
 }
 
-async fn login(bot: &str, echo: &str, socket: &mut WebSocket) -> Result<bool> {
+async fn login(bot: &str, echo: &str, socket: &mut WebSocket, held: &mut Early) -> Result<bool> {
     loop {
         match socket.recv().await {
             Some(Ok(Message::Text(raw))) => {
@@ -400,12 +509,40 @@ async fn login(bot: &str, echo: &str, socket: &mut WebSocket) -> Result<bool> {
                 if packet["echo"] == echo {
                     return Ok(packet["status"] == "ok"
                         && packet["retcode"] == 0
-                        && frame::id(&packet["data"]["user_id"]).as_deref() == Some(bot));
+                        && frame::user(&packet["data"]["user_id"]).as_deref() == Some(bot));
+                }
+                if !held.keep(raw) {
+                    return Err("too much came before the account was proven".into());
                 }
             }
             Some(Ok(Message::Ping(bytes))) => socket.send(Message::Pong(bytes)).await?,
             Some(Ok(_)) => {}
             _ => return Err("connection closed before its identity".into()),
+        }
+    }
+}
+
+/// Whether the account a connection is signed in to is the Bot, or the reason it is refused.
+/// What came before an answer that never came is fetched later.
+async fn proved(
+    missed: &Missed,
+    bot: &str,
+    session: u64,
+    socket: &mut WebSocket,
+    held: &mut Early,
+    deadline: tokio::time::Instant,
+) -> std::result::Result<(), &'static str> {
+    // The deadline bounds the question's write as much as the answer's read.
+    match tokio::time::timeout_at(deadline, identity(bot, session, socket, held)).await {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err("identity_mismatch"),
+        _ => {
+            missed.note(bot, &held.messages, snowluma::now());
+            Err(if held.full {
+                "identity_backlog"
+            } else {
+                "identity_unverified"
+            })
         }
     }
 }
@@ -425,18 +562,25 @@ async fn admitted(
     deadline: tokio::time::Instant,
 ) {
     let session = inner.next.fetch_add(1, Ordering::Relaxed);
+    let mut held = Early::new();
+    let missed = &inner.monitor.missed;
     let join = match admission {
-        Admission::Current(generation) => Join::Current(generation),
+        Admission::Current(generation) => {
+            // Nobody named this Bot: only its own word says which account it is.
+            if inner.adopted
+                && let Err(reason) =
+                    proved(missed, &bot, session, &mut socket, &mut held, deadline).await
+            {
+                return snowluma::refuse(socket, reason).await;
+            }
+            Join::Current(generation)
+        }
         Admission::Candidate(rotate) => {
-            // The deadline bounds the question's write as much as the answer's read.
-            let proved =
-                tokio::time::timeout_at(deadline, identity(&bot, session, &mut socket)).await;
-            let refused = match proved {
-                Ok(Ok(true)) => None,
-                Ok(Ok(false)) => Some("identity_mismatch"),
-                _ => Some("identity_unverified"),
-            };
-            if let Some(reason) = refused {
+            // The Bot is still served by its other connection, so what comes early is dropped.
+            held = Early::unkept();
+            if let Err(reason) =
+                proved(missed, &bot, session, &mut socket, &mut held, deadline).await
+            {
                 inner.credentials.refuse(&bot, rotate, reason);
                 let _ = tokio::time::timeout_at(deadline, socket.send(Message::Close(None))).await;
                 return;
@@ -445,7 +589,7 @@ async fn admitted(
         }
         Admission::Refused => return,
     };
-    connection(inner, bot, socket, session, join).await
+    connection(inner, bot, socket, held.messages, (session, join)).await
 }
 
 /// Answer the waiter of a response on its own connection, live or draining.
@@ -459,8 +603,9 @@ fn answered(inner: &Inner, bot: &str, session: u64, echo: &str, packet: Value) {
     if let Some(peer) = peer {
         if let Some(probe) = peer.probes.remove(echo) {
             let _ = probe.send(packet);
-        } else if peer.echoes.remove(echo) {
+        } else if let Some(waiter) = peer.echoes.remove(echo) {
             peer.matched += 1;
+            let _ = waiter.send(packet);
         }
     }
 }
@@ -482,8 +627,8 @@ async fn connection(
     inner: Arc<Inner>,
     bot: String,
     mut socket: WebSocket,
-    session: u64,
-    join: Join,
+    held: Vec<Message>,
+    (session, join): (u64, Join),
 ) {
     use futures_util::{SinkExt, StreamExt};
     let (tx, outgoing) = mpsc::channel(32);
@@ -492,6 +637,17 @@ async fn connection(
     let snow = matches!(join, Join::Snow(_));
     let registered = {
         let mut active = inner.active.lock().unwrap();
+        // One that is silent past its heartbeat's deadline has no place left to defend.
+        if matches!(&join, Join::Snow(generation) | Join::Current(generation)
+            if *generation == inner.credentials.generation(&bot))
+            && active
+                .get(&bot)
+                .is_some_and(|p| p.health.silent(inner.adopted))
+            && let Some(old) = active.remove(&bot)
+        {
+            inner.monitor.lost(&bot, &old.health);
+            let _ = old.cancel.send(Phase::Closed);
+        }
         let generation = match join {
             // A connection admitted under a key the Bot has since left never displaces a newer one.
             Join::Snow(generation) => (generation == inner.credentials.generation(&bot)
@@ -513,7 +669,7 @@ async fn connection(
                 generation,
                 tx,
                 cancel,
-                echoes: HashSet::new(),
+                echoes: HashMap::new(),
                 probes: HashMap::new(),
                 matched: 0,
                 leases: HashMap::new(),
@@ -535,6 +691,8 @@ async fn connection(
     drop(registering);
     let Some(generation) = registered else {
         if snow {
+            // The connection in place may have been gone when these came.
+            inner.monitor.missed.note(&bot, &held, snowluma::now());
             snowluma::refuse(socket, "provider_conflict").await;
             return;
         }
@@ -542,14 +700,19 @@ async fn connection(
             tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
         return;
     };
+    inner.published().await;
+    takeover::changed(&inner);
     // Receipts and writes stop on their own: a write the peer never takes does not keep the
     // reader from settling a receipt that has arrived. At the drain deadline both stop, whatever
     // they are waiting on.
-    let (mut sink, mut stream) = socket.split();
+    let (mut sink, stream) = socket.split();
+    let mut stream = futures_util::stream::iter(held.into_iter().map(Ok)).chain(stream);
     tokio::select! {
         biased;
         _ = drained(cancelled.clone()) => {}
         _ = snowluma::catchup(&inner, &bot, session, snow) => {}
+        _ = snowluma::expired(&inner, &bot, session) => {}
+        () = activity::follow(&inner, &bot, session) => {}
         _ = inbound(&inner, &bot, &mut stream, session, generation, cancelled.clone()) => {}
         _ = outbound(&mut sink, cancelled.clone(), outgoing) => {}
     }
@@ -561,13 +724,19 @@ async fn connection(
     };
     let _ = tokio::time::timeout_at(farewell, sink.send(Message::Close(None))).await;
     drop((sink, stream));
-    let _unregister = inner.topology.write().await;
-    let mut active = inner.active.lock().unwrap();
-    if active.get(&bot).is_some_and(|p| p.session == session) {
-        inner.monitor.disconnected(&bot);
-        active.remove(&bot);
+    let unregister = inner.topology.write().await;
+    {
+        let mut active = inner.active.lock().unwrap();
+        if active.get(&bot).is_some_and(|p| p.session == session)
+            && let Some(peer) = active.remove(&bot)
+        {
+            inner.monitor.lost(&bot, &peer.health);
+            takeover::changed(&inner);
+        }
+        inner.retired.lock().unwrap().remove(&session);
     }
-    inner.retired.lock().unwrap().remove(&session);
+    drop(unregister);
+    inner.published().await;
 }
 
 /// What is queued goes out while the connection is live. Once replaced it writes nothing more: what
@@ -590,6 +759,8 @@ async fn outbound(
                 }
             },
             body = outgoing.recv() => match body {
+                // What takes its place may have done so since.
+                Some(_) if !matches!(*cancelled.borrow(), Phase::Live) => {}
                 Some(body) => if sink.send(Message::Text(body.into())).await.is_err() { return },
                 None => return std::future::pending().await,
             },
@@ -597,20 +768,33 @@ async fn outbound(
     }
 }
 
+/// Tells that one event was not taken in, without a word of it. As upstream, what one event brings never ends the
+/// connection (nonebot's `json_to_event` and `handle_event`).
+fn untaken(bot: &str, error: &crate::Error) {
+    let why = if error.is::<crate::ingress::admit::Conflict>() {
+        "receipt_conflict: another message came under a known number, the first one stays"
+    } else if error.is::<sqlx::Error>() {
+        "onebot_event_failed: it could not be stored"
+    } else {
+        "onebot_event_failed: it could not be read"
+    };
+    eprintln!("{}", json!({"notice":why,"bot":bot}));
+}
+
 /// Events while the connection is live, and the receipts of what it sent until it is closed or its
 /// drain deadline passes.
+///
+/// An event that cannot be taken in is told of and dropped, and the connection stays.
 async fn inbound(
     inner: &Arc<Inner>,
     bot: &str,
-    stream: &mut futures_util::stream::SplitStream<WebSocket>,
+    stream: &mut (impl futures_util::Stream<Item = std::result::Result<Message, axum::Error>> + Unpin),
     session: u64,
     generation: u64,
     mut cancelled: watch::Receiver<Phase>,
 ) {
     use futures_util::StreamExt;
     let mut controls = tokio::task::JoinSet::new();
-    let mut refresh = tokio::time::interval(Duration::from_secs(4));
-    refresh.tick().await;
     loop {
         tokio::select! {
             biased;
@@ -621,17 +805,26 @@ async fn inbound(
                     _ => break,
                 }
             },
-            message=stream.next()=>match message{
+            message=stream.next()=>{
+                if matches!(message, Some(Ok(_))) {
+                    snowluma::heard(inner, bot, session);
+                }
+                match message{
                 Some(Ok(Message::Text(raw)))=>{
                     let Ok(packet)=serde_json::from_str::<Value>(&raw)else{break};
                     if packet.get("post_type").is_some(){
-                        if frame::id(&packet["self_id"]).as_deref()!=Some(bot){break}
+                        if frame::user(&packet["self_id"]).as_deref()!=Some(bot){break}
                         if inner.credentials.generation(bot)!=generation{
                             inner.credentials.late(bot);
                             continue;
                         }
+                        // Another connection has this one's place, and may not have heard it.
+                        if !matches!(*cancelled.borrow(),Phase::Live){
+                            inner.monitor.missed.note(bot,&[Message::Text(raw)],snowluma::now());
+                            continue;
+                        }
                         let handling = snowluma::observe(inner, bot, session, &packet);
-                        if let Some(control)=recovery::command(&packet,bot){
+                        if let Some(control)=recovery::command(&packet,bot).filter(|_|!frame::ignored(&packet)){
                             if controls.len()<8 {
                                 let hub=inner.clone();
                                 let name=bot.to_owned();
@@ -642,15 +835,38 @@ async fn inbound(
                             }
                             continue;
                         }
-                        if frame::receive(inner,bot,&packet).await.is_err(){break}
+                        if controls.len()<32 && quote::unknown(inner,bot,&packet).await {
+                            let hub=inner.clone();
+                            let name=bot.to_owned();
+                            // A connection that ends while it waits does not lose the message.
+                            let received=tokio::spawn(async move {
+                                let _handling=handling;
+                                quote::received(hub,name,session,packet).await
+                            });
+                            controls.spawn(async move { let _=received.await; });
+                            continue;
+                        }
+                        let before=takeover::count(inner);
+                        match frame::receive(inner,bot,&packet,true).await {
+                            Err(error) => untaken(bot,&error),
+                            Ok(Some(_)) => {}
+                            Ok(None) if frame::ignored(&packet) => {}
+                            Ok(None) => {
+                                if controls.len()<32 && takeover::missed(inner,bot,&packet,before).await {
+                                    controls.spawn(takeover::late(inner.clone(),bot.to_owned(),packet));
+                                } else if controls.len()<8 && recovery::commanded(&packet,bot) {
+                                    controls.spawn(recovery::hint(inner.clone(),bot.to_owned(),session,packet));
+                                }
+                            }
+                        }
                     }else if let Some(echo)=packet["echo"].as_str(){
                         if let Some(child)=echo.strip_prefix("social:") && packet["retcode"].as_i64().is_some() {
                             // Commit the original physical receipt even if its in-memory waiter timed out.
-                            let change=crate::social::Change::GatewayReply(inner.bots[bot].stage.clone(),session,child.to_owned(),packet.clone());
+                            let change=crate::social::Change::GatewayReply(inner.stage(bot),session,child.to_owned(),packet.clone());
                             let _=inner.store.write(crate::store::Mutation::Social(Box::new(change))).await;
                         }
                         if let Some(child)=echo.strip_prefix("social-recall:") && packet["retcode"].as_i64().is_some(){
-                            let change=crate::social::Change::GatewayRecall(inner.bots[bot].stage.clone(),session,child.to_owned(),packet.clone());
+                            let change=crate::social::Change::GatewayRecall(inner.stage(bot),session,child.to_owned(),packet.clone());
                             let _=inner.store.write(crate::store::Mutation::Social(Box::new(change))).await;
                         }
                         if packet.get("retcode").is_some(){
@@ -661,9 +877,8 @@ async fn inbound(
                 // The socket answers a ping itself, from either half.
                 Some(Ok(Message::Ping(_) | Message::Pong(_)))=>{},
                 _=>break,
-            },
+            }},
             _=controls.join_next(), if !controls.is_empty()=>{},
-            _=refresh.tick()=>activity::refresh(inner,bot,session).await,
         }
     }
 }
@@ -744,7 +959,7 @@ mod switch_tests {
         let address = listener.local_addr().unwrap();
         let router = hub.router();
         tokio::spawn(async move { axum::serve(listener, router).await });
-        let inner = hub.0.clone().unwrap();
+        let inner = hub.inner().cloned().unwrap();
         Fixture {
             hub,
             inner,
@@ -1115,6 +1330,40 @@ mod switch_tests {
             refused.is_err_and(|e| e.is::<NotEnqueued>()),
             "a request for a replaced connection was not told apart as never enqueued"
         );
+    }
+
+    /// A connection whose peer is gone without a word holds its place until its heartbeat's deadline and no
+    /// longer: by itself, and before that for the next connection of the same Bot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_silent_past_its_heartbeat_loses_its_place() {
+        let f = fixture().await;
+        let (mut first, before) = online(&f, FIRST).await;
+        let late = |snow: bool, beats: bool| {
+            let mut active = f.inner.active.lock().unwrap();
+            active
+                .get_mut("100")
+                .unwrap()
+                .health
+                .late_for_test(snow, beats);
+        };
+        // As SnowLuma's, which no other connection replaces while it is alive.
+        late(true, false);
+        let _second = Client::connect(f.address, FIRST).await.expect("admitted");
+        until(
+            "the next connection registers",
+            Duration::from_secs(5),
+            || f.hub.session(STAGE).is_some_and(|s| s != before),
+        )
+        .await;
+        assert!(first.receive().await.is_none(), "the lost connection stays");
+        // One that sent a heartbeat and then none leaves by itself.
+        late(true, true);
+        until(
+            "a silent connection keeps its place",
+            Duration::from_secs(5),
+            || f.hub.session(STAGE).is_none(),
+        )
+        .await;
     }
 
     /// B2: a candidate that never says who it is is refused by the deadline counted from its

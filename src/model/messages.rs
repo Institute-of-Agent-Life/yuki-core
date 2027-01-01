@@ -83,10 +83,8 @@ pub fn request(layout: Value, cfg: &Config, task: Option<&Task>) -> Result<Value
             Mode::JsonSchema => {
                 body["output_config"]["format"] = json!({"type":"json_schema","schema":task.schema})
             }
-            Mode::TextJson => {
-                return Err("Messages native response format requires JSON Schema".into());
-            }
-            Mode::FunctionTool => {}
+            // Asked for in the prompt alone (chat::configure; oracle structured.py).
+            Mode::TextJson | Mode::FunctionTool => {}
         }
     }
     cache_last(&mut body)?;
@@ -164,6 +162,8 @@ pub fn decode(v: &Value, task: Option<&Task>, cfg: &Config, paid: &Value) -> Res
     let mut native = Vec::new();
     let mut citations = Vec::new();
     let mut server_ids = HashSet::new();
+    // What each search asked, also one of the paused answer this one goes on from.
+    let mut asked = std::collections::HashMap::new();
     for msg in paid["messages"]
         .as_array()
         .into_iter()
@@ -178,6 +178,7 @@ pub fn decode(v: &Value, task: Option<&Task>, cfg: &Config, paid: &Value) -> Res
         {
             if let Some(id) = b["id"].as_str() {
                 server_ids.insert(id);
+                asked.insert(id, &b["input"]["query"]);
             }
         }
     }
@@ -202,6 +203,7 @@ pub fn decode(v: &Value, task: Option<&Task>, cfg: &Config, paid: &Value) -> Res
                     .as_str()
                     .filter(|s| !s.is_empty() && server_ids.insert(*s) && ids.insert(*s))
                     .ok_or("duplicate server tool ID")?;
+                asked.insert(id, &block["input"]["query"]);
                 native.push(json!({"id":id,"type":"search","input":block["input"]}));
             }
             Some("web_search_tool_result") if server_allowed => {
@@ -212,7 +214,8 @@ pub fn decode(v: &Value, task: Option<&Task>, cfg: &Config, paid: &Value) -> Res
                 if !block["content"].is_array() && !block["content"].is_object() {
                     return Err("invalid server result".into());
                 }
-                native.push(json!({"id":id,"status":if block["content"].is_array(){"completed"}else{"failed"},"content":block["content"]}));
+                native.push(json!({"id":id,"status":if block["content"].is_array(){"completed"}else{"failed"},
+                    "query":asked.get(id),"content":block["content"]}));
             }
             Some("tool_use") => {
                 let id = block["id"]

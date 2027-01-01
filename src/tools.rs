@@ -141,6 +141,10 @@ pub async fn perform(
         None
     };
     let mut artifact_version = None;
+    let managed = match &request {
+        lower::Request::Manage(line) => Some(line.clone()),
+        _ => None,
+    };
     let result = if let Some(original) = cached {
         Ok(serde_json::from_str(&original)?)
     } else {
@@ -152,8 +156,12 @@ pub async fn perform(
             lower::Request::Contacts(q) => {
                 history::query::contacts::find_contacts(&mut tx, exec, actor, q).await
             }
-            lower::Request::Conversations(q) => {
-                history::query::contacts::find_conversations(&mut tx, exec, actor, q).await
+            lower::Request::Manage(line) => {
+                // A fetch or the secret file must not hold a reader's snapshot.
+                drop(tx);
+                crate::commands::model::prepare(store, (exec, actor, op), &line)
+                    .await
+                    .map_err(crate::commands::model::shown)
             }
             lower::Request::ReadResult(read) => {
                 // Release the SQLite reader before CPU-heavy JSON decoding. Publication
@@ -167,10 +175,25 @@ pub async fn perform(
                         let mut shell = initial;
                         shell["state"] = json!("confirmed");
                         let overhead = shell.to_string().chars().count().saturating_sub(4);
-                        tokio::task::spawn_blocking(move || {
+                        let page = tokio::task::spawn_blocking(move || {
                             snapshot.page(&args, budget.saturating_sub(overhead))
                         })
-                        .await?
+                        .await??;
+                        match page["error_code"].as_str() {
+                            // A place that is not there is a refusal, not a page.
+                            Some(code) => {
+                                let detail = page["detail"].as_str().unwrap_or_default();
+                                let mut refusal = contract::Refusal::new(code, detail);
+                                if let Some(facts) = page.as_object() {
+                                    let mut facts = facts.clone();
+                                    facts.remove("error_code");
+                                    facts.remove("detail");
+                                    refusal.choices = Value::Object(facts);
+                                }
+                                Err(refusal.into())
+                            }
+                            None => Ok(page),
+                        }
                     }
                     Err(e) => Err(e),
                 }
@@ -187,6 +210,9 @@ pub async fn perform(
             artifact_version,
         })))
         .await?;
+    if let Some(line) = managed {
+        crate::commands::model::settled(store, &line).await?;
+    }
     Ok(())
 }
 
@@ -251,6 +277,23 @@ pub(crate) async fn finish_guarded(
                 .await?;
                 output = Ok(json!({"ready":true,"running_plugins":running}));
             }
+            lower::Request::Manage(line) => {
+                sqlx::query("SAVEPOINT management")
+                    .execute(&mut *conn)
+                    .await?;
+                let done =
+                    crate::commands::model::execute(conn, (exec, actor, op), &line, &read).await;
+                if done.is_err() {
+                    // A refused command leaves nothing behind.
+                    sqlx::query("ROLLBACK TO management")
+                        .execute(&mut *conn)
+                        .await?;
+                }
+                sqlx::query("RELEASE management")
+                    .execute(&mut *conn)
+                    .await?;
+                output = done.map_err(|e| failure(&*crate::commands::model::shown(e)));
+            }
             lower::Request::ShortNote(note) => {
                 output = Ok(transient::update(conn, exec, &note, transient::now()?).await?);
             }
@@ -261,14 +304,6 @@ pub(crate) async fn finish_guarded(
             }
             lower::Request::Contacts(q) => {
                 output = history::query::contacts::find_contacts(conn, exec, actor, q)
-                    .await
-                    .map_err(text);
-                if let Ok(value) = &output {
-                    history::query::contacts::bind_sources(conn, exec, actor, value).await?;
-                }
-            }
-            lower::Request::Conversations(q) => {
-                output = history::query::contacts::find_conversations(conn, exec, actor, q)
                     .await
                     .map_err(text);
                 if let Ok(value) = &output {
@@ -297,6 +332,16 @@ pub(crate) async fn finish_guarded(
             }
             _ => return Err("not a core read tool".into()),
         }
+    }
+    if output.is_err() && target == "yuki" {
+        // A refused command may be refused for what its text holds.
+        let kept = crate::commands::model::refused_call(row.try_get("payload")?);
+        sqlx::query("UPDATE operations SET payload=? WHERE namespace=? AND operation_id=?")
+            .bind(kept.to_string())
+            .bind(exec)
+            .bind(op)
+            .execute(&mut *conn)
+            .await?;
     }
     let (state, result) = match output {
         Ok(v) => ("confirmed", v),

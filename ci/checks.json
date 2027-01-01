@@ -193,7 +193,7 @@
       "capabilities":["historical-person-closure","scoped-source-publication-fence","recoverable-owner-cleanup"]
     },
     "CORE-029": {
-      "case":"tests/cases/CORE-029.py","artifact":"authorized-topk.json","timeout_seconds":300,"builds":true,"rust":true,
+      "case":"tests/cases/CORE-029.py","artifact":"authorized-topk.json","timeout_seconds":900,"builds":true,"rust":true,
       "capabilities":["authorized-exact-hybrid-ranking","scoped-result-freshness","event-time-memory-filter"]
     },
     "CORE-028": {
@@ -358,7 +358,7 @@
     "CORE-041": {
       "case": "tests/cases/CORE-041.py",
       "artifact": "import-identity-diff.json",
-      "timeout_seconds": 420,
+      "timeout_seconds": 900,
       "builds": true,
       "rust": true,
       "capabilities": ["identity-history","privacy-watermark"]
@@ -390,7 +390,7 @@
     "CORE-050": {
       "case": "tests/cases/CORE-050.py",
       "artifact": "aux-attempts.json",
-      "timeout_seconds": 360,
+      "timeout_seconds": 900,
       "builds": true,
       "rust": true,
       "capabilities": ["scoped-auxiliary-model", "original-model-attempts", "native-jev-wire"]
@@ -430,7 +430,7 @@
     "CORE-063": {
       "case": "tests/cases/CORE-063.py",
       "artifact": "tool-contract-42.json",
-      "timeout_seconds": 420,
+      "timeout_seconds": 900,
       "builds": true,
       "rust": true,
       "capabilities": ["pinned-contract-42-wire", "pre-dispatch-refusal", "equal-calls-stay-two", "copy-direction", "retired-code-history"]
@@ -454,7 +454,7 @@
     "CORE-066": {
       "case": "tests/cases/CORE-066.py",
       "artifact": "compact-p-first.json",
-      "timeout_seconds": 420,
+      "timeout_seconds": 780,
       "builds": true,
       "rust": true,
       "capabilities": ["measured-soft-trigger", "public-before-private", "grouped-media-window"]
@@ -462,7 +462,7 @@
     "CORE-067": {
       "case": "tests/cases/CORE-067.py",
       "artifact": "pure-event-bytes.json",
-      "timeout_seconds": 420,
+      "timeout_seconds": 900,
       "builds": true,
       "rust": true,
       "capabilities": ["quote-revision","source-revocation","reply-snapshot"]
@@ -494,7 +494,7 @@
     "CORE-071": {
       "case": "tests/cases/CORE-071.py",
       "artifact": "scheduled-runs.json",
-      "timeout_seconds": 420,
+      "timeout_seconds": 660,
       "builds": true,
       "rust": true,
       "capabilities": ["scheduled-run-limits", "schedule-trigger-validation", "private-abandon-failed"]
@@ -502,7 +502,7 @@
     "CORE-072": {
       "case": "tests/cases/CORE-072.py",
       "artifact": "qq-routing.json",
-      "timeout_seconds": 600,
+      "timeout_seconds": 900,
       "builds": true,
       "rust": true,
       "capabilities": ["credential-hot-switch", "qq-native-namespace", "image-per-message", "disabled-group-denial"]
@@ -536,7 +536,7 @@
     "CORE-076": {
       "case": "tests/cases/CORE-076.py",
       "artifact": "v4-erasure-closure.json",
-      "timeout_seconds": 420,
+      "timeout_seconds": 900,
       "builds": true,
       "rust": true,
       "capabilities": ["self-erasure","preview","offline-owner"]

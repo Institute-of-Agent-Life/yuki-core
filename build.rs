@@ -4,6 +4,8 @@ use std::{collections::BTreeMap, env, fs, path::PathBuf};
 mod opencc;
 #[path = "build/plugin_surface.rs"]
 mod plugin_surface;
+#[path = "build/schema.rs"]
+mod schema;
 fn main() {
     plugin_surface::compile(&PathBuf::from(env::var_os("OUT_DIR").unwrap()));
     println!("cargo:rerun-if-changed=native/vec1");
@@ -43,6 +45,10 @@ fn main() {
         );
     }
     assert!(!migrations.is_empty(), "no migrations found");
+    schema::compile(
+        &PathBuf::from(env::var_os("OUT_DIR").unwrap()),
+        migrations.values().map(|(_, path)| path.as_path()),
+    );
     let mut generated = String::from("vec![\n");
     for (version, (description, path)) in migrations {
         generated.push_str(&format!(

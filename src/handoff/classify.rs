@@ -12,7 +12,17 @@ pub(super) struct Record {
 }
 #[derive(Default)]
 pub(super) struct State {
+    /// Whoever was forgotten, under every id they were ever merged from.
     denied: BTreeSet<String>,
+    /// Their accounts and the periods they had them, and each account's number.
+    theirs: BTreeSet<String>,
+    numbers: BTreeMap<String, String>,
+    /// Whether each message with a number came, by conversation and number.
+    numbered: BTreeMap<(String, String), Vec<bool>>,
+    /// Messages Yuki took back.
+    back: BTreeSet<String>,
+    /// Everybody the source has, kept here or not.
+    people: BTreeSet<String>,
     known: BTreeMap<&'static str, BTreeSet<String>>,
     plugins: BTreeMap<String, (String, i64, i64)>,
     staged: BTreeMap<String, BTreeSet<i64>>,
@@ -32,14 +42,58 @@ fn receipt(v: &mut Value, name: &str) -> Option<Value> {
 }
 
 impl State {
-    pub fn new(denied: BTreeSet<String>) -> Self {
+    pub fn new(denied: BTreeSet<String>, back: BTreeSet<String>) -> Self {
         Self {
             denied,
+            back,
             ..Default::default()
         }
     }
     fn has(&self, table: &str, v: &Value) -> bool {
         key(v).is_some_and(|id| self.known.get(table).is_some_and(|seen| seen.contains(&id)))
+    }
+    /// Whether somebody who was forgotten was in a message: upstream took out who they were, but not the name.
+    fn names_a_forgotten(&self, v: &Value, parts: Option<&Value>) -> bool {
+        const MARK: &str = crate::privacy::mentions::FORGOTTEN;
+        let parts = parts.and_then(Value::as_str).unwrap_or_default();
+        v["content"]
+            .as_str()
+            .is_some_and(|text| text.contains(MARK))
+            || parts.contains(MARK)
+            || serde_json::from_str::<Vec<Value>>(parts)
+                .unwrap_or_default()
+                .iter()
+                .any(|part| {
+                    let data = &part["data"];
+                    if let Some(person) = data["person_id"].as_str() {
+                        return !self.people.contains(person) || self.denied.contains(person);
+                    }
+                    // Nobody wrote down who it was: any sign of a forgotten person counts.
+                    [
+                        &data["assignment_id"],
+                        &data["account_id"],
+                        &data["qq"],
+                        &data["source"]["data"]["qq"],
+                    ]
+                    .into_iter()
+                    .filter_map(key)
+                    .any(|sign| self.theirs.contains(&sign))
+                })
+    }
+    /// Whether an answer that names a message only by its number names one that came, and no other. The number can
+    /// stand in a segment only.
+    fn answers_one_here(&self, v: &Value, number: Option<String>, parts: Option<&Value>) -> bool {
+        let number = number.or_else(|| {
+            let parts: Vec<Value> = serde_json::from_str(parts?.as_str()?).ok()?;
+            let data = &parts.iter().find(|part| part["type"] == "reply")?["data"];
+            key(&data["id"]).or(key(&data["message_id"]))
+        });
+        let Some(number) = number else {
+            return true;
+        };
+        key(&v["canonical_conversation_id"])
+            .and_then(|place| self.numbered.get(&(place, number)))
+            .is_some_and(|came| came.as_slice() == [true])
     }
     fn journal(&mut self, v: &mut Value, work: &str) -> &'static str {
         let Some(body) = receipt(v, "payload_json").filter(|b| b.is_object()) else {
@@ -105,6 +159,7 @@ impl State {
         }
         match t.name {
             "persons" => {
+                self.people.insert(id.clone());
                 if v["enabled"] != 1
                     || self.denied.contains(&id)
                     || !v["merged_into_person_id"].is_null()
@@ -112,13 +167,23 @@ impl State {
                     keep = false
                 }
             }
-            "accounts" => {}
+            "accounts" => {
+                if let Some(number) = key(&v["external_account_id"]) {
+                    self.numbers.insert(id.clone(), number);
+                }
+            }
             "account_assignments" => {
                 if !self.has("accounts", &v["account_id"]) {
                     return Err("unresolved account binding".into());
                 }
                 if v["kind"] == "person" && v["person_id"].is_null() {
                     return Err("missing assignment owner".into());
+                }
+                if let (Some(person), Some(account)) = (key(&v["person_id"]), key(&v["account_id"]))
+                    && self.denied.contains(&person)
+                {
+                    self.theirs.extend(self.numbers.get(&account).cloned());
+                    self.theirs.extend([id.clone(), account]);
                 }
             }
             "spaces" => keep = v["enabled"] == 1,
@@ -135,15 +200,48 @@ impl State {
                     && (v["suppression_status"].is_null() || v["suppression_status"] == "keeper")
                     && (v["author_kind"] != "person"
                         || self.has("persons", &v["author_person_id"]));
-                if !v["reply_to_event_id"].is_null()
-                    && !self.has("chat_events", &v["reply_to_event_id"])
+                let parts = v
+                    .as_object_mut()
+                    .and_then(|row| row.remove("segments_json"));
+                let answered = v
+                    .as_object_mut()
+                    .and_then(|row| row.remove("reply_to_message_id"));
+                let cut = self.names_a_forgotten(&v, parts.as_ref());
+                keep &= !cut && !self.back.contains(&id);
+                let missing = |name: &str| !v[name].is_null() && !self.has("chat_events", &v[name]);
+                if v["author_kind"] == "yuki"
+                    && (missing("caused_by_event_id")
+                        || missing("reply_to_event_id")
+                        || v["reply_to_event_id"].is_null()
+                            && !self.answers_one_here(
+                                &v,
+                                answered.as_ref().and_then(key),
+                                parts.as_ref(),
+                            ))
                 {
+                    // What Yuki answered can stand in her answer.
+                    keep = false;
+                }
+                if missing("reply_to_event_id") {
                     status = "orphan_reply";
                     v["reply_to_event_id"] = Value::Null;
                 }
+                if v["suppression_status"] != "duplicate"
+                    && let Some(number) = key(&v["native_message_id"])
+                    && let Some(place) = key(&v["canonical_conversation_id"])
+                {
+                    self.numbered.entry((place, number)).or_default().push(keep);
+                }
             }
             "memory_facts" => {
+                let review = v.as_object_mut().and_then(|row| row.remove("review_state"));
+                let expired = v["valid_until"].as_str().is_some_and(|until| {
+                    crate::upgrade::milliseconds(until)
+                        .is_none_or(|until| until <= crate::upgrade::now())
+                });
                 keep &= v["status"] == "active"
+                    && review.as_ref().and_then(Value::as_str) != Some("quarantined")
+                    && !expired
                     && match v["scope_type"].as_str() {
                         Some("person") => self.has("persons", &v["canonical_subject_person_id"]),
                         Some("person_group") => {

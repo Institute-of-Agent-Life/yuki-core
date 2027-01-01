@@ -85,13 +85,13 @@ impl Hub {
             WHERE d.id=?3 AND d.closed_at IS NULL
             UNION ALL
             SELECT i.platform,i.plugin,i.revision,i.enabled,i.online,i.grants,d.id,s.id,d.scope,d.space,d.topic,
-                person_account.native,b.native,o.payload,person.original_person
-            FROM entries d JOIN assignments s ON s.id=d.bot_stage JOIN accounts b ON b.id=s.account_id
+                coalesce(person_account.native,''),b.native,o.payload,person.original_person
+            FROM entries d JOIN assignments s ON s.id=?6 JOIN accounts b ON b.id=s.account_id
             JOIN host_installations i ON i.platform=b.platform AND i.namespace=b.namespace AND i.bot_stage=s.id
             JOIN operations o ON o.namespace=?2 AND o.operation_id=?1 AND o.target='send'
-            JOIN assignments person ON person.id=d.actor_stage JOIN accounts person_account ON person_account.id=person.account_id
+            LEFT JOIN assignments person ON person.id=d.actor_stage LEFT JOIN accounts person_account ON person_account.id=person.account_id
             WHERE d.id=?5 AND d.closed_at IS NULL")
-            .bind(operation).bind(exec).bind(self_entry).bind(self_stage).bind(moved.as_ref().map(|m| m.entry.as_str())).fetch_optional(&mut *tx).await?;
+            .bind(operation).bind(exec).bind(self_entry).bind(self_stage).bind(moved.as_ref().map(|m| m.entry.as_str())).bind(moved.as_ref().map(|m| m.stage.as_str())).fetch_optional(&mut *tx).await?;
         let Some(row) = route else { return Ok(None) };
         let parent = effects::receipt(&mut tx, exec, operation).await?;
         if matches!(
@@ -160,9 +160,47 @@ impl Hub {
             return Err(Refused("target_entry_mismatch").into());
         }
         // File/media references belong to their owning handle subsystem, not the plugin filesystem.
-        if call.sticker.is_some() {
-            return Err(Refused("gateway_media_unsupported").into());
+        let telegram = row.try_get::<&str, _>("platform")? == "telegram";
+        if telegram && let Some(mime) = super::stickers::format(&mut tx, exec, operation).await? {
+            message["sticker"] = json!(mime);
         }
+        // The sticker a send asks for is chosen and sent after its text, as on QQ.
+        let spoken = !call.text.is_empty() || call.artifact().is_some();
+        let window = match &moved {
+            Some(moved) => moved.generation,
+            None => {
+                sqlx::query_scalar(
+                    "SELECT coalesce((SELECT window FROM main_turns WHERE execution=?1),
+                    (SELECT window FROM notification_publications WHERE delivery_execution=?1),
+                    (SELECT generation FROM main_windows WHERE conversation=?2),1)",
+                )
+                .bind(exec)
+                .bind(row.try_get::<&str, _>("entry_id")?)
+                .fetch_one(&mut *tx)
+                .await?
+            }
+        };
+        let place = crate::social::send::Place {
+            stage: row.try_get("bot_stage")?,
+            entry: row.try_get("entry_id")?,
+            recipient: moved.as_ref().and_then(|m| m.binding.clone()),
+            native: match &native_group {
+                Some(group) => group.clone(),
+                None => row.try_get("sender")?,
+            },
+            group: row.try_get::<&str, _>("scope")? == "group",
+            window,
+        };
+        crate::social::send::follows(
+            &mut tx,
+            exec,
+            operation,
+            (&place.stage, &place.entry, place.window),
+            place.recipient.as_deref(),
+            &place.native,
+            None,
+        )
+        .await?;
         let selected = if let Some(id) = call.artifact().map(String::as_str) {
             if !grants.iter().any(|g| g == "media.open") {
                 return Err(Refused("gateway_media_read_not_granted").into());
@@ -195,27 +233,32 @@ impl Hub {
         {
             address["topic_root"] = root;
         }
-        let (rendered, mentions) =
-            if matches!(row.try_get::<&str, _>("platform")?, "feishu" | "lark") {
-                crate::social::native_content::prepare(
-                    &mut tx,
-                    &plugin,
-                    row.get("entry_id"),
-                    exec,
-                    message["text"].as_str().unwrap_or_default(),
-                )
-                .await?
-            } else {
-                (
-                    message["text"].as_str().unwrap_or_default().to_owned(),
-                    Vec::new(),
-                )
-            };
+        // These two bind a mention to its place in the text; another gateway may send the names as they are written.
+        let binds = matches!(row.try_get::<&str, _>("platform")?, "feishu" | "lark");
+        let (rendered, mut mentions) = crate::social::native_content::prepare(
+            &mut tx,
+            &plugin,
+            row.get("entry_id"),
+            exec,
+            message["text"].as_str().unwrap_or_default(),
+        )
+        .await?;
         if message.get("text").is_some() {
             message["text"] = json!(rendered);
         }
         let revision: String = row.try_get("revision")?;
         drop(tx);
+        if let Some(img) = call.sticker {
+            let change = super::stickers::Change::Asked(
+                exec.into(),
+                operation.into(),
+                actor.into(),
+                place,
+                img,
+                spoken,
+            );
+            super::write(store, super::Change::Sticker(change)).await?;
+        }
         let request = |ordinal: i64, method: &str, name: &str, args: Value| calls::Request {
             vision: false,
             plugin: plugin.clone(),
@@ -246,11 +289,18 @@ impl Hub {
         .bind(format!("{operation}:gateway:0"))
         .fetch_optional(store.readers())
         .await?;
-        let merged = frozen
+        let frozen = frozen
             .as_deref()
             .map(serde_json::from_str::<Value>)
-            .transpose()?
-            .is_some_and(|plan| plan.get("media").is_some());
+            .transpose()?;
+        // Whom it names was settled then too, whatever they are called now.
+        if let Some(plan) = &frozen
+            && let Some(text) = plan["message"].get("text")
+        {
+            message["text"] = text.clone();
+            mentions = crate::social::native_content::decode(plan)?;
+        }
+        let merged = frozen.is_some_and(|plan| plan.get("media").is_some());
         // An image is its own effect on every platform, as on QQ: text with its quote and mentions
         // is planned and sent first, then the image alone. A file, or an image sent as a file,
         // keeps its caption.
@@ -273,7 +323,7 @@ impl Hub {
             }
             pieces.push((text, None, reply, mentions));
             pieces.push((image, selected, None, Vec::new()));
-        } else {
+        } else if spoken {
             pieces.push((message, selected, reply, mentions));
         }
         let mut ordinal = 0;
@@ -345,7 +395,8 @@ impl Hub {
                 && message["text"].as_str().is_none_or(str::is_empty);
             let text_matches = super::gateway_text::validate(parts, message["text"].as_str())
                 .is_ok()
-                && super::gateway_mentions::validate(parts, mentions).is_ok()
+                && (!binds && super::gateway_mentions::written(parts)
+                    || super::gateway_mentions::validate(parts, mentions).is_ok())
                 && !(alone
                     && parts.iter().any(|p| {
                         p.get("text_range").is_some()
@@ -380,6 +431,10 @@ impl Hub {
                 ));
             }
             planned_parts += parts.len();
+            let places = super::gateway_mentions::places(
+                parts,
+                message["text"].as_str().unwrap_or_default(),
+            );
             for (i, part) in parts.iter().enumerate() {
                 let method = if part["preparation"] == true {
                     "gateway.prepare_part"
@@ -393,7 +448,7 @@ impl Hub {
                     json!({"route":address,"part":part,"part_ordinal":i}),
                 );
                 ordinal += 1;
-                super::gateway_mentions::attach(&mut child.args, mentions)?;
+                super::gateway_mentions::attach(&mut child.args, mentions, places[i])?;
                 if let Some(media) = part.get("media") {
                     child.args["media"] = media.clone();
                     child.args["purpose"] = json!("deliver");
@@ -437,11 +492,17 @@ impl Hub {
                 break;
             }
         }
-        let result = match unplanned {
+        let mut result = match unplanned {
             Some(planned) if receipts.is_empty() => json!({"plan":planned}),
             Some(planned) => json!({"parts":receipts,"planned":planned_parts,"plan":planned}),
             None => json!({"parts":receipts,"planned":planned_parts}),
         };
+        let sticker =
+            crate::social::send::sticker(&mut *store.readers().acquire().await?, exec, operation)
+                .await?;
+        if let Some(sticker) = sticker {
+            result["sticker"] = sticker;
+        }
         let outcome = match state {
             "confirmed" => effects::Outcome::Confirmed,
             "failed" => effects::Outcome::Failed,

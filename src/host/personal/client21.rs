@@ -196,6 +196,8 @@ pub(super) async fn current_move(db: &mut SqliteConnection, id: &str) -> Result<
     }))
 }
 
+const CONFLICT: &str = "version_conflict";
+
 pub(super) async fn relocate(
     db: &mut SqliteConnection,
     who: &Principal,
@@ -219,7 +221,33 @@ pub(super) async fn relocate(
     if let Some(result) = op.previous(db).await? {
         return Ok(result);
     }
-    let generation: i64 = sqlx::query_scalar(
+    let checked = movable(db, &who.root, id, target, previous).await;
+    let event = work::action_event(db, who, request, op.kind).await?;
+    let generation = match checked {
+        // That somebody moved it first is an answer as well: the request keeps it and is never tried anew.
+        Err(error) if error.to_string() == CONFLICT => {
+            return op
+                .record(db, event, json!({"work_id":id,"refused":CONFLICT}))
+                .await;
+        }
+        checked => checked?,
+    };
+    let moved = shift(db, id, target, generation, previous, event).await?;
+    op.record(db, event, moved).await
+}
+
+/// The generation of the conversation a Work of this person may be moved to, when nobody has moved it since `previous`.
+pub(super) async fn movable(
+    db: &mut SqliteConnection,
+    root: &str,
+    id: &str,
+    target: &str,
+    previous: Option<&str>,
+) -> Result<i64> {
+    crate::work::personal::owner(db, root, id).await?;
+    // What an error stopped has failed, and a failed Work stays where it is.
+    let stopped = crate::runtime::main::watchdog::stopped_work("n.id");
+    let generation: i64 = sqlx::query_scalar(&format!(
         "SELECT coalesce(win.generation,1) FROM work_nodes n
          JOIN entries e ON e.id=n.entry AND e.scope='private' AND e.closed_at IS NULL
          JOIN assignments a ON a.id=e.actor_stage AND a.status='active'
@@ -232,17 +260,29 @@ pub(super) async fn relocate(
          JOIN assignments bot ON bot.id=d.bot_stage AND bot.status='active'
          JOIN persons dest ON dest.id=da.original_person AND dest.enabled
          LEFT JOIN main_windows win ON win.conversation=d.id
-         WHERE n.id=?2 AND n.parent IS NULL AND n.root=n.id AND n.status NOT IN ('completed','cancelled','failed')
+         WHERE n.id=?2 AND n.parent IS NULL AND n.root=n.id AND n.status NOT IN ('completed','cancelled','failed') AND NOT {stopped}
          AND coalesce(source.current_root,source.id)=?3 AND coalesce(dest.current_root,dest.id)=?3
          AND EXISTS (SELECT 1 FROM work_accept_sources ws JOIN events ev ON ev.id=ws.event
                      WHERE ws.work=n.id AND ev.entry_id=e.id AND ev.actor_stage=a.id
-                     AND json_extract(ev.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=ev.id))")
-        .bind(target).bind(id).bind(&who.root).fetch_optional(&mut *db).await?.ok_or("not_found")?;
+                     AND json_extract(ev.envelope,'$.kind')='message' AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=ev.id))"))
+        .bind(target).bind(id).bind(root).fetch_optional(&mut *db).await?.ok_or("not_found")?;
     let current = current_move(db, id).await?;
     if current.as_ref().and_then(|row| row["id"].as_str()) != previous {
-        return Err("version_conflict".into());
+        return Err(CONFLICT.into());
     }
-    let event = work::action_event(db, who, request, op.kind).await?;
+    Ok(generation)
+}
+
+/// Moves it. What it was about to send and had not begun to goes to the new place as well (upstream freezes a send's
+/// place when it plans it, `social/repository.py`); what it had begun stays where it is.
+pub(super) async fn shift(
+    db: &mut SqliteConnection,
+    id: &str,
+    target: &str,
+    generation: i64,
+    previous: Option<&str>,
+    event: i64,
+) -> Result<Value> {
     let location = new_id(db).await?;
     sqlx::query("INSERT INTO personal_work_moves VALUES(?,?,?,?,?,?)")
         .bind(&location)
@@ -253,15 +293,21 @@ pub(super) async fn relocate(
         .bind(event)
         .execute(&mut *db)
         .await?;
-    sqlx::query("UPDATE personal_work_revisions SET revision=revision+1 WHERE work=?")
-        .bind(id)
-        .execute(&mut *db)
-        .await?;
-    op.record(
-        db,
-        event,
-        json!({"id":location,"work_id":id,"conversation_id":target,
-                                "generation":generation,"previous_id":previous}),
+    sqlx::query(
+        "INSERT INTO personal_send_moves(execution,operation,location)
+         SELECT o.namespace,o.operation_id,?1 FROM work_nodes n JOIN work_runs r ON r.work=n.id JOIN operations o ON o.namespace=r.execution
+         WHERE n.root=?2 AND o.action='external' AND o.target='send' AND o.state='intent' AND json_valid(o.payload)
+          AND json_extract(o.payload,'$.target') IS NULL AND json_extract(o.payload,'$.reply_to') IS NULL
+          AND json_extract(o.payload,'$.reply_to_event_id') IS NULL
+          AND NOT EXISTS(SELECT 1 FROM social_plans p WHERE p.namespace=o.namespace AND p.operation_id=o.operation_id)
+          AND NOT EXISTS(SELECT 1 FROM social_images i WHERE i.namespace=o.namespace AND i.delivery=o.operation_id)
+         ON CONFLICT(execution,operation) DO UPDATE SET location=excluded.location",
     )
-    .await
+    .bind(&location)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(
+        json!({"id":location,"work_id":id,"conversation_id":target,"generation":generation,"previous_id":previous}),
+    )
 }

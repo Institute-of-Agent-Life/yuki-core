@@ -482,12 +482,13 @@ grants=["observe.metadata","tool.call"]
                 ),
             )
             ctx.equal(
-                "consumed command body omitted from history",
+                # Upstream stores a command as it stores every message (services/processor.py, `append_inbound`).
+                "a consumed command stays in the history as every message does",
                 rows(
                     "SELECT visible FROM history_items WHERE source_event=?",
                     offline_event["event"],
                 ),
-                [(0,)],
+                [(1,)],
             )
             delivery_start = len(
                 (areas["tg"] / "deliveries.jsonl")
@@ -515,10 +516,10 @@ grants=["observe.metadata","tool.call"]
             r = json.loads(result_message["content"])
             ctx.equal(
                 "reverse status was processed during pending host call",
-                r["data"]["status"]["state"],
+                r["status"]["state"],
                 "dispatched",
             )
-            handle = r["data"]["status"]["handle"]
+            handle = r["status"]["handle"]
             ctx.check(
                 "a different plugin with same method grant cannot read call",
                 "error" in record("observer", "tool.status", {"handle": handle}),
@@ -562,7 +563,7 @@ grants=["observe.metadata","tool.call"]
                 if m["role"] == "tool" and m.get("tool_call_id") == "rust-1"
             )
             rust_envelope = json.loads(result_message["content"])
-            if "data" not in rust_envelope:
+            if "rust_sdk" not in rust_envelope:
                 ctx.write("host-rust-result-diagnostic.json", {
                     "result": rust_envelope,
                     "executions": rows("SELECT id,state FROM executions"),
@@ -570,7 +571,7 @@ grants=["observe.metadata","tool.call"]
                     "calls": rows("SELECT plugin,method,state FROM host_calls"),
                     "plugins": rows("SELECT plugin,enabled,online,generation FROM host_installations"),
                 })
-            rust_result = rust_envelope["data"]
+            rust_result = rust_envelope
             ctx.check(
                 "installed Rust SDK handles interleaved opposite-direction status",
                 rust_result["rust_sdk"]

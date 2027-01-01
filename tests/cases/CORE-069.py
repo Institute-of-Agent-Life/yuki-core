@@ -19,7 +19,7 @@ from contextlib import closing
 from tests.harness.compact import Owner, call, reply
 from tests.harness.crash import kill_writer
 from tests.harness.control_config import wait
-from tests.harness import outcome
+from tests.harness import outcome, profile_nodes
 from tests.peers.chat.recorder import Recorder
 
 TABLES = ["memory_profile_versions", "memory_profiles", "memory_prompt_members", "memory_space_members"]
@@ -81,6 +81,7 @@ def run(ctx):
             s.stop()
         finally:
             s.end()
+    profile_nodes.run(ctx, Scene)
     visibility["authority"] = authority
     ctx.write("profile-history-topics.json", history)
     ctx.write("fact-evidence-redaction.json", redaction)
@@ -313,6 +314,12 @@ def block(text, title):
             break
         out.append(line)
     return out
+
+
+def memory(result):
+    """The one memory a search_memory(fact_id) call returns."""
+    (row,) = result["memories"]
+    return row
 
 
 def walk(value, key=None):
@@ -588,10 +595,10 @@ def lookup(ctx, s):
     s.done(g)
     # Read once the turn has completed, so every line the turn wrote is in.
     logs = s.log.read_bytes()[mark:].decode("utf-8", "replace")
-    group = {k: found.get(k) for k in ("fact_id", "body", "evidence", "evidence_hidden")}
+    group = {k: memory(found).get(k) for k in ("fact_id", "content", "evidence", "evidence_hidden")}
     ctx.equal("in the group the read shows the excerpt of every group its reader may read, the other group's too,"
               " and counts the private row as hidden", group,
-              {"fact_id": f["m1"], "body": "考虑换工作", "evidence": groups, "evidence_hidden": 1})
+              {"fact_id": f["m1"], "content": "考虑换工作", "evidence": groups, "evidence_hidden": 1})
     text = json.dumps(found, ensure_ascii=False)
     ctx.check("the reply carries no hidden evidence ID, author or text, nor a count or digest beyond evidence_hidden",
               all(x not in text for x in [HIDDEN_QUOTE, HIDDEN_TEXT, A, "readable_evidence", "proof"])
@@ -614,14 +621,14 @@ def lookup(ctx, s):
     # Bea's merged account: her private chat shows her own profiles, never the old one stored under that account.
     b = s.turn("又是我。", None, B2)
     head = system(b["wire"])
-    own = s.tool(b, "read-own", "search_memory", {"fact_id": f["m1"]})
+    own = memory(s.tool(b, "read-own", "search_memory", {"fact_id": f["m1"]}))
     s.done(b)
     ctx.check("a merged account's private chat renders the root's profiles and never its own old one",
               "- [身份] 在准备考研（fact:%d）" % f["q1"] in head and "养了一只猫" not in head)
     ctx.equal("in the subject's own private chat another person's private row is still hidden",
               [own.get("evidence"), own.get("evidence_hidden")], [groups, 1])
     a = s.turn("我之前说过什么？", None, A)
-    mine = s.tool(a, "read-mine", "search_memory", {"fact_id": f["m1"]})
+    mine = memory(s.tool(a, "read-mine", "search_memory", {"fact_id": f["m1"]}))
     s.done(a)
     ctx.equal("in the writer's own private chat every row is shown, by event, with no hidden count",
               [mine.get("evidence"), "evidence_hidden" in mine],
@@ -676,7 +683,7 @@ def merged(ctx, s):
     ctx.equal("after the merge a fact with the merged account's earlier private evidence is still not public",
               available, {"facts": len(public), "signature": hashlib.sha256(",".join(map(str, public)).encode()).hexdigest()})
     b = s.turn("你记得我最近在忙什么吗？", None, B)
-    read = s.tool(b, "read-m3", "search_memory", {"fact_id": f["m3"]})
+    read = memory(s.tool(b, "read-m3", "search_memory", {"fact_id": f["m3"]}))
     s.done(b)
     ctx.equal("her private chat shows the group excerpt and hides the merged account's earlier private one",
               [read.get("evidence"), read.get("evidence_hidden")],
@@ -849,6 +856,28 @@ def signatures(ctx, s):
               [stale[0], "signature_changed" in str(stale[1])], [False, True])
     fresh = s.write("memory.profile.apply", body)
     ctx.equal("an apply after a fresh read goes through", fresh["version"], 1)
+
+    def head():
+        return s.o.rows("SELECT version,locked,signature FROM memory_profiles WHERE person=? AND audience='private'",
+                        D)[0]
+
+    def planned(text, version, **how):
+        return s.write("memory.profile.apply", {**body, "expected_version": version,
+                                                "entries": [entry("兴趣", text, cooking)], **how})
+    recorded = head()[2]
+    kept = planned("在学做家常菜", 1, keep_lock=True)
+    ctx.equal("an unedited plan's apply leaves a locked profile locked", [kept["locked"], head()[:2]], [True, (2, 1)])
+    s.write("memory.profile.unlock", {"person_id": D, "audience": "private"})
+    t = s.turn("我还学了游泳。", None, D)
+    s.fact(t, D, "学了游泳")
+    s.done(t)
+    partial = planned("在学做川菜", 2, keep_lock=True, incomplete=True)
+    ctx.equal("an unfinished, unedited plan writes its version, takes no lock and records no signature",
+              [partial["locked"], head()], [False, (3, 0, recorded)])
+    whole = planned("在学做粤菜", 3, keep_lock=True)
+    ctx.equal("the same apply of a finished plan records the signature it read",
+              [whole["locked"], head()[:2], head()[2] != recorded], [False, (4, 0), True])
+    ctx.equal("an edited plan's apply locks the profile", planned("在学做淮扬菜", 4)["locked"], True)
     return {"voided": voided, "offered_again": again is not None, "stale_apply": stale[1]}
 
 
@@ -985,8 +1014,10 @@ def resumed(ctx, s):
     paired = s.o.rows("SELECT paired_receipt FROM model_tool_intents WHERE execution=? AND call_id='resume-read'",
                       execution)
     ctx.check("the read was paired before the owner died", len(paired) == 1 and paired[0][0] is not None)
-    # The receipt as a reader paired it before the projection: the read's proof and every readable row.
-    old = {k: v for k, v in json.loads(paired[0][0]).items() if k not in ("evidence", "evidence_hidden")}
+    # The receipt as a reader paired it before the projection: one flat row with the read's proof and every
+    # readable row.
+    now = memory(json.loads(paired[0][0]))
+    old = {"fact_id": now["fact_id"], "revision": 1, "status": now["status"], "body": now["content"]}
     old["proof"] = "fixture-proof"
     old["readable_evidence"] = [{"kind": "event", "event": s.gB1["event"], "author": B, "quote": "在读书会负责借书"},
                                 {"kind": "event", "event": s.pA["event"], "author": A, "quote": HIDDEN_QUOTE}]

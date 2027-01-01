@@ -385,7 +385,14 @@ async fn relocate(
     Json(v): Json<MoveRequest>,
 ) -> Response {
     let command = Command::Move(id, v.request_id, v.conversation_id, v.previous_id);
-    reply(action(&s, &h, Purpose::Chat, command).await, true)
+    let moved = action(&s, &h, Purpose::Chat, command).await;
+    reply(
+        moved.and_then(|moved| match moved["refused"].as_str() {
+            Some(code) => Err(code.into()),
+            None => Ok(moved),
+        }),
+        true,
+    )
 }
 
 async fn new_session(
@@ -473,7 +480,7 @@ async fn meta(State(store): State<Store>) -> Response {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         });
         Ok(json!({
-            "api_revision":21, "server_version":env!("CARGO_PKG_VERSION"),
+            "api_revision":21, "server_version":crate::VERSION,
             "server_revision":revision, "connector_protocol":5,
             "character":{"id":profile["id"],"display_name":profile["display_name"],
                          "accent":profile["accent"],"avatar_url":profile["avatar"]["sizes"]["128"]},

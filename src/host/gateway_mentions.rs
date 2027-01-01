@@ -23,6 +23,15 @@ pub(super) fn project(params: &mut Value) -> Result<()> {
     Ok(())
 }
 
+/// Whether a plan sends the text itself, each name as it is written, and binds nobody.
+pub(super) fn written(parts: &[Value]) -> bool {
+    !parts.iter().any(|part| {
+        ["text_range", "mentions", "mentions_source"]
+            .iter()
+            .any(|field| part.get(field).is_some())
+    })
+}
+
 pub(super) fn validate(parts: &[Value], mentions: &[Mention]) -> Result<()> {
     if parts
         .iter()
@@ -54,17 +63,55 @@ pub(super) fn validate(parts: &[Value], mentions: &[Mention]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn attach(args: &mut Value, mentions: &[Mention]) -> Result<()> {
-    let Some(range) = args["part"].get("text_range") else {
-        return Ok(());
+/// Where each part of a written plan stands in the text. None of them does when they are not that text in order.
+pub(super) fn places(parts: &[Value], text: &str) -> Vec<Option<(usize, usize)>> {
+    let mut rest = text;
+    let mut found = Vec::new();
+    for part in parts {
+        let said = ["text", "caption"]
+            .iter()
+            .find_map(|field| part.get(field)?.as_str())
+            .filter(|_| part["preparation"] != true);
+        let Some(said) = said else {
+            found.push(None);
+            continue;
+        };
+        let Some(after) = rest.strip_prefix(said) else {
+            return vec![None; parts.len()];
+        };
+        let start = text.len() - rest.len();
+        found.push(Some((start, start + said.len())));
+        rest = after;
+    }
+    if rest.is_empty() {
+        found
+    } else {
+        vec![None; parts.len()]
+    }
+}
+
+/// Tells a part whom it names and where, by its own text range or by the place it was found at.
+pub(super) fn attach(
+    args: &mut Value,
+    mentions: &[Mention],
+    place: Option<(usize, usize)>,
+) -> Result<()> {
+    let (start, end) = match args["part"].get("text_range") {
+        Some(range) => {
+            let start = range["start"]
+                .as_u64()
+                .ok_or("missing original text start")? as usize;
+            let length = range["length"]
+                .as_u64()
+                .ok_or("missing original text length")? as usize;
+            let end = start.checked_add(length).ok_or("mention range overflow")?;
+            (start, end)
+        }
+        None => match place {
+            Some(place) => place,
+            None => return Ok(()),
+        },
     };
-    let start = range["start"]
-        .as_u64()
-        .ok_or("missing original text start")? as usize;
-    let length = range["length"]
-        .as_u64()
-        .ok_or("missing original text length")? as usize;
-    let end = start.checked_add(length).ok_or("mention range overflow")?;
     let selected: Vec<_> = mentions
         .iter()
         .filter(|m| m.start >= start && m.end <= end)
@@ -131,6 +178,23 @@ mod tests {
         }
     }
     #[test]
+    fn a_written_part_is_told_whom_it_names() {
+        let media = json!({"media":{}});
+        let parts = [json!({"caption":"雪"}), json!({"text":"@小雪"}), media];
+        let found = places(&parts, "雪@小雪");
+        assert_eq!(found, [Some((0, 3)), Some((3, 10)), None]);
+        for text in ["雪@小雪!", "雪@小", "@小雪雪"] {
+            assert_eq!(places(&parts, text), [None, None, None]);
+        }
+        for (part, place, told) in [(0, found[0], 0), (1, found[1], 1), (1, None, 0)] {
+            let mut args = json!({"part":parts[part]});
+            attach(&mut args, &[original()], place).unwrap();
+            let named = native_content::decode(&args).unwrap();
+            assert_eq!(named.len(), told);
+            assert!(named.iter().all(|m| (m.start, m.end) == (0, 7)));
+        }
+    }
+    #[test]
     fn physical_parts_preserve_whole_original_mentions() {
         let mentions = vec![original()];
         for boundary in 4..10 {
@@ -143,6 +207,10 @@ mod tests {
             );
         }
         assert!(validate(&[json!({"text":"雪@小雪"})], &mentions).is_err());
+        assert!(written(&[json!({"text":"雪@小雪"})]));
+        for field in ["text_range", "mentions", "mentions_source"] {
+            assert!(!written(&[json!({"text":"雪"}), json!({ field: [] })]));
+        }
         assert!(
             validate(
                 &[json!({"text_range":{"start":0,"length":10},"mentions":[]})],
@@ -156,7 +224,7 @@ mod tests {
         ];
         validate(&parts, &mentions).unwrap();
         let mut args = json!({"part":parts[1]});
-        attach(&mut args, &mentions).unwrap();
+        attach(&mut args, &mentions, None).unwrap();
         let mut expected = original();
         expected.start = 0;
         expected.end = 7;

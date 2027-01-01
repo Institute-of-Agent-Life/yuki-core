@@ -2,7 +2,7 @@ use super::{
     evidence::{self, Source},
     scope::{self, Reader},
 };
-use crate::{Result, identity::new_id};
+use crate::{Result, identity::new_id, tools::contract::Refusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
@@ -101,6 +101,16 @@ async fn summary(
     }
     if detail {
         result["evidence"] = json!(evidence);
+        // A memory can rest on a message without a quotation from it.
+        let unquoted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memory_evidence WHERE fact=? AND quote IS NULL",
+        )
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if unquoted > 0 {
+            result["evidence_without_quotation"] = json!(unquoted);
+        }
     }
     Ok(result)
 }
@@ -228,6 +238,21 @@ pub(super) async fn insert_fact(
     sqlx::query("INSERT INTO memory_facts(id,kind,person,space,visibility,visibility_entry,fact_key,created_execution,status) VALUES(?,?,?,?,?,?,?,?,'active')").bind(&id).bind(&subject.kind).bind(&subject.person).bind(&subject.space).bind(visibility).bind(&subject.entry).bind(key).bind(exec).execute(conn).await?;
     Ok(id)
 }
+async fn about_self(conn: &mut SqliteConnection, edit: &Edit) -> Result<bool> {
+    let fact = match edit {
+        Edit::Add { subject, .. } => return Ok(subject.kind == "self"),
+        Edit::Correct { fact, .. }
+        | Edit::Retract { fact, .. }
+        | Edit::Restore { fact, .. }
+        | Edit::Metadata { fact, .. } => fact,
+    };
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memory_facts WHERE id=? AND kind='self')")
+            .bind(fact)
+            .fetch_one(conn)
+            .await?,
+    )
+}
 pub async fn edit(
     conn: &mut SqliteConnection,
     r: &Reader,
@@ -262,6 +287,9 @@ pub async fn edit(
         return Ok(
             json!({"fact":fact,"revision":row.try_get::<i64,_>("revision")?,"outcome":row.try_get::<String,_>("outcome")?}),
         );
+    }
+    if !crate::settings::get().reflection.self_memory && about_self(conn, edit).await? {
+        return Err(Refusal::new("self_memory_disabled", "自我记忆功能未启用").into());
     }
     let (fact, revision, status, body, confidence) = match edit {
         Edit::Add {

@@ -29,6 +29,41 @@ struct Pending {
     mentions_sha256: Option<String>,
     reply: oneshot::Sender<Result<Value>>,
 }
+/// Why a call has no answer although nobody can say anything was wrong with it. The words are for the log.
+#[derive(Debug)]
+pub(crate) enum Unanswered {
+    /// There is no room for it here or in the plugin, which did nothing with it.
+    Busy,
+    /// It never left.
+    Unsent,
+    /// The session ended while it was open.
+    Lost,
+}
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "plugin busy",
+            Self::Unsent => "plugin outbound queue unavailable",
+            Self::Lost => "plugin session ended before the original reply",
+        })
+    }
+}
+impl std::error::Error for Unanswered {}
+/// How long a received message waits for its gateway's forgetting, which is asked for every two seconds.
+const INBOUND_PATIENCE: Duration = Duration::from_secs(8);
+
+async fn owes(store: &Store, plugin: &str) -> bool {
+    match store.readers().acquire().await {
+        Ok(mut conn) => super::domain::owes(&mut conn, plugin)
+            .await
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// The code of a plugin's error that says it has no room and did nothing.
+const BUSY: i64 = -32005;
+
 #[derive(Clone)]
 pub struct Session {
     pub generation: String,
@@ -145,6 +180,7 @@ impl Session {
             }
             return Err("method not supported by this base".into());
         }
+        let patience = patience(method, &params);
         let id = Id::Text(format!(
             "host-{}",
             NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -164,7 +200,7 @@ impl Session {
                     )
                     .await?;
                 }
-                return Err("plugin busy".into());
+                return Err(Unanswered::Busy.into());
             }
             pending.insert(
                 id.clone(),
@@ -198,22 +234,57 @@ impl Session {
                 )
                 .await?;
             }
-            return Err("plugin outbound queue unavailable".into());
+            return Err(Unanswered::Unsent.into());
         }
         let timeout = if let Some(handle) = &handle {
-            sqlx::query_scalar::<_,f64>("SELECT json_extract(contract,'$.request_timeout_seconds') FROM code_parents WHERE handle=?").bind(handle).fetch_optional(store.readers()).await?.unwrap_or(12.0)
+            sqlx::query_scalar::<_,f64>("SELECT json_extract(contract,'$.request_timeout_seconds') FROM code_parents WHERE handle=?").bind(handle).fetch_optional(store.readers()).await?.unwrap_or(patience)
         } else if method == "plugin.observe" {
             5.0
         } else {
-            12.0
+            patience
         };
         match tokio::time::timeout(Duration::from_secs_f64(timeout), rx).await {
             Ok(Ok(reply)) => reply,
-            _ => {
+            Ok(Err(_)) => {
+                self.stop();
+                Err(Unanswered::Lost.into())
+            }
+            Err(_) => {
                 self.stop();
                 Err("plugin did not complete the original request".into())
             }
         }
+    }
+}
+
+/// Seconds a call may take before its session counts as lost. A Manager method has its Manager's own
+/// bounded wait inside it: waking the desktop, a read that waits for output, a copy of a large file.
+fn patience(method: &str, params: &Value) -> f64 {
+    use crate::tools::contract::{Method, STICKER_CATALOG};
+    if method == "tool.call" && params["name"] == STICKER_CATALOG {
+        // An index of a large collection is built inside one call.
+        return 300.0;
+    }
+    // A gateway gives a file, a part or a recall up to fifty seconds, its wait for a turn and the platform together, and
+    // says itself what came of it when that is over.
+    if matches!(
+        method,
+        "gateway.media" | "gateway.dispatch_part" | "gateway.recall"
+    ) {
+        return 60.0;
+    }
+    let tool = params["name"]
+        .as_str()
+        .filter(|_| method == "tool.call")
+        .and_then(Method::from_rpc);
+    match tool {
+        None => 12.0,
+        Some(Method::Exec | Method::Control | Method::Environment) => 30.0,
+        Some(Method::Read) => {
+            let wait = params["arguments"]["wait_seconds"].as_f64().unwrap_or(0.0);
+            30.0 + wait.clamp(0.0, 86_400.0)
+        }
+        Some(Method::Computer | Method::Browser | Method::Copy | Method::MediaRead) => 300.0,
     }
 }
 
@@ -274,7 +345,9 @@ pub async fn launch(
         .stderr(Stdio::null())
         .kill_on_drop(true);
     for key in &install.env {
-        if let Some(value) = std::env::var_os(key) {
+        let given = std::env::var_os(key)
+            .or_else(|| crate::settings::get().directories.plugin_variable(key));
+        if let Some(value) = given {
             command.env(key, value);
         }
     }
@@ -351,17 +424,20 @@ pub async fn launch(
                 }
             }
             if let Some((request, gate)) = &msg.fetch
-                && write(
+                && let Err(error) = write(
                     &store_writer,
                     Change::FetchDispatch(Box::new(gate.clone()), id.clone(), instance.clone()),
                 )
                 .await
-                .is_err()
             {
                 if let Some(p) = waiters.lock().await.remove(request) {
-                    let _ = p
-                        .reply
-                        .send(Err("original gateway media dispatch denied".into()));
+                    // One that may be asked again soon says so.
+                    let denied = if error.is::<super::gateway_media::Away>() {
+                        error
+                    } else {
+                        "original gateway media dispatch denied".into()
+                    };
+                    let _ = p.reply.send(Err(denied));
                 }
                 continue;
             }
@@ -417,7 +493,6 @@ pub async fn launch(
         let mut peer = Peer::new(binding).expect("validated binding");
         let mut input = BufReader::new(stdout);
         let mut ready = Some(ready);
-        let mut rejected_offer = false;
         let mut callbacks = tokio::task::JoinSet::new();
         loop {
             let mut bytes = Vec::new();
@@ -464,7 +539,6 @@ pub async fn launch(
                         break;
                     }
                     if !accepted {
-                        rejected_offer = true;
                         break;
                     }
                     if let Some(tx) = ready.take() {
@@ -491,6 +565,10 @@ pub async fn launch(
                     callbacks.spawn(async move{
                         let r=if matches!(method.as_str(),"llm.complete"|"llm.result") {
                             super::aux_model::callback(&s,&l.plugin,&l.generation,&method,msg["params"].clone()).await
+                        } else if method=="vision.analyze" {
+                            super::vision::plugins::callback(&s,&l.plugin,&l.generation,msg["params"].clone()).await
+                        } else if method.starts_with("message.")||method.starts_with("onebot.") {
+                            super::plugin_sends::callback(&s,&l.plugin,&l.generation,&method,msg["params"].clone()).await
                         } else if method.starts_with("notification.") {
                             super::notification::callback(&s,&l.plugin,&l.generation,&method,msg["params"].clone()).await
                         } else if method.starts_with("control.") {
@@ -510,7 +588,14 @@ pub async fn launch(
                             } else {
                                 None
                             };
-                            write(&s,Change::Callback(l.plugin.clone(),l.generation.clone(),method,msg["params"].clone(),digest)).await
+                            let since=std::time::Instant::now();
+                            loop{
+                                let said=write(&s,Change::Callback(l.plugin.clone(),l.generation.clone(),method.clone(),msg["params"].clone(),digest.clone())).await;
+                                // A message that comes while its gateway owes a forgetting waits for that, which the
+                                // gateway answers meanwhile: a refusal would end the gateway.
+                                if said.is_ok()||method!="gateway.inbound"||since.elapsed()>=INBOUND_PATIENCE||!owes(&s,&l.plugin).await{break said;}
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
                         };
                         let out=match r{
                             Ok(v)=>json!({"result":v}),
@@ -545,6 +630,8 @@ pub async fn launch(
                         }),
                     )
                     .await
+                } else if error && msg["error"]["code"] == BUSY {
+                    Err(Unanswered::Busy.into())
                 } else if error {
                     Err("plugin rejected request".into())
                 } else {
@@ -558,12 +645,11 @@ pub async fn launch(
         writer.abort();
         let _ = writer.await;
         callbacks.abort_all();
-        // Closing stdin lets a rejected peer consume the flushed reason and exit.
-        // A peer that ignores EOF cannot hold up the owner indefinitely.
-        if !rejected_offer
-            || tokio::time::timeout(Duration::from_secs(1), child.wait())
-                .await
-                .is_err()
+        // Closing stdin lets a plugin end what it started itself, such as an upload in a process of its own, and a
+        // rejected one consume the flushed reason. One that ignores EOF cannot hold up the owner indefinitely.
+        if tokio::time::timeout(Duration::from_secs(1), child.wait())
+            .await
+            .is_err()
         {
             let _ = child.kill().await;
             let _ = child.wait().await;

@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
 /// Bound by the authenticated gateway. Caller never supplies an actor or target in the command body.
+#[derive(Clone)]
 pub struct Source {
     pub namespace: String,
     pub group: String,
@@ -25,8 +26,6 @@ pub struct Recovery {
     pub source: Source,
     pub actor_stage: String,
     pub person: String,
-    pub online_stages: Vec<String>,
-    pub eligible_stages: Vec<String>,
     pub before: Option<Route>,
 }
 
@@ -184,25 +183,30 @@ pub async fn spellings(conn: &mut SqliteConnection, group: &Group) -> Result<Vec
         .collect())
 }
 
+/// Whether a stored spelling is this group for certain: it says its account space itself, or every message
+/// received under it came through that space.
+pub(super) async fn received_only_by(
+    conn: &mut SqliteConnection,
+    space: &str,
+    group: &Group,
+) -> Result<bool> {
+    // Read for a Bot of no account space, only an address still names the group's own.
+    if Group::parse(space, "qq", "").ok().flatten().as_ref() == Some(group) {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT count(*)>0 AND coalesce(min(a.platform='qq' AND a.namespace=?),0) FROM entries d
+         JOIN events e ON e.entry_id=d.id JOIN accounts a ON a.id=e.account_id WHERE d.scope='group' AND d.space=?",
+    )
+    .bind(&group.namespace)
+    .bind(space)
+    .fetch_one(conn)
+    .await?)
+}
+
 fn native_key(space: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("gateway-group:{:x}", Sha256::digest(space.as_bytes()))
-}
-
-fn native_control(frame: &super::admit::Frame) -> Option<bool> {
-    use super::admit::{Kind, Segment};
-    let [Segment::Text { text }] = frame.segments.as_slice() else {
-        return None;
-    };
-    if frame.kind != Kind::Message {
-        return None;
-    }
-    let normalized = text.to_ascii_lowercase();
-    match normalized.split_whitespace().collect::<Vec<_>>().as_slice() {
-        ["/ai", "on"] | ["/ai", "admin", "group", "current", "enable"] => Some(true),
-        ["/ai", "off"] | ["/ai", "admin", "group", "current", "disable"] => Some(false),
-        _ => None,
-    }
 }
 
 /// One switch per canonical platform/namespace/space, shared across topics. The
@@ -225,10 +229,12 @@ pub(crate) async fn admit_native(
     else {
         return admit::from_gateway(conn, frame, accept).await;
     };
+    // The fingerprint below is kept as well, so a typed credential leaves the message before it is made.
+    crate::commands::secrets::mask(&mut frame);
     let key = native_key(&space);
     let previous = domain::get(conn, &key).await?.unwrap_or_default();
     let disabled = previous["enabled"] == false;
-    let control = native_control(&frame);
+    let control = super::reading::switched(conn, &frame).await?;
     let original: Option<bool> = sqlx::query_scalar(
         "SELECT coalesce(json_extract(e.envelope,'$.segments[0].kind') LIKE 'group-suppressed:%',0)
          FROM host_ingress h JOIN events e ON e.id=h.event WHERE h.plugin=? AND h.source=?",
@@ -251,12 +257,21 @@ pub(crate) async fn admit_native(
         frame.sender = None;
         frame.segments = vec![Segment::Opaque {
             kind: format!("group-suppressed:{fingerprint:x}"),
+            card: None,
         }];
     }
     let receipt =
         admit::from_gateway(conn, frame, accept && !disabled && control.is_none()).await?;
+    // Counted before it is known whether the sender may switch the group, as upstream counts it.
+    let allowed = match (control, receipt.0["event"].as_i64()) {
+        (Some(_), Some(event)) if accept && receipt.1 => {
+            super::limits::admit_switch(conn, event, disabled).await?
+        }
+        _ => true,
+    };
     if let (Some(enabled), Some(at)) = (control, occurred)
         && accept
+        && allowed
         && receipt.1
         && previous["occurred"].as_i64().is_none_or(|last| at >= last)
     {
@@ -348,12 +363,25 @@ pub async fn principal(
     Ok(sqlx::query_as("SELECT actor.id,p.id FROM assignments actor JOIN accounts h ON actor.account_id=h.id
       JOIN persons p ON p.id=actor.original_person JOIN persons root ON root.id=coalesce(p.current_root,p.id)
       JOIN assignments bot ON bot.id=? JOIN accounts self ON self.id=bot.account_id WHERE h.native=? AND h.namespace=? AND h.platform='qq'
-      AND self.native=? AND self.platform=h.platform AND self.namespace=h.namespace AND bot.kind='self' AND bot.status='active'
+      AND self.native=? AND self.platform=h.platform AND self.namespace=h.namespace AND bot.kind='self' AND bot.status='active' AND bot.ingest_eligible
       AND actor.kind='person' AND actor.status='active' AND p.enabled AND root.enabled AND root.admin
       AND coalesce(actor.started_at,actor.first_observed)<=? AND coalesce(bot.started_at,bot.first_observed)<=?
       AND (SELECT status FROM assignment_states WHERE stage=actor.id AND at<=? ORDER BY at DESC LIMIT 1)='active'
       AND (SELECT status FROM assignment_states WHERE stage=bot.id AND at<=? ORDER BY at DESC LIMIT 1)='active'")
         .bind(&s.stage).bind(&s.sender).bind(&s.namespace).bind(&s.bot).bind(s.occurred).bind(s.occurred).bind(s.occurred).bind(s.occurred).fetch_optional(conn).await?)
+}
+
+/// Whether the sender is a superuser now, whatever their Bot may do.
+pub(crate) async fn superuser(conn: &mut SqliteConnection, s: &Source) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM accounts h JOIN assignments actor ON actor.account_id=h.id AND actor.kind='person' AND actor.status='active'
+          JOIN persons p ON p.id=actor.original_person AND p.enabled JOIN persons root ON root.id=coalesce(p.current_root,p.id) AND root.enabled AND root.admin
+          WHERE h.platform='qq' AND h.namespace=? AND h.native=?)",
+    )
+    .bind(&s.namespace)
+    .bind(&s.sender)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// What an earlier receipt of the same native control says about this one.
@@ -368,6 +396,27 @@ pub enum Replay {
 
 /// `enable` is the switch this control asks for; a receipt's action is the switch its after
 /// state holds, since an enable always leaves the group on and a disable off.
+/// Whether a Bot is one that receives messages now.
+pub(crate) async fn receives(conn: &mut SqliteConnection, stage: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM assignments WHERE id=? AND kind='self' AND status='active' AND ingest_eligible)",
+    )
+    .bind(stage)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// What the person who switched a group by a command reads: from, to, and the command that undoes it.
+pub(crate) fn switched(space: &str, before: bool, after: bool) -> String {
+    let state = |on| if on { "启用" } else { "停用" };
+    let back = if after { "disable" } else { "enable" };
+    format!(
+        "已{1}群 {space}：{0} → {1}，已立即生效。撤回：/ai admin group {space} {back}",
+        state(before),
+        state(after)
+    )
+}
+
 pub async fn replay(
     conn: &mut SqliteConnection,
     s: &Source,
@@ -395,27 +444,25 @@ pub async fn replay(
 pub async fn apply(conn: &mut SqliteConnection, r: &Recovery) -> Result<Value> {
     let s = &r.source;
     if principal(conn, s).await?.as_ref() != Some(&(r.actor_stage.clone(), r.person.clone())) {
-        return Ok(json!("denied"));
+        // The Bot this was proved for may no longer receive; otherwise its sender may no longer ask.
+        return Ok(json!(if receives(conn, &s.stage).await? {
+            "denied"
+        } else {
+            "conflict"
+        }));
     }
     match replay(conn, s, &r.actor_stage, &r.person, true).await? {
-        Replay::Same => return Ok(json!("enabled")),
+        Replay::Same => return Ok(json!("handled")),
         Replay::Conflict => return Ok(json!("conflict")),
         Replay::Fresh => {}
-    }
-    for stage in &r.online_stages {
-        let enabled:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assignments WHERE id=? AND kind='self' AND status='active')")
-            .bind(stage).fetch_one(&mut *conn).await?;
-        if enabled != r.eligible_stages.contains(stage) {
-            return Ok(json!("conflict"));
-        }
     }
     if route(conn, &s.namespace, &s.group).await? != r.before {
         return Ok(json!("conflict"));
     }
     let pin = pin(conn, s, &r.before).await?;
     sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES(?,?,?,1,1)
-      ON CONFLICT(namespace,native_group) DO UPDATE SET stage=excluded.stage,enabled=1,revision=recovered_groups.revision+1
-      WHERE recovered_groups.stage IS NOT excluded.stage OR NOT recovered_groups.enabled")
+      ON CONFLICT(namespace,native_group) DO UPDATE SET stage=excluded.stage,enabled=1,paused=0,switched=1,revision=recovered_groups.revision+1
+      WHERE recovered_groups.stage IS NOT excluded.stage OR NOT recovered_groups.enabled OR recovered_groups.paused")
       .bind(&s.namespace).bind(&s.group).bind(&pin).execute(&mut *conn).await?;
     let after = route(conn, &s.namespace, &s.group).await?;
     sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state)
@@ -433,7 +480,7 @@ pub async fn disable(conn: &mut SqliteConnection, r: &Disable) -> Result<Value> 
     };
     match replay(conn, s, &actor_stage, &person, false).await? {
         Replay::Same => return Ok(json!("disabled")),
-        Replay::Conflict => return Ok(json!("conflict")),
+        Replay::Conflict => return Ok(json!("used")),
         Replay::Fresh => {}
     }
     if route(conn, &s.namespace, &s.group).await? != r.before {
@@ -441,7 +488,7 @@ pub async fn disable(conn: &mut SqliteConnection, r: &Disable) -> Result<Value> 
     }
     let pin = pin(conn, s, &r.before).await?;
     sqlx::query("INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES(?,?,?,0,1)
-      ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=0,revision=recovered_groups.revision+1 WHERE recovered_groups.enabled")
+      ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=0,paused=0,switched=1,revision=recovered_groups.revision+1 WHERE recovered_groups.enabled")
       .bind(&s.namespace).bind(&s.group).bind(&pin).execute(&mut *conn).await?;
     let after = route(conn, &s.namespace, &s.group).await?;
     sqlx::query("INSERT INTO group_recovery_receipts(namespace,native_group,native_message,stage,actor_stage,person,connection,before_state,after_state)
@@ -456,6 +503,49 @@ pub async fn disable(conn: &mut SqliteConnection, r: &Disable) -> Result<Value> 
     )
     .await?;
     Ok(json!("disabled"))
+}
+
+/// The one switch, set by an administrator who does not speak through the group's own Bot. The group keeps
+/// its route. Returns whether anything changed, and nothing for a group no Bot has a route to.
+pub(crate) async fn switch(
+    conn: &mut SqliteConnection,
+    space: &str,
+    stage: &str,
+    enable: bool,
+) -> Result<Option<bool>> {
+    let Some(group) = group(conn, space, stage).await? else {
+        return Ok(None);
+    };
+    let before = route(conn, &group.namespace, &group.native).await?;
+    if before.is_none() {
+        let configured: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM participation_qq_groups WHERE namespace=? AND native_group=?)",
+        )
+        .bind(&group.namespace)
+        .bind(&group.native)
+        .fetch_one(&mut *conn)
+        .await?;
+        if !configured {
+            return Ok(None);
+        }
+    }
+    // A configured group that was never switched is on.
+    if before.is_none_or(|(_, _, enabled)| enabled) == enable {
+        return Ok(Some(false));
+    }
+    sqlx::query(
+        "INSERT INTO recovered_groups(namespace,native_group,stage,enabled,revision) VALUES(?1,?2,NULL,?3,1)
+         ON CONFLICT(namespace,native_group) DO UPDATE SET enabled=?3,paused=0,switched=1,revision=recovered_groups.revision+1",
+    )
+    .bind(&group.namespace)
+    .bind(&group.native)
+    .bind(enable)
+    .execute(&mut *conn)
+    .await?;
+    if !enable {
+        refuse_queued(conn, &group).await?;
+    }
+    Ok(Some(true))
 }
 
 /// Commands of the group still waiting for their plugin are settled refused with the disable, so

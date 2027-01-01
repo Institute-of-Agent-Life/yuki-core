@@ -60,6 +60,13 @@ def verify_k16(directory, rules, suite_raw):
             'post_cleanup': record['post_cleanup']}
 
 
+def rules_of(checkout):
+    """The card registry and the budget rules of the checkout under review, as verify_suite takes them."""
+    policy, roots = ((checkout / 'ci/v4' / name).read_bytes() for name in ('budget-policy.json', 'roots.json'))
+    return ((checkout / 'ci/checks.json').read_bytes(),
+            {'policy': json.loads(policy), 'policy_sha256': digest(policy), 'roots_sha256': digest(roots)})
+
+
 def verify_suite(directory, source, registry, rules):
     suite_raw = (directory / 'suite.json').read_bytes()  # read once: the record, cards and receipt share it
     k16 = verify_k16(directory, rules, suite_raw)
@@ -142,10 +149,7 @@ def main():
         verify_pr(args.pr, parents, source['commit'], args.merge)
 
     current()
-    registry = (checkout / 'ci/checks.json').read_bytes()
-    policy, roots = ((checkout / 'ci/v4' / name).read_bytes() for name in ('budget-policy.json', 'roots.json'))
-    rules = {'policy': json.loads(policy), 'policy_sha256': digest(policy), 'roots_sha256': digest(roots)}  # under review
-    result = verify_suite(args.win_docker, source, registry, rules)
+    result = verify_suite(args.win_docker, source, *rules_of(checkout))
     proof = {'pr': args.pr, 'base': parents[0], 'head': parents[1], 'merge': source['commit'],
              'tree_sha256': source['tree_sha256'], 'platforms': [result]}
     data = json.dumps(proof, indent=2).encode() + b'\n'

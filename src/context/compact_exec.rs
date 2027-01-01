@@ -44,7 +44,9 @@ pub async fn adopt(
         let mut base: Vec<Value> = serde_json::from_str(row.get("base"))?;
         let retained: Vec<Value> = serde_json::from_str(row.get("retained"))?;
         let current = objects::parts(cfg.protocol, body)?;
-        let Some(append) = current.strip_prefix(originals.as_slice()) else {
+        let Some(covered) =
+            crate::context::request_media::holding(cfg.protocol, &current, &originals)
+        else {
             continue;
         };
         base.push(objects::text(
@@ -53,7 +55,7 @@ pub async fn adopt(
             &marker(row.get("summary"), row.get("covered"), row.get("logical")),
         ));
         base.extend(retained);
-        base.extend_from_slice(append);
+        base.extend_from_slice(&current[covered..]);
         changed = true;
         *body = objects::body_with(cfg.protocol, body, &base)?;
     }
@@ -111,6 +113,31 @@ pub async fn recover(
     .execute(&mut *conn)
     .await?;
     Ok(Some(json!({"compact_committed":true})))
+}
+/// Whose request it is, in the words of upstream's `turn_execution.py`: the Work of the turn, or none, and what the
+/// turn answers. A Work that waits beside the turn is not named, so its goal is not taken for the turn's.
+async fn purpose(conn: &mut SqliteConnection, exec: &str) -> Result<String> {
+    let (work, goal, source): (Option<String>, Option<String>, Option<i64>) = sqlx::query_as(
+        "SELECT w.id,w.goal,x.source FROM executions x LEFT JOIN work_runs r ON r.execution=x.id
+         LEFT JOIN work_nodes w ON w.id=r.work AND w.goal IS NOT NULL WHERE x.id=?",
+    )
+    .bind(exec)
+    .fetch_one(conn)
+    .await?;
+    let work = work.map_or_else(
+        || "null".to_owned(),
+        |id| {
+            format!(
+                r#"{{"id": {}, "goal": {}}}"#,
+                json!(id),
+                json!(goal.unwrap_or_default())
+            )
+        },
+    );
+    Ok(format!(
+        r#"{{"current_work": {work}, "source_event_id": {}}}"#,
+        json!(source)
+    ))
 }
 /// `target` is the hop the Main request goes to: `continuation`, the one holding its provider
 /// state, or the head. The body is in its protocol and must fit its limits. E's own request is
@@ -177,14 +204,13 @@ pub async fn consider(
             &marker(r.get("summary"), r.get("covered"), r.get("logical")),
         )
     });
-    let focus = crate::work::context(conn, exec)
-        .await?
-        .get("goal")
-        .cloned()
-        .unwrap_or(Value::Null);
+    let focus = purpose(conn, exec).await?;
     let instruction =
         format!("{INSTRUCTION}\n本轮程序持有的目标归属（null 表示没有当前业务 Work）：{focus}");
-    let public:Vec<String>=sqlx::query_scalar("SELECT message FROM exec_public_tails WHERE execution=? AND message IS NOT NULL ORDER BY first_event,last_event").bind(exec).fetch_all(&mut *conn).await?;
+    // What was said to this turn is source as any other once a request has carried it (upstream keeps `public_tail`,
+    // the talk around the turn, and inputs still staged).
+    let public:Vec<String>=sqlx::query_scalar("SELECT message FROM exec_public_tails o WHERE execution=?1 AND message IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM main_inputs i WHERE i.execution=?1 AND i.consumed AND i.event=o.last_event) ORDER BY first_event,last_event").bind(exec).fetch_all(&mut *conn).await?;
     let public: Vec<_> = public
         .iter()
         .map(|m| objects::text(target.protocol, "user", m))
@@ -356,59 +382,69 @@ pub async fn restore_work(
     work: &str,
     ctx: &mut Value,
 ) -> Result<()> {
-    let row=sqlx::query("SELECT j.execution,j.summary,j.source_logical,j.logical,w.profile FROM exec_compacts j JOIN work_nodes w ON w.id=j.work WHERE j.work=?1 AND j.execution!=?2 AND j.profile=(SELECT profile_contract FROM activations WHERE id='main:'||?2) AND j.state='published' AND j.summary IS NOT NULL ORDER BY j.rowid DESC LIMIT 1")
+    let row: Option<(String, String)> = sqlx::query_as("SELECT execution,summary FROM exec_compacts WHERE work=?1 AND execution!=?2 AND profile=(SELECT profile_contract FROM activations WHERE id='main:'||?2) AND state='published' AND summary IS NOT NULL ORDER BY rowid DESC LIMIT 1")
         .bind(work).bind(exec).fetch_optional(&mut *conn).await?;
-    let Some(row) = row else { return Ok(()) };
-    let original: &str = row.try_get("execution")?;
-    let logical: &str = row.try_get("source_logical")?;
-    sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,event FROM main_dependencies WHERE execution=?").bind(exec).bind(original).execute(&mut *conn).await?;
-    ctx["execution_checkpoint"] = json!(row.get::<String, _>("summary"));
-    let observed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM model_requests r JOIN model_attempts a ON a.logical=r.id JOIN model_requests src ON src.id=? WHERE r.activation=src.activation AND r.ordinal>src.ordinal AND a.state IN('response','paired'))")
-        .bind(logical).fetch_one(&mut *conn).await?;
-    if observed {
-        return Ok(());
+    if let Some((original, summary)) = row {
+        depend(conn, exec, &original).await?;
+        ctx["execution_checkpoint"] = json!(summary);
     }
-    let cfg: Config = serde_json::from_str(row.try_get("profile")?)?;
-    let rounds = objects::history(conn, original, &cfg, &cfg).await?;
-    let Some(round) = rounds.into_iter().find(|r| r.logical == logical && r.calls) else {
-        return Ok(());
-    };
-    let Some(unit) = round.portable.first() else {
-        return Ok(());
-    };
-    let Some(raw) = objects::user_text(cfg.protocol, unit) else {
-        return Ok(());
-    };
-    let evidence: Value = serde_json::from_str(raw)?;
-    let received:Vec<(String,Option<i64>)>=sqlx::query_as("SELECT r.request_json,r.continuation FROM model_requests r JOIN model_attempts p ON p.logical=r.id JOIN activations a ON a.id=r.activation JOIN work_runs w ON w.execution=a.execution WHERE w.work=?1 AND r.activation='main:'||a.execution AND r.rowid>(SELECT rowid FROM model_requests WHERE id=?2) AND p.state IN('response','paired') AND r.request_json IS NOT NULL").bind(work).bind(row.get::<String,_>("logical")).fetch_all(&mut *conn).await?;
-    for (bytes, hop) in received {
-        // A request is built in the protocol of the hop it was first sent to.
-        let built = crate::model::chain::hop(&cfg, usize::try_from(hop.unwrap_or(0))?)?.protocol;
-        for part in objects::parts(built, &serde_json::from_str(&bytes)?)? {
-            let Some(raw) = objects::user_text(built, &part)
-                .and_then(|s| s.strip_prefix("\n\n<runtime_context>\n"))
-                .and_then(|s| s.strip_suffix("\n</runtime_context>\n\n"))
-            else {
-                continue;
-            };
-            let Ok(context) = serde_json::from_str::<Value>(raw) else {
-                continue;
-            };
-            if context["work_id"] == work && context["unobserved_tool_round"] == evidence {
-                return Ok(());
-            }
-            if context["materials"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|v| v["work_id"] == work && v["unobserved_tool_round"] == evidence)
-            {
-                return Ok(());
-            }
-        }
+    if let Some(round) = unobserved(conn, exec, work).await? {
+        ctx["unobserved_tool_round"] = round;
     }
-    ctx["unobserved_tool_round"] = evidence;
     Ok(())
+}
+async fn depend(conn: &mut SqliteConnection, exec: &str, on: &str) -> Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO main_dependencies SELECT ?,event FROM main_dependencies WHERE execution=?")
+        .bind(exec).bind(on).execute(conn).await?;
+    Ok(())
+}
+/// The calls the Work's last answer made, with their results, while no answer has followed them (upstream
+/// `WorkSession._unobserved_round`): a run that waits, or was cut off, ends on such a round.
+async fn unobserved(conn: &mut SqliteConnection, exec: &str, work: &str) -> Result<Option<Value>> {
+    let last: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT w.execution,r.id,n.profile FROM work_runs w JOIN work_nodes n ON n.id=w.work
+         JOIN model_requests r ON r.activation='main:'||w.execution
+         JOIN model_attempts p ON p.logical=r.id AND p.state IN('response','paired')
+         WHERE w.work=? ORDER BY r.rowid DESC LIMIT 1",
+    )
+    .bind(work)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((earlier, logical, profile)) = last.filter(|(earlier, ..)| earlier != exec) else {
+        return Ok(None);
+    };
+    // Whatever was withdrawn since, and a call no result was kept for, is not shown again.
+    let whole: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM activations a JOIN activations b USING(profile_contract)
+            WHERE a.id='main:'||?1 AND b.id='main:'||?3)
+          AND EXISTS(SELECT 1 FROM model_tool_intents WHERE logical=?2)
+          AND NOT EXISTS(SELECT 1 FROM model_tool_intents i JOIN operations o ON o.namespace=i.execution
+            AND o.operation_id=i.operation_id WHERE i.logical=?2 AND (i.paired_receipt IS NULL
+             OR o.value_source IN(SELECT source FROM invalidated_sources)))
+          AND NOT EXISTS(SELECT 1 FROM executions x JOIN invalidated_sources s ON s.source=x.source WHERE x.id=?1)
+          AND NOT EXISTS(SELECT 1 FROM main_dependencies d JOIN invalidated_sources s ON s.source=d.event
+            WHERE d.execution=?1)",
+    )
+    .bind(&earlier)
+    .bind(&logical)
+    .bind(exec)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !whole {
+        return Ok(None);
+    }
+    let cfg: Config = serde_json::from_str(&profile)?;
+    let rounds = objects::rounds(conn, &earlier, &cfg, &cfg, Some(&logical)).await?;
+    let Some(raw) = rounds
+        .first()
+        .and_then(|round| round.portable.first())
+        .and_then(|unit| objects::user_text(cfg.protocol, unit))
+    else {
+        return Ok(None);
+    };
+    let round = serde_json::from_str(raw)?;
+    depend(conn, exec, &earlier).await?;
+    Ok(Some(round))
 }
 
 #[cfg(test)]

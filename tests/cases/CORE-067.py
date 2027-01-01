@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from tests.harness import app_history, chat_forwards, contact_targets, event_lines, group_names, history_groups, history_queries, ingress_facts, overheard, own_lines, own_wires, permanent_history, send_reach, window_history
 from tests.harness.compact import Owner, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -59,7 +60,7 @@ def run(ctx):
                 o.finished(event)
     ctx.check("debounced quote reopens only the locked event", "current-edited-quote" in wires[0]
               and not any(s in wires[0] for s in ("outside-edited", "same-locator-later", "pre-edit", "foreign-marker")))
-    ctx.check("invalidated quote drops text segments and attachments", "引用不可用" in wires[1]
+    ctx.check("invalidated quote drops text segments and attachments", "回复:" not in wires[1] and "回复:账本外消息" in wires[2]
               and not any(s in wires[1] for s in ("outside-erased", "part-erased", "file-erased", "pre-erase")))
     ctx.check("external snapshot survives without a ledger id", all(s in wires[2] for s in
               ("outside-external", "part-external", "file-external")))
@@ -72,4 +73,9 @@ def run(ctx):
     ctx.write("projection-invalidation.json", {"erased": erased, "read_dependencies": deps})
     ctx.write("domain-source-review.json", {"commit": "704dd0bb48d25cd2997aa7cb1deb61aa456221d8",
                                             "path": "src/yuki/services/processor.py", "method": "_current_reply"})
-    return {"events": events, "envelope_lengths": sizes}
+    names = group_names.notices(ctx)
+    scenes = {scene.__name__.rsplit(".", 1)[-1]: scene.exercise(ctx)
+              for scene in (history_queries, ingress_facts, event_lines, permanent_history, history_groups,
+                            app_history, contact_targets, overheard, own_lines, own_wires, window_history, send_reach,
+                            chat_forwards)}
+    return {"events": events, "envelope_lengths": sizes, "group_names": names, **scenes}

@@ -1,5 +1,5 @@
 use super::{
-    mailbox,
+    handling, mailbox,
     tree::{self, Scope},
 };
 use crate::{Result, identity::new_id};
@@ -7,10 +7,19 @@ use chrono::DateTime;
 use serde_json::{Value, json};
 use sqlx::{Row, SqliteConnection};
 
+/// A Work waits only on a run of its own, or on a delegation it may continue here.
+fn not_owned() -> crate::Error {
+    super::delegation::Refused::new(
+        "waiting_requires_owned_execution",
+        "只能等待当前任务自己启动的执行，或本会话这一代里可以续接的委派",
+    )
+    .into()
+}
+
 /// One condition a wait ends on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Term {
-    /// A run this Work owns finishes.
+    /// A run this Work owns, a command of its tree included, finishes.
     Run(String),
     /// A new message arrives in this conversation.
     Message,
@@ -73,7 +82,7 @@ pub async fn propose(
     let mode = if proposal.all { "all" } else { "any" };
     let now = clock()?;
     let deadline = proposal.deadline.as_deref().map(instant).transpose()?;
-    let (logical,since,generation):(String,i64,i64)=sqlx::query_as("SELECT i.logical,m.event,t.window FROM model_tool_intents i JOIN work_request_marks m ON m.logical=i.logical JOIN main_turns t ON t.execution=i.execution WHERE i.execution=? AND i.operation_id=?").bind(exec).bind(op).fetch_one(&mut *conn).await?;
+    let (logical,since,generation):(String,i64,i64)=sqlx::query_as("SELECT i.logical,(SELECT coalesce(max(id),0) FROM events),t.window FROM model_tool_intents i JOIN main_turns t ON t.execution=i.execution WHERE i.execution=? AND i.operation_id=?").bind(exec).bind(op).fetch_one(&mut *conn).await?;
     let id = new_id(conn).await?;
     sqlx::query("INSERT INTO work_waits(id,work,execution,logical,operation,mode,generation,since_event,created,deadline,state,wake_execution) VALUES(?,?,?,?,?,?,?,?,?,?,'proposed',NULL)")
         .bind(&id)
@@ -113,6 +122,7 @@ pub async fn propose(
                 if key.is_empty() {
                     return Err("owned run required".into());
                 }
+                let drawing = crate::model::drawing::of_work(conn, work, key).await?;
                 let known:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_nodes w WHERE w.parent=?1 AND (w.id=?2 OR EXISTS(SELECT 1 FROM work_runs r WHERE r.work=w.id AND r.execution=?2)))").bind(work).bind(key).fetch_one(&mut *conn).await?;
                 if super::delegation::is_record(conn, key).await? {
                     tree::authorize(conn, s, key).await?;
@@ -137,11 +147,21 @@ pub async fn propose(
                     .bind(generation)
                     .execute(&mut *conn)
                     .await?;
-                    if watched.rows_affected() == 0 {
-                        return Err("delegation wait unavailable or repeated".into());
+                    // A second condition on the same record is watched already.
+                    if watched.rows_affected() == 0
+                        && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM work_delegation_watches WHERE wait=? AND work=?)")
+                            .bind(&id)
+                            .bind(key)
+                            .fetch_one(&mut *conn)
+                            .await?
+                    {
+                        return Err(not_owned());
                     }
-                } else if !known {
-                    return Err("run is not owned by this Work".into());
+                } else if !known
+                    && !drawing
+                    && !crate::host::terminal_work::owned(conn, work, key).await?
+                {
+                    return Err(not_owned());
                 }
                 if known {
                     super::delegation::refuse_wait(conn, key).await?;
@@ -195,20 +215,61 @@ pub async fn propose(
     status(conn, s, work).await
 }
 
+/// The first message a wait for one ends on, and how its hit names it. What is said to Yuki keeps its own turn, so it
+/// counts once that turn has it; open talk of a group is taken by the Work (upstream `match_input`). Anybody's message
+/// counts. A quote of what Yuki said in a private chat is an answer to that, and an App's or ACP's message reaches a
+/// Work only as the answer to its user.
+async fn first_message(conn: &mut SqliteConnection, wait: &str) -> Result<Option<(i64, String)>> {
+    let said: Vec<(i64, String, bool, bool)> = sqlx::query_as(
+        "SELECT e.id,e.envelope,d.scope='private',EXISTS(SELECT 1 FROM main_inputs WHERE event=e.id)
+         FROM work_waits w JOIN work_nodes n ON n.id=w.work JOIN entries d ON d.id=n.entry AND d.closed_at IS NULL
+         JOIN events e ON e.entry_id=n.entry AND e.id>w.since_event JOIN accepted_sources s ON s.event_id=e.id
+         JOIN accounts c ON c.id=e.account_id JOIN persons p ON p.id=e.raw_actor AND p.enabled
+         JOIN assignments a ON a.id=e.actor_stage AND a.status='active'
+         JOIN assignments b ON b.id=e.bot_stage AND b.status='active'
+         WHERE w.id=? AND w.generation=coalesce((SELECT generation FROM main_windows WHERE conversation=n.entry),1)
+         AND json_extract(e.envelope,'$.kind')='message'
+         AND NOT EXISTS(SELECT 1 FROM personal_work_moves WHERE work=n.root)
+         AND NOT (d.scope='private' AND (c.platform IN('app','acp')
+          OR EXISTS(SELECT 1 FROM event_reply_links WHERE event=e.id AND target IS NOT NULL)))
+         AND NOT EXISTS(SELECT 1 FROM main_inputs i JOIN work_runs r ON r.execution=i.execution
+          WHERE i.event=e.id AND r.work=w.work)
+         AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
+         AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id)
+         AND NOT EXISTS(SELECT 1 FROM stops_waiting stop WHERE stop.entry=e.entry_id AND stop.event<e.id)
+         AND NOT EXISTS(SELECT 1 FROM memory_command_events WHERE event=e.id)
+         AND NOT EXISTS(SELECT 1 FROM message_readings WHERE event=e.id AND ask!='chat')
+         ORDER BY e.id LIMIT 100",
+    )
+    .bind(wait)
+    .fetch_all(&mut *conn)
+    .await?;
+    for (event, envelope, private, admitted) in said {
+        // A command speaks to the Host, and never to the Work that waits, whichever part runs it. One accepted
+        // before readings were kept is read here.
+        if crate::commands::typed(conn, &serde_json::from_str(&envelope)?).await? {
+            continue;
+        }
+        if !private && !crate::ingress::addressed::stored(conn, &envelope).await? {
+            return Ok(Some((event, format!("event:{event}"))));
+        }
+        if admitted {
+            return Ok(Some((event, format!("{}{event}", handling::DIRECT))));
+        }
+    }
+    Ok(None)
+}
+
 async fn first_event(
     conn: &mut SqliteConnection,
     wait: &str,
-    plugin: Option<(&str, &str)>,
+    (plugin, kind): (&str, &str),
     external_source: Option<&str>,
 ) -> Result<Option<i64>> {
-    let (plugin, kind) = plugin.map_or((None, None), |(p, k)| (Some(p), Some(k)));
     let observed: Option<i64> = sqlx::query_scalar("SELECT e.id FROM work_waits w JOIN work_nodes n ON n.id=w.work JOIN events e ON e.entry_id=n.entry AND e.id>w.since_event JOIN accepted_sources s ON s.event_id=e.id JOIN persons p ON p.id=e.raw_actor AND p.enabled JOIN persons owner ON owner.id=n.principal AND owner.enabled JOIN assignments a ON a.id=e.actor_stage AND a.status='active' JOIN assignments b ON b.id=e.bot_stage AND b.status='active' JOIN entries d ON d.id=e.entry_id AND d.closed_at IS NULL WHERE w.id=? AND w.generation=coalesce((SELECT generation FROM main_windows WHERE conversation=n.entry),1)
-     AND coalesce(p.current_root,p.id)=coalesce(owner.current_root,owner.id) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id)
-     AND (?4 IS NULL OR json_extract(e.envelope,'$.external_source')=?4) AND ((?2 IS NULL AND json_extract(e.envelope,'$.kind')='message') OR (?2 IS NOT NULL AND EXISTS(SELECT 1 FROM host_ingress h JOIN host_installations inst ON inst.plugin=h.plugin AND inst.enabled WHERE h.event=e.id AND h.plugin=?2 AND h.accepted AND json_extract(e.envelope,'$.kind')=?3))) ORDER BY e.id LIMIT 1")
+     AND coalesce(p.current_root,p.id)=coalesce(owner.current_root,owner.id) AND NOT EXISTS(SELECT 1 FROM stops_waiting stop WHERE stop.entry=e.entry_id AND stop.event<e.id) AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) AND NOT EXISTS(SELECT 1 FROM limited_inputs WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM memory_command_events WHERE event=e.id) AND NOT EXISTS(SELECT 1 FROM message_readings WHERE event=e.id AND ask!='chat')
+     AND (?4 IS NULL OR json_extract(e.envelope,'$.external_source')=?4) AND EXISTS(SELECT 1 FROM host_ingress h JOIN host_installations inst ON inst.plugin=h.plugin AND inst.enabled WHERE h.event=e.id AND h.plugin=?2 AND h.accepted AND json_extract(e.envelope,'$.kind')=?3) ORDER BY e.id LIMIT 1")
         .bind(wait).bind(plugin).bind(kind).bind(external_source).fetch_optional(&mut *conn).await?;
-    let Some(plugin) = plugin else {
-        return Ok(observed);
-    };
     let notification: Option<i64> = sqlx::query_scalar(
         "SELECT p.event FROM work_waits w JOIN work_nodes n ON n.id=w.work
          LEFT JOIN persons owner ON owner.id=n.principal
@@ -247,7 +308,7 @@ async fn candidate(
         }
         Some("owned_run") => {
             let key = term["target"].as_str().ok_or("lost child target")?;
-            let ended = sqlx::query_scalar(
+            let ended: Option<String> = sqlx::query_scalar(
                 "SELECT 'child:'||b.work||':'||b.status FROM work_delegation_watches t
                  JOIN work_result_boundaries b ON b.work=t.work AND b.mail>t.after_mail
                  WHERE t.wait=?3 AND t.work=?2 AND b.mail=(
@@ -261,13 +322,21 @@ async fn candidate(
                  WHERE w.parent=?1 AND NOT EXISTS(
                    SELECT 1 FROM work_delegation_watches WHERE wait=?3 AND work=?2)
                    AND ((w.id=?2 AND w.status IN('completed','cancelled','failed'))
-                     OR (r.execution=?2 AND x.state IN('completed','held'))) LIMIT 1",
+                     OR (r.execution=?2 AND x.state IN('completed','held')))
+                 UNION ALL
+                 SELECT 'run:'||d.id||':'||d.state FROM drawings d WHERE d.id=?2 AND d.state!='running' LIMIT 1",
             )
             .bind(work)
             .bind(key)
             .bind(id)
             .fetch_optional(&mut *conn)
             .await?;
+            let ended = match ended {
+                Some(hit) => Some(hit),
+                None => crate::host::terminal_work::outcome(conn, work, key)
+                    .await?
+                    .map(|status| format!("run:{key}:{status}")),
+            };
             match ended {
                 Some(hit) => Some(hit),
                 // A delegation's request or control result that reached this Work before its
@@ -279,18 +348,27 @@ async fn candidate(
         }
         Some("question") => {
             let question = term["target"].as_str().ok_or("lost question event")?;
-            event = super::questions::answer(conn, id, question).await?;
-            event.map(|e| format!("answer:{e}"))
+            let (said, own) = super::questions::answer(conn, id, question).await?.unzip();
+            event = said;
+            // The Work's own person instructs it; what somebody else answered keeps its own turn.
+            let kind = if own == Some(true) {
+                "answer:"
+            } else {
+                handling::ASKED
+            };
+            event.map(|e| format!("{kind}{e}"))
         }
-        Some("conversation") | Some("plugin_event") => {
-            let plugin = term["target"].as_str().zip(term["detail"].as_str());
-            event = first_event(
-                conn,
-                id,
-                plugin,
-                plugin.and_then(|_| term["external_source"].as_str()),
-            )
-            .await?;
+        Some("conversation") => {
+            let (said, hit) = first_message(conn, id).await?.unzip();
+            event = said;
+            hit
+        }
+        Some("plugin_event") => {
+            let plugin = term["target"]
+                .as_str()
+                .zip(term["detail"].as_str())
+                .ok_or("lost plugin event")?;
+            event = first_event(conn, id, plugin, term["external_source"].as_str()).await?;
             event.map(|e| format!("event:{e}"))
         }
         _ => None,
@@ -304,20 +382,30 @@ fn asks(hit: &Value) -> bool {
     hit.as_str()
         .is_some_and(|h| h.starts_with("request:") || h.starts_with("mail:request:"))
 }
+/// What the wait of a paused Work still takes: a time that comes, and a run it watches that ends. A message is
+/// left to the chat, where the person may ask for the resume.
+fn meanwhile(hit: &str) -> bool {
+    ["time:", "child:", "run:"]
+        .iter()
+        .any(|kind| hit.starts_with(kind))
+}
 /// Whether a delegation the wait watches has a question for this Work still open, whatever hit its
-/// term first: a control's result may have hit it before the question came.
+/// term first: a control's result may have hit it before the question came. A question goes to the
+/// Work that owns the delegation now; one that only watches it goes on waiting.
 async fn asked(conn: &mut SqliteConnection, id: &str) -> Result<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_wait_terms t JOIN work_delegations d ON d.work=t.target
-        JOIN work_nodes n ON n.id=d.work AND n.status IN('active','need_input','queued')
+        JOIN work_waits w ON w.id=t.wait
+        JOIN work_nodes n ON n.id=d.work AND n.parent=w.work AND n.status IN('active','need_input','queued')
         JOIN work_delegation_requests r ON r.work=d.work AND r.turn=d.turn
         WHERE t.wait=? AND t.kind='owned_run' AND r.answer_state='open' AND r.answer_at!='native_terminal')")
         .bind(id).fetch_one(conn).await?)
 }
 pub async fn ready(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bool> {
-    let row=sqlx::query("SELECT w.work,w.execution,w.mode,w.deadline FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.id=? AND w.state='armed' AND n.goal IS NOT NULL AND n.status IN('active','need_input') AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work)").bind(id).fetch_optional(&mut *conn).await?;
+    let row=sqlx::query("SELECT w.work,w.execution,w.mode,w.deadline,EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work) AS paused FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.id=? AND w.state='armed' AND n.goal IS NOT NULL AND n.status IN('active','need_input')").bind(id).fetch_optional(&mut *conn).await?;
     let Some(row) = row else { return Ok(false) };
     let exec: String = row.try_get("execution")?;
-    if crate::runtime::execution::eligible(conn, &exec)
+    let paused: bool = row.try_get("paused")?;
+    if crate::runtime::effects::authorize_resume(conn, &exec)
         .await
         .is_err()
     {
@@ -329,7 +417,7 @@ pub async fn ready(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bo
     {
         return Ok(true);
     }
-    if asked(conn, id).await? {
+    if !paused && asked(conn, id).await? {
         return Ok(true);
     }
     let work: String = row.try_get("work")?;
@@ -337,7 +425,8 @@ pub async fn ready(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bo
     let mut hits = 0;
     for term in &conditions {
         if term["hit"].is_null() {
-            if candidate(conn, id, &work, term, now).await?.0.is_some() {
+            let (hit, _) = candidate(conn, id, &work, term, now).await?;
+            if hit.is_some_and(|hit| !paused || meanwhile(&hit)) {
                 return Ok(true);
             }
         } else if asks(&term["hit"]) {
@@ -387,35 +476,62 @@ async fn record_input(conn: &mut SqliteConnection, id: &str, work: &str, event: 
         .await?;
     Ok(())
 }
-async fn refresh(conn: &mut SqliteConnection, id: &str, work: &str, now: i64) -> Result<()> {
+async fn refresh(
+    conn: &mut SqliteConnection,
+    id: &str,
+    work: &str,
+    now: i64,
+    paused: bool,
+) -> Result<()> {
+    let mut talk = None;
     for term in terms(conn, id).await? {
         if !term["hit"].is_null() {
             continue;
         }
         let (hit, event) = candidate(conn, id, work, &term, now).await?;
-        if let Some(hit) = hit {
-            if let Some(event) = event {
-                record_input(conn, id, work, event).await?;
+        if let Some(hit) = hit.filter(|hit| !paused || meanwhile(hit)) {
+            match event {
+                // Talk of a group becomes the Work's input when it ends the wait, and else is answered as any other.
+                Some(event) if term["kind"] == "conversation" && !handling::only_seen(&hit) => {
+                    talk = Some(event);
+                }
+                Some(event) if !handling::only_seen(&hit) => {
+                    record_input(conn, id, work, event).await?;
+                }
+                _ => {}
             }
             sqlx::query("UPDATE work_wait_terms SET hit=?,event=? WHERE wait=? AND ordinal=? AND hit IS NULL").bind(hit).bind(event).bind(id).bind(term["ordinal"].as_i64()).execute(&mut *conn).await?;
+        }
+    }
+    if let Some(event) = talk {
+        let ends: bool = sqlx::query_scalar(
+            "SELECT CASE w.mode WHEN 'any' THEN max(t.hit IS NOT NULL) ELSE min(t.hit IS NOT NULL) END
+             FROM work_waits w JOIN work_wait_terms t ON t.wait=w.id WHERE w.id=?",
+        )
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if ends {
+            record_input(conn, id, work, event).await?;
         }
     }
     Ok(())
 }
 pub async fn reconcile(conn: &mut SqliteConnection, id: &str, now: i64) -> Result<bool> {
-    let row=sqlx::query("SELECT w.work,w.execution,w.mode,w.deadline FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.id=? AND w.state='armed' AND n.goal IS NOT NULL AND n.status IN('active','need_input') AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work)").bind(id).fetch_optional(&mut *conn).await?;
+    let row=sqlx::query("SELECT w.work,w.execution,w.mode,w.deadline,EXISTS(SELECT 1 FROM work_suspensions WHERE work=w.work) AS paused FROM work_waits w JOIN work_nodes n ON n.id=w.work WHERE w.id=? AND w.state='armed' AND n.goal IS NOT NULL AND n.status IN('active','need_input')").bind(id).fetch_optional(&mut *conn).await?;
     let Some(row) = row else { return Ok(false) };
     let work: String = row.try_get("work")?;
     let exec: String = row.try_get("execution")?;
-    crate::runtime::execution::eligible(conn, &exec).await?;
-    refresh(conn, id, &work, now).await?;
+    let paused: bool = row.try_get("paused")?;
+    crate::runtime::effects::authorize_resume(conn, &exec).await?;
+    refresh(conn, id, &work, now, paused).await?;
     let conditions = terms(conn, id).await?;
     let hit = conditions.iter().filter(|c| !c["hit"].is_null()).count();
     let complete = if row.try_get::<String, _>("mode")? == "any" {
         hit > 0
     } else {
         hit == conditions.len() || conditions.iter().any(|c| asks(&c["hit"]))
-    } || asked(conn, id).await?;
+    } || (!paused && asked(conn, id).await?);
     let expired = row
         .try_get::<Option<i64>, _>("deadline")?
         .is_some_and(|n| n <= now);
@@ -424,7 +540,7 @@ pub async fn reconcile(conn: &mut SqliteConnection, id: &str, now: i64) -> Resul
     }
     let key = format!("wait:{id}");
     let state = if complete { "woke" } else { "expired" };
-    let events:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT e.id FROM work_wait_terms c JOIN events e ON e.id=c.event WHERE c.wait=? AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) ORDER BY e.id").bind(id).fetch_all(&mut *conn).await?;
+    let events:Vec<i64>=sqlx::query_scalar("SELECT DISTINCT e.id FROM work_wait_terms c JOIN events e ON e.id=c.event WHERE c.wait=? AND c.hit NOT LIKE 'direct:%' AND c.hit NOT LIKE 'asked:%' AND NOT EXISTS(SELECT 1 FROM invalidated_sources WHERE source=e.id) ORDER BY e.id").bind(id).fetch_all(&mut *conn).await?;
     let input = json!({"wait_id":id,"outcome":state,"conditions":conditions,"events":events});
     mailbox::put(
         conn,
@@ -436,6 +552,22 @@ pub async fn reconcile(conn: &mut SqliteConnection, id: &str, now: i64) -> Resul
         None,
     )
     .await?;
+    if paused {
+        // The signal is kept for the resume, which starts the run that reads it.
+        for event in events {
+            sqlx::query("INSERT OR IGNORE INTO work_sources(work,event) VALUES(?,?)")
+                .bind(&work)
+                .bind(event)
+                .execute(&mut *conn)
+                .await?;
+        }
+        sqlx::query("UPDATE work_waits SET state=? WHERE id=?")
+            .bind(state)
+            .bind(id)
+            .execute(conn)
+            .await?;
+        return Ok(true);
+    }
     let wake = tree::wake(conn, &work, &exec, &key).await?;
     for event in events {
         sqlx::query("INSERT OR IGNORE INTO main_dependencies VALUES(?,?)")
@@ -452,6 +584,29 @@ pub async fn reconcile(conn: &mut SqliteConnection, id: &str, now: i64) -> Resul
         .await?;
     Ok(true)
 }
+/// A plugin may no longer tell this conversation anything: what waits there for its events, whatever else it
+/// waits for, waits no more, and the Work stays open for whoever resumes it (upstream `revoke_target`).
+pub(crate) async fn revoked(conn: &mut SqliteConnection, plugin: &str, entry: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE work_waits SET state='cancelled' WHERE state IN('proposed','armed')
+          AND work IN(SELECT id FROM work_nodes WHERE entry=?2)
+          AND id IN(SELECT wait FROM work_wait_terms WHERE kind='plugin_event' AND target=?1)",
+    )
+    .bind(plugin)
+    .bind(entry)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+/// The turn does not wait after all: something new for it came with the call.
+pub async fn forgo(conn: &mut SqliteConnection, exec: &str, logical: &str) -> Result<()> {
+    sqlx::query("UPDATE work_waits SET state='cancelled' WHERE execution=? AND logical=? AND state='proposed'")
+        .bind(exec)
+        .bind(logical)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
 pub async fn settle(conn: &mut SqliteConnection, exec: &str, logical: &str) -> Result<bool> {
     let id:Option<String>=sqlx::query_scalar("UPDATE work_waits SET state='armed' WHERE execution=? AND logical=? AND state='proposed' RETURNING id").bind(exec).bind(logical).fetch_optional(&mut *conn).await?;
     let Some(id) = id else {
@@ -466,7 +621,46 @@ pub async fn settle(conn: &mut SqliteConnection, exec: &str, logical: &str) -> R
         .bind(exec)
         .execute(&mut *conn)
         .await?;
-    reconcile(conn, &id, clock()?).await?;
+    if reconcile(conn, &id, clock()?).await? {
+        return Ok(true);
+    }
+    let work: String = sqlx::query_scalar("SELECT work FROM work_waits WHERE id=?")
+        .bind(&id)
+        .fetch_one(&mut *conn)
+        .await?;
+    // Whatever came for the Work while it decided to wait is read before it waits (upstream
+    // `_business_input_clause`): more results than one request takes would else lie there unread.
+    let unread = super::has_mail(conn, exec, true).await?;
+    if unread {
+        sqlx::query("UPDATE work_waits SET state='cancelled' WHERE id=?")
+            .bind(&id)
+            .execute(&mut *conn)
+            .await?;
+        tree::wake(conn, &work, exec, &format!("unread:{id}")).await?;
+        return Ok(true);
+    }
+    // A worker that waits holds no finish above it.
+    super::delegation::release_above(conn, &work).await?;
+    // A root task waiting only for the next message, or for an answer, is waiting for its user: a client can answer
+    // it, and so can a reply in its conversation. A question it named takes no other answer.
+    let user: Option<String> = sqlx::query_scalar(
+        "SELECT min(t.kind) FROM work_wait_terms t JOIN work_nodes n ON n.id=?2 AND n.parent IS NULL
+         WHERE t.wait=?1 HAVING count(*)=1 AND min(t.kind) IN('conversation','question')",
+    )
+    .bind(&id)
+    .bind(&work)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(kind) = user {
+        tree::terminal(conn, &work, exec, &id, "need_input", "").await?;
+        sqlx::query("DELETE FROM work_user_questions WHERE work=?")
+            .bind(&work)
+            .execute(&mut *conn)
+            .await?;
+        if kind == "conversation" {
+            super::questions::register(conn, &work, exec).await?;
+        }
+    }
     Ok(true)
 }
 pub async fn route_event(conn: &mut SqliteConnection, event: i64) -> Result<bool> {
@@ -485,12 +679,21 @@ pub async fn route_event(conn: &mut SqliteConnection, event: i64) -> Result<bool
     if accepted && super::questions::route(conn, event, None).await? {
         return Ok(true);
     }
+    deliver(conn, event).await?;
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM work_wait_routed WHERE event=?)")
+            .bind(event)
+            .fetch_one(conn)
+            .await?,
+    )
+}
+/// Show the message to the waits of its conversation. One said to Yuki is shown after its own turn has it.
+pub async fn deliver(conn: &mut SqliteConnection, event: i64) -> Result<()> {
     let rows=sqlx::query("SELECT w.id,w.work,w.state FROM work_waits w JOIN work_nodes n ON n.id=w.work JOIN events e ON e.entry_id=n.entry WHERE e.id=? AND e.id>w.since_event AND w.state IN('proposed','armed') AND n.goal IS NOT NULL AND NOT EXISTS(SELECT 1 FROM work_suspensions WHERE work=n.id)").bind(event).fetch_all(&mut *conn).await?;
-    let mut routed = false;
     for r in rows {
         let id: String = r.try_get("id")?;
         let work: String = r.try_get("work")?;
-        refresh(conn, &id, &work, clock()?).await?;
+        refresh(conn, &id, &work, clock()?, false).await?;
         let matched: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM work_wait_terms WHERE wait=? AND event=?)",
         )
@@ -498,17 +701,64 @@ pub async fn route_event(conn: &mut SqliteConnection, event: i64) -> Result<bool
         .bind(event)
         .fetch_one(&mut *conn)
         .await?;
-        if matched {
-            sqlx::query("INSERT OR IGNORE INTO work_wait_routed VALUES(?,?)")
-                .bind(event)
-                .bind(&work)
-                .execute(&mut *conn)
-                .await?;
-            routed = true;
-            if r.try_get::<String, _>("state")? == "armed" {
-                reconcile(conn, &id, clock()?).await?;
-            }
+        if matched && r.try_get::<String, _>("state")? == "armed" {
+            reconcile(conn, &id, clock()?).await?;
         }
     }
-    Ok(routed)
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waiting_work_sees_the_next_message_once_its_turn_has_it_and_never_a_command() {
+        crate::commands::tests::opened("wait-command", async |db| {
+            sqlx::query(
+                "INSERT INTO work_waits(id,work,execution,logical,operation,mode,generation,since_event,created,state)
+                 VALUES('wait','work-1','turn-1','l','o','any',1,1,1,'armed')",
+            )
+            .execute(&mut *db)
+            .await?;
+            // Message 2 is `/ai admin session stop`, which another part answers.
+            assert_eq!(first_message(db, "wait").await?, None);
+            // The turn of message 3 has it now, and the Work that waits sees that.
+            sqlx::raw_sql("INSERT INTO main_inputs(event,execution) VALUES(2,'turn-2'),(3,'turn-3')")
+                .execute(&mut *db)
+                .await?;
+            assert_eq!(
+                first_message(db, "wait").await?,
+                Some((3, "direct:3".into()))
+            );
+            // Talk of a group behind a stop that has not been carried out is left to it.
+            sqlx::raw_sql(
+                "INSERT INTO work_nodes(id,root,owner_execution,principal,entry,budget,profile,goal,status,updated)
+                  SELECT 'here','here','turn-1',principal,'group','here','{}','fixture','active',1
+                  FROM work_nodes WHERE id='work-1';
+                 INSERT INTO work_waits(id,work,execution,logical,operation,mode,generation,since_event,created,state)
+                  VALUES('talk','here','turn-1','l','p','any',1,1,1,'armed');
+                 INSERT INTO events(id,source_scope,source_key,entry_id,account_id,raw_actor,actor_stage,bot_stage,
+                   occurred_at,observed_at,envelope,mentions)
+                  SELECT n.id,'fixture',n.id,'group',account_id,raw_actor,actor_stage,bot_stage,occurred_at,observed_at,
+                   json_set(envelope,'$.space','[\"qq\",\"qq\",\"700\"]','$.segments[0].text',n.words),'[]'
+                  FROM events JOIN (SELECT 8 AS id,'/ai stop' AS words UNION SELECT 9,'open talk') n WHERE events.id=1;
+                 INSERT INTO accepted_sources VALUES(8),(9);
+                 INSERT INTO chat_commands(event,execution,state,stop) VALUES(8,'turn-1','pending','asked');
+                 INSERT INTO memory_command_events(event,execution) VALUES(8,'turn-1');",
+            )
+            .execute(&mut *db)
+            .await?;
+            assert_eq!(first_message(db, "talk").await?, None);
+            sqlx::query("UPDATE chat_commands SET state='done',stop='done'")
+                .execute(&mut *db)
+                .await?;
+            assert_eq!(
+                first_message(db, "talk").await?,
+                Some((9, "event:9".into()))
+            );
+            Ok(())
+        })
+        .await;
+    }
 }

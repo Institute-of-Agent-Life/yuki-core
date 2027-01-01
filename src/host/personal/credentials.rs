@@ -65,6 +65,8 @@ pub struct Principal {
     pub root: String,
     pub admin: bool,
     pub entry: Option<String>,
+    /// Whether the entry still takes something new. What it took before stays readable.
+    pub live: bool,
 }
 impl Principal {
     pub(super) fn request_scope(&self) -> &str {
@@ -94,6 +96,7 @@ pub(super) async fn subject(
         root: row.get("root"),
         admin: row.get("admin"),
         entry: row.get("entry"),
+        live: true,
     })
 }
 pub async fn authenticate(
@@ -230,11 +233,8 @@ pub(super) async fn issue_with_scope(
     let id = new_id(conn).await?;
     let raw = random::<24>()?;
     let expires = now()?
-        + if issuer == "operator" && purpose == Purpose::Chat {
-            86_400
-        } else {
-            600
-        };
+        // Only a device's own code carries a scope. An operator's, whoever they are, waits for an installation.
+        + if scope.is_none() { 86_400 } else { 600 };
     sqlx::query("INSERT INTO personal_codes VALUES(?,?,?,?,?,?,?,?,NULL)")
         .bind(&id)
         .bind(issuer)
@@ -284,6 +284,23 @@ async fn chat_entry(conn: &mut SqliteConnection, person: &str) -> Result<String>
         .ok_or("missing personal entry")?
         .to_owned())
 }
+/// Use a code once: the person it was issued for.
+async fn redeem(
+    conn: &mut SqliteConnection,
+    code: &str,
+    purpose: Purpose,
+    at: i64,
+) -> Result<String> {
+    sqlx::query_scalar("UPDATE personal_codes SET used=?1 WHERE code_hash=?2 AND used IS NULL AND expires>?1 AND purpose=?3 AND EXISTS(SELECT 1 FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id) AND r.enabled WHERE p.id=personal_codes.owner AND p.enabled) AND (source_stage IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=source_stage AND a.status='active' AND a.original_person=personal_codes.owner)) RETURNING owner").bind(at).bind(code).bind(purpose.name()).fetch_optional(conn).await?.ok_or_else(||"unauthenticated".into())
+}
+/// The person of a code typed from another account, by its digest, takes that account's person in. Says whether anybody was.
+pub(super) async fn claim(conn: &mut SqliteConnection, code: &str, person: &str) -> Result<bool> {
+    let at = now()?;
+    let owner = redeem(conn, code, Purpose::Chat, at).await?;
+    let merge = crate::identity::person::Change::Merge(person.into(), owner);
+    let result = crate::identity::person::apply(conn, &merge).await?;
+    Ok(result["changed"] == true)
+}
 pub async fn pair(
     conn: &mut SqliteConnection,
     code: &str,
@@ -294,7 +311,7 @@ pub async fn pair(
         return Err("invalid_device_label".into());
     }
     let at = now()?;
-    let owner:String=sqlx::query_scalar("UPDATE personal_codes SET used=?1 WHERE code_hash=?2 AND used IS NULL AND expires>?1 AND purpose=?3 AND EXISTS(SELECT 1 FROM persons p JOIN persons r ON r.id=coalesce(p.current_root,p.id) AND r.enabled WHERE p.id=personal_codes.owner AND p.enabled) AND (source_stage IS NULL OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=source_stage AND a.status='active' AND a.original_person=personal_codes.owner)) RETURNING owner").bind(at).bind(code).bind(purpose.name()).fetch_optional(&mut *conn).await?.ok_or("unauthenticated")?;
+    let owner = redeem(conn, code, purpose, at).await?;
     let route = if purpose == Purpose::Chat {
         Some(chat_entry(conn, &owner).await?)
     } else {
