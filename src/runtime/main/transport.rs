@@ -384,7 +384,7 @@ impl Dispatch {
                         crate::host::devices::Devices::Refused => {
                             let refusal = crate::tools::contract::Refusal::new(
                                 "device_not_authorized",
-                                "这台电脑不属于本轮的请求者，未执行",
+                                "本轮无法使用指定设备，操作没有产生效果。请用 get_tasks(agents={}) 查看可用设备。如果自己的设备未列出，请在 Yuki Desktop 中重新连接。",
                             );
                             return crate::tools::refuse(store, exec, actor, id, &refusal).await;
                         }
