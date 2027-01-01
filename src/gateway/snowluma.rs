@@ -173,7 +173,12 @@ pub fn setup(command: &Setup) -> Result<()> {
     let mut profiles: Vec<&str> = get("COMPOSE_PROFILES")
         .split(',')
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("snowluma"))
+        // The former speech service must not be reactivated by a gateway change.
+        .filter(|s| {
+            !s.is_empty()
+                && !s.eq_ignore_ascii_case("snowluma")
+                && !s.eq_ignore_ascii_case("speech")
+        })
         .collect();
     let mut updates = Vec::new();
     if *disable {
@@ -436,8 +441,19 @@ mod tests {
         assert_eq!(read(), "COMPOSE_PROFILES=snowluma\n");
         drop(held);
 
+        fs::write(
+            &file,
+            "COMPOSE_PROFILES=Speech,monitoring,snowluma,speech-tools\n",
+        )
+        .unwrap();
+        setup(&disable).unwrap();
+        assert_eq!(
+            Document::new(&read()).values().get("COMPOSE_PROFILES"),
+            "monitoring,speech-tools"
+        );
+
         // Quotes, comments and values over several lines are what python-dotenv takes them for.
-        let written = "NOTE=\"first\nCOMPOSE_PROFILES=inside\n\" # why\nCOMPOSE_PROFILES=\"other\" # note\nONEBOT_ACCESS_TOKEN=\"\" # none\n";
+        let written = "NOTE=\"first\nCOMPOSE_PROFILES=inside\n\" # why\nCOMPOSE_PROFILES=\"other, SPEECH\" # note\nONEBOT_ACCESS_TOKEN=\"\" # none\n";
         fs::write(&file, written).unwrap();
         let enable = Setup::Snowluma {
             deployment_root: folder.clone(),
