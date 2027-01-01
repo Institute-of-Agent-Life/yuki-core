@@ -189,6 +189,7 @@ fn file(index: usize, part: &Value, kind: &str, data: &Map<String, Value>) -> Fi
     }
     File {
         observed: Observed {
+            outer: 0,
             kind: kind.into(),
             identity,
             // Bytes that came with the answer are not kept in a reference.

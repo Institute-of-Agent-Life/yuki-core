@@ -3,7 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from tests.harness import app_history, contact_targets, event_lines, group_names, history_groups, history_queries, ingress_facts, overheard, own_lines, own_wires, permanent_history, send_reach, window_history
+from tests.harness import app_history, chat_forwards, contact_targets, event_lines, group_names, history_groups, history_queries, ingress_facts, overheard, own_lines, own_wires, permanent_history, send_reach, window_history
 from tests.harness.compact import Owner, reply
 from tests.peers.chat.recorder import Recorder
 
@@ -76,5 +76,6 @@ def run(ctx):
     names = group_names.notices(ctx)
     scenes = {scene.__name__.rsplit(".", 1)[-1]: scene.exercise(ctx)
               for scene in (history_queries, ingress_facts, event_lines, permanent_history, history_groups,
-                            app_history, contact_targets, overheard, own_lines, own_wires, window_history, send_reach)}
+                            app_history, contact_targets, overheard, own_lines, own_wires, window_history, send_reach,
+                            chat_forwards)}
     return {"events": events, "envelope_lengths": sizes, "group_names": names, **scenes}

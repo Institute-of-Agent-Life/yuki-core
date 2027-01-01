@@ -13,10 +13,10 @@ use crate::{
 use futures_util::future::join_all;
 use serde_json::{Map, Value, json};
 use sqlx::SqliteConnection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-/// How many forwards of one message are opened. QQ sends one to a message.
-const MOST: usize = 16;
+/// Bound concurrent QQ requests without dropping later forwards.
+const BATCH_SIZE: usize = 16;
 
 pub(super) struct Asked {
     event: i64,
@@ -95,43 +95,40 @@ pub(super) async fn read(
             .is_none()
             .then_some("forward_presence_unavailable")
     });
-    let mut found: BTreeMap<&str, std::result::Result<Vec<Node>, &str>> = BTreeMap::new();
-    for (_, locator) in outer
-        .iter()
-        .take(MOST)
-        .filter(|(_, l)| !l.trim().is_empty())
-    {
-        found.insert(locator, Err(refused.unwrap_or("forward_read_failed")));
-    }
+    let mut found: Vec<(i64, &str, Vec<Node>)> = Vec::new();
     if refused.is_none() {
-        let locators: Vec<&str> = found.keys().copied().collect();
-        let mut asking = Vec::with_capacity(locators.len());
-        for locator in &locators {
-            asking.push(hub.forward(&stage, locator));
+        // Keep first occurrence order across batches, including when a lookup fails.
+        let mut seen = HashSet::new();
+        let mut asking = Vec::new();
+        for (segment, locator) in &outer {
+            if !locator.trim().is_empty() && seen.insert(locator.as_str()) {
+                asking.push((*segment, locator.as_str()));
+            }
         }
-        let answers = join_all(asking).await;
-        for (locator, answer) in locators.into_iter().zip(answers) {
-            match answer {
-                Ok(nodes) => {
-                    found.insert(locator, Ok(nodes));
-                }
-                Err(error) => {
-                    eprintln!(
+        for batch in asking.chunks(BATCH_SIZE) {
+            let answers = batch.iter().map(|&(_, locator)| hub.forward(&stage, locator));
+            for (&(segment, locator), answer) in batch.iter().zip(join_all(answers).await) {
+                match answer {
+                    Ok(nodes) => found.push((segment, locator, nodes)),
+                    Err(error) => eprintln!(
                         "{}",
                         json!({"notice":"forward read failed","event":event,"error":crate::said(&*error)})
-                    );
+                    ),
                 }
             }
         }
     }
     let mut views: BTreeMap<&str, Value> = BTreeMap::new();
-    if found.values().any(std::result::Result::is_ok) {
-        let files: Vec<Observed> = found
-            .values()
-            .flatten()
-            .flatten()
-            .flat_map(|node| node.files.iter().map(|file| file.observed.clone()))
-            .collect();
+    if !found.is_empty() {
+        let mut files: Vec<Observed> = Vec::new();
+        for (segment, _, nodes) in &found {
+            for file in nodes.iter().flat_map(|node| &node.files) {
+                files.push(Observed {
+                    outer: *segment,
+                    ..file.observed.clone()
+                });
+            }
+        }
         let slots = store
             .write(Mutation::History(Box::new(Change::Forwards {
                 exec: exec.into(),
@@ -141,8 +138,7 @@ pub(super) async fn read(
             })))
             .await?;
         let mut slots = slots.as_array().into_iter().flatten();
-        for (locator, nodes) in &found {
-            let Ok(nodes) = nodes else { continue };
+        for (_, locator, nodes) in &found {
             let messages = nodes
                 .iter()
                 .map(|node| view(node, &mut slots))
@@ -152,14 +148,11 @@ pub(super) async fn read(
     }
     let groups: Vec<Value> = outer
         .iter()
-        .enumerate()
-        .map(|(index, (segment, locator))| {
+        .map(|(segment, locator)| {
             if locator.trim().is_empty() {
                 return json!({"segment":segment,"error":"forward_locator_missing"});
             }
-            if index < MOST
-                && let Some(messages) = views.get(locator.as_str())
-            {
+            if let Some(messages) = views.get(locator.as_str()) {
                 return json!({"segment":segment,"messages":messages});
             }
             let error = refused.unwrap_or("forward_read_failed");

@@ -224,7 +224,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
         } => query::anchor(conn, exec, actor, key, args, rows, *cursor).await,
     }
 }
-pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
+pub async fn invoke(store: &Store, hub: &crate::gateway::qq::Hub, action: Action) -> Result<Value> {
     match action {
         Action::ChatQuery {
             execution,
@@ -233,7 +233,7 @@ pub async fn invoke(store: &Store, action: Action) -> Result<Value> {
             operation,
         } => {
             let q = query::original::Request::parse(&args)?;
-            query::original::run(store, None, &execution, &actor, q, operation.as_deref()).await
+            query::original::run(store, hub, &execution, &actor, q, operation.as_deref()).await
         }
         Action::Query {
             execution,

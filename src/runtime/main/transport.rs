@@ -227,7 +227,7 @@ impl Dispatch {
             Request::Chat(q) => {
                 if let Err(error) = crate::history::query::original::run(
                     store,
-                    Some(&hub),
+                    &hub,
                     exec,
                     actor,
                     q,

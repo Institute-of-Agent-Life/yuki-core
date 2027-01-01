@@ -218,7 +218,7 @@ async fn handle(
         Request::Media { command } => crate::media::invoke(&store, &qq, command).await,
         Request::Memory { command } => crate::memory::invoke(&store, command).await,
         Request::Work { command } => crate::work::signal::invoke(&store, command).await,
-        Request::History { command } => crate::history::invoke(&store, command).await,
+        Request::History { command } => crate::history::invoke(&store, &qq, command).await,
         Request::Social { command } => crate::social::invoke(&store, &qq, command).await,
         Request::Main { command } => crate::runtime::main::invoke(&store, command).await,
         Request::Privacy { command } => crate::privacy::invoke(&store, command).await,

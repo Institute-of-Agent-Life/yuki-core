@@ -6,6 +6,8 @@ use sqlx::{Row, SqliteConnection};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Observed {
+    /// Where the forward it is in stands in the message.
+    pub outer: i64,
     pub kind: String,
     /// The same file on every read: the platform signs its address anew each time.
     pub identity: String,
@@ -74,13 +76,16 @@ pub(crate) async fn observe(
         .bind(&file.origin)
         .execute(&mut *conn)
         .await?;
-        sqlx::query("INSERT INTO forward_media(event,slot,identity,onebot) VALUES(?,?,?,?)")
-            .bind(event)
-            .bind(next)
-            .bind(&file.identity)
-            .bind(&file.onebot)
-            .execute(&mut *conn)
-            .await?;
+        sqlx::query(
+            "INSERT INTO forward_media(event,slot,outer_segment,identity,onebot) VALUES(?,?,?,?,?)",
+        )
+        .bind(event)
+        .bind(next)
+        .bind(file.outer)
+        .bind(&file.identity)
+        .bind(&file.onebot)
+        .execute(&mut *conn)
+        .await?;
         sqlx::query("INSERT INTO media_handles(event,slot,source,source_slot) VALUES(?1,?2,?1,?2)")
             .bind(event)
             .bind(next)

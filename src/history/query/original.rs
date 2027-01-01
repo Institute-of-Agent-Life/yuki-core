@@ -450,10 +450,10 @@ fn strip(value: &mut Value) {
         _ => {}
     }
 }
-/// `hub` is what a model's call reads merged forwards through; the operator's query asks no platform.
+/// A merged forward is read through `hub` for a call that has a receipt; without one nothing is asked.
 pub async fn run(
     store: &Store,
-    hub: Option<&crate::gateway::qq::Hub>,
+    hub: &crate::gateway::qq::Hub,
     exec: &str,
     actor: &str,
     q: Request,
@@ -482,12 +482,9 @@ pub async fn run(
         }
         let mut result = select(&mut tx, &q, &s, cutoff).await?;
         if let Some(key) = operation {
-            let asked = match hub {
-                Some(hub) => forwards::asked(&mut tx, &result).await?.map(|a| (hub, a)),
-                None => None,
-            };
+            let asked = forwards::asked(&mut tx, &result).await?;
             drop(tx);
-            if let Some((hub, asked)) = asked {
+            if let Some(asked) = asked {
                 forwards::read(store, hub, (exec, actor), asked, &mut result).await?;
             }
             store
