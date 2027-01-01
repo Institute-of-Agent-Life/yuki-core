@@ -189,6 +189,10 @@ class Scene:
         from assembled_backend import Candidate
         directory.mkdir()
         self.host = host = Candidate(directory)
+        # Match the unpaced command harness. One synthetic user exercises many
+        # independent commands within a minute, including across restarts.
+        host.env.update(PER_USER_REQUESTS_PER_MINUTE="1000000", PER_GROUP_REQUESTS_PER_MINUTE="1000000",
+                        DAILY_CHAT_MESSAGE_DELAY_MIN_SECONDS="0", DAILY_CHAT_MESSAGE_DELAY_MAX_SECONDS="0")
         self.actor, self.other = key(), key()
         with host.running():
             self.users = []
@@ -213,9 +217,12 @@ class Scene:
     def answer(self, event):
         """The reply the command stored. Management commands run after admission, so it is waited for."""
         from backend_lifecycle import wait
-        result, = wait(lambda: self.rows("""SELECT o.payload FROM memory_command_events c JOIN operations o
+        def reply():
+            check(not self.rows("SELECT 1 FROM limited_inputs WHERE event=?", event), "command rate limited")
+            return self.rows("""SELECT o.payload FROM memory_command_events c JOIN operations o
                                ON o.namespace=c.execution AND o.operation_id='memory-reply:'||c.event
-                               WHERE c.event=? AND o.target='send'""", event), "missing command answer")
+                               WHERE c.event=? AND o.target='send'""", event)
+        result, = wait(reply, "missing command answer")
         return json.loads(result[0])["text"]
 
 
@@ -377,7 +384,10 @@ class Chat:
                      WHERE l.native_id=? AND json_extract(e.envelope,'$.kind')='message'""", str(mid)), "message not admitted")
         self.event = event[0][0]
         expected = self.scene.answer(self.event)
-        got = ""
+        # social::split::sections trims each non-empty line when forming groups.
+        # Match the exact wire text or those complete lines at frame boundaries.
+        lines = [line.strip() for line in expected.split("\n") if line.strip()]
+        got, groups = "", []
         for _ in range(64):
             frame = self.peer.receive()
             check(frame is not None, "OneBot unavailable")
@@ -386,11 +396,11 @@ class Chat:
                 part = "".join(s["data"]["text"] for s in frame["params"]["message"] if s["type"] == "text") \
                     if isinstance(frame["params"]["message"], list) else frame["params"]["message"]
                 data = {"message_id": 100000 + mid * 64 + _}
-                if frame["params"].get("user_id") is not None and str(frame["params"]["user_id"]) == str(user) \
-                        and expected.startswith(got + part):
+                if str(frame["params"].get("user_id")) == str(user):
                     got += part
+                    groups.extend(part.split("\n"))
             self.peer.send(dict(echo=frame["echo"], status="ok", retcode=0, data=data))
-            if got == expected:
+            if got == expected or (len(lines) > 1 and groups == lines):
                 break
         else:
             raise AssertionError("missing command reply")
@@ -507,7 +517,11 @@ token_env="CLI_CHAT_QQ"
             chat.proved("/ai admin")
             check("person merge" in chat.ask(admin + "search 合并"), "search missed a command")
             chat.proved(admin + "search")
-            check(chat.ask("/ai nonsense") == "未知命令，请使用 /ai help 查看帮助。", "unknown command accepted")
+            # An unknown first word is ordinary chat. It has no command reply to await.
+            unknown = scene.send("/ai nonsense")["event"]
+            check(scene.rows("SELECT ask FROM message_readings WHERE event=?", unknown) == [("chat",)]
+                  and not scene.rows("SELECT 1 FROM memory_command_events WHERE event=?", unknown),
+                  "unknown command entered management")
             people = scene.rows("SELECT count(*) FROM persons")
             for text in ("person create stolen", f"person grant {actor}", "character name stolen",
                          "presence list", "binding attach x qq 1"):
@@ -1874,6 +1888,8 @@ token_env="CLI_CHAT_QQ"
             old = ask("get " + limit)
             check("需要重启" in ask(f"set {limit} 37"), "restart not announced")
             check(ask("get " + limit) == old, "a restart setting changed at once")
+    # Remove the fixture override so the persisted rate limit is observable.
+    host.env.pop("PER_USER_REQUESTS_PER_MINUTE")
     with host.running():
         with trial.run("config after restart"):
             check(f"{limit} = 37" in ask("get " + limit), "restart setting not loaded")
