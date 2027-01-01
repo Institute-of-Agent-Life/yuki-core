@@ -33,7 +33,7 @@ AUDIT = ("public-coverage.json", "release-interfaces.json", "supplemental-inputs
 COMPOSE = ("docker-compose.yml", "docker-compose.local.yml", "docker-compose.https.yml")
 ORACLE = ("src/yuki/cli.py", "src/yuki/config.py", "src/yuki/sandbox/manager.py", "src/yuki/http_environment.py",
           "packages/yuki-agent-connector/src")
-CORE_EXTRA = ("deploy/core.Dockerfile", "deploy/snowluma.sh")
+CORE_EXTRA = ("deploy/core.Dockerfile", "deploy/yuki.Dockerfile", "deploy/snowluma.sh")
 CLIENT_WHEELS = {"anyio", "certifi", "h11", "httpcore", "httpx", "idna", "typing-extensions", "annotated-types",
                  "pydantic", "pydantic-core", "typing-inspection", "agent-client-protocol", "python-dotenv"}
 CONNECTOR_WHEELS = {"anyio", "attrs", "certifi", "h11", "httpcore", "httpx", "idna", "jsonschema",
@@ -939,6 +939,37 @@ print(json.dumps({n: os.environ[n] for n in (*names, *(n.lower() for n in names)
 """
 
 
+def bot_entry(ledger, root, host):
+    """Exercise the two images' actual launcher text against an initialized disposable store."""
+    from unittest.mock import patch
+
+    target = "/usr/local/bin/yuki-bot"
+    launcher = host.work / "bin/yuki-bot"
+    (launcher.parent / "yuki-core").symlink_to(host.binary)
+    recipes = ["deploy/core.Dockerfile", "deploy/yuki.Dockerfile"]
+    scripts = []
+    for name in recipes:
+        recipe = (root / "core-extra" / name).read_text()
+        line, = [line for line in recipe.splitlines() if target in line]
+        words = shlex.split(line)
+        check(words[:3] == ["RUN", "printf", r"%s\n"] and
+              words[-6:] == [">", target, "&&", "chmod", "755", target], "bot entry installation changed")
+        scripts.append("\n".join(words[3:-6]) + "\n")
+    check(scripts[0] == scripts[1], "bot entries differ")
+    launcher.write_text(scripts[0])
+    launcher.chmod(0o755)
+    original = host.argv
+    with patch.dict(host.env, PATH=str(launcher.parent) + os.pathsep + host.env["PATH"]), \
+            patch.object(host, "argv", lambda *args: [launcher] if args == ("run",) else original(*args)):
+        with host.running():
+            live = host.http("/livez")["live"]
+            ready = host.http("/readyz")["ready"]
+    ledger.prove("cli/yuki-bot", given="initialized deployment, no arguments",
+                 candidate=["core:" + name for name in recipes], actual=[live, ready], expected=[True, True],
+                 scope="both launcher recipes agree, serve HTTP and shut down cleanly on the candidate Host",
+                 upstream=["pyproject.toml#project.scripts", "src/yuki/main.py#L183"])
+
+
 class Commands:
     def __init__(self, root, work):
         self.root, self.work = root, work
@@ -1435,10 +1466,8 @@ def scenarios(root, source, lease):
                 with ledger.group("client"):
                     client_items(ledger, commands, host, person, url, work)
                 connector_items(ledger, commands, host, person, url, work)
-        if "yuki-bot" not in dockerfile:
-            ledger.lack("cli/yuki-bot", given="installed commands", actual=["yuki-core", "yuki"], expected="yuki-bot",
-                        candidate=["core:deploy/core.Dockerfile"], upstream=["src/yuki/main.py#L183"],
-                        reason="no yuki-bot command is installed, yuki-core run is the only server entry")
+        with ledger.group("bot entry"):
+            bot_entry(ledger, root, host)
         for name, reader in (("YUKI_RUNTIME_UID", "tools/yuki-setup/src/deploy.rs"),
                              ("YUKI_CONTROL_CREDENTIAL", "plugins/client/python/yuki/admin_api/client.py"),
                              ("YUKI_CONTROL_OPERATOR_TOKEN", "tools/yuki-setup/src/deploy.rs")):
