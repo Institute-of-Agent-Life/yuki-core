@@ -2607,13 +2607,25 @@ def collection(trial, scene, ext):
     with zipfile.ZipFile(wheel) as packed:
         packed.extractall(libs)
     paths = [str(python / "src"), str(libs)]
-    spec, = [row for row in tomllib.loads((python / "deploy/yuki-plugins.toml").read_text())["plugins"]
-             if row["id"] == "stickers"]
-    check(spec["args"] == ["-P", "-m", "yuki.emoji.host_bridge"], "the image starts another sticker plugin")
-    start = f"import sys; sys.path[:0]={paths!r}; from yuki.emoji.host_bridge import main; main()"
-    spec.update(program=sys.executable, args=["-I", "-B", "-c", start], erasure_args=["-I", "-B", "-c", start])
-    declared, = spec.pop("tools")
-    check(declared["schema"] == {"type": "object"}, "the image offers the sticker tool in another form")
+    plugins = tomllib.loads((python / "deploy/yuki-plugins.toml").read_text())["plugins"]
+
+    def bridge(identity, module):
+        spec, = [row for row in plugins if row["id"] == identity]
+        check(spec["args"] == ["-P", "-m", module], "the image starts another plugin")
+        start = f"import sys; sys.path[:0]={paths!r}; from {module} import main; main()"
+        args = ["-I", "-B", "-c", start]
+        spec.update(program=sys.executable, args=args, erasure_args=args)
+        tools = spec.pop("tools")
+        lines = ["[[plugins]]", *(f"{k}={json.dumps(v)}" for k, v in spec.items())]
+        for declared in tools:
+            check(declared.pop("schema") == {"type": "object"}, "unexpected tool schema")
+            lines.extend(["[[plugins.tools]]", *(f"{k}={json.dumps(v)}" for k, v in declared.items()),
+                          'schema={type="object"}'])
+        return "\n".join(lines) + "\n"
+
+    # The sticker catalogue reads the collection. Only the environment bridge can
+    # execute the model's copy_file request against the same Manager.
+    bridges = bridge("env", "yuki.sandbox.host_bridge") + bridge("stickers", "yuki.emoji.host_bridge")
     host.env["COLLECTION_QQ"] = key()
 
     with tempfile.TemporaryDirectory(prefix="w17-") as short, seeing_model() as (url, turns, described):
@@ -2642,19 +2654,12 @@ designated_ingress="100"
 self_id="100"
 stage={json.dumps(scene.bot)}
 token_env="COLLECTION_QQ"
-[[plugins]]
-""" + "".join(f"{name}={json.dumps(value)}\n" for name, value in spec.items()) + f"""[[plugins.tools]]
-name="{declared["name"]}"
-description="{declared["description"]}"
-parallel_read=false
-cacheable=false
-schema={{type="object"}}
-""")
+""" + bridges)
             with host.running():
                 room = Room(host.port, host.env["COLLECTION_QQ"])
                 try:
-                    wait(lambda: scene.rows("SELECT 1 FROM host_installations WHERE plugin='stickers' AND online"),
-                         "sticker plugin offline")
+                    wait(lambda: scene.rows("SELECT count(*) FROM host_installations WHERE plugin IN ('stickers','env') AND online") == [(2,)],
+                         "collection or environment plugin offline")
                     wait(lambda: host.op("qq", "status", "100")["online"], "OneBot offline")
                     collected(trial, scene, room, turns, described, workspace, env, python, result, tool, wait)
                 finally:

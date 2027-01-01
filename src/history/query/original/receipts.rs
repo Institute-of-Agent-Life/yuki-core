@@ -212,17 +212,37 @@ pub(super) async fn replay(
     super::forwards::lift(&mut result);
     Ok(Some(result))
 }
-/// Resolve quoted speech only after selecting hits or reopening a receipt. Never copy another
-/// event's transcript into the reply's searchable fields or its durable receipt body.
-pub(super) async fn quoted_speech(
+/// Resolve live attachment hints and quoted speech only after selecting visible hits
+/// or reopening a receipt. Do not cache another event's speech or a stale file path.
+pub(super) async fn live_media(
     db: &mut SqliteConnection,
     result: &mut Value,
     dependency: Option<&str>,
 ) -> Result<()> {
     for field in ["events", "context"] {
         for row in listed(result, field) {
-            let (Some(event), Some(target), Some(entry)) = (
-                row["event_id"].as_i64(),
+            let Some(event) = row["event_id"].as_i64() else {
+                continue;
+            };
+            if row["attachments"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty())
+            {
+                let handles = crate::media::handles::display(db, event).await?;
+                for attachment in listed(row, "attachments") {
+                    if let Some(path) = handles
+                        .iter()
+                        .find(|h| {
+                            h["source_event"] == event
+                                && h["segment_index"] == attachment["segment_index"]
+                        })
+                        .and_then(|h| h.get("sticker_index_candidate"))
+                    {
+                        attachment["sticker_index_candidate"] = path.clone();
+                    }
+                }
+            }
+            let (Some(target), Some(entry)) = (
                 row["reply_to_event_id"].as_i64(),
                 row["conversation_id"].as_str(),
             ) else {
@@ -279,7 +299,7 @@ pub(crate) async fn material(
         .ok_or("missing original history receipt")?;
     let allowed = serde_json::to_string(&s.entries)?;
     sqlx::query("INSERT OR IGNORE INTO main_dependencies(execution,event) SELECT ?1,live.event FROM history_public_rows snap JOIN history_public_events live ON live.item=snap.item AND live.event=snap.event WHERE snap.execution=?1 AND snap.operation=?2 AND snap.body IS NOT NULL AND live.entry IN(SELECT value FROM json_each(?3)) UNION SELECT ?1,x.source FROM history_public_rows snap JOIN history_public_events live ON live.item=snap.item AND live.event=snap.event JOIN social_outbound o ON o.id=live.outbound JOIN executions x ON x.id=o.namespace WHERE snap.execution=?1 AND snap.operation=?2 AND snap.body IS NOT NULL AND x.source IS NOT NULL AND live.entry IN(SELECT value FROM json_each(?3)) UNION SELECT ?1,d.event FROM history_public_rows snap JOIN history_public_events live ON live.item=snap.item AND live.event=snap.event JOIN social_outbound o ON o.id=live.outbound JOIN main_dependencies d ON d.execution=o.namespace WHERE snap.execution=?1 AND snap.operation=?2 AND snap.body IS NOT NULL AND live.entry IN(SELECT value FROM json_each(?3))").bind(exec).bind(key).bind(allowed).execute(&mut *db).await?;
-    quoted_speech(db, &mut result, Some(exec)).await?;
+    live_media(db, &mut result, Some(exec)).await?;
     Ok(json!({"namespace":exec,"id":key,"state":"confirmed","result":model_view(result)}))
 }
 
