@@ -746,13 +746,21 @@ mod tests {
                 "CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED",
             ];
             assert_eq!(kept(db).await?, both);
-            sqlx::raw_sql(include_str!("../../migrations/0251_kept_switches.sql"))
-                .execute(&mut *db)
-                .await?;
+            // Apply through SQLx so kept() sees the recorded version after migration.
+            let migration = sqlx::migrate::Migration::new(
+                251,
+                "kept switches".into(),
+                sqlx::migrate::MigrationType::Simple,
+                include_str!("../../migrations/0251_kept_switches.sql").into(),
+                false,
+            );
+            sqlx::migrate::Migrate::apply(db, &migration).await?;
             sqlx::raw_sql("DELETE FROM core_meta WHERE key LIKE 'plugin-install:%'")
                 .execute(&mut *db)
                 .await?;
-            assert_eq!(kept(db).await?.len(), 2);
+            let mut persisted = kept(db).await?;
+            persisted.sort();
+            assert_eq!(persisted, [both[1], both[0]]);
             Ok(())
         })
         .await;
