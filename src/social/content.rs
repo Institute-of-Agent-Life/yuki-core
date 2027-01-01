@@ -31,6 +31,14 @@ pub struct File {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
+/// One OneBot message, sent whole, and what else the raw action that said it carried.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Native {
+    pub message: Vec<Value>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub params: serde_json::Map<String, Value>,
+}
 /// One send, as its operation stores it: a contract-41 send call, or one part of a notification.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +58,9 @@ pub struct Message {
     pub is_sticker: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<i64>,
+    /// What a plugin says to QQ as it is, segment by segment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onebot: Option<Native>,
     /// A v63 call named the kind its attachment binding was authorized as; another kind is
     /// refused, as v63 refused it.
     #[serde(skip)]
@@ -87,6 +98,7 @@ impl V63Message {
             sticker: self.emoji,
             is_sticker: false,
             reply_to: self.reply_to_event_id,
+            onebot: None,
             authorized_kind: self.attachment_kind,
         })
     }
@@ -172,6 +184,22 @@ impl Message {
         payload: &str,
     ) -> Result<Self> {
         let mut msg = Self::read(payload)?;
+        // Native segments are accepted only from the host's authorized plugin send.
+        if msg.onebot.is_some() {
+            let authorized: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM plugin_sends p JOIN operations o
+                 ON o.namespace=p.execution AND o.operation_id=p.operation
+                 WHERE p.execution=? AND p.operation=? AND o.payload=? AND o.target='send')",
+            )
+            .bind(exec)
+            .bind(op)
+            .bind(payload)
+            .fetch_one(&mut *conn)
+            .await?;
+            if !authorized {
+                return Err("native message requires a plugin send".into());
+            }
+        }
         if let Some(file) = &mut msg.file
             && let Some(path) = &file.path
         {
@@ -219,7 +247,10 @@ impl Message {
                 .as_ref()
                 .is_some_and(|m| m.goal.trim().is_empty())
             || self.sticker.is_some() && artifact.is_some()
-            || self.text.trim().is_empty() && artifact.is_none() && self.sticker.is_none()
+            || self.text.trim().is_empty()
+                && artifact.is_none()
+                && self.sticker.is_none()
+                && self.onebot.is_none()
         {
             return Err("invalid social message".into());
         }
@@ -390,6 +421,17 @@ pub async fn plan(
     } else {
         "send_private_msg"
     };
+    if let Some(native) = &msg.onebot {
+        let mut params = native.params.clone();
+        params.insert(dest.into(), json!(target));
+        params.insert("message".into(), json!(native.message));
+        return Ok(vec![Part {
+            version: None,
+            action: send.into(),
+            params: params.into(),
+            quotable: false,
+        }]);
+    }
     let members = if msg.text.contains('@') {
         Members::read(conn, entry, &route.stage, &msg.text).await?
     } else {
@@ -458,6 +500,39 @@ pub async fn plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn native_parts_require_the_recorded_plugin_operation() -> crate::Result<()> {
+        use sqlx::Connection;
+        let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+        sqlx::raw_sql(
+            "CREATE TABLE plugin_sends(execution,operation);
+                       CREATE TABLE operations(namespace,operation_id,payload,target);",
+        )
+        .execute(&mut db)
+        .await?;
+        let payload = r#"{"onebot":{"message":[{"type":"text","data":{"text":"hello"}}]}}"#;
+        sqlx::query("INSERT INTO operations VALUES('e','op',?,'send')")
+            .bind(payload)
+            .execute(&mut db)
+            .await?;
+        assert!(
+            Message::delivered(&mut db, "e", "op", payload)
+                .await
+                .is_err()
+        );
+        sqlx::query("INSERT INTO plugin_sends VALUES('e','op')")
+            .execute(&mut db)
+            .await?;
+        let ok = Message::delivered(&mut db, "e", "op", payload).await?;
+        assert!(ok.onebot.is_some());
+        assert!(
+            Message::delivered(&mut db, "e", "op", &payload.replace("hello", "changed"))
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn v63_sends_still_parse_after_upgrade() {

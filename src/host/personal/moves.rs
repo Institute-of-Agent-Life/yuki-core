@@ -139,6 +139,17 @@ async fn told(db: &mut SqliteConnection, mut moved: Value) -> Result<Value> {
     Ok(moved)
 }
 
+/// The state of an operation, in upstream's words.
+pub(crate) fn status(state: &str) -> &str {
+    match state {
+        "confirmed" => "succeeded",
+        "dispatched" => "executing",
+        "intent" => "prepared",
+        "unknown" => "uncertain",
+        other => other,
+    }
+}
+
 /// What the Work and its subtasks had begun to send, without naming a place, while `location` was where they sent to:
 /// each stays where it began, part by part.
 async fn accepted(
@@ -192,13 +203,7 @@ async fn accepted(
         }
         let mut views = Vec::with_capacity(parts.len());
         for part in &parts {
-            let mut view = json!({"status":match part.try_get::<&str, _>("state")? {
-                "confirmed" => "succeeded",
-                "dispatched" => "executing",
-                "intent" => "prepared",
-                "unknown" => "uncertain",
-                other => other,
-            }});
+            let mut view = json!({"status":status(part.try_get("state")?)});
             if let Some(event) = part.try_get::<Option<i64>, _>("event")? {
                 view["event_id"] = json!(event);
             }
