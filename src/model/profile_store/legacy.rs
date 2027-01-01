@@ -499,6 +499,37 @@ mod tests {
     use crate::model::profile_store::{catalog, runtime};
 
     #[test]
+    fn embedding_template_survives_import_and_reload() -> Result<()> {
+        use crate::model::profile_store::boot::template_version;
+
+        let keys = BTreeMap::new();
+        let metadata = catalog::metadata()?;
+        let fields = &metadata["connection_schemas"]["embedding"]["properties"];
+        assert_eq!(fields["document_template_version"]["default"], 2);
+        assert_eq!(template_version(&json!({}))?, 2);
+        for (capture, expected) in [
+            ("{}", 2),
+            (r#"{"MEMORY_EMBEDDING_DOCUMENT_TEMPLATE_VERSION":"1"}"#, 1),
+            (r#"{"MEMORY_EMBEDDING_DOCUMENT_TEMPLATE_VERSION":2}"#, 2),
+        ] {
+            let original = Catalog::parse(catalog::ORIGINAL)?;
+            let converted = transform::convert(&original, &keys, &[], capture.as_bytes(), None)?;
+            let embedding = &converted.document["embedding"];
+            assert_eq!(embedding["document_template_version"], expected);
+            let mut doc = original.public.clone();
+            doc["embedding"] = embedding.clone();
+            let saved = Catalog::parse(&original.patch(&doc)?)?;
+            assert_eq!(template_version(&saved.public["embedding"])?, expected);
+        }
+        for version in [json!(0), json!(3), json!("1"), Value::Null] {
+            let connection = json!({"document_template_version":version});
+            assert!(catalog::validate("EmbeddingConnection", &connection).is_err());
+            assert!(template_version(&connection).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn asr_configuration_rejects_unknown_protocols_and_incomplete_connections() -> Result<()> {
         let mut doc = Catalog::parse(catalog::ORIGINAL)?.public;
         for protocol in [json!(""), json!("unknown"), json!("Gemini"), json!(1)] {

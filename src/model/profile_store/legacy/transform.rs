@@ -217,6 +217,11 @@ pub(super) fn convert(
 ) -> Result<Converted> {
     let mut env: BTreeMap<String, Value> =
         serde_json::from_str(include_str!("settings-defaults.json"))?;
+    // The retained v4 defaults predate the current embedding document format.
+    env.insert(
+        "MEMORY_EMBEDDING_DOCUMENT_TEMPLATE_VERSION".into(),
+        json!(catalog::embedding_template()),
+    );
     let defaults = env.clone();
     let mut explicit = dotenv(dotenv_bytes)?;
     let mut environment_sources: BTreeMap<String, String> = explicit

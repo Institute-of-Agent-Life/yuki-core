@@ -18,6 +18,7 @@ RUN cargo build --release --locked --offline
 
 FROM debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 COPY --from=build /src/target/release/yuki-core /usr/local/bin/yuki-core
+RUN printf '%s\n' '#!/bin/sh' 'exec yuki-core --data ./data run' > /usr/local/bin/yuki-bot && chmod 755 /usr/local/bin/yuki-bot
 COPY LICENSE NOTICE /usr/share/licenses/yuki-core/
 COPY native/opencc/LICENSES.txt /usr/share/licenses/yuki-core/OpenCC-LICENSES.txt
 RUN ln -s /usr/local/bin/yuki-core /usr/local/bin/yuki

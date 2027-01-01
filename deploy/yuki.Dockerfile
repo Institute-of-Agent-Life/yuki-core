@@ -70,6 +70,7 @@ COPY --from=core /src/target/release/yuki-core /usr/local/bin/yuki-core
 COPY --from=setup /src/target/release/yuki-setup /usr/local/bin/yuki-setup
 COPY character/SOUL.md /usr/local/share/yuki/SOUL.md
 COPY deploy/start.sh /app/scripts/start.sh
+RUN printf '%s\n' '#!/bin/sh' 'exec yuki-core --data ./data run' > /usr/local/bin/yuki-bot && chmod 755 /usr/local/bin/yuki-bot
 COPY LICENSE NOTICE /usr/share/licenses/yuki-core/
 COPY native/opencc/LICENSES.txt /usr/share/licenses/yuki-core/OpenCC-LICENSES.txt
 WORKDIR /app
