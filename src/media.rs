@@ -768,7 +768,7 @@ pub(crate) async fn prepare_host_delivery(
         return Ok(());
     };
     effects::authorize(&mut tx, exec, actor, true).await?;
-    let value=sqlx::query_scalar::<_,String>("SELECT v.kind FROM media_versions v JOIN media_version_readers r ON r.version=v.id WHERE v.id=? AND r.reader=? AND (v.basis=? OR EXISTS(SELECT 1 FROM host_media_uploads h WHERE h.version=v.id AND h.digest=v.digest))").bind(id).bind(exec).bind(crate::commands::model::SKILL_FILE).fetch_optional(&mut *tx).await?;
+    let value=sqlx::query_scalar::<_,String>("SELECT v.kind FROM media_versions v JOIN media_version_readers r ON r.version=v.id WHERE v.id=? AND r.reader=? AND (v.basis=? OR EXISTS(SELECT 1 FROM host_media_uploads h WHERE h.version=v.id AND h.digest=v.digest) OR EXISTS(SELECT 1 FROM plugin_sends s WHERE s.media=v.id))").bind(id).bind(exec).bind(crate::commands::model::SKILL_FILE).fetch_optional(&mut *tx).await?;
     tx.commit().await?;
     if let Some(kind) = value {
         bind(store, exec, actor, &json!({"artifact_id":id,"kind":kind})).await?;

@@ -396,6 +396,7 @@ pub async fn apply(conn: &mut SqliteConnection, change: &Change) -> Result<Value
             Ok(Value::Null)
         }
         Change::Sticker(change) => super::stickers::apply(conn, change).await,
+        Change::PluginSend(change) => super::plugin_sends::apply(conn, change).await,
         Change::Vision(change) => super::vision::plugins::apply(conn, change).await,
         Change::CommandDone(event, state) => {
             sqlx::query("UPDATE host_command_events SET state=? WHERE event=? AND state='queued'")

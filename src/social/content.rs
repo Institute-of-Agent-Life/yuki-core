@@ -31,6 +31,14 @@ pub struct File {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
+/// One OneBot message, sent whole, and what else the raw action that said it carried.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Native {
+    pub message: Vec<Value>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub params: serde_json::Map<String, Value>,
+}
 /// One send, as its operation stores it: a contract-41 send call, or one part of a notification.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +58,9 @@ pub struct Message {
     pub is_sticker: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<i64>,
+    /// What a plugin says to QQ as it is, segment by segment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub onebot: Option<Native>,
     /// A v63 call named the kind its attachment binding was authorized as; another kind is
     /// refused, as v63 refused it.
     #[serde(skip)]
@@ -87,6 +98,7 @@ impl V63Message {
             sticker: self.emoji,
             is_sticker: false,
             reply_to: self.reply_to_event_id,
+            onebot: None,
             authorized_kind: self.attachment_kind,
         })
     }
@@ -214,7 +226,10 @@ impl Message {
                 .as_ref()
                 .is_some_and(|m| m.goal.trim().is_empty())
             || self.sticker.is_some() && artifact.is_some()
-            || self.text.trim().is_empty() && artifact.is_none() && self.sticker.is_none()
+            || self.text.trim().is_empty()
+                && artifact.is_none()
+                && self.sticker.is_none()
+                && self.onebot.is_none()
         {
             return Err("invalid social message".into());
         }
@@ -385,6 +400,17 @@ pub async fn plan(
     } else {
         "send_private_msg"
     };
+    if let Some(native) = &msg.onebot {
+        let mut params = native.params.clone();
+        params.insert(dest.into(), json!(target));
+        params.insert("message".into(), json!(native.message));
+        return Ok(vec![Part {
+            version: None,
+            action: send.into(),
+            params: params.into(),
+            quotable: false,
+        }]);
+    }
     let members = if msg.text.contains('@') {
         Members::read(conn, entry, &route.stage, &msg.text).await?
     } else {

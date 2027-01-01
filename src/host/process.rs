@@ -567,6 +567,8 @@ pub async fn launch(
                             super::aux_model::callback(&s,&l.plugin,&l.generation,&method,msg["params"].clone()).await
                         } else if method=="vision.analyze" {
                             super::vision::plugins::callback(&s,&l.plugin,&l.generation,msg["params"].clone()).await
+                        } else if method.starts_with("message.")||method.starts_with("onebot.") {
+                            super::plugin_sends::callback(&s,&l.plugin,&l.generation,&method,msg["params"].clone()).await
                         } else if method.starts_with("notification.") {
                             super::notification::callback(&s,&l.plugin,&l.generation,&method,msg["params"].clone()).await
                         } else if method.starts_with("control.") {

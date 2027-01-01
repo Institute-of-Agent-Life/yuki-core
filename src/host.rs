@@ -19,6 +19,7 @@ mod native_route;
 pub(crate) mod notification;
 pub(crate) mod participation;
 pub(crate) mod personal;
+mod plugin_sends;
 pub(crate) mod plugin_sessions;
 mod preparation;
 mod process;
@@ -49,6 +50,7 @@ pub enum Change {
     AuxModel(Box<aux_model::Change>),
     Participation(Box<participation::Change>),
     Maintenance(Box<maintenance::Change>),
+    PluginSend(Box<plugin_sends::Change>),
     PluginSession(Box<plugin_sessions::Change>),
     Notification(notification::Change),
     /// The plugins this start runs, and the ids of those PLUGIN_SYSTEM_ENABLED keeps for later.
@@ -351,6 +353,7 @@ impl Hub {
         {
             write(store, Change::Configure(installs.clone(), off)).await?;
             vision::plugins::recover(store).await?;
+            plugin_sends::recover(store).await?;
         }
         let slots = installs
             .into_iter()
