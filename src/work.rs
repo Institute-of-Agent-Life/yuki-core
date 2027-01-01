@@ -64,6 +64,12 @@ pub enum Request {
         reason: String,
         cancel: bool,
     },
+    /// Its sends that name no place go to this private conversation of the person from now on.
+    Move {
+        id: Option<String>,
+        target: Option<String>,
+        previous: Option<String>,
+    },
     /// The task and its own turns stop until a resume; what it waits for goes on.
     Pause {
         id: Option<String>,

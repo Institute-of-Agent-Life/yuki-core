@@ -779,15 +779,24 @@ pub async fn run(
             limit,
             cursor,
         } => {
-            match tree::within(conn, s, id).await {
-                Ok(true) => {}
+            let theirs;
+            let (s, asked) = match tree::within(conn, s, id).await {
+                Ok(true) => (s, s),
                 Ok(false) => return tree::outline(conn, id).await,
                 Err(denied) => {
-                    return super::abandon::overview(conn, exec, id)
-                        .await?
-                        .ok_or(denied);
+                    // The person's own, asked about from another of their private conversations.
+                    if let Some(own) =
+                        crate::host::personal::moves::elsewhere(conn, s, exec, id).await?
+                    {
+                        theirs = own;
+                        (&theirs, s)
+                    } else {
+                        return super::abandon::overview(conn, exec, id)
+                            .await?
+                            .ok_or(denied);
+                    }
                 }
-            }
+            };
             if *timeline {
                 let mut detail = tree::detail(conn, s, id).await?;
                 if !record {
@@ -820,6 +829,12 @@ pub async fn run(
             let mut detail = progress::read(conn, s, exec, id, view).await?;
             if record && !*messages && detail["progress_available"] != false {
                 detail["delegation"] = super::delegation::card(conn, exec, id, None, None).await?;
+            }
+            if let Some((moved, places)) =
+                crate::host::personal::moves::offered(conn, asked, exec, id).await?
+            {
+                detail["move"] = moved;
+                detail["destinations"] = places;
             }
             Ok(detail)
         }
@@ -874,6 +889,21 @@ pub async fn run(
             stop(conn, s, id, exec, op, status, reason).await
         }
         Request::Pause { id } => pause(conn, s, id.as_deref()).await,
+        Request::Move {
+            id,
+            target,
+            previous,
+        } => {
+            crate::host::personal::moves::change(
+                conn,
+                s,
+                exec,
+                id.as_deref(),
+                target.as_deref(),
+                previous.as_deref(),
+            )
+            .await
+        }
         Request::Resume {
             id: Some(id),
             text,

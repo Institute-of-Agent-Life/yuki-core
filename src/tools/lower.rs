@@ -564,6 +564,11 @@ pub fn lower(tool: Builtin, args: &Value) -> Result<Request, Refusal> {
                     reason,
                     cancel: true,
                 },
+                "move" => work::Request::Move {
+                    id,
+                    target: text(args, "conversation_id"),
+                    previous: text(args, "previous_id"),
+                },
                 "pause" => work::Request::Pause { id },
                 "resume" => work::Request::Resume {
                     id,
