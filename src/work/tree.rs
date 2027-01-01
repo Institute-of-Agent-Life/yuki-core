@@ -320,7 +320,7 @@ pub async fn terminal(
         .bind(id)
         .execute(&mut *conn)
         .await?;
-    sqlx::query("INSERT OR IGNORE INTO work_activities SELECT ?,o.namespace,o.state,o.operation_id FROM operations o JOIN work_runs r ON r.execution=o.namespace WHERE r.work=? AND o.state!='intent'").bind(id).bind(id).execute(&mut *conn).await?;
+    sqlx::query("INSERT OR IGNORE INTO work_activities(work,execution,kind,ref) SELECT ?,o.namespace,o.state,o.operation_id FROM operations o JOIN work_runs r ON r.execution=o.namespace WHERE r.work=? AND o.state!='intent'").bind(id).bind(id).execute(&mut *conn).await?;
     provenance(conn, id, exec).await?;
     if status != "need_input"
         && let Some(parent) = row.try_get::<Option<String>, _>("parent")?

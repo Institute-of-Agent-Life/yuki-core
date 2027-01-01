@@ -56,6 +56,20 @@ pub(super) async fn read(
     let Some(parent) = detail["parent_work_id"].as_str() else {
         return Ok(detail);
     };
+    // Only expose the tool name and time, never arguments, keys or results.
+    let latest = sqlx::query(
+        "SELECT a.occurred_at,CASE WHEN o.action='external' THEN o.target ELSE o.action END AS tool
+         FROM work_activities a JOIN executions x ON x.id=a.execution
+         JOIN operations o ON o.namespace=a.execution AND o.operation_id=a.ref
+         WHERE a.work=? AND a.occurred_at IS NOT NULL
+           AND NOT (o.target IS 'message_task' AND o.state='confirmed')
+           AND NOT EXISTS(SELECT 1 FROM invalidated_sources i WHERE i.source=x.source
+               OR i.source IN(SELECT event FROM main_dependencies WHERE execution=x.id))
+         ORDER BY a.occurred_at DESC,a.rowid DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?;
     // Match both endpoints and the sender's confirmed operation. System notices,
     // inbound replies, erased material and other children in this inbox are excluded.
     let rows = sqlx::query(
@@ -79,6 +93,13 @@ pub(super) async fn read(
     .bind(limit + 2)
     .fetch_all(&mut *db)
     .await?;
+    let mut called = None;
+    if let Some(row) = latest {
+        let at: &str = row.try_get("occurred_at")?;
+        let tool: &str = row.try_get("tool")?;
+        called = Some(chrono::DateTime::parse_from_rfc3339(at)?);
+        detail["latest_activity"] = json!({"at":at,"kind":tool});
+    }
     let mut messages: Vec<Value> = Vec::new();
     for (pos, row) in rows.iter().enumerate() {
         let mail: i64 = row.try_get("id")?;
@@ -87,7 +108,13 @@ pub(super) async fn read(
             _ => "subagent_message",
         };
         let sent: Option<String> = row.try_get("sent")?;
-        if pos == 0 {
+        if pos == 0
+            && sent
+                .as_deref()
+                .map(chrono::DateTime::parse_from_rfc3339)
+                .transpose()?
+                > called
+        {
             detail["latest_activity"] = json!({"at":sent,"kind":kind});
         }
         if before.is_some_and(|n| mail >= n) {

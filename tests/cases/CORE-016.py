@@ -302,6 +302,17 @@ def run(ctx):
                 (seen["goal"], seen["status"], seen["progress_available"], "recent_activity" in seen),
                 ("parent goal", "running", False, False),
             )
+            answer(parent_q, call("silent-detail", "get_tasks", id=child),
+                   call("silent-list", "get_tasks", parent=parent, status="all"))
+            silent_body, parent_q = wire()
+            silent = paired(silent_body, "silent-detail")["result"]
+            listed = paired(silent_body, "silent-list")["result"]["tasks"]
+            ctx.equal("silent worker shows the same activity in detail and directory",
+                      (silent["recent_messages"], silent["latest_activity"]),
+                      ([], listed[0]["latest_activity"]))
+            ctx.check("silent activity contains only time and tool",
+                      set(silent["latest_activity"]) == {"at", "kind"}
+                      and all(silent["latest_activity"].values()))
             answer(child_q, *[call("report-" + str(n), "message_task", text="report-" + str(n))
                               for n in range(1, 4)])
             delivered, child_q = wire()
