@@ -312,6 +312,7 @@ def controls(trial, scene):
     from backend_personal_checks import scripted
     from backend_lifecycle import wait
 
+    scene.host.env["PLUGIN_SYSTEM_ENABLED"] = "true"  # scripted() waits for its connector to connect.
     with scripted(scene.host) as (driver, marker, _):
         def control(command):
             event = scene.send(command)["event"]
@@ -636,14 +637,20 @@ token_env="CLI_CHAT_QQ"
                 changed = chat.data(prefix + "memory profile diff private 1 2")
                 check(len(changed["added"]) == 1 and not changed["removed"], "wrong profile difference")
                 chat.proved(prefix + "memory profile diff")
-            # Back to the empty version under one prefix, then to the full one under the other.
-            for prefix, target, now, lines in (("/ai ", 1, 3, 0), (admin, 2, 4, 1)):
-                chat.data(prefix + f"memory profile rollback private {target}")
-                row, = scene.rows("""SELECT p.version,json_array_length(v.entries) FROM memory_profiles p
+            # Version 2 cites an explicit /ai memory add. Private profiles recheck citations
+            # on rollback, so restoring it drops the fact and leaves the empty version unchanged.
+            cited_number, = scene.rows("SELECT number FROM memory_facts WHERE id=?", cited)[0]
+            for prefix, target, written, dropped in (("/ai ", 1, True, []), (admin, 2, False, [cited_number])):
+                reply = chat.data(prefix + f"memory profile rollback private {target}")
+                result = reply["result"]
+                check(reply["change"]["to"] == target and result["person_id"] == actor
+                      and result["written"] is written and result["dropped"] == dropped
+                      and result["version"] == 3 and result["locked"] is True, "wrong rollback receipt")
+                row, = scene.rows("""SELECT p.version,json_array_length(v.entries),p.locked FROM memory_profiles p
                     JOIN memory_profile_versions v USING(person,audience,version)
                     WHERE p.person=? AND p.audience='private'""", actor)
-                check(row == (now, lines), "profile not rolled back")
-                chat.proved(prefix + "memory profile rollback", version=now)
+                check(row == (3, 0, 1), "profile not rolled back")
+                chat.proved(prefix + "memory profile rollback", version=3, written=written, dropped=len(dropped))
             for prefix in ("/ai ", admin):
                 check(chat.data(prefix + "memory profile show private")["person_id"] == actor, "wrong profile")
                 chat.proved(prefix + "memory profile show")
@@ -735,7 +742,8 @@ token_env="CLI_CHAT_QQ"
             check(scene.rows("SELECT person,status FROM memory_facts WHERE id=?", given) == [(other, "active")],
                   "memory not written for that person")
             facts = scene.rows("SELECT count(*) FROM memory_facts")
-            check("只限超级管理员" in chat.ask(admin + f"memory add user {actor} stolen", 201)
+            refused = chat.ask(admin + f"memory add user {actor} stolen", 201)
+            check(refused == "此操作無法使用，請核對原 ID、參數及目前權限。"
                   and scene.rows("SELECT count(*) FROM memory_facts") == facts, "member wrote another person's memory")
             chat.proved(admin + "memory add", for_person=True)
             check("operation_unavailable" in chat.ask(admin + "memory embedding doctor"), "checked a missing connection")
@@ -873,8 +881,11 @@ token_env="CLI_CHAT_QQ"
             chat.proved(admin + "character soul")
 
         with trial.run("platform"):
-            before = chat.data(admin + "platform list")
-            check("qq_official" in before and "settings" not in before["qq_official"], "wrong platforms")
+            # The health list only includes registered bots and installed gateways, plus QQ.
+            host.op("account", "open", "qq_official", "102000001", "100", "1", "--start", "1")
+            before = chat.data(admin + "platform list")["platforms"]
+            check(before["qq"]["connected"] is True and before["qq_official"]["connected"] is False
+                  and all("settings" not in row for row in before.values()), "wrong platforms")
             chat.proved(admin + "platform list", admin + "platform")
             # Credentials are saved by the desktop, never from chat.
             found = host.op("control", "read", "platform.list", "{}")
@@ -1257,7 +1268,9 @@ def night(trial, scene, ext):
         error.diagnostic.pop("skipped")
         error.diagnostic.update(calls=run(identity)[2], clusters=len(clusters()),
                                 reflections=sum(kind == "reflect" for kind, _ in calls),
-                                pending=state["broken"])
+                                pending=state["broken"], unavailable=scene.rows(
+                                    "SELECT count(*) FROM memory_upkeep_items WHERE run=? AND reason='unavailable'",
+                                    identity)[0][0])
         return error
 
     def ended(identity, seconds=90):
@@ -1371,7 +1384,7 @@ token_env="CLI_CHAT_QQ"
                 text = chat.ask(asked)
                 item, = scene.rows("""SELECT state,preview,reason FROM memory_upkeep_items
                                       WHERE run=? AND number=?""", identity, groups[0])
-                if item != ("open", "ready", None) or len(clusters()) != 1:
+                if item != ("open", "ready", None) or len(clusters()) != 1 or run(identity)[2] != 1:
                     error = failure("dream preview", chat, identity)
                     error.diagnostic.update(ready=item[1] == "ready", opened=item[0] == "open",
                                             not_sent=item[2] == "not_sent", changed=item[2] == "changed",
@@ -1461,6 +1474,8 @@ token_env="CLI_CHAT_QQ"
                 text = chat.ask(memory + "self-reflection run")
                 third = re.match(r"Self Reflection (\S+) 已开始", text).group(1)
                 check(ended(third) == "partial_failed", "an unusable reflection was applied")
+                if state["broken"] or run(third)[2] < 2:
+                    raise failure("reflection repair", chat, third)
                 chat.proved(memory + "self-reflection run")
                 text = chat.ask(memory + "self-reflection status " + third)
                 check("[partial_failed]" in text and "lighthouses" not in text, "wrong reflection status")
@@ -2148,7 +2163,8 @@ for line in sys.stdin.buffer:
     if frame.get("method") == "plugin.observe":
         send(id=frame["id"], result=dict(fixture="observed"))
     elif frame.get("id") == 2:
-        (folder / "published.json").write_text(json.dumps(frame))
+        (folder / "published.new").write_text(json.dumps(frame))
+        (folder / "published.new").replace(folder / "published.json")
 """
 
 
@@ -2320,32 +2336,68 @@ agent=false
                 chat.proved(admin + "enable")
                 check(chat.data(admin + "observe " + name) == {"fixture": "observed"}, "wrong observation")
                 chat.proved(admin + "observe")
-        with trial.run("plugin outbox"):
+        with trial.run("plugin offline"):
+            import time
             wait(lambda: not host.op("qq", "status", "100")["online"], "OneBot still online")
             body = dict(event_key=key(), event_type="fixture", external_source="w17",
                         target=dict(target_type="private", target_id=actor, conversation_id=entry),
                         occurred_at="2026-11-05T00:00:00Z", summary="fixture", text=FIXTURE + "notice")
             (folder / "publish.new").write_text(json.dumps(body))
             (folder / "publish.new").rename(folder / "publish.json")
-            wait(lambda: [n for n in notice() if n[1] == "failed"], "offline notice not refused")
-            (number, _, reason), = notice()
-            with connect() as peer:
-                chat = Chat(trial, scene, peer)
-                chat.number += 200
-                item, = chat.data(admin + "outbox " + name)["items"]
-                check((item["id"], item["status"], item["last_error_category"]) == (number, "failed", reason), "wrong notice")
-                check(chat.data(admin + f"outbox {name} {number}")["items"] == [], "cursor ignored")
-                check("数字" in chat.ask(admin + f"outbox {name} soon"), "wrong cursor accepted")
-                chat.proved(admin + "outbox", private_text=False)
-                check("只限超级管理员" in chat.ask(admin + f"retry {number}", 201), "member retried")
-                chat.data(admin + f"retry {number}")
-                chat.proved(admin + "retry", notice=number)
-                # The notice goes out on the same connection: the next answer's loop acknowledges it.
-                for _ in range(10):
-                    chat.ask("/ai ping")
-                    if notice()[0][1] == "confirmed":
-                        break
-                check(notice()[0][1] == "confirmed" and chat.data(admin + "outbox " + name)["items"] == [], "not sent")
+            wait((folder / "published.json").is_file, "publisher did not receive a receipt")
+            receipt = json.loads((folder / "published.json").read_bytes())["result"]
+            check(receipt["event_created"] and receipt["delivery_enqueued"], "notification not queued")
+            publication = receipt["notification_id"]
+            # Do not have the restarted plugin publish the same fixture a second time.
+            (folder / "publish.json").rename(folder / "consumed.json")
+            time.sleep(1.5)  # Give the transport at least one offline pass.
+            (number, state, reason), = notice()
+            check((state, reason) == ("pending", None), "offline delivery should wait without an error")
+            (execution, operation, attempts, effect, plans), = scene.rows("""
+                SELECT d.execution,d.operation,c.attempts,o.state,
+                       (SELECT count(*) FROM social_plans s WHERE s.namespace=d.execution AND s.operation_id=d.operation)
+                FROM notification_deliveries d JOIN notification_outbox_control c USING(publication,ordinal)
+                JOIN operations o ON o.namespace=d.execution AND o.operation_id=d.operation
+                WHERE d.publication=?""", publication)
+            check((attempts, effect, plans) == (0, "intent", 0), "offline notification dispatched")
+
+    with trial.run("plugin outbox"):
+        check("plugin offline" not in trial.failures, "offline notification fixture unavailable")
+        # Seed the stopped fixture as tests/harness/control_outbox.py::left_failed does.
+        # An older Host could leave an untouched delivery failed. Current offline sends stay pending.
+        with closing(sqlite3.connect(host.data / "core.sqlite")) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            for sql, value in (
+                ("UPDATE notification_deliveries SET state='failed' WHERE publication=? AND state='pending'", publication),
+                ("UPDATE notification_outbox_control SET attempts=1,error_category='bot_unavailable' WHERE id=? AND attempts=0", number),
+                ("UPDATE executions SET state='held' WHERE id=? AND state='running'", execution),
+            ):
+                check(db.execute(sql, (value,)).rowcount == 1, "legacy outbox fixture precondition failed")
+        with host.running(), connect() as peer:
+            chat = Chat(trial, scene, peer)
+            chat.number += 200
+            item, = chat.data(admin + "outbox " + name)["items"]
+            check((item["id"], item["status"], item["last_error_category"]) == (number, "failed", "bot_unavailable"),
+                  "wrong notice")
+            check(chat.data(admin + f"outbox {name} {number}")["items"] == [], "cursor ignored")
+            check("数字" in chat.ask(admin + f"outbox {name} soon"), "wrong cursor accepted")
+            chat.proved(admin + "outbox", private_text=False, fixture="legacy predispatch failure")
+            check("只限超级管理员" in chat.ask(admin + f"retry {number}", 201), "member retried")
+            check(notice() == [(number, "failed", "bot_unavailable")], "member changed the failed notification")
+            chat.data(admin + f"retry {number}")
+            check(notice() == [(number, "pending", "manual_retry")], "original notification not requeued")
+            # The first manual retry has a ten-second delay. Acknowledge only the original physical send.
+            check(not peer.idle(15), "no notification after retry delay")
+            wire = peer.receive()
+            check(wire["action"] == "send_private_msg" and str(wire["params"]["user_id"]) == "200"
+                  and wire["params"]["message"] == [dict(type="text", data=dict(text=body["text"]))]
+                  and scene.rows("SELECT 'social:'||child FROM social_parts WHERE namespace=? AND operation_id=?",
+                                 execution, operation) == [(wire["echo"],)], "retry replaced the original send")
+            peer.send(dict(echo=wire["echo"], status="ok", retcode=0, data=dict(message_id=37001)))
+            wait(lambda: notice() == [(number, "confirmed", None)], "retry not confirmed")
+            check(chat.data(admin + "outbox " + name)["items"] == [], "confirmed notice still in outbox")
+            chat.proved(admin + "retry", notice=number, fixture="legacy predispatch failure", confirmed=True)
+    with host.running():
         with trial.run("plugin stop"), connect() as peer:
             chat = Chat(trial, scene, peer)
             chat.number += 400
@@ -2379,6 +2431,7 @@ def work(trial, scene):
     def state(identity):
         return scene.rows("SELECT status FROM work_nodes WHERE id=?", identity)[0][0]
 
+    host.env["PLUGIN_SYSTEM_ENABLED"] = "true"  # scripted() waits for its connector to connect.
     with scripted(host) as (driver, marker, connector):
         def turn(**kw):
             """A turn of its own: requests that earlier turns left behind are let go."""
