@@ -1260,7 +1260,8 @@ def publications(ctx, lab):
         ctx.equal("G13: listed and unpublished episodes all read back by number in the %s chat, which lists only the former"
                   % ("group" if group else "private"),
                   [marks(t.index), t.index == shown["index_text"], fresh in marks(prompt(t)),
-                   [r.get("fact_id") for r in read]], [listed, True, False, [*listed, fresh]])
+                   [[row["fact_id"] for row in r["memories"]] for r in read]],
+                  [listed, True, False, [[n] for n in (*listed, fresh)]])
         t.done()
     ctx.witness(INDEX + "test_g13_every_listed_id_is_readable_in_the_same_chat",
                 "G13: listed and unpublished episodes all read back by number in the private chat, which lists only the former",
