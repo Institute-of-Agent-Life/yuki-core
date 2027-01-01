@@ -428,7 +428,10 @@ async fn a_stop_bounds_messages_once_it_is_done() {
         for event in [3, 4] {
             admit_human(db, &head(), event, 10).await?;
         }
-        assert_eq!(number(db, "SELECT count(*) FROM executions WHERE source>2").await?, 0);
+        assert_eq!(
+            number(db, "SELECT count(*) FROM executions WHERE source>2").await?,
+            0
+        );
         assert_eq!(number(db, "SELECT count(*) FROM main_controls").await?, 0);
         super::apply(db, &super::Change::Perform(2)).await?;
         for event in [1, 3, 4] {
@@ -436,12 +439,20 @@ async fn a_stop_bounds_messages_once_it_is_done() {
         }
         assert_eq!(number(db, HELD).await?, 1);
         // Message 3 had its turn in the session that `/ai new` ended after it.
-        let turns: Vec<(i64, i64, bool)> = sqlx::query_as(
-            "SELECT x.source,t.window,x.cancelled FROM main_turns t JOIN executions x ON x.id=t.execution",
+        // The unrelated group schedule has an origin and no source message.
+        let turns: Vec<(String, Option<i64>, i64, bool)> = sqlx::query_as(
+            "SELECT t.conversation,x.source,t.window,x.cancelled FROM main_turns t
+             JOIN executions x ON x.id=t.execution ORDER BY t.conversation",
         )
         .fetch_all(&mut *db)
         .await?;
-        assert_eq!(turns, [(3, 1, true)]);
+        assert_eq!(
+            turns,
+            [
+                ("group".to_owned(), None, 1, false),
+                ("private".to_owned(), Some(3), 1, true),
+            ]
+        );
         assert_eq!(number(db, GENERATION).await?, 2);
         Ok(())
     })
